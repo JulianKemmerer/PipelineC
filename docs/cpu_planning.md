@@ -37,7 +37,6 @@ cycle diff) where a row says so, and the GCC toolchain described under
   - [Firmware build and RAM contents](#firmware-build-and-ram-contents)
   - [ISA tests](#isa-tests)
   - [M1 exit criteria](#m1-exit-criteria)
-  - [M1.0 follow-up](#m10-follow-up-single-cycle-implementation-review)
 - [M2: Machine-mode traps and CSRs](#m2-machine-mode-traps-and-csrs)
 - [M3: Memory-mapped control and status registers](#m3-memory-mapped-control-and-status-registers)
   - [Memory map](#memory-map)
@@ -46,6 +45,8 @@ cycle diff) where a row says so, and the GCC toolchain described under
   - [M3 exit criteria](#m3-exit-criteria)
 - [M4: Console and UART](#m4-console-and-uart)
 - [M5: Table-driven decoder and ISA extensions](#m5-table-driven-decoder-and-isa-extensions)
+  - [Single-cycle implementation review](#single-cycle-implementation-review)
+  - [M5 exit criteria](#m5-exit-criteria)
 - [M6: Hardware bring-up](#m6-hardware-bring-up)
 - [Deferred](#deferred)
 - [Open questions](#open-questions)
@@ -289,11 +290,10 @@ Four rules keep each run one command:
 |---|---|---|---|
 | [M0](#m0-audit) | Audit of the legacy CPUs and of Pypeline; decisions; bugs filed | — | Done |
 | [M1](#m1-single-cycle-rv32i-core-firmware-build-and-isa-tests) | Single-cycle RV32I core ported from the legacy core; firmware built during import; resets; `rv32ui` with a replacement test environment | Library workarounds for #71, #362 and a local first assigned inside an `if` | Done. All 40 programs pass in native simulation and GHDL. The C demo builds and runs from one command |
-| [M1.0](#m10-follow-up-single-cycle-implementation-review) | Review the single-cycle datapath and compare implementation alternatives | Working RV32I trace and FPGA fit examples | Equivalent traces and measured area and timing for each adopted change |
 | [M2](#m2-machine-mode-traps-and-csrs) | Machine-mode CSRs, ECALL, EBREAK, MRET and exception traps | Nothing known | `rv32ui` passes with the unmodified riscv-tests `p` environment |
 | [M3](#m3-memory-mapped-control-and-status-registers) | Memory map with struct registers for LEDs, buttons and a cycle counter; handshake registers (`MM_STREAM`) for FIFOs; C header export with the polling helpers | Fix [#382](https://github.com/JulianKemmerer/PipelineC/issues/382) | Firmware reads and writes every field of the mapped structs, checked field by field; a FIFO loopback through handshake registers passes |
 | [M4](#m4-console-and-uart) | Console MMIO device and UART | Nothing more (#382 is fixed before M3) | "Hello" prints in native simulation and GHDL; an echo test passes |
-| [M5](#m5-table-driven-decoder-and-isa-extensions) | Table-driven decoder; extension plugins, starting with M | Fix [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), including its table form | The table decoder matches M1's decoder; `rv32um` passes |
+| [M5](#m5-table-driven-decoder-and-isa-extensions) | Table-driven decoder, single-cycle datapath review and extension plugins starting with M | Fix [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), including its table form | The table decoder matches M1's decoder; `rv32um` passes |
 | [M6](#m6-hardware-bring-up) | Arty bring-up, then a pico-ice blink | Fix the dropped conditional declaration, [#404](https://github.com/JulianKemmerer/PipelineC/issues/404) | The same firmware runs in simulation and on Arty; blink runs on pico-ice, or its utilization is recorded |
 
 ## M0: Audit
@@ -614,24 +614,6 @@ reports 1,666 logic cells at 12.45 MHz on pico-ice, 991 slice LUTs and 66 regist
 at 60.99 MHz on Arty, and 747.844 ns with 87,127 cells, 17,474 of them sequential,
 on sky130. Each pair was built from the same tools and settings.
 
-### M1.0 follow-up: single-cycle implementation review
-
-Review the instruction encodings, decoder and execute selectors as idiomatic Pypeline.
-Compare alternative byte-lane steering for stores and sign extension for loads.
-Preserve alignment faults, exact window bounds and idle write enables. Use the ISA
-trace comparisons and the independent-core halt and reset tests to check behavior.
-Measure alternatives on the same part with the same ROM, memory sizes and synthesis
-settings. Compare LUTs and the reported critical path before adopting a more complex
-encoding or mux. At decoder optimization, evaluate simpler implementations of
-`address_in_range` for aligned layouts, down to a single address bit where membership
-is exactly equivalent across the entire address space. Check boundaries and
-unmapped gaps for each specialization. For an in-range byte address, compare
-`region_offset` subtraction with low-bit extraction when the capacity is a power
-of two and the base is aligned to it. Compare constant masks with bit slices and
-concatenation for setting or clearing fixed fields. Also evaluate optional
-`AUTO_COMB_DELAY_OPT` and `AUTO_COMB_AREA_OPT` policies for execute and other combinational
-blocks.
-
 ## M2: Machine-mode traps and CSRs
 
 M2 runs the ISA tests with riscv-tests' own `p` environment, unmodified. The trap logic
@@ -882,8 +864,29 @@ module-level constants work.
   If the feature exists by M5, the decoder is its first CPU user and joins the
   comparison against M1's decoder below.
 
+### Single-cycle implementation review
+
+Review the instruction encodings, decoder and execute selectors as idiomatic Pypeline.
+Compare alternative byte-lane steering for stores and sign extension for loads.
+Preserve alignment faults, exact window bounds and idle write enables. Use the ISA
+trace comparisons and the independent-core halt and reset tests to check behavior.
+Measure alternatives on the same part with the same ROM, memory sizes and synthesis
+settings. Compare LUTs and the reported critical path before adopting a more complex
+encoding or mux. At decoder optimization, evaluate simpler implementations of
+`address_in_range` for aligned layouts, down to a single address bit where membership
+is exactly equivalent across the entire address space. Check boundaries and
+unmapped gaps for each specialization. For an in-range byte address, compare
+`region_offset` subtraction with low-bit extraction when the capacity is a power
+of two and the base is aligned to it. Compare constant masks with bit slices and
+concatenation for setting or clearing fixed fields. Also evaluate optional
+`AUTO_COMB_DELAY_OPT` and `AUTO_COMB_AREA_OPT` policies for execute and other combinational
+blocks.
+
+### M5 exit criteria
+
 M5 is done when:
 
+- each adopted datapath change preserves the ISA traces and has measured area and timing;
 - the table decoder matches M1's decoder on every RV32I encoding class, checked through
   `sim_call` with an exhaustive sweep of the opcode and funct fields plus random words;
 - `rv32ui` and the M2 `rv32mi` set pass with the table decoder;
