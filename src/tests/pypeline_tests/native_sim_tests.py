@@ -21,7 +21,7 @@ from common import (
     riscv_gcc,
 )
 
-from riscv.isa_tests import ISA_TESTS
+from riscv.isa_tests import ISA_TESTS, TRAP_ISA_TESTS
 
 # fmt: off
 PLAIN_PYTHON_TEST_FILES = [
@@ -717,10 +717,43 @@ def get_tests() -> list:
         )
     )
     # One deadline-checked native firmware run per upstream ISA test.
-    for isa_test in ISA_TESTS:
+    for isa_tests, with_traps in (
+        (ISA_TESTS, False),
+        (ISA_TESTS + TRAP_ISA_TESTS, True),
+    ):
+        extra_args = ["-D", "WITH_TRAPS=%d" % with_traps]
+        for isa_test in isa_tests:
+            suite, name = isa_test.split("/")
+            suffix = "_p" if with_traps else ""
+            tests.append(
+                Test(
+                    f"riscv_isa_{suite}{suffix}_{name.replace('-', '_')}",
+                    "native_sim",
+                    [
+                        PYPELINEC,
+                        EXAMPLES_PYPELINE_DIR / "riscv/top.py",
+                        "--sim",
+                        "--comb",
+                        "--run",
+                        "all",
+                        "-D",
+                        "ISA_TEST=" + isa_test,
+                    ]
+                    + extra_args,
+                    needs_out_dir=True,
+                    requires=[riscv_gcc],
+                )
+            )
+    # The C demo exits through bootstrap.S after checking its checksum.
+    # Both settings are explicit because the top defaults to traps. With
+    # traps, it also validates an ECALL and MRET through the C handler.
+    for name, extra_args in (
+        ("example_riscv_top_sim", ["-D", "WITH_TRAPS=0"]),
+        ("example_riscv_top_with_traps_sim", ["-D", "WITH_TRAPS=1"]),
+    ):
         tests.append(
             Test(
-                "riscv_isa_" + isa_test.replace("/", "_"),
+                name,
                 "native_sim",
                 [
                     PYPELINEC,
@@ -729,9 +762,8 @@ def get_tests() -> list:
                     "--comb",
                     "--run",
                     "all",
-                    "-D",
-                    "ISA_TEST=" + isa_test,
-                ],
+                ]
+                + extra_args,
                 needs_out_dir=True,
                 requires=[riscv_gcc],
             )
@@ -745,23 +777,6 @@ def get_tests() -> list:
             [INST_DIR / "riscv_firmware_makefile_test.py"],
             needs_out_dir=True,
             requires=[riscv_gcc, "make"],
-        )
-    )
-    # The C demo exits through bootstrap.S after checking its checksum.
-    tests.append(
-        Test(
-            "example_riscv_top_sim",
-            "native_sim",
-            [
-                PYPELINEC,
-                EXAMPLES_PYPELINE_DIR / "riscv/top.py",
-                "--sim",
-                "--comb",
-                "--run",
-                "all",
-            ],
-            needs_out_dir=True,
-            requires=[riscv_gcc],
         )
     )
     return tests

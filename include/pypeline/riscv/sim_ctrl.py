@@ -1,4 +1,4 @@
-"""Firmware exit mailbox shared by the C startup and the trap-free ISA tests.
+"""Firmware exit mailbox shared by the C startup and both ISA test environments.
 
 A store to the linked tohost symbol publishes the program result. Hardware
 latches it and halts the core so a board can expose success on a pin. Simulation

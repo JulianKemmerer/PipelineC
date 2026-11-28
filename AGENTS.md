@@ -255,7 +255,7 @@ For test-runner commands, see [Testing](#testing).
   `not a legal VHDL identifier` rather than trusting the exit code. VHDL names also
   ignore case, so an `@enum` member must not match a parameter of a function that
   uses it: `READ_DATA` inside a function with a `read_data` port fails GHDL
-  ([#358](docs/issues_inventory.md#31-358i358-enum-member-names-clash-with-other-vhdl-names)).
+  ([#358](docs/issues_inventory.md#30-358i358-enum-member-names-clash-with-other-vhdl-names)).
 - **Ternary branches must have identical types.** A bare integer literal gets its
   minimum width, so `CONST if c else x16` fails when `CONST = 1`. Bind the constant to
   a typed local first (`k: uint16_t = CONST`).
@@ -273,6 +273,13 @@ For test-runner commands, see [Testing](#testing).
   instance has one), and give new pipelined blocks one too.
 - **Read the critical path, don't guess.** Before changing a design for timing, read
   the failing path from the synthesis tool's log in the output directory.
+- **Measure a feature's cost on inputs that use it.** Synthesis removes registers and
+  logic whose results nothing observes, and constant inputs (firmware in a ROM, a
+  tied-off port, a constant parameter) can leave a whole feature unobserved. The
+  RISC-V trap unit, built with firmware that has no CSR instructions, reported the
+  same 66 Arty registers with and without it. Before recording an A/B cost, give both
+  builds inputs that exercise the feature. Then check that the register count moves,
+  and grep the log for the new block's removed or constant-propagated registers.
 
 ## Testing
 

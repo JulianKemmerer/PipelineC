@@ -568,21 +568,27 @@ function layout(nodes, edges, gapX, aspect) {
     if (a == null || b == null || a === b) continue;
     es.push({ a, b, fb: !!e.fb, e });
   }
-  // Break cycles: the narrower edge of a two-way pair (a stream's ready
-  // against its data), then DFS back edges of the other edges, wide edges
+  // Break cycles: the narrower edge of a two-way pair without Feedback
+  // (a stream's ready against its data), then DFS back edges, wide edges
   // explored first so narrow ones end up reversed; a Feedback edge is laid
   // out forward unless it closes a cycle (a value used before it is assigned
   // need not flow backwards)
   const width = (x) => x.e.bits || 0;
   const pair = new Map();
-  for (const x of es) pair.set(x.a + "," + x.b, Math.max(pair.get(x.a + "," + x.b) || 0, width(x)));
   const loops = es.filter((x) => x.fb);
-  for (const x of es) x.fb = false;
+  const feedbackPairs = new Set();
+  for (const x of loops) {
+    feedbackPairs.add(x.a + "," + x.b);
+    feedbackPairs.add(x.b + "," + x.a);
+  }
+  for (const x of es) {
+    const key = x.a + "," + x.b;
+    if (!feedbackPairs.has(key)) pair.set(key, Math.max(pair.get(key) || 0, width(x)));
+  }
   for (const x of es) {
     const other = pair.get(x.b + "," + x.a);
     if (other != null && (width(x) < other || (width(x) === other && x.a > x.b))) x.fb = true;
   }
-  for (const x of loops) x.fb = true;
   const fwd = es.filter((x) => !x.fb);
   for (const x of fwd) out[x.a].push(x);
   for (const list of out) list.sort((p, q) => width(q) - width(p));
@@ -623,9 +629,17 @@ function layout(nodes, edges, gapX, aspect) {
   for (const y of dag) { succ[y.a].push(y.b); indeg[y.b]++; }
   const layer = new Array(N).fill(0), q = [];
   for (let i = 0; i < N; i++) if (!indeg[i]) q.push(i);
+  let visited = 0;
   while (q.length) {
     const v = q.shift();
+    visited++;
     for (const w of succ[v]) { layer[w] = Math.max(layer[w], layer[v] + 1); if (!--indeg[w]) q.push(w); }
+  }
+  if (visited !== N) {
+    const unvisited = nodes.filter((n, i) => indeg[i]).map((n) => n.id);
+    const message = "Cycle in diagram layout; unvisited nodes: " + unvisited.join(", ");
+    if (location.hash === "#selftest") throw new Error(message);
+    console.warn(message);
   }
   for (let i = 0; i < N; i++) if (nodes[i].rank === "first") layer[i] = 0;
   let maxL = 0;
@@ -2188,6 +2202,12 @@ function selftest() {
     const loopless = three().slice(0, 2);
     layout(loopless, [{ s: "a", d: "b", fb: true }], 70, 0);
     check(loopless[1].x > loopless[0].x, "a Feedback edge closing no cycle is laid out backwards");
+    const paired = three().slice(0, 3);
+    layout(paired, [
+      { s: "c", d: "b", bits: 32 }, { s: "b", d: "c", bits: 32, fb: true },
+      { s: "c", d: "a", bits: 32 }, { s: "a", d: "b", bits: 32 },
+    ], 70, 0);
+    check(paired[2].x < paired[0].x && paired[0].x < paired[1].x, "a pair with Feedback collapses the columns");
     const home = designView(null); views++;
     record("design", home);
     // By default every edge is labeled, by its wires' names

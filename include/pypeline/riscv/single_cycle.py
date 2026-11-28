@@ -16,14 +16,18 @@ so the design diagram draws the core as these blocks:
 
 A stage's output struct holds the values that leave it: roughly what a
 pipelined core keeps in the register after that stage (IF/ID, ID/EX, EX/MEM,
-MEM/WB). Two values go backwards, through `Feedback`: write-back's register
-write to the register file in ID, and the next PC and halt request to the PC.
+MEM/WB). Three values go backwards through `Feedback`: the register write to
+the register file in ID, and the next PC and halt request to the PC.
 
 The core differs from the textbook figure in a few ways. Execute also decides
 branches and produces the next PC for every jump and branch. Loads and stores
 handle bytes and halfwords as well as words. Addresses at or above the
-memory-mapped I/O base go to a device instead of the data RAM. ECALL, EBREAK
-and a device request halt the core.
+memory-mapped I/O base go to a device instead of the data RAM. By default
+ECALL, EBREAK and a device request halt the core.
+
+With `with_traps=True`, the trap unit commits the instruction after WB.
+It handles machine CSRs and MRET, and redirects faults, ECALL and EBREAK to
+the handler. Only a device request halts this configuration.
 
 See examples/risc-v/risc-v_decl.h for its PipelineC predecessor.
 """
@@ -41,8 +45,10 @@ from riscv.rv32i import (
     execute,
     imm_gen,
     next_pc_mux,
+    reg_write_t,
     result_mux,
 )
+from riscv.traps import make_trap_unit
 
 # Enable a tagged architectural trace in native and HDL simulation.
 RISCV_TRACE = param(
@@ -56,10 +62,10 @@ RISCV_TRACE = param(
 class riscv_out_t(NamedTuple):
     """Status of the instruction executing this cycle."""
 
-    halt: uint1_t  # ECALL, EBREAK or the device stopped the core
+    halt: uint1_t  # the device, or ECALL/EBREAK with traps off, stopped the core
     device_status: uint32_t  # a word the memory-mapped device reports
     pc: uint32_t
-    illegal_instruction: uint1_t  # an encoding RV32I does not define
+    illegal_instruction: uint1_t  # unsupported encoding or CSR access
     mem_out_of_range: uint1_t  # a misaligned or unmapped load or store
 
 
@@ -75,6 +81,7 @@ class if_out_t(NamedTuple):
     pc: uint32_t  # the instruction's address, for the stages that need it
     instr: uint32_t
     pc_plus4: uint32_t
+    fetch_fault: uint1_t
 
 
 @struct
@@ -101,33 +108,30 @@ class ex_out_t(NamedTuple):
 class mem_out_t(NamedTuple):
     read_data: uint32_t  # the loaded byte, halfword or word, extended to 32 bits
     mem_out_of_range: uint1_t
+    misaligned: uint1_t
     device_halt: uint1_t  # the device asks the core to halt
     device_status: uint32_t
 
 
 @struct
-class reg_write_t(NamedTuple):
-    """The register file's write port: write `write_data` to `rd` if `reg_write`."""
-
-    rd: uint5_t
-    write_data: uint32_t
-    reg_write: uint1_t
-
-
-@struct
 class wb_out_t(NamedTuple):
     rd_write: reg_write_t  # to the register file, written at the clock edge
-    halt: uint1_t  # ECALL, EBREAK or the device: stop after this instruction
+    halt: uint1_t  # the default halt request, before any trap-unit overrides
 
 
-def make_rv32i_single_cycle_core(*, imem_init, dmem_init, mem_map, layout=AddressMap()):
+def make_rv32i_single_cycle_core(
+    *, imem_init, dmem_init, mem_map, layout=AddressMap(), with_traps=False
+):
     """Return the core as a hardware function with no arguments.
 
     `imem_init` and `dmem_init` are the memories' initial 32-bit words.
     `mem_map` is the `@hw_func` that answers loads and stores in the
     memory-mapped I/O window. `layout` gives each region's base and size in bytes.
+    `with_traps` enables machine-mode exception handling and CSRs.
     """
     reset_vector = layout.imem_base
+    if with_traps:
+        trap_unit = make_trap_unit(reset_vector=reset_vector)
     data_base = layout.dmem_base
     mmio_base = layout.mmio_base
     # Inclusive last addresses also represent regions ending at 2**32.
@@ -194,10 +198,11 @@ def make_rv32i_single_cycle_core(*, imem_init, dmem_init, mem_map, layout=Addres
         rv.pc = pc
         rv.instr = rom.p0.rd_data
         rv.pc_plus4 = pc_plus4
-        sim_assert(
-            in_rom & (pc[1:0] == 0),
-            f"invalid fetch pc={hex(pc)} instr={hex(rv.instr)}",
-        )
+        rv.fetch_fault = ~(in_rom & (pc[1:0] == 0))
+        if not with_traps:
+            sim_assert(
+                ~rv.fetch_fault, f"invalid fetch pc={hex(pc)} instr={hex(rv.instr)}"
+            )
         return rv
 
     @hw_func
@@ -232,14 +237,15 @@ def make_rv32i_single_cycle_core(*, imem_init, dmem_init, mem_map, layout=Addres
     ) -> id_out_t:
         """ID: decode the instruction, generate its immediate, read rs1 and rs2.
 
-        `rd_write` is write-back's register write, which comes back from WB.
+        `rd_write` is the final register write, which comes back from WB or the trap unit.
         """
         rv: id_out_t
         rv.decoded = decode(instr=instr)
-        sim_assert(
-            ~rv.decoded.illegal_instruction,
-            f"illegal instruction pc={hex(pc)} instr={hex(instr)}",
-        )
+        if not with_traps:
+            sim_assert(
+                ~rv.decoded.illegal_instruction,
+                f"illegal instruction pc={hex(pc)} instr={hex(instr)}",
+            )
         rv.imm = imm_gen(instr=instr)
         regs_read = register_file(
             rs1=rv.decoded.rs1,
@@ -339,10 +345,12 @@ def make_rv32i_single_cycle_core(*, imem_init, dmem_init, mem_map, layout=Addres
             & (decoded.mem_read | decoded.mem_write)
             & ~(aligned & (in_ram | (in_mmio & device.addr_is_mapped)))
         )
-        sim_assert(
-            ~rv.mem_out_of_range,
-            f"bad data address={hex(address)} pc={hex(pc)}",
-        )
+        rv.misaligned = running & ~aligned
+        if not with_traps:
+            sim_assert(
+                ~rv.mem_out_of_range,
+                f"bad data address={hex(address)} pc={hex(pc)}",
+            )
         rv.device_halt = device.halt
         rv.device_status = device.device_status
         # A load picks its byte or halfword out of the word, then extends it
@@ -373,7 +381,8 @@ def make_rv32i_single_cycle_core(*, imem_init, dmem_init, mem_map, layout=Addres
     ) -> wb_out_t:
         """WB: pick the result for rd, and finish the instruction.
 
-        ECALL, EBREAK and a device request halt the core after this instruction.
+        ECALL, EBREAK and the device can request a halt. With traps enabled,
+        the core handles ECALL and EBREAK in the trap unit.
         """
         rv: wb_out_t
         rv.rd_write.rd = decoded.rd
@@ -391,15 +400,16 @@ def make_rv32i_single_cycle_core(*, imem_init, dmem_init, mem_map, layout=Addres
     def single_cycle_core() -> riscv_out_t:
         # Values that later stages compute and earlier ones use, in the same
         # clock cycle: the next PC and halt request, and the register write.
-        ex_out: Feedback[ex_out_t]
-        wb_out: Feedback[wb_out_t]
+        next_pc: Feedback[uint32_t]
+        halt_request: Feedback[uint1_t]
+        rd_write: Feedback[reg_write_t]
 
-        pc_out = pc_register(next_pc=ex_out.next_pc, halt_request=wb_out.halt)
+        pc_out = pc_register(next_pc=next_pc, halt_request=halt_request)
         if_out = if_stage(pc=pc_out.pc)
         id_out = id_stage(
             pc=if_out.pc,
             instr=if_out.instr,
-            rd_write=wb_out.rd_write,
+            rd_write=rd_write,
             running=pc_out.running,
         )
         ex_out = ex_stage(pc=if_out.pc, pc_plus4=if_out.pc_plus4, id_out=id_out)
@@ -409,19 +419,24 @@ def make_rv32i_single_cycle_core(*, imem_init, dmem_init, mem_map, layout=Addres
             if pc_out.running:
                 sim_print(
                     f"pc={hex(if_out.pc)} instr={hex(if_out.instr)} "
-                    f"reg_write={wb_out.rd_write.reg_write} rd={wb_out.rd_write.rd} "
-                    f"data={hex(wb_out.rd_write.write_data)} "
+                    f"reg_write={rd_write.reg_write} rd={rd_write.rd} "
+                    f"data={hex(rd_write.write_data)} "
                     f"mem_write={id_out.decoded.mem_write} addr={hex(ex_out.alu_result)} "
                     f"store={hex(id_out.read_data2)} mask={hex(id_out.decoded.mem_byte_mask)}",
                     debug=True,
                 )
+        mem_running: uint1_t = pc_out.running
+        if with_traps:
+            # An out-of-range fetch can return an aliased ROM word. That word
+            # must never cause a RAM write or a device transfer.
+            mem_running = pc_out.running & ~if_out.fetch_fault
         # rs2's value is the store data.
         mem_out = mem_stage(
             pc=if_out.pc,
             address=ex_out.alu_result,
             write_data=id_out.read_data2,
             decoded=id_out.decoded,
-            running=pc_out.running,
+            running=mem_running,
         )
         wb_out = wb_stage(
             decoded=id_out.decoded,
@@ -430,6 +445,9 @@ def make_rv32i_single_cycle_core(*, imem_init, dmem_init, mem_map, layout=Addres
             pc_plus4=if_out.pc_plus4,
             device_halt=mem_out.device_halt,
         )
+        next_pc = ex_out.next_pc
+        rd_write = wb_out.rd_write
+        halt_request = wb_out.halt
 
         rv: riscv_out_t
         rv.pc = pc_out.pc
@@ -437,6 +455,32 @@ def make_rv32i_single_cycle_core(*, imem_init, dmem_init, mem_map, layout=Addres
         rv.illegal_instruction = id_out.decoded.illegal_instruction
         rv.mem_out_of_range = mem_out.mem_out_of_range
         rv.device_status = mem_out.device_status
+        if with_traps:
+            trap_out = trap_unit(
+                pc=if_out.pc,
+                instr=if_out.instr,
+                fetch_fault=if_out.fetch_fault,
+                decoded=id_out.decoded,
+                read_data1=id_out.read_data1,
+                next_pc=ex_out.next_pc,
+                misaligned=mem_out.misaligned,
+                mem_out_of_range=mem_out.mem_out_of_range,
+                rd_write=wb_out.rd_write,
+                running=pc_out.running,
+            )
+            next_pc = trap_out.next_pc
+            rd_write = trap_out.rd_write
+            halt_request = mem_out.device_halt
+            rv.illegal_instruction = trap_out.illegal_instruction
+            if RISCV_TRACE:
+                if trap_out.trap | trap_out.mret | trap_out.csr_write:
+                    sim_print(
+                        f"trap={trap_out.trap} cause={trap_out.cause} "
+                        f"mret={trap_out.mret} next_pc={hex(trap_out.next_pc)} "
+                        f"csr_write={trap_out.csr_write} csr={hex(trap_out.csr_addr)} "
+                        f"csr_data={hex(trap_out.csr_write_data)}",
+                        debug=True,
+                    )
         return rv
 
     return single_cycle_core

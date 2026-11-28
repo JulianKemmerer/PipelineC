@@ -535,12 +535,14 @@ between layers widens to fit three quarters of the shown labels, up to 360 px.
 
 ### Layout
 
-A small layered layout in the page (no library): cycles are broken by reversing the
-narrower edge of each two-way pair (a stream's `ready` against its data), then DFS
-back edges with wide edges explored first; a `Feedback` edge is laid out forward
-unless its end already reaches its start (a value used before it is assigned need
-not flow backwards). Layers are longest paths, with inputs, register current values
+A small layered layout in the page reverses the narrower edge of each two-way
+pair without `Feedback` (a stream's `ready` against its data), then DFS back
+edges with wide edges explored first. A `Feedback` edge goes forward unless
+its end already reaches its start. A value used before assignment can still
+flow forward. Layers are longest paths, with inputs, register current values
 and wire reads forced first and outputs, register next values and wire writes last.
+If the layering pass leaves nodes unvisited, the viewer names them in the browser
+console and the self-test fails.
 A forward edge that skips layers gets a place of its own (6 px high) in each layer it
 crosses, ordered and placed with the blocks, and is drawn through those places, so
 no block sits on its way. Eight barycenter sweeps order each
@@ -671,10 +673,6 @@ where the same paths exist.
   the blocks between them itself: declaring them in the page's order makes its cycle
   breaking reverse the edges the page draws backwards, but its columns can still
   differ from the page's.
-- `layout()` reverses the narrower edge of a two-way pair before the `Feedback` rule
-  runs, so when the other edge of the pair is a `Feedback` edge that stays reversed,
-  the layering graph keeps a cycle and the view draws its blocks in one column
-  ([known issue #413](issues_inventory.md#30-413i413-the-design-diagram-draws-a-view-in-one-column-when-a-feedback-edge-pairs-with-a-forward-edge)).
 - Type names that stay alike after factory arguments (the same class with arguments
   of the same name) are told apart only by their widths and tooltips.
 - A function used at several instances has one graph; latencies are per instance,
@@ -694,7 +692,7 @@ where the same paths exist.
 | `inst/diagram_test.py` | elab_introspect | the data of four Pypeline designs and one C example, parsed in-process: files, clocks, links and their roles, graphs, edge names, `Feedback` edges and their types, type roles, names and fields (an interface wire's feedback fields), field selects and assemblies, operators dispatched to calls, a generated function's source function, wire stubs' roles and driven fields, wiring call sites, call-site kinds |
 | `inst/diagram_build_test.py` | build_report_device_models | a sky130 build's latencies against `built_hardware.json`, delays and offsets, the pipelined divider's operator latencies, a `--no_synth` build, a failed build removing the page |
 | `inst/diagram_render_test.py` | unit (needs `google-chrome`) | the [self-test](#self-test) of four designs' pages in headless Chrome, and what `diagram_interfaces_design.py`'s default views draw: a returned struct's outputs, wire names, sideband and feedback ports and data left out, an operator's call in a logic block, a global wire write taking only its fields, a label with one variable's fields on one line, packed pins as one port |
-| `inst/diagram_feedback_pair_test.py` | known_issues (needs `google-chrome`) | [#413](issues_inventory.md#30-413i413-the-design-diagram-draws-a-view-in-one-column-when-a-feedback-edge-pairs-with-a-forward-edge): `diagram_feedback_pair_design.py`'s blocks in three columns, left to right; XFAIL while the view draws them in one |
+| `inst/diagram_feedback_pair_test.py` | unit (needs `google-chrome`) | `diagram_feedback_pair_design.py`'s three blocks appear in separate columns when a forward edge pairs with an equally wide `Feedback` edge |
 
 `inst/diagram_interfaces_design.py` is the fixture for interface roles, type names
 (named and unnamed stream types), `Feedback` edges of both roles, wiring call sites,

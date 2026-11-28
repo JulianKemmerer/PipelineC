@@ -119,7 +119,7 @@ end top;
   simulators, synthesis backends, and installing them.
 * The [examples/pypeline](../examples/pypeline) directory has more example code, among
   it a [single-cycle RISC-V CPU](../examples/pypeline/riscv/README.md) that runs C
-  firmware and the RV32I instruction tests.
+  firmware and upstream ISA tests, with optional machine-mode traps and CSRs.
 * Coming from the C front end? See [`docs/pipelinec_to_pypeline.md`](pipelinec_to_pypeline.md)
   for a pattern-by-pattern translation reference.
 
@@ -1522,10 +1522,6 @@ the details below one click away.
   outputs on the right. The blocks keep the view's left-to-right order, loops
   included. The [RISC-V library guide](../include/pypeline/riscv/pypeline_riscv_guide.md#the-datapath)
   shows one.
-- **A view drawn in one column:** when a block feeds another and gets a value of
-  the same width back from it through a `Feedback`, the view can put every block in
-  one column ([known issue #413](issues_inventory.md#30-413i413-the-design-diagram-draws-a-view-in-one-column-when-a-feedback-edge-pairs-with-a-forward-edge)).
-  Passing the forward value through another block avoids it.
 
 The page does not show AUTO_PIPELINE or AUTO_FSM internals. An AUTO_FSM call site is
 one block. C designs get the same page, with whole global wires rather than fields.

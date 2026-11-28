@@ -37,6 +37,15 @@ def get_tests() -> list:
             requires=["google-chrome"],
         )
     )
+    # Feedback determines the direction of a two-way pair in the viewer.
+    tests.append(
+        Test(
+            name="diagram_feedback_pair_test",
+            category="unit",
+            cmd=[INST_DIR / "diagram_feedback_pair_test.py"],
+            requires=["google-chrome"],
+        )
+    )
     # Global FIFO API: Fifo[T], global_fifo/global_sync_fifo, the stream-module
     # port helper and the FIFO MAIN generator's names.
     tests.append(

@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-"""Known issue #413: the diagram draws diagram_feedback_pair_design.py's `top`
-with all three blocks in one column.
+"""Regression for #413: Feedback determines the direction of a two-way pair.
 
-`layout()` in src/diagram/viewer.html reverses the narrower edge of a two-way
-pair, or at equal widths the one from the later node. That reverses the
-forward edge stage_reg -> stage_b, while the Feedback edge stage_b -> stage_reg
-also stays reversed, so the layering graph keeps a cycle and its blocks stay in
-layer 0. This test writes the page in-process (as a --no_synth build), loads
-the `top` view in headless Chrome and checks the blocks' columns left to right.
+The forward edge stage_reg -> stage_b shares a pair with the equally wide
+Feedback edge stage_b -> stage_reg. This test writes the page in-process (as a
+--no_synth build), loads the `top` view in headless Chrome and checks that
+stage_reg, stage_a and stage_b appear in three columns from left to right.
 Needs google-chrome.
 """
 

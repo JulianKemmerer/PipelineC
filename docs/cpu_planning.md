@@ -101,7 +101,7 @@ Constraints until a milestone lifts them:
 | Clocks | One clock domain |
 | Execution | Single-cycle: one instruction per clock. Multi-cycle and pipelined cores, the legacy FSM core among them, are [deferred](#deferred) |
 | Memory | On-chip, separate instruction and data memories (Harvard), combinational read |
-| ISA | RV32I, little-endian, machine mode only. M1 has no CSRs or traps: FENCE is a no-op, and ECALL and EBREAK halt. [M2](#m2-machine-mode-traps-and-csrs) adds the machine-mode CSRs and traps that the riscv-tests `p` environment uses. [M5](#m5-table-driven-decoder-and-isa-extensions) adds extensions. No interrupts |
+| ISA | RV32I, little-endian, machine mode only. FENCE is a no-op. The example top enables [machine-mode traps and CSRs](#m2-machine-mode-traps-and-csrs) by default: ECALL and EBREAK enter the handler, and the core provides the CSRs the riscv-tests `p` environment uses. With `-D WITH_TRAPS=0`, and in the core factory's default, ECALL and EBREAK halt. [M5](#m5-table-driven-decoder-and-isa-extensions) adds extensions. No interrupts |
 | MMIO structs | Fields of 1, 2, 4 or 8 bytes at naturally aligned offsets ([Struct layout shared with C](#struct-layout-shared-with-c)) |
 | Targets | Native Python simulation and cocotb + GHDL. Arty A7 (Artix-7, Vivado) is the first board. pico-ice (iCE40 UP5K, GHDL + Yosys + nextpnr) runs a small blink firmware only ([M6](#m6-hardware-bring-up)) |
 
@@ -193,8 +193,9 @@ address bits:
 - `.rodata` lives in DMEM because, in a Harvard design, loads cannot read IMEM. GCC puts
   string literals, `const` tables and switch jump tables there and reads them with loads.
   The legacy `link.ld` already places `.rodata` in its RAM section.
-- A data access outside DMEM and MMIO, or a misaligned one, sets `mem_out_of_range`, as
-  the legacy core does. From M2, it traps instead.
+- An unmapped or misaligned data access sets `mem_out_of_range` and enters the
+  exception handler when traps are enabled. A fetch outside IMEM also traps
+  in that configuration.
 
 ### One command and the build order
 
@@ -204,8 +205,9 @@ Run these commands from the example directory with `pypelinec` on PATH.
 |---|---|
 | Native simulation | `pypelinec top.py --sim --comb --run all` |
 | cocotb + GHDL | `pypelinec top.py --sim --comb --cocotb --ghdl --run all` |
-| M1 synthesis | `pypelinec top.py --comb --syn_tool device_models` |
+| Synthesis | `pypelinec top.py --comb --syn_tool device_models` |
 | One ISA test | `pypelinec top.py --sim --comb --run all -D ISA_TEST=rv32ui/add` |
+| M1's core, without traps | `pypelinec top.py --sim --comb --run all -D WITH_TRAPS=0` |
 | Prebuilt ELF | `pypelinec top.py --sim --comb --run all -D FIRMWARE=app.elf` |
 | Board VHDL, from M6 | `pypelinec board_top.py`; the vendor flow after it is manual ([M6](#m6-hardware-bring-up)) |
 
@@ -217,18 +219,19 @@ firmware build runs a second command: it builds its ELF and passes it with
 More of the firmware's inputs come from the hardware definitions as the milestones
 add them:
 
-| From | Firmware input | Made from |
+| Configuration | Firmware input | Made from |
 |---|---|---|
-| M1 | Linker script, `bootstrap.S` | The address map constants and `TOHOST` |
-| M2 | `-march=rv32i_zicsr`; the `.tohost` placement | The core's CSRs; `TOHOST` |
+| All single-cycle builds | Linker script, including `.tohost` placement, and optional `bootstrap.S` | The address map constants and `TOHOST` |
+| `WITH_TRAPS=1` | `-march=rv32i_zicsr -DWITH_TRAPS=1` | The core's trap and CSR option |
 | M3 | `mem_map.h`, with the handshake registers' polling helpers | The frozen memory map |
 | M4 | The console's registers in `mem_map.h`, and its C library | The console device |
 | M5 | `-march` (`rv32im` with the M plugin), the riscv-tests suites to run, and a header of wrappers for a custom instruction | The plugin list, and the custom instruction plugin's rows |
 
 Four rules keep each run one command:
 
-- **One description, two consumers.** The firmware helper takes the objects the core
-  factory takes: the address layout, the frozen device map and, from M5, the plugin list.
+- **One description, two consumers.** The firmware helper and the core factory share
+  the address layout and the `with_traps` option. They also share the frozen device
+  map from M3 and the plugin list from M5.
   It derives the linker script, the header and `-march` from them, so the firmware and
   the hardware cannot disagree, and the top states each choice once.
 - **The top's module-level code sets the order.** The hardware definitions come
@@ -262,9 +265,9 @@ Four rules keep each run one command:
   - the firmware build: GCC discovery, ELF loading, the GCC driver, and the generators of the linker script,
     `bootstrap.S` and the firmware Makefile;
   - the [pinned riscv-tests sources](../include/pypeline/riscv/riscv-tests/README.md):
-    M1 includes the 42 rv32ui wrappers, the 42 rv64ui files they include, the scalar
-    macros and upstream license. M2 adds the `p` environment, `encoding.h` and its
-    license from the pinned env commit. M5 adds rv32um and its rv64um includes;
+    the rv32ui and rv32mi wrappers, the rv64 files they include, the scalar macros
+    and upstream license. The `p` header, `encoding.h` and their license come
+    from the pinned environment. M5 adds rv32um and its rv64um includes.
   - the replacement test environment and its tohost exit mailbox.
 - `include/pypeline/cpu/`: the parts no ISA owns:
   - the address layout and memory-mapped device response;
@@ -290,7 +293,7 @@ Four rules keep each run one command:
 |---|---|---|---|
 | [M0](#m0-audit) | Audit of the legacy CPUs and of Pypeline; decisions; bugs filed | — | Done |
 | [M1](#m1-single-cycle-rv32i-core-firmware-build-and-isa-tests) | Single-cycle RV32I core ported from the legacy core; firmware built during import; resets; `rv32ui` with a replacement test environment | Library workarounds for #71, #362 and a local first assigned inside an `if` | Done. All 40 programs pass in native simulation and GHDL. The C demo builds and runs from one command |
-| [M2](#m2-machine-mode-traps-and-csrs) | Machine-mode CSRs, ECALL, EBREAK, MRET and exception traps | Nothing known | `rv32ui` passes with the unmodified riscv-tests `p` environment |
+| [M2](#m2-machine-mode-traps-and-csrs) | Optional machine-mode CSRs, ECALL, EBREAK, MRET and exception traps | Diagram layout for a two-way pair with Feedback | Done. The unmodified riscv-tests `p` environment passes with `rv32ui` and the supported `rv32mi` set in native simulation and GHDL |
 | [M3](#m3-memory-mapped-control-and-status-registers) | Memory map with struct registers for LEDs, buttons and a cycle counter; handshake registers (`MM_STREAM`) for FIFOs; C header export with the polling helpers | Fix [#382](https://github.com/JulianKemmerer/PipelineC/issues/382) | Firmware reads and writes every field of the mapped structs, checked field by field; a FIFO loopback through handshake registers passes |
 | [M4](#m4-console-and-uart) | Console MMIO device and UART | Nothing more (#382 is fixed before M3) | "Hello" prints in native simulation and GHDL; an echo test passes |
 | [M5](#m5-table-driven-decoder-and-isa-extensions) | Table-driven decoder, single-cycle datapath review and extension plugins starting with M | Fix [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), including its table form | The table decoder matches M1's decoder; `rv32um` passes |
@@ -406,7 +409,7 @@ runs the C demo, a selected ISA test or a prebuilt ELF. The core works around:
   array;
 - [#71](https://github.com/JulianKemmerer/PipelineC/issues/71): bind a call's result to a
   local before reading its fields;
-- [a local first assigned inside an `if`](issues_inventory.md#40-411i411-a-local-first-assigned-inside-a-runtime-if-is-unknown-after-the-if):
+- [a local first assigned inside an `if`](issues_inventory.md#39-411i411-a-local-first-assigned-inside-a-runtime-if-is-unknown-after-the-if):
   declare it before the `if` or ternary that assigns it.
 
 ### Core
@@ -462,7 +465,7 @@ The device is a mailbox at the configurable `tohost` address (the MMIO base by d
 convention: writing 1 means pass, and writing `(n << 1) | 1` means test `n` failed. The
 startup code writes `(main's return value << 1) | 1`, so a return of 0 passes. A write to
 `TOHOST + 4`, the upper half of the `p` environment's 64-bit `tohost`, is accepted and
-ignored (used from M2).
+ignored. The upstream `p` environment uses this second word.
 
 On a write, the device:
 
@@ -489,16 +492,19 @@ core = make_rv32i_single_cycle_core(layout=layout, imem_init=fw.imem_init, dmem_
   -T link.ld -MD bootstrap.S <sources> -lgcc -o fw.elf`. An explicit `RISCV_GCC`
   parameter or environment value selects the executable. Otherwise it searches PATH,
   then the conventional installation under `/opt/riscv/bin`.
-  It builds in a fresh temporary directory outside the source tree. From M2 it passes
-  `-march=rv32i_zicsr`. GCC 12.1 also accepts CSR instructions under `-march=rv32i`,
-  but that depends on the toolchain's ISA-spec default.
+  It builds in a fresh temporary directory outside the source tree. With
+  `with_traps=True`, the command and the per-source dependency scan use
+  `-march=rv32i_zicsr -DWITH_TRAPS=1`. The explicit macro identifies the
+  configuration regardless of GCC's ISA-spec default.
 - **Generated linker script and `bootstrap.S`:** both come from the address map constants.
   - The linker script puts `.text`, with `.text.init` first, in IMEM. It puts `.rodata`,
     `.data`, `.bss` and the stack in DMEM. It exports `__stacktop`, `__bss_start` and
-    `_end`, and defines `tohost` at `TOHOST` for the replacement test environment.
-  - From M2 it places the `p` environment's `.tohost` section at `TOHOST` instead, as
-    `NOLOAD`. `NOLOAD` still gives the ELF a segment in the MMIO window, with no file
-    bytes, which the loader skips.
+    `_end`.
+  - It provides `tohost` at `TOHOST` and places an input `.tohost` section
+    there as `NOLOAD` in its own segment. The ELF loader skips that segment
+    because it has no file bytes and is outside both RAM windows. The `p`
+    environment aligns the mailbox and entry to 64 bytes. The linker asserts
+    the mailbox address, and the loader checks the entry against the IMEM base.
   - `bootstrap.S` sets `sp`, zeroes `.bss`, calls `main`, and writes the result to `TOHOST`.
 - **Generated Makefile:** with `project_dir=`, the helper also writes a `Makefile`, the
   linker script and `bootstrap.S` (and from M3 the C header) into that directory. The
@@ -531,33 +537,56 @@ core = make_rv32i_single_cycle_core(layout=layout, imem_init=fw.imem_init, dmem_
 
 ### ISA tests
 
-- **Sources:** the `rv32ui` tests from the riscv-tests copy, built against a replacement
-  environment. The standard `p` environment needs CSRs, `ecall` and `mret`, which arrive
-  in M2. The replacement is a `riscv_test.h` that defines:
+- **Sources:** with traps off, the `rv32ui` tests use a replacement
+  `riscv_test.h` that defines:
   - `RVTEST_CODE_BEGIN` and `RVTEST_CODE_END` without trap setup;
   - `RVTEST_PASS` and `RVTEST_FAIL` as stores to `TOHOST`;
   - the data-section macros.
 
   See [PicoRV32’s trap-free test environment](https://github.com/YosysHQ/picorv32/blob/main/tests/riscv_test.h).
-  The replacement stays after M2, for cores built without traps. M0 built all 42
-  `rv32ui` tests with such a replacement.
+  With traps enabled, the `rv32ui` and `rv32mi` suites use the unmodified
+  `p` environment. The top selects an 8,192-byte IMEM by default for this
+  configuration, to fit the longer prologue and trap vector. With GCC 12.1,
+  `rv32ui/ld_st` uses 4,156 bytes of IMEM in the `p` environment.
 - **Excluded tests:**
   - `fence_i`, which writes instructions through data stores. A Harvard IMEM cannot take
     those writes.
-  - `ma_data`, which tests misaligned accesses.
+  - `ma_data`, which requires misaligned accesses to complete. The physical
+    environment has no handler that emulates them.
+  - The `rv32mi` exclusions are listed under [M2](#m2-machine-mode-traps-and-csrs).
 - **ISA test selection:** The shared top’s `ISA_TEST` parameter names one test, such as `rv32ui/add`. The
   top builds it with the firmware helper during import, against the test environment's
   include directories. Each test is then one command:
-  `pypelinec top.py --sim --comb --run all -D ISA_TEST=rv32ui/add`. The
-  top asserts `cycle < MAX_CYCLES`. The default is four times the longest passing
-  run, `ld_st` at 928 cycles. A hung test fails in native simulation and GHDL.
+  `pypelinec top.py --sim --comb --run all -D ISA_TEST=rv32ui/add`, in the `p`
+  environment by default or the replacement one with `-D WITH_TRAPS=0`. The
+  top asserts `cycle < MAX_CYCLES`. The default is four times the longest
+  passing program across the two configurations. A hung test fails in native
+  simulation and GHDL.
 - **Native run:** a registered test runs that command for each ISA test, in parallel,
   and reports pass or fail per test.
-- **GHDL run:** all 40 programs are registered in `native_vs_vhdl_sim` with
-  `RISCV_TRACE=1` ([coverage](pypeline_TESTS.md#risc-v-cpu-coverage)). With GHDL
-  4.0.0-dev and three workers on a four-core machine, each ISA comparison takes
-  28–58 s. The 43 RISC-V comparisons, the demo, reset and halt included, take
-  11 minutes and 1,735 CPU-seconds.
+- **GHDL run:** all runnable programs in both configurations are registered
+  in `native_vs_vhdl_sim` with `RISCV_TRACE=1`.
+  [Coverage](pypeline_TESTS.md#risc-v-cpu-coverage).
+
+On M1, with GHDL 4.0.0-dev and three workers on a four-core machine, each ISA
+comparison takes 28–58 s. The 43 RISC-V comparisons, including the demo, reset
+and halt, take 11 minutes and 1,735 CPU-seconds. The replacement ISA programs
+range from 6 cycles (`simple`) to 928 cycles (`ld_st`). At `69be5ff8`, the C
+demo took 1,190 cycles.
+
+On the M2 tree based on `719d19f5`, with GCC 12.1 and Python 3.8, the
+replacement ISA runs still range from 6 to 928 cycles. The `p` environment
+runs range from 83 to 1,005 cycles for rv32ui and 99 to 291 for rv32mi.
+The C demo takes 688 cycles with traps off and 726 with traps enabled.
+The longest program is `rv32ui/ld_st` with traps enabled, so the default
+`MAX_CYCLES` is 4,020.
+
+On the same M2 tree, the complete RISC-V comparison set passes 97 tests
+with three workers on an Intel Core i5-750 and GHDL 4.0.0-dev
+(`2245a7fd1`, mcode). The run takes 1,964.93 wall seconds and 7,377.79
+CPU-seconds. Individual comparisons take 27.7–177.0 seconds, with a median of
+52.0 seconds. The 54 M2 comparisons take 32.6–177.0 seconds each, with a
+median of 54.85 seconds and 3,318.0 summed test-seconds under concurrency.
 
 ### M1 exit criteria
 
@@ -616,10 +645,22 @@ on sky130. Each pair was built from the same tools and settings.
 
 ## M2: Machine-mode traps and CSRs
 
-M2 runs the ISA tests with riscv-tests' own `p` environment, unmodified. The trap logic
-goes into the core as one unit, so M5 can make it the first plugin.
+The existing single-cycle core and firmware helper take `with_traps=False` by
+default. The shared top's `WITH_TRAPS` parameter passes the same value to both.
+It defaults to 1, so the example builds the trap core unless `-D WITH_TRAPS=0`
+selects M1's.
+It selects the unmodified riscv-tests `p` environment for ISA tests and
+requires traps for rv32mi. The C demo uses `WITH_TRAPS` to install a machine
+handler, take one ECALL and check that the handler returns with MRET before
+running the checksum.
 
-**Before it starts:** nothing known.
+`riscv/traps.py` owns the SYSTEM decoder, the CSR registers and exception
+priority. The single-cycle body supplies the default WB register write, next
+PC and halt request through three named Feedback values. With traps enabled,
+the trap unit supplies the final register write and PC, and the device alone
+supplies the halt request. The stage-local fault assertions apply to traps-off
+builds. The diagram viewer lets the Feedback rule orient the pair between the
+PC register and the trap unit. The trap unit becomes the second plugin in M5.
 
 What the `p` environment needs, from riscv-test-env `6de71edb`'s `env/p/riscv_test.h`
 and M0's disassembly of `rv32ui` `add` built with it:
@@ -636,23 +677,71 @@ and M0's disassembly of `rv32ui` `add` built with it:
      loop. `mie` reads as zero and ignores writes: there are no interrupts.
   4. Once `mtvec` points at the trap vector, the writes to `mstatus` and `mepc`, a second
      `mhartid` read and MRET must not trap.
-- **CSRs:** `mstatus`, `mtvec` (direct mode), `mepc`, `mcause`, `mhartid` and `mie`, as
-  above. The environment writes 0 to `mstatus` before MRET. In a machine-only core,
-  `mstatus.MPP` still reads as machine mode, so MRET stays in machine mode and the
-  test's ECALLs are cause 11.
+- **CSRs:** the environment needs `mstatus`, `mtvec` (direct mode),
+  `mepc`, `mcause`, `mhartid` and `mie`. The rv32mi set also uses
+  `mscratch`, the constant `misa`, zero-valued `mtval` and the machine ID
+  registers. `mip` and `mstatush` read zero and ignore writes. The
+  environment writes 0 to `mstatus` before MRET. MPP always reads as machine
+  mode, so MRET stays in machine mode and the test's ECALLs are cause 11.
 - **Traps:** ECALL (cause 11) and EBREAK (cause 3) save the PC in `mepc`, set `mcause`
   and jump to `mtvec`. An unknown encoding or CSR traps as an illegal instruction
-  (cause 2). `illegal_instruction` stays as a debug output.
+  (cause 2). Out-of-range instruction fetches and unmapped or misaligned
+  data accesses also trap. `illegal_instruction` and `mem_out_of_range`
+  report the corresponding faults. Writes to read-only CSRs trap, and WFI
+  completes as a no-op.
 - **Trap vector:** it reads `mcause`. Causes 8, 9 and 11, ECALL from each privilege
   mode, write the result to `tohost`. Any other cause writes a fail code
   (`TESTNUM | 1337`).
-- **MRET:** jumps to `mepc`. The environment enters the test through it.
+- **MRET:** jumps to `mepc` and restores MIE from MPIE. The environment enters
+  the test through it.
 - **`tohost`:** the trap handler writes the pass or fail code that the test left in
   `TESTNUM` (`gp`) to `tohost`, then 0 to `tohost + 4`, and repeats. The generated linker
   script places the `.tohost` section at M1's `TOHOST`. Pass and fail codes are M1's.
 
-Misaligned accesses trap too (causes 4 and 6) instead of setting `mem_out_of_range`.
-Interrupts, timers and counters stay [deferred](#deferred).
+The supported rv32mi set is `csr`, `mcsr`, `illegal`, `ma_fetch`, `ma_addr`,
+`scall`, `sbreak`, `shamt`, `lw-misaligned`, `lh-misaligned`, `sh-misaligned`
+and `sw-misaligned`. The `illegal` test detects the lack of supervisor mode,
+`ma_fetch` detects the lack of compressed instructions, and `scall` uses
+the environment's ECALL path. The same 40 rv32ui tests run in both
+environments. Tests in the `p` environment use the `_p_` infix in the
+native test names and add `_comb` for GHDL comparisons.
+
+| Excluded rv32mi test | Why |
+|---|---|
+| `breakpoint` | Needs the debug trigger CSRs `tselect`, `tdata1` and `tdata2` |
+| `zicntr` | Needs `cycle` and `instret` |
+| `instret_overflow` | Needs `minstret` |
+| `pmpaddr` | Needs physical memory protection CSRs |
+
+Interrupts, timers and counters stay deferred. [Deferred features](#deferred).
+
+The sky130 test synthesizes the demo with traps enabled. The cost comparison
+loads the same prebuilt firmware in both configurations. Synthesis removes CSR
+state that nothing in the ROM reads, so the firmware decides what a row
+measures. With the trap-free C demo, Yosys keeps the trap unit's registers on
+sky130. With the trap-free `rv32ui/lui`, Vivado removes all of them: both Arty
+builds report 66 registers. The Arty row therefore loads the C demo built with
+`with_traps=True`. It writes `mtvec` and `mepc`, reads `mcause` and `mepc`, and
+executes ECALL and MRET. The pico-ice row loads trap-free `rv32ui/lui`, so it
+measures the trap logic without the CSR registers. The FPGA comparisons with
+traps enabled are manual.
+
+The M2 tree based on `719d19f5` uses GCC 12.1 for the three exported ELFs. The
+sky130 model is `sky130_fd_sc_hvl` TT 25 °C, 3.3 V (v4). Sky130 and
+pico-ice use Yosys 0.48+51 (`17a53b838`). The pico-ice runs use
+nextpnr-ice40 0.7-142 (`55bd7608`), seed 1 and unconstrained pins. The Arty
+runs use Vivado 2019.2 synthesis.
+
+| Tool and part | Firmware and IMEM/DMEM bytes | Traps off | Traps on |
+|---|---|---|---|
+| `device_models`, sky130 | C demo, 1,024/2,048 | 747.844 ns, 87,127 cells, 17,474 sequential | 773.683 ns, 87,606 cells, 17,632 sequential |
+| `open_tools`, pico-ice UP5K SG48 | `rv32ui/lui`, 256/16 | 12.71 MHz, 1,675 logic cells | 11.47 MHz, 1,646 logic cells |
+| `vivado`, Arty A7-35T `xc7a35ticsg324-1l` | C demo with traps, 1,024/2,048 | 51.44 MHz, 2,260 slice LUTs, 66 registers | 51.37 MHz, 2,579 slice LUTs, 192 registers |
+
+The traps-off sky130 run and a traps-off Arty `rv32ui/lui` run (60.99 MHz,
+991 slice LUTs, 66 registers) reproduce the stage-function core's `2702c84b`
+figures. The pico-ice traps-off build uses 9 more logic cells and
+routes 0.26 MHz faster.
 
 M2 is done when:
 
@@ -970,4 +1059,4 @@ M6 is done when:
 
 ## Open questions
 
-There are no outstanding design questions for M1.
+There are no outstanding design questions for M1 or M2.

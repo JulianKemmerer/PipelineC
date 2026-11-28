@@ -1193,33 +1193,37 @@ The global FIFO tests above also cover the generic instance code on its FIFO kin
 
 ## RISC-V CPU coverage
 
-The single-cycle RV32I core and its firmware build
-([library guide](../include/pypeline/riscv/pypeline_riscv_guide.md),
-[example](../examples/pypeline/riscv/README.md)). The ISA tests are the 40 runnable
-programs of the [pinned riscv-tests copy](../include/pypeline/riscv/riscv-tests/README.md).
+The single-cycle RV32I core has two ISA configurations. The replacement
+environment runs the 40 runnable RV32I programs. The upstream physical
+environment runs those programs and 12 machine-mode programs with traps enabled.
+[Library guide](../include/pypeline/riscv/pypeline_riscv_guide.md),
+[example](../examples/pypeline/riscv/README.md),
+[pinned riscv-tests copy](../include/pypeline/riscv/riscv-tests/README.md).
 Every test that compiles firmware requires the RISC-V gcc and skips without it
 ([Running](#running)):
 
 | Test | Category | What it covers |
 |---|---|---|
 | `riscv_elf_test` | `unit` | the ELF loader on synthetic images, without a toolchain: placement by virtual address, zero fill past a segment's file bytes, a segment with no file bytes outside the windows skipped, a segment outside the windows or overflowing one named in the error, non-ELF, ELF64, big-endian, wrong-machine and truncated input rejected |
-| `riscv_firmware_test` | `unit` | all 40 ISA programs build and load at the default reset vector, repeated builds give identical words, and every translation unit declares its inputs. A relocated build checks the stack, mailbox, sections and entry. Invalid windows and an entry different from the reset vector are rejected |
-| `riscv_isa_rv32ui_<name>` (40 tests) | `native_sim` | one ISA program each, through `top.py --run all`: it stores 1 to `TOHOST` before the `MAX_CYCLES` deadline |
+| `riscv_firmware_test` | `unit` | both ISA configurations build and load at the default reset vector. Repeated builds give identical words and every translation unit declares its inputs, including trap-enabled headers. The test checks relocated ELF sections and symbols, the upstream mailbox's alignment and NOLOAD segment, and the exported trap flags. Invalid windows and an entry different from the reset vector are rejected |
+| `riscv_isa_rv32ui_<name>` (40 tests) | `native_sim` | one ISA program each, through `top.py --run all -D WITH_TRAPS=0` in the replacement environment: it stores 1 to `TOHOST` before the `MAX_CYCLES` deadline |
 | `riscv_isa_rv32ui_<name>_comb` (40 tests) | `native_vs_vhdl_sim` (`--comb`) | the same programs with `RISCV_TRACE=1`: native simulation and GHDL print the same PC, instruction, register write, store and exit code every cycle |
-| `example_riscv_top_sim` | `native_sim` | the example's C demo, compiled during import, passes its checksum |
-| `example_riscv_top_comb` | `native_vs_vhdl_sim` (`--comb`) | the C demo's trace, cycle by cycle |
+| `riscv_isa_rv32ui_p_<name>`, `riscv_isa_rv32mi_p_<name>` | `native_sim` | the RV32I and machine-mode programs exit successfully in the upstream `p` environment |
+| `riscv_isa_rv32ui_p_<name>_comb`, `riscv_isa_rv32mi_p_<name>_comb` | `native_vs_vhdl_sim` (`--comb`) | the same programs with cycle-by-cycle instruction, trap, MRET and CSR-write traces |
+| `example_riscv_top_sim` | `native_sim` | the example's C demo without traps (`-D WITH_TRAPS=0`), compiled during import, passes its checksum |
+| `example_riscv_top_comb` | `native_vs_vhdl_sim` (`--comb`) | the C demo's trace without traps, cycle by cycle |
+| `example_riscv_top_with_traps_sim`, `example_riscv_top_with_traps_comb` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | the example's default: the C demo takes one ECALL, returns from the machine handler with MRET and completes its checksum |
 | `riscv_firmware_makefile_test` | `native_sim` | `project_dir=`: the exported Makefile builds the import's words, its ELF runs through `-D FIRMWARE`, and an unchanged export rewrites no file |
 | `riscv_reset_test` | `native_vs_vhdl_sim` (`--comb`) | reset returns the PC to the relocated IMEM base on the next cycle. The C demo boots again using relocated DMEM and finishes at the configured mailbox |
 | `riscv_halt_test` | `native_vs_vhdl_sim` (`--comb`) | two instances of one core start on different cycles and independently reach EBREAK. A third, relocated core halts on a store, returns to its reset vector and forwards the live peripheral status without repeating the transfer |
-| `riscv_fit_arty`, `riscv_fit_pico_ice` | `synth_vivado`, `synth_open_tools` | the shared top running rv32ui/lui with a success pin on Arty A7-35T and pico-ice UP5K FPGA parts |
-| `example_riscv_top` | `synth_device_models` (`--comb`) | the C demo's top, with a 1,024-byte IMEM and a 2,048-byte DMEM, through sky130 synthesis |
-| `riscv_firmware_rebuild_test` | `build_report_device_models` | three sky130 builds of a copy of the example, with small memories: a repeat build is up to date, and editing `main.c` or a header it includes builds again and names the file |
+| `riscv_trap_test` | `native_vs_vhdl_sim` (`--comb`) | directed assembly checks fetch, load and store access faults, cancellation of writes, EBREAK and the MIE/MPIE stack, read-only and absent CSRs, WFI, and `mtvec`/`mepc` alignment |
+| `riscv_fit_arty`, `riscv_fit_pico_ice` | `synth_vivado`, `synth_open_tools` | the shared top without traps running rv32ui/lui with a success pin on Arty A7-35T and pico-ice UP5K FPGA parts |
+| `example_riscv_top` | `synth_device_models` (`--comb`) | the C demo's top without traps, with a 1,024-byte IMEM and a 2,048-byte DMEM, through sky130 synthesis |
+| `example_riscv_top_with_traps` | `synth_device_models` (`--comb`) | the same top with the trap unit enabled and the C trap handler installed |
+| `riscv_firmware_rebuild_test` | `build_report_device_models` | three sky130 builds of a copy of the example without traps, with small memories: a repeat build is up to date, and editing `main.c` or a header it includes builds again and names the file |
 
-The ISA programs run 6 (`simple`) to 928 (`ld_st`) cycles, and the C demo 1,190.
-Native simulation runs the core at tens of cycles per second, so each native ISA
-test takes up to about 20 s and each comparison up to about a minute
-([cost](cpu_planning.md#isa-tests)). `--category native_sim -k riscv` and
-`--category native_vs_vhdl_sim -k riscv` select the native and comparison sets.
+`--category native_sim -k riscv` and `--category native_vs_vhdl_sim -k riscv`
+select the native and comparison sets. [Measured cost](cpu_planning.md#isa-tests).
 
 ## Reset coverage
 

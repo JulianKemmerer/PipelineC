@@ -241,18 +241,6 @@ def get_tests() -> list:
             requires=["ghdl"],
         )
     )
-    # The diagram reverses both edges of a two-way pair when one is a Feedback
-    # edge that closes a cycle, and lays every block of the view out in one
-    # column. Issue #413.
-    tests.append(
-        Test(
-            name="diagram_feedback_pair_known_issue",
-            category="known_issues",
-            cmd=[INST_DIR / "diagram_feedback_pair_test.py"],
-            expect_fail=True,
-            requires=["google-chrome"],
-        )
-    )
     # @enum members are emitted into VHDL unchanged. A reserved-word member,
     # and a member hidden by a same-named port of the function using it (VHDL
     # names ignore case), each pass native sim and fail GHDL analysis. One

@@ -257,6 +257,7 @@ def get_tests() -> list:
                 [
                     EXAMPLES_PYPELINE_DIR / "riscv/top.py",
                     "--comb", "--part", part,
+                    "-D", "WITH_TRAPS=0",
                     "-D", "ISA_TEST=rv32ui/lui",
                     "-D", "IMEM_SIZE=256",
                     "-D", "DMEM_SIZE=16",
@@ -266,14 +267,18 @@ def get_tests() -> list:
             )
         )
     # End-to-end combinational sky130 timing, including both initialized memories.
-    tests.append(
-        _synth_test(
-            "example_riscv_top",
-            [EXAMPLES_PYPELINE_DIR / "riscv/top.py", "--comb"],
-            DM,
-            requires=[riscv_gcc],
+    for name, extra_args in (
+        ("example_riscv_top", ["-D", "WITH_TRAPS=0"]),
+        ("example_riscv_top_with_traps", ["-D", "WITH_TRAPS=1"]),
+    ):
+        tests.append(
+            _synth_test(
+                name,
+                [EXAMPLES_PYPELINE_DIR / "riscv/top.py", "--comb"] + extra_args,
+                DM,
+                requires=[riscv_gcc],
+            )
         )
-    )
     # Pipelined (non---comb) NATIVE simulation: full build first, then the
     # native sim runs with the discovered latencies emulated. Self-checking
     # elastic stream design -- proves build -> harvest -> latency-emulated

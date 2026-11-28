@@ -95,7 +95,7 @@ class result_src_t(IntEnum):
     No member may share a name, in any case, with a port of a function that
     uses it: result_mux's `alu_result` and `read_data` ports would hide
     members named ALU_RESULT and READ_DATA in the generated VHDL. See
-    docs/issues_inventory.md#31-358i358-enum-member-names-clash-with-other-vhdl-names.
+    docs/issues_inventory.md#30-358i358-enum-member-names-clash-with-other-vhdl-names.
     """
 
     ALU = 0  # execute's result: arithmetic, LUI and AUIPC
@@ -120,10 +120,19 @@ class decoded_t(NamedTuple):
     mem_byte_mask: uint4_t  # bytes a load or store uses (BYTE_, HALF_, WORD_MASK)
     mem_sign_extend: uint1_t  # LB and LH sign-extend; LBU and LHU do not
     pc_src: uint1_t  # PCSrc: the next PC is execute's result, not PC + 4
-    # Instructions that stop this core, and encodings it does not implement.
+    # Environment instructions and encodings this decoder does not implement.
     is_ecall: uint1_t
     is_ebreak: uint1_t
     illegal_instruction: uint1_t
+
+
+@struct
+class reg_write_t(NamedTuple):
+    """The register file's write port: write `write_data` to `rd` if `reg_write`."""
+
+    rd: uint5_t
+    write_data: uint32_t
+    reg_write: uint1_t
 
 
 @hw_func

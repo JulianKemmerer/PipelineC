@@ -1,6 +1,7 @@
 """Build each pinned ISA test and inspect RV32I linker, loader and input contracts."""
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,13 @@ ROOT = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "include/pypeline")]
 import pypeline
 from riscv import firmware
-from riscv.isa_tests import ISA_TESTS, RISCV_TESTS_DIR, INCLUDES
+from riscv.isa_tests import (
+    INCLUDES,
+    ISA_TESTS,
+    P_INCLUDES,
+    RISCV_TESTS_DIR,
+    TRAP_ISA_TESTS,
+)
 from riscv.firmware import find_gcc
 from cpu.mem_map import AddressMap
 
@@ -37,6 +44,100 @@ def test_all_integer_tests_fit():
     print(
         f"Mean firmware build and load: {(time.perf_counter() - start) / len(ISA_TESTS):.4f} s"
     )
+
+
+def test_physical_environment_tests_fit():
+    layout = AddressMap(imem_size=8192, dmem_size=1024)
+    assert len(TRAP_ISA_TESTS) == 12
+    for name in ISA_TESTS + TRAP_ISA_TESTS:
+        fw = firmware.build(
+            sources=[RISCV_TESTS_DIR / "isa" / (name + ".S")],
+            layout=layout,
+            includes=P_INCLUDES,
+            bootstrap=False,
+            with_traps=True,
+        )
+        assert len(fw.imem_init) == layout.imem_size // 4 and fw.imem_init[0]
+        assert len(fw.dmem_init) == layout.dmem_size // 4
+
+
+def test_physical_environment_mailbox_has_its_own_segment():
+    with tempfile.TemporaryDirectory() as tmp:
+        layout = AddressMap(imem_base=0x4000, imem_size=4096, tohost=0x80000040)
+        with mock.patch.object(firmware, "_image", wraps=firmware._image) as image:
+            firmware.build(
+                sources=[RISCV_TESTS_DIR / "isa/rv32ui/add.S"],
+                layout=layout,
+                includes=P_INCLUDES,
+                bootstrap=False,
+                with_traps=True,
+            )
+        elf = Path(tmp) / "fw.elf"
+        elf.write_bytes(image.call_args.kwargs["data"])
+        gcc = find_gcc(explicit=os.environ.get("RISCV_GCC"))
+        nm = subprocess.check_output([gcc, "-print-prog-name=nm"], text=True).strip()
+        readelf = subprocess.check_output(
+            [gcc, "-print-prog-name=readelf"], text=True
+        ).strip()
+        symbols = subprocess.check_output([nm, elf], text=True)
+        assert re.search(rf"^{layout.tohost:08x} \S tohost$", symbols, re.M), symbols
+        elf_layout = subprocess.check_output([readelf, "-lSW", elf], text=True)
+        assert re.search(rf"\.tohost\s+NOBITS\s+{layout.tohost:08x}\b", elf_layout)
+        mailbox = [
+            row.split()
+            for row in elf_layout.splitlines()
+            if row.split()[:1] == ["LOAD"] and int(row.split()[2], 16) == layout.tohost
+        ]
+        assert len(mailbox) == 1 and int(mailbox[0][4], 16) == 0, elf_layout
+
+
+def test_physical_environment_requires_aligned_tohost():
+    with TestCase().assertRaisesRegex(
+        RuntimeError, "p environment's 64-byte alignment"
+    ):
+        firmware.build(
+            sources=[RISCV_TESTS_DIR / "isa/rv32ui/add.S"],
+            layout=AddressMap(imem_size=4096, tohost=0x80000004),
+            includes=P_INCLUDES,
+            bootstrap=False,
+            with_traps=True,
+        )
+
+
+def test_trap_flags_in_exported_recipe():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        source = root / "main.c"
+        source.write_text("int main(void) {return 0;}\n")
+        for with_traps in (False, True):
+            firmware.build(
+                sources=[source],
+                layout=AddressMap(),
+                project_dir=root,
+                with_traps=with_traps,
+            )
+            recipe = (root / "Makefile").read_text()
+            assert ("-march=rv32i_zicsr" in recipe) == with_traps
+            assert ("-DWITH_TRAPS=1" in recipe) == with_traps
+            assert ("-march=rv32i " in recipe) == (not with_traps)
+
+
+def test_trap_flags_in_earlier_source_dependency_scan():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        part, main, header = (root / name for name in ("part.c", "main.c", "traps.h"))
+        header.write_text("#define TRAP_VALUE 1\n")
+        part.write_text(
+            '#ifdef WITH_TRAPS\n#include "traps.h"\n#else\n#define TRAP_VALUE 0\n'
+            "#endif\nint part(void) {return TRAP_VALUE;}\n"
+        )
+        main.write_text("int part(void); int main(void) {return part();}\n")
+        for with_traps in (False, True):
+            with mock.patch.dict(pypeline._declared_files, clear=True):
+                firmware.build(
+                    sources=[part, main], layout=AddressMap(), with_traps=with_traps
+                )
+                assert (str(header) in pypeline.DECLARED_FILES()) == with_traps
 
 
 def test_two_imports_produce_identical_words():

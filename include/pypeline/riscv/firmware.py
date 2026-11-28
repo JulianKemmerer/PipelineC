@@ -76,10 +76,6 @@ def load_elf(data, windows, e_machine):
     ]
 
 
-# Code generation flags, shared by the build and its dependency scan.
-_CFLAGS = ["-march=rv32i", "-mabi=ilp32", "-O2"]
-
-
 class Firmware(NamedTuple):
     imem_init: list
     dmem_init: list
@@ -111,12 +107,14 @@ def _linker_script(*, entry, layout):
     # Explicit load segments keep ELF headers and page padding outside RAM,
     # including when a relocated window starts in the middle of a page.
     # Loads use the data port, so even read-only C objects belong in DMEM.
+    # The upstream environment's mailbox has its own segment outside DMEM.
     return f"""OUTPUT_ARCH("riscv")
 ENTRY({entry})
 PHDRS
 {{
   code PT_LOAD FLAGS(5);
   data PT_LOAD FLAGS(6);
+  mailbox PT_LOAD FLAGS(6);
 }}
 MEMORY
 {{
@@ -134,7 +132,9 @@ SECTIONS
     . = ALIGN(4);
     _end = .;
   }} > dmem :data
-  tohost = 0x{layout.tohost:08x};
+  .tohost 0x{layout.tohost:08x} (NOLOAD) : {{ *(.tohost) }} :mailbox
+  PROVIDE(tohost = 0x{layout.tohost:08x});
+  ASSERT(tohost == 0x{layout.tohost:08x}, "TOHOST must satisfy the p environment's 64-byte alignment")
   __stacktop = ORIGIN(dmem) + LENGTH(dmem);
 }}
 """
@@ -216,9 +216,13 @@ def build(
     layout,
     includes=(),
     bootstrap=True,
+    with_traps=False,
     project_dir=None,
 ):
-    """Compile sources in a private directory and declare gcc's actual inputs."""
+    """Compile sources in a private directory and declare gcc's actual inputs.
+
+    `with_traps` enables Zicsr and defines `WITH_TRAPS=1` for the sources.
+    """
     # Keep tool discovery and ELF inspection usable by the software-only
     # test runner. Only a design build registers HDL parameters and inputs.
     from pypeline import depends_on, param
@@ -240,7 +244,13 @@ def build(
         raise ValueError("firmware build needs at least one source")
     entry = "_bootstrap" if bootstrap else "_start"
     linker = _linker_script(entry=entry, layout=layout)
-    command = [gcc] + _CFLAGS + ["-nostdlib", "-nostartfiles", "-T", "link.ld", "-MD"]
+    # Code generation flags are shared by the build, its dependency scan and
+    # the exported project.
+    arch_flags = ["-march=rv32i"]
+    if with_traps:
+        arch_flags = ["-march=rv32i_zicsr", "-DWITH_TRAPS=1"]
+    cflags = arch_flags + ["-mabi=ilp32", "-O2"]
+    command = [gcc] + cflags + ["-nostdlib", "-nostartfiles", "-T", "link.ld", "-MD"]
     include_flags = ["-I" + str(Path(i).absolute()) for i in includes]
     command += include_flags
     if bootstrap:
@@ -260,7 +270,7 @@ def build(
         for i, source in enumerate(sources[:-1]):
             dep = subprocess.run(
                 args=[gcc]
-                + _CFLAGS
+                + cflags
                 + ["-M", "-MF", f"input{i}.d"]
                 + include_flags
                 + [source],

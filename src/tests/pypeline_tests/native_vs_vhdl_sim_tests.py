@@ -34,7 +34,7 @@ from common import (
     riscv_gcc,
 )
 
-from riscv.isa_tests import ISA_TESTS
+from riscv.isa_tests import ISA_TESTS, TRAP_ISA_TESTS
 
 # fmt: off
 # (filename, source_dir, extra_args) -- extra_args always includes --sim and
@@ -479,10 +479,45 @@ def get_tests() -> list:
         )
     )
     # Compare architectural traces through the exit store for each firmware.
-    for isa_test in ISA_TESTS:
+    for isa_tests, with_traps in (
+        (ISA_TESTS, False),
+        (ISA_TESTS + TRAP_ISA_TESTS, True),
+    ):
+        extra_args = ["-D", "WITH_TRAPS=%d" % with_traps]
+        for isa_test in isa_tests:
+            suite, name = isa_test.split("/")
+            suffix = "_p" if with_traps else ""
+            tests.append(
+                Test(
+                    f"riscv_isa_{suite}{suffix}_{name.replace('-', '_')}_comb",
+                    "native_vs_vhdl_sim",
+                    [
+                        PYPELINE_SIM_DEBUG,
+                        EXAMPLES_PYPELINE_DIR / "riscv/top.py",
+                        "--sim",
+                        "--comb",
+                        "--run",
+                        "all",
+                        "-D",
+                        "ISA_TEST=" + isa_test,
+                        "-D",
+                        "RISCV_TRACE=1",
+                    ]
+                    + extra_args,
+                    needs_out_dir=True,
+                    requires=[riscv_gcc],
+                )
+            )
+    # The C demo exits through bootstrap.S after checking its checksum.
+    # Both settings are explicit because the top defaults to traps. With
+    # traps, it also validates an ECALL and MRET through the C handler.
+    for name, extra_args in (
+        ("example_riscv_top_comb", ["-D", "WITH_TRAPS=0"]),
+        ("example_riscv_top_with_traps_comb", ["-D", "WITH_TRAPS=1"]),
+    ):
         tests.append(
             Test(
-                "riscv_isa_" + isa_test.replace("/", "_") + "_comb",
+                name,
                 "native_vs_vhdl_sim",
                 [
                     PYPELINE_SIM_DEBUG,
@@ -492,37 +527,19 @@ def get_tests() -> list:
                     "--run",
                     "all",
                     "-D",
-                    "ISA_TEST=" + isa_test,
-                    "-D",
                     "RISCV_TRACE=1",
-                ],
+                ]
+                + extra_args,
                 needs_out_dir=True,
                 requires=[riscv_gcc],
             )
         )
-    # The C demo exits through bootstrap.S after checking its checksum.
-    tests.append(
-        Test(
-            "example_riscv_top_comb",
-            "native_vs_vhdl_sim",
-            [
-                PYPELINE_SIM_DEBUG,
-                EXAMPLES_PYPELINE_DIR / "riscv/top.py",
-                "--sim",
-                "--comb",
-                "--run",
-                "all",
-                "-D",
-                "RISCV_TRACE=1",
-            ],
-            needs_out_dir=True,
-            requires=[riscv_gcc],
-        )
-    )
     # Relocated firmware boots through reset, and independent cores halt with idle buses.
     for filename, requires in (
         ("riscv_reset_test.py", [riscv_gcc]),
         ("riscv_halt_test.py", []),
+        # Directed access faults, interrupt-enable stacking and CSR legality.
+        ("riscv_trap_test.py", [riscv_gcc]),
     ):
         tests.append(
             Test(

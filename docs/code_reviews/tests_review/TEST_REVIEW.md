@@ -245,6 +245,14 @@ its scratch directory and writes a modified `main.c` there. An example-local
 Python import or additional firmware input therefore also needs to be present in
 that copy. Running the example in place does not exercise this fixture dependency.
 
+The RISC-V trace comparisons on the M2 tree based on `719d19f5` also depend on
+where `single_cycle_core` prints. `sim_ctrl_device` ends native simulation
+inside the memory-stage call on the exit store, while GHDL completes the
+cycle. The pre-memory trace uses the resolved register-write Feedback so the
+exit store has an instruction line in both simulators. A new post-memory trace
+must account for the exit cycle. The comparison harness checks both simulator
+exit codes and compares tagged lines within each cycle.
+
 The following are small infrastructure changes that help runtime and interpretation:
 
 - **Track real resource use.** `run_all -j` limits outer tests, but the native/GHDL driver launches two compiler processes and the multi-clock Vivado wrapper launches XPM/builtin builds together. Compiler/backend `-j` adds another layer. Use CPU/memory/tool tokens or explicit inner-job caps; scheduling every expensive test first can worsen contention. Keep duration-based scheduling within the available resource budget, rather than relying on a Boolean `long_pole` forever.

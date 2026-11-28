@@ -6,11 +6,13 @@ from pathlib import Path
 
 from built_hardware_sim_test import pypelinec
 
-# Small RAMs still hold the demo code, globals and stack.
+# Small RAMs still hold the trap-free demo code, globals and stack.
 BUILD_ARGS = (
     "--comb",
     "--syn_tool",
     "device_models",
+    "-D",
+    "WITH_TRAPS=0",
     "-D",
     "IMEM_SIZE=576",
     "-D",
