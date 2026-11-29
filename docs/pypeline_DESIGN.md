@@ -2837,7 +2837,7 @@ shared `Logic.vhdl_module_text` field (also used by the C frontend's `__vhdl__("
 | `_part_registry` | Module-level str or None: FPGA part string (read by `PY_TO_LOGIC.PARSE_FILE`) |
 | `SIM_STRICT_ARITH` | Bool flag (default `True`): apply hardware type-promotion and masking on arithmetic |
 | `SIM_RAW_INTS` | Bool flag (default `False`): bypass all `SimVal` wrapping for maximum speed |
-| `SIM_TRACE_LOCATIONS` | Bool flag (default `False`): capture column positions for multi-instance register designs |
+| `SIM_TRACE_LOCATIONS` | Bool flag (default `False`): also capture column positions (Python 3.11+) in every hardware call's instance frame, so two stateful calls on one source line get their own state ([Instance Path Stack](pypeline_sim_DESIGN.md#instance-path-stack)) |
 | `_arith_promote` | Compute promoted types for mixed signed/unsigned arithmetic (shared with elaborator) |
 | `_arith_output_ctype` | Compute output type for arithmetic operations (shared with elaborator) |
 | `_ctype_is_int` | Test whether a C type string is an integer type (shared with elaborator) |

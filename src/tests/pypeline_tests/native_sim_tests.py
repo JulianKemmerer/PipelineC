@@ -128,25 +128,33 @@ def get_tests() -> list:
             cmd=[PYPELINE_SIM, INST_DIR / "global_wires_sim_test.py", "--run", "10"],
         )
     )
-    # Loop-instance identity is arithmetic-mode independent.  Strict mode is
-    # covered by the direct sim_call regression above and the native-vs-GHDL
-    # compare; exercise the two alternate wrapper variants through the
-    # multi-MAIN clock-cycle runner as well.
-    for mode in ("loose", "raw"):
-        tests.append(
-            Test(
-                name=f"sim_loop_reg_state_{mode}_test",
-                category="native_sim",
-                cmd=[
-                    PYPELINE_SIM,
-                    INST_DIR / "sim_loop_reg_state_test.py",
-                    "--run",
-                    "all",
-                    "--mode",
-                    mode,
-                ],
+    # Instance identity is arithmetic-mode independent.  Strict mode is
+    # covered by the native-vs-GHDL compares (and, for loops, the direct
+    # sim_call regression above); exercise loose mode and the raw-int wrapper
+    # through the multi-MAIN clock-cycle runner as well.
+    for stem, modes in (
+        # One register bank per loop iteration.
+        ("sim_loop_reg_state", ("loose", "raw")),
+        # One state per instance that only a stateless caller tells apart
+        # (issue #382). Not raw: raw mode leaves make_stream_fifo's struct
+        # local unbound (raw_mode_compound_local_known_issue).
+        ("stateless_caller_sim_state", ("loose",)),
+    ):
+        for mode in modes:
+            tests.append(
+                Test(
+                    name=f"{stem}_{mode}_test",
+                    category="native_sim",
+                    cmd=[
+                        PYPELINE_SIM,
+                        INST_DIR / f"{stem}_test.py",
+                        "--run",
+                        "all",
+                        "--mode",
+                        mode,
+                    ],
+                )
             )
-        )
     # Augmented assignment through the multi-evaluation clock runner
     # (convergence loop + final pass): a `reg[i] += 1` must not reach the
     # committed register before the clock edge.

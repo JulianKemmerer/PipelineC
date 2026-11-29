@@ -508,9 +508,9 @@ def _call_main(main_fn, arg_types: tuple):
     args = [pypeline.sim_zero(t) for t in arg_types]
     # A root instance frame per MAIN: every state below it (registers,
     # @sim_model state, AUTO_PIPELINE delay lines, AUTO_FSM state) is this
-    # MAIN's own. Without it two MAINs made by one factory, which share every
-    # qualname and source line, would share all of it; so would two stateless
-    # MAINs calling one model, as a stateless function pushes no frame.
+    # MAIN's own. Without it two MAINs made by one factory would share all of
+    # it: they share every qualname and source line, so even the MAIN's own
+    # frame (its qualname at sim_call's line) is the same for both.
     pypeline._sim_inst_stack.append(
         (pypeline._SIM_MAIN_FRAME_PREFIX + main_fn._pypeline_main.name, None)
     )

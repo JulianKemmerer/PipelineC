@@ -147,6 +147,10 @@ COMB_TEST_FILES = [
     # retain one native register bank per iteration ordinal, matching the
     # hardware elaborator's loop_instance_prefix hierarchy.
     ("sim_loop_reg_state_test.py", INST_DIR, []),
+    # Stateful instances that only a stateless caller tells apart (a wrapper
+    # called twice, two make_stream_fifo FIFOs in one MAIN) keep one native
+    # state each, as GHDL does (issue #382).
+    ("stateless_caller_sim_state_test.py", INST_DIR, []),
     # Augmented assignment on Reg scalars, array elements, struct fields and
     # a variable-index nested path: same values as GHDL every cycle,
     # including wraparound at the declared width.

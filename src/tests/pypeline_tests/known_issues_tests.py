@@ -322,19 +322,32 @@ def get_tests() -> list:
             requires=["ghdl"],
         )
     )
-    # Native sim gives two instances of a stateful callee one state when only
-    # a stateless caller separates them: a stateless wrapper called twice, or
-    # two make_stream_fifo FIFOs called from one MAIN. pypeline_sim_debug.py
-    # reports MISMATCH. Issue #382.
+    # An operator implementation with Reg state, used twice through `/`:
+    # elaboration fails with a KeyError on the instance's CLOCK_ENABLE, and
+    # native sim gives both uses one register (each is called from the same
+    # line of SimVal._dispatch_binary). pypeline_sim_debug.py fails at
+    # elaboration, then reports MISMATCH until both are fixed. Issue TBD.
     tests.append(
         Test(
-            name="stateless_caller_sim_state_known_issue",
+            name="stateful_operator_known_issue",
             category="known_issues",
-            cmd=[PYPELINE_SIM_DEBUG, INST_DIR / "stateless_caller_sim_state_design.py",
+            cmd=[PYPELINE_SIM_DEBUG, INST_DIR / "stateful_operator_design.py",
                  "--sim", "--comb", "--run", "all"],
             needs_out_dir=True,
             expect_fail=True,
             requires=["ghdl"],
+        )
+    )
+    # Raw-mode native sim (SIM_RAW_INTS) skips _TypedAnnAssignRewriter, so a
+    # bare struct or array local is unbound and a struct field write raises
+    # AttributeError; strict and loose run them. The module exits nonzero
+    # while the bug is present. Issue TBD.
+    tests.append(
+        Test(
+            name="raw_mode_compound_local_known_issue",
+            category="known_issues",
+            cmd=[INST_DIR / "raw_mode_compound_local_test.py"],
+            expect_fail=True,
         )
     )
     # scope= registrations: ignored on a plain top-level @hw_func (PARSE_FILE

@@ -8819,8 +8819,10 @@ import types as _types
 # ─────────────────────────────────────────────
 
 # Stack of instance-path entries tracking the current simulation hierarchy.
-# Hardware-function entries are (func_qualname, call_loc), where call_loc =
-# (filename, lineno, col_offset, end_col_offset).  The simulation AST loop
+# Every active hardware-function call pushes (func_qualname, call_loc), where
+# call_loc = (filename, lineno, col_offset, end_col_offset) of its immediate
+# Python caller (_sim_capture_call_loc), stateless functions included, so
+# every stateful instance's path names the calls above it.  The simulation AST loop
 # rewriter also contributes synthetic ("FOR_<target>_ITER_<n>" / "WHILE_ITER_<n>",
 # loop_loc) entries while a source-loop iteration is executing.  This mirrors
 # PY_TO_LOGIC.py's per-unrolled-iteration hierarchy so stateful calls from one
@@ -8883,11 +8885,11 @@ SIM_STRICT_ARITH: bool = True
 SIM_RAW_INTS: bool = False
 
 # When True, @hw_func wrappers capture exact call-site column numbers via
-# co_positions() for uniquely naming multi-instance register hierarchies.
-# False (default) uses only filename+lineno, skipping the O(instructions) co_positions
-# scan and bypassing frame capture entirely for pure-combinatorial functions.
-# Enable when simulating designs where the same Reg[T] function is instantiated
-# at multiple call sites (i.e. multi-instance register hierarchies).
+# co_positions() (Python 3.11+) in every instance frame they push.
+# False (default) uses only filename+lineno, skipping the O(instructions)
+# co_positions scan. Calls on different lines are separate instances either
+# way; enable this when one source line calls the same stateful function (or
+# a function that reaches state) twice, which filename+lineno can't tell apart.
 SIM_TRACE_LOCATIONS: bool = False
 
 # Global wire simulation state.
@@ -11560,8 +11562,9 @@ _SIM_AP_DELAY_KEY = "__sim_auto_pipeline_delay__"
 
 def _sim_capture_call_loc(caller_f):
     """Capture a call-site location tuple from a caller frame, honoring
-    SIM_TRACE_LOCATIONS (same convention as the register-aware wrapper).
-    Only used on model-attached paths, never the no-model hot path."""
+    SIM_TRACE_LOCATIONS: (filename, lineno, col, end_col), with the columns
+    None unless SIM_TRACE_LOCATIONS is set on Python 3.11+. The one call-site
+    rule for every hardware-function instance frame (_sim_type_wrap)."""
     if SIM_TRACE_LOCATIONS and hasattr(caller_f.f_code, "co_positions"):
         instr_idx = caller_f.f_lasti // 2
         positions = list(caller_f.f_code.co_positions())
@@ -11749,11 +11752,13 @@ def _check_partial_interface_ports(fn, ann, params, ret_t):
 def _sim_type_wrap(fn):
     """Wrap a pypeline hardware function for bit-accurate simulation.
 
-    On each call: records the call-site location for register instance identity,
-    casts positional arguments to their annotated input types, pushes any scoped
-    operator registrations, calls the original function (or a register-aware
-    simulation body for Reg[T] functions), pops registrations, then casts the
-    return value to the annotated return type.
+    On each call: pushes the call's instance frame (qualname and call site),
+    which keys every kind of simulation state below it, casts positional
+    arguments to their annotated input types, pushes any scoped operator
+    registrations, calls the original function (or its attached @sim_model, or
+    a simulation body for functions with Reg[T], typed locals, global wires or
+    source loops), pops registrations, casts the return value to the annotated
+    return type, then pops the frame.
 
     Transparent to the hardware elaborator: _elaborate_live_func uses
     inspect.unwrap() to recover the original function for source analysis.
@@ -11796,9 +11801,12 @@ def _sim_type_wrap(fn):
 
     # Scan source for Reg[T]/Feedback[T] annotations and build a simulation body.
     # Returns (fn_or_None, has_state), where has_state=True means the body owns
-    # persistent Reg/Feedback state and therefore needs a function stack frame.
-    # A stateless transformed source loop maintains only temporary iteration
-    # frames inside sim_body_fn and keeps the wrapper fast path.
+    # persistent Reg/Feedback state, so it can't run outside an active
+    # simulation (the wrapper raises TypeError then). The instance frame does
+    # not depend on it: every active call pushes one, because a stateless
+    # function's frame is what tells apart the stateful instances below it
+    # (#382). A transformed source loop also pushes temporary iteration frames
+    # inside sim_body_fn.
     sim_body_fn, has_state = _build_reg_sim_func(fn)
     # Whose body a wire access runs in, while a pipelined region is active
     # (_sim_region_for): this wrapper, or exempt for @sim_input/@sim_output.
@@ -11806,12 +11814,12 @@ def _sim_type_wrap(fn):
 
     # sim_model routing cell: sim_model(target) fills its first item with
     # (model, kind, copy_state) and its second with whether the model keeps
-    # its state across a reset (_raw_vhdl_keeps_state); every wrapper variant
-    # checks the first per call (one is-None test on the no-model hot path).
+    # its state across a reset (_raw_vhdl_keeps_state); both wrapper variants
+    # check the first per call (one is-None test when no model is attached).
     _model_cell = [None, False]
 
-    # Helper: cast args and kwargs to their annotated types, run the body, cast result.
-    # Extracted so both wrapper variants share the same arg-casting logic.
+    # Helper: cast kwargs to their annotated types, run the body, cast result.
+    # The strict-mode wrapper casts positional args before calling it.
     def _run_body(new_args, kwargs):
         new_kwargs = dict(kwargs)
         for k, v in kwargs.items():
@@ -11874,35 +11882,46 @@ def _sim_type_wrap(fn):
             raise TypeError(_str_to_scalar_message(result, ret_t))
         return result
 
+    # Every active call pushes this call's instance frame (qualname, call
+    # site) before running anything: Reg/Feedback, @sim_model state,
+    # AUTO_PIPELINE delay lines, AUTO_FSM state and fixed-pipeline graph state
+    # are all keyed by the instance path (_sim_current_inst_path), and a
+    # stateless function's frame is what tells apart two stateful instances
+    # below it (two wrapper() calls, or two make_stream_fifo instances whose
+    # make_fifo models are called from one line). _sim_capture_call_loc is the
+    # one call-site rule.
     if SIM_RAW_INTS:
         # ── Raw-int mode: zero casting, zero SimVal creation ─────────────────
         # No arg/result casting. Values are plain Python ints throughout.
         # Decoration-time check means zero per-call overhead for the mode branch.
-        if not has_state:
-
-            @_functools.wraps(fn)
-            def wrapper(*args, **kwargs):
-                if not _sim_active:
-                    return fn(*args, **kwargs)
-                if _model_cell[0] is not None:
-                    # Class models key their state by instance path, so this
-                    # otherwise stateless path must maintain the stack. Raw
-                    # mode: model args/results are not cast.
-                    _sim_inst_stack.append(
-                        (fn.__qualname__, _sim_capture_call_loc(_sys._getframe(1)))
+        @_functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            if not _sim_active:
+                if has_state:
+                    # See the matching comment in the strict-mode wrapper below.
+                    raise TypeError(
+                        f"{fn.__qualname__!r} has Reg[T]/Feedback[T] state and "
+                        f"cannot be called outside sim_call()"
                     )
-                    try:
-                        if _sim_regions:
-                            return _sim_owned_body_call(
-                                wrapper, _call_sim_model, (_model_cell[0], args, kwargs), {}
-                            )
-                        return _call_sim_model(_model_cell[0], args, kwargs, _model_cell[1])
-                    finally:
-                        _sim_inst_stack.pop()
+                return fn(*args, **kwargs)
+            _sim_inst_stack.append(
+                (fn.__qualname__, _sim_capture_call_loc(_sys._getframe(1)))
+            )
+            try:
                 # See the matching comment in _run_body: scope key must be
                 # `wrapper`, not the pre-wrap `fn` this closure captured.
                 saved = _push_scoped_registrations(wrapper)
                 try:
+                    if _model_cell[0] is not None:
+                        # Raw mode: model args/results are not cast.
+                        if _sim_regions:
+                            return _sim_owned_body_call(
+                                wrapper,
+                                _call_sim_model,
+                                (_model_cell[0], args, kwargs, _model_cell[1]),
+                                {},
+                            )
+                        return _call_sim_model(_model_cell[0], args, kwargs, _model_cell[1])
                     if sim_body_fn is None:
                         return fn(*args, **kwargs)
                     if _sim_regions:
@@ -11915,11 +11934,15 @@ def _sim_type_wrap(fn):
                     return sim_body_fn(*args, **kwargs)
                 finally:
                     _pop_scoped_registrations(saved)
-        else:
+            finally:
+                _sim_inst_stack.pop()
 
-            @_functools.wraps(fn)
-            def wrapper(*args, **kwargs):
-                if not _sim_active:
+    else:
+        # ── Strict mode: cast arguments and results to their annotated types ──
+        @_functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            if not _sim_active:
+                if has_state:
                     # State-bearing hw_funcs must be called via sim_call() so the
                     # register state dict is active.  Raising here prevents the
                     # elaborator's _try_eval_const from accidentally treating a
@@ -11928,108 +11951,10 @@ def _sim_type_wrap(fn):
                         f"{fn.__qualname__!r} has Reg[T]/Feedback[T] state and "
                         f"cannot be called outside sim_call()"
                     )
-                caller_f = _sys._getframe(1)
-                call_loc = (caller_f.f_code.co_filename, caller_f.f_lineno, None, None)
-                _sim_inst_stack.append((fn.__qualname__, call_loc))
-                # See the matching comment in _run_body: scope key must be
-                # `wrapper`, not the pre-wrap `fn` this closure captured.
-                saved = _push_scoped_registrations(wrapper)
-                try:
-                    if _model_cell[0] is not None:
-                        if _sim_regions:
-                            return _sim_owned_body_call(
-                                wrapper, _call_sim_model, (_model_cell[0], args, kwargs), {}
-                            )
-                        return _call_sim_model(_model_cell[0], args, kwargs, _model_cell[1])
-                    if sim_body_fn is None:
-                        return fn(*args, **kwargs)
-                    if _sim_regions:
-                        return _sim_owned_body_call(
-                            _SIM_ONLY_BODY if _sim_only_body else wrapper,
-                            sim_body_fn,
-                            args,
-                            kwargs,
-                        )
-                    return sim_body_fn(*args, **kwargs)
-                finally:
-                    _pop_scoped_registrations(saved)
-                    _sim_inst_stack.pop()
-
-        wrapper._is_hw_func = True
-        wrapper._sim_model_cell = _model_cell
-        wrapper._pypeline_has_state = has_state
-        wrapper._pypeline_factory_args = _factory_args
-        fn._pypeline_factory_args = _factory_args
-        return wrapper
-
-    if not has_state:
-        # ── Fast path: no Reg[T] / Feedback[T] in this function ─────────────
-        # The body owns no persistent instance-keyed state, so a function frame
-        # and _getframe capture are pure overhead. A transformed source loop may
-        # still push its own short-lived iteration frame around its body.
-        # Functions with typed locals but no registers take this path.
-        # Multi-instance register designs should set SIM_TRACE_LOCATIONS=True
-        # to restore full ancestor-path tracking.
-        @_functools.wraps(fn)
-        def wrapper(*args, **kwargs):
-            if not _sim_active:
                 return fn(*args, **kwargs)
-            new_args = list(args)
-            for i, a in enumerate(args):
-                if i < len(params):
-                    new_args[i] = _sim_cast_call_arg(ann.get(params[i]), a)
-            if _model_cell[0] is None:
-                return _run_body(new_args, kwargs)
-            # A model is attached: class models key their state by instance
-            # path, so this otherwise stateless fast path must maintain the
-            # stack (the no-model hot path pays only the is-None check above).
             _sim_inst_stack.append(
                 (fn.__qualname__, _sim_capture_call_loc(_sys._getframe(1)))
             )
-            try:
-                return _run_body(new_args, kwargs)
-            finally:
-                _sim_inst_stack.pop()
-    else:
-        # ── Register-aware path (has Reg[T] / Feedback[T]) ───────────────────
-        # Must push to _sim_inst_stack so _sim_current_inst_path() returns a
-        # unique path for each hardware instance.
-        # SIM_TRACE_LOCATIONS=False (default): filename+lineno only (fast).
-        # SIM_TRACE_LOCATIONS=True: also captures column via co_positions() for
-        # designs with multiple hardware instances of the same Reg[T] function.
-        @_functools.wraps(fn)
-        def wrapper(*args, **kwargs):
-            if not _sim_active:
-                # State-bearing hw_funcs must be called via sim_call() so the
-                # register state dict is active.  Raising here prevents the
-                # elaborator's _try_eval_const from accidentally treating a
-                # Reg[T]=init_val function as a compile-time constant.
-                raise TypeError(
-                    f"{fn.__qualname__!r} has Reg[T]/Feedback[T] state and "
-                    f"cannot be called outside sim_call()"
-                )
-            caller_f = _sys._getframe(1)
-            if SIM_TRACE_LOCATIONS:
-                filename = caller_f.f_code.co_filename
-                lineno = caller_f.f_lineno
-                col, end_col = None, None
-                if hasattr(caller_f.f_code, "co_positions"):
-                    lasti = caller_f.f_lasti
-                    instr_idx = lasti // 2
-                    positions = list(caller_f.f_code.co_positions())
-                    if 0 <= instr_idx < len(positions):
-                        pos = positions[instr_idx]
-                        if pos[2] is not None:
-                            col, end_col = pos[2], pos[3]
-                call_loc = (
-                    caller_f.f_code.co_filename,
-                    caller_f.f_lineno,
-                    col,
-                    end_col,
-                )
-            else:
-                call_loc = (caller_f.f_code.co_filename, caller_f.f_lineno, None, None)
-            _sim_inst_stack.append((fn.__qualname__, call_loc))
             try:
                 new_args = list(args)
                 for i, a in enumerate(args):

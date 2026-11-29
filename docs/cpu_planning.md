@@ -146,10 +146,9 @@ on `PATH`; the legacy Makefiles say `export PATH=$PATH:/opt/riscv/bin`.
 | Bit index from a hardware value, `x[i]` | Not supported ([#362](https://github.com/JulianKemmerer/PipelineC/issues/362)) | Load and store byte lanes index a `uint_to_array_le` array instead |
 | Bit store into a struct field or array element, `s.f[0] = v` | Not supported ([#362](https://github.com/JulianKemmerer/PipelineC/issues/362)): elaboration stops with an internal error, native simulation with a `TypeError`. Bit stores into a local, a parameter, a `Reg` or a wire work in both | Store into a local and write the field back. JALR clears bit 0 of a local: `result[0] = 0` |
 | Reading a field of a call's result, `f(x).y` | Elaboration stops with an internal error ([#71](https://github.com/JulianKemmerer/PipelineC/issues/71)) | Bind the result to a local first: `o = ram(...)`, then `o.p0.rd_data` |
-| Native-simulation state behind a stateless caller | Two stateful instances that only a stateless caller tells apart share one native-simulation state ([#382](https://github.com/JulianKemmerer/PipelineC/issues/382)). Two `make_stream_fifo` FIFOs in one `@MAIN` hit it. The three memories in one `@MAIN` (above) do not | M3's memory map calls several stateful devices of one kind from library code, and M4's console has a TX and an RX FIFO: fix #382 before [M3](#m3-memory-mapped-control-and-status-registers) |
 | Memories on iCE40 | The UP5K has no distributed RAM: its block RAMs (EBR) and SPRAM read on a clock edge. It has 5,280 LUT4s and 5,280 flip-flops. Combinational-read memories therefore become flip-flops or logic: a 2 KiB DMEM alone is 16,384 bits. A constant IMEM is a ROM that synthesis reduces to logic, so a short program whose memory is mostly zeros may fit | Arty is the first board. [M6](#m6-hardware-bring-up) tries pico-ice with a blink firmware and the smallest memories that hold it. A registered-read core is [deferred](#deferred) |
 | Wires, ports, instances and FIFOs made by library code | Not supported. A `@MAIN` that a library factory makes cannot reach the design's wires | The core factory takes its MMIO devices as hardware-function arguments, and the design module owns the pins |
-| Native simulation speed | With Python 3.8, one native simulation of the M1 core runs `ld_st` at 77 cycles per second (928 cycles in 12.1 s), with tracing off. M0's decode spike ran at 499 | Enough for M1, whose longest program, the C demo, runs 1,190 cycles. At this speed 10,000 cycles take over two minutes: M4 measures its console tests and profiles native simulation if they are too slow |
+| Native simulation speed | On the M2 tree based on `e30c7dd2`, with Python 3.8 on an Intel Core i5-750, run alone with tracing off, `pypelinec top.py --sim --comb --run all` simulates `rv32ui/ld_st` at 9.0 cycles per second: 928 cycles in 103.0 s with traps off, 1,005 cycles in 112.1 s with traps enabled. At `69be5ff8`, the M1 core ran `ld_st` at 77 cycles per second (928 cycles in 12.1 s). M0's decode spike ran at 499 | Enough for the ISA tests, whose longest program, `ld_st` with traps enabled, runs 1,005 cycles. At this speed 10,000 cycles take about 18 minutes: M4 measures its console tests and profiles native simulation if they are too slow |
 | Verilator and CXXRTL simulation | The conversion they run drops `sim_print` and `sim_finish()` ([Other HDL simulators](README.md#other-hdl-simulators)), and `--verilator --run all` crashes ([#406](https://github.com/JulianKemmerer/PipelineC/issues/406)) | Not used by these milestones: tests run in native simulation and cocotb + GHDL, and the console is an MMIO device ([M4](#m4-console-and-uart)) |
 
 ## Architecture
@@ -294,8 +293,8 @@ Four rules keep each run one command:
 | [M0](#m0-audit) | Audit of the legacy CPUs and of Pypeline; decisions; bugs filed | — | Done |
 | [M1](#m1-single-cycle-rv32i-core-firmware-build-and-isa-tests) | Single-cycle RV32I core ported from the legacy core; firmware built during import; resets; `rv32ui` with a replacement test environment | Library workarounds for #71, #362 and a local first assigned inside an `if` | Done. All 40 programs pass in native simulation and GHDL. The C demo builds and runs from one command |
 | [M2](#m2-machine-mode-traps-and-csrs) | Optional machine-mode CSRs, ECALL, EBREAK, MRET and exception traps | Diagram layout for a two-way pair with Feedback | Done. The unmodified riscv-tests `p` environment passes with `rv32ui` and the supported `rv32mi` set in native simulation and GHDL |
-| [M3](#m3-memory-mapped-control-and-status-registers) | Memory map with struct registers for LEDs, buttons and a cycle counter; handshake registers (`MM_STREAM`) for FIFOs; C header export with the polling helpers | Fix [#382](https://github.com/JulianKemmerer/PipelineC/issues/382) | Firmware reads and writes every field of the mapped structs, checked field by field; a FIFO loopback through handshake registers passes |
-| [M4](#m4-console-and-uart) | Console MMIO device and UART | Nothing more (#382 is fixed before M3) | "Hello" prints in native simulation and GHDL; an echo test passes |
+| [M3](#m3-memory-mapped-control-and-status-registers) | Memory map with struct registers for LEDs, buttons and a cycle counter; handshake registers (`MM_STREAM`) for FIFOs; C header export with the polling helpers | Nothing: [#382](https://github.com/JulianKemmerer/PipelineC/issues/382), which it needed, is fixed | Firmware reads and writes every field of the mapped structs, checked field by field; a FIFO loopback through handshake registers passes |
+| [M4](#m4-console-and-uart) | Console MMIO device and UART | Nothing (#382 is fixed) | "Hello" prints in native simulation and GHDL; an echo test passes |
 | [M5](#m5-table-driven-decoder-and-isa-extensions) | Table-driven decoder, single-cycle datapath review and extension plugins starting with M | Fix [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), including its table form | The table decoder matches M1's decoder; `rv32um` passes |
 | [M6](#m6-hardware-bring-up) | Arty bring-up, then a pico-ice blink | Fix the dropped conditional declaration, [#404](https://github.com/JulianKemmerer/PipelineC/issues/404) | The same firmware runs in simulation and on Arty; blink runs on pico-ice, or its utilization is recorded |
 
@@ -409,7 +408,7 @@ runs the C demo, a selected ISA test or a prebuilt ELF. The core works around:
   array;
 - [#71](https://github.com/JulianKemmerer/PipelineC/issues/71): bind a call's result to a
   local before reading its fields;
-- [a local first assigned inside an `if`](issues_inventory.md#39-411i411-a-local-first-assigned-inside-a-runtime-if-is-unknown-after-the-if):
+- [a local first assigned inside an `if`](issues_inventory.md#38-411i411-a-local-first-assigned-inside-a-runtime-if-is-unknown-after-the-if):
   declare it before the `if` or ternary that assigns it.
 
 ### Core
@@ -756,12 +755,12 @@ M2 is done when:
 
 ## M3: Memory-mapped control and status registers
 
-**Before it starts:** fix [#382](https://github.com/JulianKemmerer/PipelineC/issues/382).
-Native simulation gives two stateful instances one state when only a stateless caller
-tells them apart. The memory map calls several devices of one kind from library code,
-which takes that shape unless the builder's code is arranged around the bug, and the
-loopback demo puts a `make_stream_fifo` beside them. M4's console needed the fix
-anyway, for its two FIFOs in one `@MAIN`.
+**Before it starts:** nothing. The memory map calls several devices of one kind from
+library code, and the loopback demo puts a `make_stream_fifo` beside them. Native
+simulation gives each of them its own state, even when only a stateless caller tells
+two apart ([#382](https://github.com/JulianKemmerer/PipelineC/issues/382),
+checked against GHDL by
+[stateless_caller_sim_state_test.py](../src/tests/pypeline_tests/inst/stateless_caller_sim_state_test.py)).
 
 ### Memory map
 
@@ -875,9 +874,9 @@ compiles against the header. The build also writes the header to `<out_dir>/host
 
 ## M4: Console and UART
 
-**Before it starts:** nothing more. The console device calls two `make_stream_fifo`
-FIFOs, TX and RX, from one `@MAIN`, the shape of
-[#382](https://github.com/JulianKemmerer/PipelineC/issues/382), which is fixed before M3.
+**Before it starts:** nothing. The console device calls two `make_stream_fifo` FIFOs,
+TX and RX, from one `@MAIN`, and each keeps its own native-simulation state
+([#382](https://github.com/JulianKemmerer/PipelineC/issues/382) is fixed).
 
 - **UART MAC:** a port of `include/uart/uart_mac.h` (TX and RX, with the baud divisor
   derived from the clock rate) to Pypeline streams, buffered with `make_stream_fifo`.

@@ -953,7 +953,7 @@ python3 src/pypeline_sim.py DESIGN.py --run 1000 --mode strict
 |---|---|
 | `strict` (default) | Typed values with masking/sign behavior at every operation and assignment |
 | `loose` | Typed `SimVal` values and bit indexing, without arithmetic-width masking |
-| `raw` | Plain Python integers for maximum speed; no casting and no reliable bit indexing on arithmetic results |
+| `raw` | Plain Python integers for maximum speed; no casting and no reliable bit indexing on arithmetic results. A struct or array local stops the run, `make_stream_fifo`'s included ([known issue](issues_inventory.md#41-415i415---mode-raw-native-simulation-crashes-on-struct-and-array-locals)) |
 
 The direct simulator accepts a numeric cycle count or `all` to run until
 `sim_finish()` (subject to its safety cap). `pypelinec --sim` currently always uses

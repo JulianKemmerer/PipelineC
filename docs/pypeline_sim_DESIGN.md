@@ -19,8 +19,7 @@ For the shared pypeline.py type system and `SimVal` foundations, see
 - [Overview](#overview)
 - [`_sim_cast(val, ctype)`](#_sim_castval-ctype)
 - [`@hw_func` / `_sim_type_wrap` — Per-Function Type Propagation](#hw_func--_sim_type_wrap--per-function-type-propagation)
-  - [`has_state=False` — Fast Combinational Path](#has_statefalse--fast-combinational-path)
-  - [`has_state=True` — State-Aware Path](#has_statetrue--state-aware-path)
+  - [The Wrapper: an Instance Frame on Every Call](#the-wrapper-an-instance-frame-on-every-call)
   - [Hardware Transparency](#hardware-transparency)
   - [Usage in Factory Functions](#usage-in-factory-functions)
 - [`_sim_active` Guard — Elaborator-Probing Protection](#_sim_active-guard--elaborator-probing-protection)
@@ -83,11 +82,12 @@ For the shared pypeline.py type system and `SimVal` foundations, see
   - [2. `SimVal` Arithmetic Operators](#2-simval-arithmetic-operators)
   - [3. Operator Dispatch Bypass](#3-operator-dispatch-bypass)
   - [4. `_push_scoped_registrations` Short-Circuit](#4-_push_scoped_registrations-short-circuit)
-  - [5. Two-Path `_sim_type_wrap`](#5-two-path-_sim_type_wrap)
+  - [5. One Wrapper per Mode](#5-one-wrapper-per-mode)
   - [6. Raw Mode Path (`SIM_RAW_INTS=True`)](#6-raw-mode-path-sim_raw_intstrue)
   - [Summary](#summary)
 - [Tests](#tests)
 - [History](#history)
+  - [A frame for stateless calls](#a-frame-for-stateless-calls)
   - [Bitwise operator ctype preservation and masking](#bitwise-operator-ctype-preservation-and-masking)
 
 ---
@@ -155,59 +155,46 @@ avoids the per-hit overhead of an `lru_cache` function call frame.
 The `@hw_func` decorator delegates to `_sim_type_wrap`, which wraps a pypeline
 hardware function to propagate type information through the simulation call graph.
 
-At **decoration time**, `_sim_type_wrap` calls `_build_reg_sim_func(fn)`. Based on whether
-the function contains `Reg[T]`/`Feedback[T]` (the `has_state` flag), one of two (or three
-in raw mode) wrapper variants is emitted:
+At **decoration time**, `_sim_type_wrap` calls `_build_reg_sim_func(fn)`, which returns the
+simulation body (or `None`) and whether the function has `Reg[T]`/`Feedback[T]` state (the
+`has_state` flag). It then emits one wrapper, chosen by arithmetic mode: the strict and
+loose modes share one that casts, and raw mode has its own that doesn't
+([Raw Mode Detail](#raw-mode-detail)).
 
-### `has_state=False` — Fast Combinational Path
+### The Wrapper: an Instance Frame on Every Call
 
-No register state owned by this wrapper; no *function* instance frame is needed:
+Every active call pushes its own instance frame, stateful or not:
 
 ```python
 def wrapper(*args, **kwargs):
     if not _sim_active:
+        if has_state:   # elaborator probe of a stateful function
+            raise TypeError(f"{fn.__qualname__!r} has Reg[T]/Feedback[T] state and "
+                            f"cannot be called outside sim_call()")
         return fn(*args, **kwargs)   # elaborator probe → fall through to raw fn
-    saved = _push_scoped_registrations(original_fn)
+    _sim_inst_stack.append((fn.__qualname__, _sim_capture_call_loc(sys._getframe(1))))
     try:
-        cast_args = [_sim_cast(a, pt) for a, pt in zip(args, param_types) if scalar]
-        result = sim_body_fn(*cast_args, **kwargs)
-        return _sim_cast(result, return_type) if scalar_return else result
+        new_args = [_sim_cast_call_arg(param_type, a) for ...]   # strict and loose only
+        return _run_body(new_args, kwargs)   # scoped registrations, model or body, result cast
     finally:
-        _pop_scoped_registrations(saved)
-```
-
-Skips `sys._getframe`, a function `_sim_inst_stack` push/pop, and `co_positions()` entirely
-(~1.7 s saved on the VGA donut benchmark). A transformed source loop still pushes its own
-temporary iteration frame while its body runs, so a pure helper containing a loop can call a
-stateful descendant without collapsing its unrolled instances.
-
-### `has_state=True` — State-Aware Path
-
-Functions with `Reg[T]` or `Feedback[T]` must push to `_sim_inst_stack` for correct
-per-instance register state tracking:
-
-```python
-def wrapper(*args, **kwargs):
-    if not _sim_active:
-        raise TypeError(f"{fn.__qualname__!r} has Reg[T]/Feedback[T] and "
-                        f"cannot be called outside sim_call()")
-    frame = sys._getframe(1)
-    call_loc = (frame.f_code.co_filename, frame.f_lineno, ...)
-    _sim_inst_stack.append((fn.__qualname__, call_loc))
-    saved = _push_scoped_registrations(original_fn)
-    try:
-        ...cast and call sim_body_fn...
-    finally:
-        _pop_scoped_registrations(saved)
         _sim_inst_stack.pop()
 ```
 
-`SIM_TRACE_LOCATIONS=False` (default): captures only `(filename, lineno)` — sufficient to
-distinguish two calls to the same function on different source lines.
+`has_state` matters only outside an active simulation. The frame does not depend on it,
+because a stateless function's frame is what tells apart two stateful instances below it:
+a stateless `wrapper()` called twice, each call reaching its own `Reg`, or two
+`make_stream_fifo` FIFOs, whose `make_fifo` models are all called from the same line of
+`stream_fifo`. Every kind of state is keyed by the resulting path
+([Instance Path Stack](#instance-path-stack)), so one frame rule covers all of them.
 
-`SIM_TRACE_LOCATIONS=True`: uses `frame.f_code.co_positions()` to capture column offsets
-(Python 3.11+), enabling disambiguation of two calls on the same line. The `co_positions()`
-call is expensive (allocates per-bytecode tuples) so it is off by default.
+`_sim_capture_call_loc` is the one call-site rule. `SIM_TRACE_LOCATIONS=False` (default)
+captures only `(filename, lineno)`, which tells apart calls on different source lines.
+`SIM_TRACE_LOCATIONS=True` also captures column offsets with `frame.f_code.co_positions()`
+(Python 3.11+), which tells apart two calls on one line. The `co_positions()` call is
+expensive (it allocates per-bytecode tuples), so it is off by default, and two calls on one
+line share state ([#353](issues_inventory.md#15-353i353-two-calls-to-one-stateful-function-on-one-line-share-state-in-native-simulation)).
+The frame costs every hardware-function call a `sys._getframe` and a push and pop
+([5. One Wrapper per Mode](#5-one-wrapper-per-mode)).
 
 ### Hardware Transparency
 
@@ -220,7 +207,7 @@ imports) rather than the wrapper's globals in `pypeline.py`.
 custom metadata and the standard `.return_t` attribute survive wrapping.
 
 `_sim_type_wrap` sets `.return_t` on the original function before constructing
-the wrapper. Every strict/raw and stateful/stateless wrapper therefore exposes
+the wrapper. The strict and raw wrappers therefore expose
 the same complete return annotation; absent or void annotations yield `None`.
 This metadata is assigned at decoration time and adds no per-cycle work.
 Factories return the callable directly, including generated and modeled RAM
@@ -1148,11 +1135,27 @@ Both are solved by **`_build_reg_sim_func`** + the **instance path stack** in `_
 
 ### Instance Path Stack
 
-`_sim_inst_stack` is a module-level list. Each stateful `@hw_func`/`@MAIN` wrapper pushes
-`(func_qualname, (filename, lineno, col_offset, end_col_offset))` before calling and pops in
-`finally`. The `call_loc` tuple is read from the **caller's** frame (`sys._getframe(1)`) so
-that two calls to the same function at different source lines produce different entries —
-exactly as the hardware elaborator produces distinct instance names from `_loc_str`.
+`_sim_inst_stack` is a module-level list. Every `@hw_func`/`@MAIN` wrapper, stateless ones
+included, pushes `(func_qualname, (filename, lineno, col_offset, end_col_offset))` before
+calling and pops in `finally` ([The Wrapper](#the-wrapper-an-instance-frame-on-every-call)).
+The `call_loc` tuple is read from the **caller's** frame (`sys._getframe(1)`, through
+`_sim_capture_call_loc`) so that two calls to the same function at different source lines
+produce different entries — as the hardware elaborator produces distinct instance names
+from `_loc_str`. So a stateful instance's path names every hardware call above it, and two
+instances that only a stateless caller tells apart get different paths.
+
+The call site is the **immediate Python caller**, which is not always the user's line.
+A call made from pypeline's own code takes that code's line: every registered operator
+implementation is called from the same line of `SimVal._dispatch_binary`, so all uses of a
+stateful implementation share one state
+([known issue](issues_inventory.md#40-414i414-an-operator-implementation-with-reg-state-crashes-elaboration-and-native-simulation-gives-all-its-uses-one-state)).
+Library hardware functions are unaffected: their calls come from their callers' own
+lines, and the frames above them tell their instances apart.
+
+Other code pushes frames of its own on the same stack: AUTO_PIPELINE
+(`AUTO_PIPELINE:<key>`, for its delay line), AUTO_FSM, the fixed-pipeline graph
+(`PIPELINE:<inst>`, [Fixed User Pipelines](#fixed-user-pipelines)) and the MAIN root
+frames below.
 
 `_SimLoopInstanceRewriter` adds a second, temporary entry shape while a source loop body is
 executing: `(FOR_<target>_ITER_<n> | WHILE_ITER_<n>, loop_source_span)`. `n` is the zero-based
@@ -1163,14 +1166,14 @@ hardware copy. The generated `try/finally` always removes the loop frame before 
 the body; the ordinary wrapper frames remain unchanged.
 
 `_sim_current_inst_path()` returns `tuple(_sim_inst_stack)` — an immutable snapshot used
-as the dict key for register state.
+as the dict key for register state, and for every other per-instance state: `@sim_model`
+state (`_call_sim_model`), AUTO_PIPELINE delay lines, AUTO_FSM state, fixed-pipeline graph
+state and `stream_perf_probe` occupancy.
 
-A stateless `@hw_func` pushes a frame only when a `@sim_model` is attached to it, for that
-model's own call. Its callers' frames are not on the stack, so two stateless callers of
-one model at the same source line get the same instance path. `pypeline_sim._call_main`
-gives every MAIN a root frame of its own, so that never happens across MAINs
-([Root frames](#the-mains-that-run-global-instances-root-frames-refusals)). Two stateless
-wrappers inside one MAIN still share their callee's state.
+`pypeline_sim._call_main` gives every MAIN a root frame of its own
+([Root frames](#the-mains-that-run-global-instances-root-frames-refusals)). Two MAINs made
+by one factory share every qualname and source line, so their own frames are the same, and
+only the root frame tells their state apart.
 
 ### Per-Instance Register State
 
@@ -1412,25 +1415,25 @@ Elaboration is untouched — the elaborator never sees models.
 
 ### Model Routing Cell
 
-`_sim_type_wrap` creates a one-element closure list `_model_cell = [None]` per decorated
+`_sim_type_wrap` creates a two-item closure list `_model_cell = [None, False]` per decorated
 function and exposes it as `wrapper._sim_model_cell`. `sim_model(target)` validates and
-stores `(model, kind, copy_state)` into it, where `kind` is `"hw_func"` (delegate),
-`"class"`, or `"callable"` (pre-constructed instance). Exactly one model per target —
+stores `(model, kind, copy_state)` into its first item, where `kind` is `"hw_func"`
+(delegate), `"class"`, or `"callable"` (pre-constructed instance), and into its second
+whether the model keeps its state across a reset (`_raw_vhdl_keeps_state`). Exactly one model per target —
 a second attachment raises `ValueError`; a non-`@hw_func` target raises `TypeError`, as
 does an `@hw_func` delegate whose arg/return types differ from the target's.
 
-Every wrapper variant checks the cell per call — the no-model hot path pays one
+Both wrappers check the cell per call — a call with no model pays one
 `is not None` test:
 
-- `_run_body` (shared by the two casting wrappers) routes to
+- `_run_body` (used by the strict-mode wrapper) routes to
   `_call_sim_model(...)` before the `sim_body_fn`/`fn` dispatch, so **arg and return
   casting are shared with normal calls** (model outputs wrap to the declared return
   width for free).
-- The `has_state=False` fast path normally skips the instance stack entirely; when a
-  model is attached it pushes `(fn.__qualname__, call_loc)` around the call (via
-  `_sim_capture_call_loc`, which honors `SIM_TRACE_LOCATIONS`), because class models key
+- Both run the model under the call's own instance frame, which every call pushes
+  ([The Wrapper](#the-wrapper-an-instance-frame-on-every-call)), because class models key
   their state by instance path.
-- The `SIM_RAW_INTS` wrappers route to the model with **no casting**, consistent with
+- The `SIM_RAW_INTS` wrapper routes to the model with **no casting**, consistent with
   raw mode.
 - The `if not _sim_active:` elaborator-probe fallbacks are unchanged — models never run
   outside simulation.
@@ -1710,9 +1713,9 @@ instance and FIFO MAINs included: two with one name, ignoring case, stop the run
 and its pipelined-region path. Every state below it is that MAIN's own: registers,
 `@sim_model` state, AUTO_PIPELINE delay lines, AUTO_FSM state and fixed-pipeline graph
 state. Without it, two MAINs made by one factory share every qualname and call-site line,
-and so would share all of it. Two stateless MAINs calling one model would too: a stateless
-function pushes no frame of its own (see [Instance Path Stack](#instance-path-stack)), as
-with two FIFOs built from one `make_stream_fifo(T, n)`. The fixed-pipeline dispatch reads
+so even each MAIN's own frame (its qualname at `sim_call`'s line) is the same for both, and
+they would share all of it (see [Instance Path Stack](#instance-path-stack)). The
+fixed-pipeline dispatch reads
 the root frame to pick the running MAIN's graph
 ([`PY_TO_LOGIC_DESIGN.md`](PY_TO_LOGIC_DESIGN.md#fixed-user-pipelines)).
 
@@ -2749,13 +2752,17 @@ decorators read them at decoration time to select which wrapper variant to emit.
 
 When `SIM_RAW_INTS=True`, three decoration-time changes are made:
 
-1. **Third `_sim_type_wrap` variant** — no arg-casting loop, no result cast; calls
-   `sim_body_fn` (or `fn`) directly. Eliminates per-call `isinstance` + `_is_scalar_pypeline_int`
-   + `_sim_cast` for every typed parameter.
+1. **Raw `_sim_type_wrap` wrapper** — no arg-casting loop, no result cast; pushes the
+   instance frame like the strict wrapper, then calls the model, `sim_body_fn` or `fn`
+   directly. Eliminates per-call `isinstance` + `_is_scalar_pypeline_int` + `_sim_cast` for
+   every typed parameter.
 
 2. **`_TypedAnnAssignRewriter` skipped** — the AST rewriter that injects `_sim_cast(expr, T)`
    around typed local assignments is not applied. Generated sim body runs with plain
-   Python assignments.
+   Python assignments. The rewriter also zero-initializes bare struct and array
+   declarations (Rule 3) and turns their field and element writes into whole-value updates,
+   so in raw mode `o: pair_t` binds no name and `o.lo = x` fails
+   ([known issue](issues_inventory.md#41-415i415---mode-raw-native-simulation-crashes-on-struct-and-array-locals)).
 
 3. **`SimVal` arithmetic returns plain `int`** — all arithmetic dunder methods return a plain
    Python `int` immediately. After the first arithmetic on a struct-field `SimVal`, all
@@ -2995,22 +3002,29 @@ module-level singleton `_EMPTY_SAVED = []` immediately for functions not in the 
 `_pop_scoped_registrations` uses a `_SCOPED_MISSING` sentinel object instead of creating
 `object()` on each pop. **~0.2 s saved.**
 
-### 5. Two-Path `_sim_type_wrap`
+### 5. One Wrapper per Mode
 
-`_build_reg_sim_func` returns `(fn_or_None, has_state)`. `_sim_type_wrap` uses `has_state`
-at decoration time to choose between a fast combinational wrapper and a state-aware wrapper.
+`_sim_type_wrap` builds one wrapper per arithmetic mode, and every active call pushes its
+instance frame ([The Wrapper: an Instance Frame on Every Call](#the-wrapper-an-instance-frame-on-every-call)).
+With `SIM_TRACE_LOCATIONS` off, the frame costs a `sys._getframe`, one tuple and a push and
+pop. `co_positions()`, which allocates a tuple for every bytecode instruction of the caller,
+runs only with `SIM_TRACE_LOCATIONS` on Python 3.11+.
 
-**`has_state=False` fast path**: skips `sys._getframe`, `_sim_inst_stack` push/pop, and
-`co_positions()` entirely. `co_positions()` was particularly expensive — it allocates a list
-of `(lineno, end_lineno, col, end_col)` tuples for every bytecode instruction in the caller
-frame on each call. **~1.7 s saved.**
+Measured on the benchmark with Python 3.8.10 on a four-core machine, run alone, minimum of
+three runs, against the same tree with the earlier stateless fast path
+([History](#a-frame-for-stateless-calls)):
+
+| Mode | Stateless fast path | Frame on every call |
+|---|---|---|
+| `strict` | 18.32 s | 18.44 s (+0.7%) |
+| `raw` | 3.57 s | 3.64 s (+2.0%) |
 
 ### 6. Raw Mode Path (`SIM_RAW_INTS=True`)
 
 Three decoration-time changes described in [Simulation Modes](#simulation-modes) together
 achieve ~9× speedup vs. baseline in raw mode:
 
-- **Third `_sim_type_wrap` variant**: no boundary casting. **~3 s saved.**
+- **Raw-mode `_sim_type_wrap` wrapper**: no boundary casting. **~3 s saved.**
 - **Skip `_TypedAnnAssignRewriter`**: no `_sim_cast` injected in body. **~3 s saved.**
 - **`SimVal` arithmetic returns plain `int`**: breaks the `SimVal` chain after first op. **~3 s saved.**
 - **`_RawField` for struct fields**: `int` subclass preserving `__getitem__`; C-level arithmetic.
@@ -3049,6 +3063,15 @@ calls in `for` and `while` loops, duplicate iterator values, nested loops, two l
 reaching one stateful call through a pure helper, and runtime-gated iterations. It runs as direct
 `sim_call` assertions, through the multi-MAIN runner in loose and raw modes, and through the
 strict `native_vs_vhdl_sim` GHDL comparison.
+
+`inst/stateless_caller_sim_state_test.py` covers instances that only a stateless caller tells
+apart, inside one `@MAIN`: a stateless wrapper called twice, each call reaching its own `Reg`;
+two `make_stream_fifo` FIFOs, whose `make_fifo` models are called from one line of
+`stream_fifo`; and one fixed-latency AUTO_PIPELINE called from a stateless wrapper that is
+called twice. Its checker asserts each instance's own values. It runs through the strict
+`native_vs_vhdl_sim` GHDL comparison and through the multi-MAIN runner in loose mode. It
+can't run raw yet
+([known issue](issues_inventory.md#41-415i415---mode-raw-native-simulation-crashes-on-struct-and-array-locals)).
 
 `inst/bit_store_test.py` covers bit stores (Rule 7 and the scalar wire bit store). Its
 `@MAIN`s store into a typed, a signed and an untyped local, a parameter, a `Reg` and a wire,
@@ -3149,6 +3172,25 @@ Why things are the way they are. Entries are keyed by **topic, not date** — wh
 changes, revise the entry that owns that topic rather than adding a new one. Keep a fact
 here only if it still changes a decision today: an alternative someone would otherwise
 retry, or a measurement that is still a live regression reference.
+
+### A frame for stateless calls
+
+`_sim_type_wrap` once had a stateless fast path. It skipped `sys._getframe`, the
+`_sim_inst_stack` push and pop, and `co_positions()`, and it saved ~1.7 s on the vga_donut
+benchmark, mostly in `co_positions()`. That figure was measured when every frame capture
+called `co_positions()`. Without the frame, two stateful instances that only a stateless
+caller told apart shared state
+([#382](https://github.com/JulianKemmerer/PipelineC/issues/382)): a stateless function
+called twice gave both calls one `Reg`, and two `make_stream_fifo` FIFOs shared one
+`make_fifo` model. The fast path was removed for that bug. With `co_positions()` behind
+`SIM_TRACE_LOCATIONS`, the frame costs 0.7% in strict mode and 2% in raw mode
+([5. One Wrapper per Mode](#5-one-wrapper-per-mode)).
+
+Pushing a frame only for functions that can reach state is not a cheaper fix. Callees
+resolve at call time, and operator dispatch can reach a registered stateful
+implementation, so decoration time can't decide it. Deciding on the first call that
+reaches state gets that first access wrong. Its best case is the fast path's speed, so
+the measurement above bounds what it could save.
 
 ### Bitwise operator ctype preservation and masking
 

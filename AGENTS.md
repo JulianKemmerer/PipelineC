@@ -255,7 +255,7 @@ For test-runner commands, see [Testing](#testing).
   `not a legal VHDL identifier` rather than trusting the exit code. VHDL names also
   ignore case, so an `@enum` member must not match a parameter of a function that
   uses it: `READ_DATA` inside a function with a `read_data` port fails GHDL
-  ([#358](docs/issues_inventory.md#30-358i358-enum-member-names-clash-with-other-vhdl-names)).
+  ([#358](docs/issues_inventory.md#29-358i358-enum-member-names-clash-with-other-vhdl-names)).
 - **Ternary branches must have identical types.** A bare integer literal gets its
   minimum width, so `CONST if c else x16` fails when `CONST = 1`. Bind the constant to
   a typed local first (`k: uint16_t = CONST`).
