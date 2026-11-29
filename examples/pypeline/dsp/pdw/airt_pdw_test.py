@@ -17,7 +17,7 @@ COPY THESE FOUR FILES TO THE RADIO -- nothing else, and no Pypeline checkout:
     pdw_verify.py             independent FFT check of a record vs its samples
 
 `pypeline_host_types.py` is not written by hand and must not be edited. Every
-`pypelinec` build of ../top.py drops it in `<out_dir>/host/`; `pdw_host_gen.py`
+`pypelinec` build of ../top.py drops it in `<out_dir>/software/`; `pdw_host_gen.py`
 produces the same file without a build. It carries the three struct layouts and
 the design's exported constants -- so the frame this script sends cannot
 disagree with the frame the hardware expects, and the FIFO depths this script
@@ -110,7 +110,7 @@ except ImportError as _e:  # pragma: no cover - the one setup mistake worth nami
     raise SystemExit(
         "pypeline_host_types.py not found -- it is GENERATED, not committed.\n"
         "  in the repo:  python3 pdw_host_gen.py .\n"
-        "  from a build: copy <out_dir>/host/pypeline_host_types.py next to this\n"
+        "  from a build: copy <out_dir>/software/pypeline_host_types.py next to this\n"
         f"({_e})"
     )
 

@@ -1,8 +1,11 @@
-"""Compare generated Makefile firmware to import-built words, then boot its ELF."""
+"""Compare copied Makefile projects to the embedded images, then boot them."""
 
 import argparse
+import os
+import shutil
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from built_hardware_sim_test import pypelinec
@@ -14,32 +17,48 @@ from riscv import firmware
 from cpu.mem_map import AddressMap
 
 
-def test_makefile_and_prebuilt_elf(root):
-    example = ROOT / "examples/pypeline/riscv"
-    export = root / "export"
-    source = example / "main.c"
-    built = firmware.build(sources=[source], layout=AddressMap(), project_dir=export)
-    files = [export / n for n in ("Makefile", "link.ld", "bootstrap.S")]
-    times = [p.stat().st_mtime_ns for p in files]
-    subprocess.run(["make"], cwd=export, check=True)
-    elf = export / "fw.elf"
-    assert firmware.load(path=elf, layout=AddressMap()) == built
+def check_project(root, layout, *defines):
+    example = ROOT / "examples/pypeline/riscv/top.py"
+    memory = (
+        "-D",
+        f"IMEM_SIZE={layout.imem_size}",
+        "-D",
+        f"DMEM_SIZE={layout.dmem_size}",
+    )
+    pypelinec(
+        example, root / "import", "--sim", "--comb", "--run", "1", *memory, *defines
+    )
+    exported = root / "import/software/firmware"
+    embedded = firmware.load(path=exported / "fw.elf", layout=layout)
+    copied = Path(shutil.copytree(exported, root / "copied"))
+    rebuilt = copied / "fw.elf"
+    rebuilt.unlink()
+    gcc = firmware.find_gcc(os.environ.get("RISCV_GCC"))
+    subprocess.run(["make", f"RISCV_GCC={gcc}"], cwd=copied, check=True)
+    assert firmware.load(path=rebuilt, layout=layout) == embedded
     log = pypelinec(
-        example / "top.py",
-        root / "sim",
+        example,
+        root / "boot",
         "--sim",
         "--comb",
         "--run",
         "all",
+        *memory,
         "-D",
-        "FIRMWARE=" + str(elf),
+        f"FIRMWARE={rebuilt}",
     )
     assert "TOHOST code=1 return_value=0" in log
-    firmware.build(sources=[source], layout=AddressMap(), project_dir=export)
-    assert [p.stat().st_mtime_ns for p in files] == times
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--out_dir", type=Path, required=True)
-    test_makefile_and_prebuilt_elf(parser.parse_args().out_dir)
+    root = parser.parse_args().out_dir
+    layout = AddressMap()
+    check_project(root / "c_demo", layout)
+    check_project(
+        root / "p_environment",
+        replace(layout, imem_size=8192, dmem_size=1024),
+        "-D",
+        "ISA_TEST=rv32ui/add",
+    )

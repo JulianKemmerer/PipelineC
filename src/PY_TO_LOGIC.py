@@ -9683,6 +9683,7 @@ def _PARSE_FILE_ONCE(py_file, resolved_part=None):
 
     pypeline._main_registry.clear()  # reset in case of multiple PARSE_FILE calls
     pypeline._hook_registry.clear()
+    pypeline._host_reset()
     pypeline._part_registry = None
     pypeline._syn_tool_registry = None
     pypeline._auto_pipeline_ram_native_target = None
@@ -10089,30 +10090,19 @@ def PARSE_FILE_FOR_BUILD(py_file, out_dir):
 
     Later AUTO_PIPELINE passes re-parse the design, so its sources are frozen
     first (FREEZE_DESIGN_SOURCES). A -D error ends the build with one line.
-    Then every struct the design serializes to bytes, registered while it was
-    imported (pypeline._host_register, called from
-    make_type_to_bytes/make_type_from_bytes), goes into the standalone Python
-    module a host program copies to a machine with no Pypeline checkout.
-    Nothing is written if the design puts no struct on a wire. Non-fatal on
-    purpose: the host module is an additional artifact, not part of the
-    hardware, so a design that cannot express one (a struct field named like a
-    generated attribute, say) must still finish its build and get its VHDL. The
-    warning is what makes the omission visible.
+    Then write the software registered during import. The Python host module
+    describes types selected by host_export or the type-to-bytes factories.
+    The directory also holds files registered by software_file, such as
+    firmware projects and their ELFs. Software export errors warn
+    (pypeline_host.export_software), so a design with a host type the
+    generator cannot express still gets its HDL.
     """
     FREEZE_DESIGN_SOURCES(out_dir)
     try:
         parser_state = PARSE_FILE(py_file)
     except _pypeline_mod.DesignParamError as e:
         sys.exit(f"ERROR: {e}")
-    try:
-        host_types_path = pypeline_host.write_host_types(out_dir, py_file)
-        if host_types_path is not None:
-            print("Host software types:", host_types_path, flush=True)
-    except Exception as host_types_err:
-        print(
-            f"WARNING: could not generate host software types: {host_types_err}",
-            flush=True,
-        )
+    pypeline_host.export_software(out_dir, py_file)
     return parser_state
 
 

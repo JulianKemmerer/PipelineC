@@ -42,6 +42,8 @@ cycle diff) where a row says so, and the GCC toolchain described under
   - [Memory map](#memory-map)
   - [Struct layout shared with C](#struct-layout-shared-with-c)
   - [C header](#c-header)
+  - [Demos and native simulation](#demos-and-native-simulation)
+  - [Synthesis and fit](#synthesis-and-fit)
   - [M3 exit criteria](#m3-exit-criteria)
 - [M4: Console and UART](#m4-console-and-uart)
 - [M5: Table-driven decoder and ISA extensions](#m5-table-driven-decoder-and-isa-extensions)
@@ -138,7 +140,7 @@ on `PATH`; the legacy Makefiles say `export PATH=$PATH:/opt/riscv/bin`.
 |---|---|---|
 | Preparing RAM contents | Module-level Python runs on every design import | M1 compiles firmware in a private temporary directory and passes its words to the RAM factories ([Firmware build and RAM contents](#firmware-build-and-ram-contents)) |
 | Selecting a hardware struct field by string | In a hardware body, `getattr(regs, "led")` and `setattr(o, "led", v)` both fail: "only supported with compile-time constant arguments" | Not needed: the memory map maps each device's structs whole, through bytes. Add compile-time `getattr` only when a design needs it |
-| C header export | `pypeline_host.py` writes a Python module only | [M3](#m3-memory-mapped-control-and-status-registers) adds a C header generator next to `generate()`. It runs during import, because gcc needs the header before the RAM contents exist |
+| C header export | `pypeline_host.py` emits C typedefs alongside the Python host module support | The map generates `mem_map.h` during import, before GCC builds the RAM contents |
 | Packed C structs for MMIO | Pypeline's byte layout matches `-fpack-struct=1`, but packing changes how GCC accesses fields. With GCC 12.1 (`-march=rv32i -O2`, with or without `-mstrict-align`), a `uint32_t` field write through a pointer to a packed struct becomes four `lbu` + `sb` pairs. A write through a constant address stays one `sw`. A register with side effects, such as a UART TX, would see four byte writes and four reads | Mapped structs keep natural alignment, so the plain C layout equals Pypeline's. The header uses no packing and checks every offset with `_Static_assert` ([Struct layout shared with C](#struct-layout-shared-with-c)) |
 | Struct constants from a Python table | A `for` loop over a module-level list of `(mask, match, ctrl_t(...))` rows fails at `c = ctrl` with "Cannot emit non-int Python value as hardware". It is one of the forms of [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), whose inventory entry and reproducer include it. A typed local in the loop, `k: ctrl_t = ctrl`, elaborates | Fix #402 before [M5](#m5-table-driven-decoder-and-isa-extensions) |
 | A wire or port declared inside a module-level `if` | Bug, [#404](https://github.com/JulianKemmerer/PipelineC/issues/404): an `Output[T]` gets no port, and the `@MAIN`'s write to it is dropped with no error. A `Wire[T]` read by another `@MAIN` stops the build with "Unknown name". Native simulation treats both as wires | Fix before [M6](#m6-hardware-bring-up), whose board tops choose pins. Until then, choose variants by conditional `import` |
@@ -147,8 +149,8 @@ on `PATH`; the legacy Makefiles say `export PATH=$PATH:/opt/riscv/bin`.
 | Bit store into a struct field or array element, `s.f[0] = v` | Not supported ([#362](https://github.com/JulianKemmerer/PipelineC/issues/362)): elaboration stops with an internal error, native simulation with a `TypeError`. Bit stores into a local, a parameter, a `Reg` or a wire work in both | Store into a local and write the field back. JALR clears bit 0 of a local: `result[0] = 0` |
 | Reading a field of a call's result, `f(x).y` | Elaboration stops with an internal error ([#71](https://github.com/JulianKemmerer/PipelineC/issues/71)) | Bind the result to a local first: `o = ram(...)`, then `o.p0.rd_data` |
 | Memories on iCE40 | The UP5K has no distributed RAM: its block RAMs (EBR) and SPRAM read on a clock edge. It has 5,280 LUT4s and 5,280 flip-flops. Combinational-read memories therefore become flip-flops or logic: a 2 KiB DMEM alone is 16,384 bits. A constant IMEM is a ROM that synthesis reduces to logic, so a short program whose memory is mostly zeros may fit | Arty is the first board. [M6](#m6-hardware-bring-up) tries pico-ice with a blink firmware and the smallest memories that hold it. A registered-read core is [deferred](#deferred) |
-| Wires, ports, instances and FIFOs made by library code | Not supported. A `@MAIN` that a library factory makes cannot reach the design's wires | The core factory takes its MMIO devices as hardware-function arguments, and the design module owns the pins |
-| Native simulation speed | On the M2 tree based on `e30c7dd2`, with Python 3.8 on an Intel Core i5-750, run alone with tracing off, `pypelinec top.py --sim --comb --run all` simulates `rv32ui/ld_st` at 9.0 cycles per second: 928 cycles in 103.0 s with traps off, 1,005 cycles in 112.1 s with traps enabled. At `69be5ff8`, the M1 core ran `ld_st` at 77 cycles per second (928 cycles in 12.1 s). M0's decode spike ran at 499 | Enough for the ISA tests, whose longest program, `ld_st` with traps enabled, runs 1,005 cycles. At this speed 10,000 cycles take about 18 minutes: M4 measures its console tests and profiles native simulation if they are too slow |
+| Wires, ports, instances and FIFOs made by library code | Not supported. A `@MAIN` that a library factory makes cannot reach the design's wires | The design module owns the pins and joins the core and its devices through local feedback |
+| Native simulation speed | On the M2 tree based on `e30c7dd2`, with Python 3.8 on an Intel Core i5-750, run alone with tracing off, `pypelinec top.py --sim --comb --run all` simulates `rv32ui/ld_st` at 9.0 cycles per second: 928 cycles in 103.0 s with traps off, 1,005 cycles in 112.1 s with traps enabled. At `69be5ff8`, the M1 core ran `ld_st` at 77 cycles per second (928 cycles in 12.1 s). M0's decode spike ran at 499. M3's shared top, with every demo device in its memory map, runs the same trap-enabled `ld_st` 1,005 cycles in 254.33 s, about 4.0 cycles per second ([M3's native timing table](#demos-and-native-simulation)) | Enough for the ISA tests, whose longest program, `ld_st` with traps enabled, runs 1,005 cycles. At M3's speed 10,000 cycles take about 42 minutes: M4 measures its console tests and profiles native simulation if they are too slow |
 | Verilator and CXXRTL simulation | The conversion they run drops `sim_print` and `sim_finish()` ([Other HDL simulators](README.md#other-hdl-simulators)), and `--verilator --run all` crashes ([#406](https://github.com/JulianKemmerer/PipelineC/issues/406)) | Not used by these milestones: tests run in native simulation and cocotb + GHDL, and the console is an MMIO device ([M4](#m4-console-and-uart)) |
 
 ## Architecture
@@ -161,8 +163,15 @@ on `PATH`; the legacy Makefiles say `export PATH=$PATH:/opt/riscv/bin`.
    - `addr`, 32 bits;
    - `wr_data`, 32 bits, and `wr_byte_ens[4]`;
    - `rd_byte_ens[4]`;
-   - `rd_data`, combinational, and `addr_is_mapped`;
-   - a `halt` request and a live `device_status` word from a device. M3 merges them across devices.
+   - `rd_data`, combinational, and `addr_is_mapped`.
+
+   The request is `riscv_mem_map_mod_in_t` and the response
+   `riscv_mem_map_mod_out_t`, in `cpu/mem_map_port.py`. The core leaves the
+   memory map out of its signature: the top calls the map beside the core and
+   joins them with `Feedback`, so several cores can coexist without global wires
+   between hierarchy levels. A device's halt request reaches the core as a
+   separate `device_halt` input, and a device's status, such as the
+   simulation-control exit code, is a design-side output of the device.
 
    Every memory and device sees this port. The legacy module's `valid` and `ready`
    signals belong to the multi-cycle cores, which are [deferred](#deferred).
@@ -206,6 +215,9 @@ Run these commands from the example directory with `pypelinec` on PATH.
 | cocotb + GHDL | `pypelinec top.py --sim --comb --cocotb --ghdl --run all` |
 | Synthesis | `pypelinec top.py --comb --syn_tool device_models` |
 | One ISA test | `pypelinec top.py --sim --comb --run all -D ISA_TEST=rv32ui/add` |
+| LED blinky | `pypelinec top.py --sim --comb --run all -D DEMO=blinky -D BLINK_CYCLES=32` |
+| Population count | `pypelinec top.py --sim --comb --run all -D DEMO=compute` |
+| FIFO loopback | `pypelinec top.py --sim --comb --run all -D DEMO=loopback` |
 | M1's core, without traps | `pypelinec top.py --sim --comb --run all -D WITH_TRAPS=0` |
 | Prebuilt ELF | `pypelinec top.py --sim --comb --run all -D FIRMWARE=app.elf` |
 | Board VHDL, from M6 | `pypelinec board_top.py`; the vendor flow after it is manual ([M6](#m6-hardware-bring-up)) |
@@ -223,26 +235,27 @@ add them:
 | All single-cycle builds | Linker script, including `.tohost` placement, and optional `bootstrap.S` | The address map constants and `TOHOST` |
 | `WITH_TRAPS=1` | `-march=rv32i_zicsr -DWITH_TRAPS=1` | The core's trap and CSR option |
 | M3 | `mem_map.h`, with the handshake registers' polling helpers | The frozen memory map |
+| `DEMO=loopback` | `FIFO_CAPACITY` C definition | The FIFO's `capacity_beats` plus the two handshake registers |
 | M4 | The console's registers in `mem_map.h`, and its C library | The console device |
 | M5 | `-march` (`rv32im` with the M plugin), the riscv-tests suites to run, and a header of wrappers for a custom instruction | The plugin list, and the custom instruction plugin's rows |
 
 Four rules keep each run one command:
 
 - **One description, two consumers.** The firmware helper and the core factory share
-  the address layout and the `with_traps` option. They also share the frozen device
-  map from M3 and the plugin list from M5.
+  the address layout and the `with_traps` option. The top connects the frozen
+  map to the core and gives the same map to the firmware helper. M5 adds plugins.
   It derives the linker script, the header and `-march` from them, so the firmware and
   the hardware cannot disagree, and the top states each choice once.
 - **The top's module-level code sets the order.** The hardware definitions come
   first, then the helper, then the core factory, which receives the helper's words:
 
   ```python
-  mm = MemoryMap(base=MEM_MAP_BASE_ADDR)  # from M3; M1 passes the simulation-control device
+  mm = MemoryMap(layout=layout)
+  mm.add("sim", make_sim_ctrl_device(tohost=layout.tohost))
   mm.add("leds", ctrl_regs_t=leds_ctrl_regs_t)
-  mm.freeze()
-  # writes mem_map.h, link.ld and bootstrap.S, runs gcc
+  mem_map = mm.freeze()
   fw = firmware.build(sources=("main.c",), layout=layout, mem_map=mm)
-  core = make_rv32i_single_cycle_core(layout=layout, imem_init=fw.imem_init, dmem_init=fw.dmem_init, mem_map=mm)
+  core = make_rv32i_single_cycle_core(layout=layout, imem_init=fw.imem_init, dmem_init=fw.dmem_init)
   ```
 
 - **Firmware inputs are fixed during import.** Parameters, Python constants, struct
@@ -251,11 +264,11 @@ Four rules keep each run one command:
   them. A device whose result takes cycles gives the firmware a status bit to poll, not
   a cycle count, so the same ELF runs whatever pipeline depth a build picks. Such
   devices are [deferred](#deferred) anyway.
-- **Generated files are not declared.** The helper writes the linker script, `bootstrap.S`
-  and, from M3, `mem_map.h` into its fresh temporary directory, and gcc's `-MD` file lists
-  that header too. The helper leaves these files out of what it passes to `depends_on`.
-  They come from Python sources the build already records, and they are gone by the
-  next build's up-to-date check.
+- **Generated project files.** The linker script, startup, header, Makefile
+  and ELF are build outputs. GCC's dependency scan declares the original C
+  and assembly sources and their headers through `depends_on`. The build
+  exports the generated files alongside a copy of the project's inputs in
+  `software/firmware/`.
 
 ### Where the code goes
 
@@ -269,8 +282,9 @@ Four rules keep each run one command:
     from the pinned environment. M5 adds rv32um and its rv64um includes.
   - the replacement test environment and its tohost exit mailbox.
 - `include/pypeline/cpu/`: the parts no ISA owns:
-  - the address layout and memory-mapped device response;
-  - from M3, `cpu/mem_map`: the memory map builder and its register and console devices.
+  - the address layout and fixed memory-mapped request and response;
+  - `cpu/mem_map.py`: the map builder, register devices and C header.
+  - M4 adds the console device using the stream handshakes.
 - `include/pypeline/uart/`, from M4: the UART MAC. It is not CPU-specific, so it sits
   beside `vga/` and `axi/`.
 - `examples/pypeline/riscv/`: top-level designs and demo firmware; from M6, the board
@@ -283,8 +297,8 @@ Four rules keep each run one command:
   - Library code has no `*_DESIGN.md`. Each user-visible feature gets a guide section
     when it lands.
   - The example gets a README, and the [README](../README.md) feature table gets a row.
-  - M3's C header generator extends `src/pypeline_host.py`, so M3 updates
-    [One walk, three consumers](pypeline_DESIGN.md#one-walk-three-consumers).
+  - The C header generator extends `src/pypeline_host.py`, using the same layout as
+    [One walk, four consumers](pypeline_DESIGN.md#one-walk-four-consumers).
 
 ## Milestones
 
@@ -293,7 +307,7 @@ Four rules keep each run one command:
 | [M0](#m0-audit) | Audit of the legacy CPUs and of Pypeline; decisions; bugs filed | — | Done |
 | [M1](#m1-single-cycle-rv32i-core-firmware-build-and-isa-tests) | Single-cycle RV32I core ported from the legacy core; firmware built during import; resets; `rv32ui` with a replacement test environment | Library workarounds for #71, #362 and a local first assigned inside an `if` | Done. All 40 programs pass in native simulation and GHDL. The C demo builds and runs from one command |
 | [M2](#m2-machine-mode-traps-and-csrs) | Optional machine-mode CSRs, ECALL, EBREAK, MRET and exception traps | Diagram layout for a two-way pair with Feedback | Done. The unmodified riscv-tests `p` environment passes with `rv32ui` and the supported `rv32mi` set in native simulation and GHDL |
-| [M3](#m3-memory-mapped-control-and-status-registers) | Memory map with struct registers for LEDs, buttons and a cycle counter; handshake registers (`MM_STREAM`) for FIFOs; C header export with the polling helpers | Nothing: [#382](https://github.com/JulianKemmerer/PipelineC/issues/382), which it needed, is fixed | Firmware reads and writes every field of the mapped structs, checked field by field; a FIFO loopback through handshake registers passes |
+| [M3](#m3-memory-mapped-control-and-status-registers) | Memory map with struct registers for LEDs, buttons and a cycle counter; handshake registers (`MM_STREAM`) for FIFOs; C header export with the polling helpers | Nothing: [#382](https://github.com/JulianKemmerer/PipelineC/issues/382), which it needed, is fixed | Done. Firmware reads and writes every field of the mapped structs, checked field by field, and the FIFO loopback through handshake registers passes, in native simulation and GHDL |
 | [M4](#m4-console-and-uart) | Console MMIO device and UART | Nothing (#382 is fixed) | "Hello" prints in native simulation and GHDL; an echo test passes |
 | [M5](#m5-table-driven-decoder-and-isa-extensions) | Table-driven decoder, single-cycle datapath review and extension plugins starting with M | Fix [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), including its table form | The table decoder matches M1's decoder; `rv32um` passes |
 | [M6](#m6-hardware-bring-up) | Arty bring-up, then a pico-ice blink | Fix the dropped conditional declaration, [#404](https://github.com/JulianKemmerer/PipelineC/issues/404) | The same firmware runs in simulation and on Arty; blink runs on pico-ice, or its utilization is recorded |
@@ -416,9 +430,11 @@ runs the C demo, a selected ISA test or a prebuilt ELF. The core works around:
 `riscv.single_cycle.make_rv32i_single_cycle_core` returns the core as a hardware function. It takes:
 
 - the address layout, including region capacities;
-- the IMEM and DMEM contents;
-- the MMIO hardware function, which answers the native port for the MMIO window. M1
-  passes the simulation-control device.
+- the IMEM and DMEM contents.
+
+The hardware function takes `mem_map_rsp` and `device_halt` and returns
+`mem_map_req` alongside the core status. The top connects the simulation-control
+device or frozen map beside the core.
 
 The core is one function per stage of the textbook datapath, plus the PC:
 
@@ -426,7 +442,7 @@ The core is one function per stage of the textbook datapath, plus the PC:
 - `if_stage`, which reads IMEM and adds 4 to the PC;
 - `id_stage`: `decode` (the control unit), `imm_gen` and `register_file`;
 - `ex_stage`: `execute` and `next_pc_mux`;
-- `mem_stage`, with load and store alignment, DMEM and the MMIO call;
+- `mem_stage`, with load and store alignment, DMEM and the MMIO port;
 - `wb_stage` and its `result_mux`.
 
 `decode`, `imm_gen`, `execute` and the two muxes live in `riscv.rv32i` and hold no
@@ -452,8 +468,8 @@ holds roughly what a pipelined core keeps in the register after that stage.
   - M1 documents this behavior. Restoring `.data` needs a copy from a readable image
     ([Deferred](#deferred)).
 - **Halt:** the PC returns to the reset vector at the edge. A sticky halted bit disables subsequent register writes and RAM/MMIO transfers. The device continues clocking. A testbench can sample the stopping PC on the first halt cycle.
-- **Debug outputs:** the current `pc`, `illegal_instruction`, `mem_out_of_range`, `halt`
-  and the peripheral's `device_status`.
+- **Debug outputs:** the current `pc`, `illegal_instruction`, `mem_out_of_range` and
+  `halt`. The simulation-control device separately reports its latched `exit_code`.
   The tops use the default clock with an input reset and no clock goal.
   Per-instruction trace prints sit behind `param("RISCV_TRACE", False)` and print with
   `hex()`.
@@ -483,18 +499,17 @@ Repeated calls with the same inputs produce identical IMEM and DMEM words. See
 
 ```python
 fw = firmware.build(sources=("main.c",), layout=layout)  # compile, link, load
-core = make_rv32i_single_cycle_core(layout=layout, imem_init=fw.imem_init, dmem_init=fw.dmem_init, mem_map=mm)
+core = make_rv32i_single_cycle_core(layout=layout, imem_init=fw.imem_init, dmem_init=fw.dmem_init)
 ```
 
-- **Compile:** the helper calls gcc directly:
-  `riscv32-unknown-elf-gcc -march=rv32i -mabi=ilp32 -O2 -nostdlib -nostartfiles
-  -T link.ld -MD bootstrap.S <sources> -lgcc -o fw.elf`. An explicit `RISCV_GCC`
-  parameter or environment value selects the executable. Otherwise it searches PATH,
-  then the conventional installation under `/opt/riscv/bin`.
-  It builds in a fresh temporary directory outside the source tree. With
-  `with_traps=True`, the command and the per-source dependency scan use
+- **Compile:** the helper scans each translation unit with GCC's `-M`, copies
+  the project inputs to a temporary tree and compiles with
+  `-march=rv32i -mabi=ilp32 -O2`. The link uses the generated `link.ld` and
+  libgcc. An explicit `RISCV_GCC` parameter or environment value selects
+  the executable. Otherwise it searches PATH, then the conventional install
+  under `/opt/riscv/bin`. With traps, the compile and dependency scan use
   `-march=rv32i_zicsr -DWITH_TRAPS=1`. The explicit macro identifies the
-  configuration regardless of GCC's ISA-spec default.
+  configuration independently of GCC's ISA-spec default.
 - **Generated linker script and `bootstrap.S`:** both come from the address map constants.
   - The linker script puts `.text`, with `.text.init` first, in IMEM. It puts `.rodata`,
     `.data`, `.bss` and the stack in DMEM. It exports `__stacktop`, `__bss_start` and
@@ -505,12 +520,10 @@ core = make_rv32i_single_cycle_core(layout=layout, imem_init=fw.imem_init, dmem_
     environment aligns the mailbox and entry to 64 bytes. The linker asserts
     the mailbox address, and the loader checks the entry against the IMEM base.
   - `bootstrap.S` sets `sp`, zeroes `.bss`, calls `main`, and writes the result to `TOHOST`.
-- **Generated Makefile:** with `project_dir=`, the helper also writes a `Makefile`, the
-  linker script and `bootstrap.S` (and from M3 the C header) into that directory. The
-  Makefile runs the same gcc command, so the firmware can be rebuilt, disassembled and
-  debugged by hand. The build itself never runs `make`. Every import writes these
-  files, so each is replaced through a temporary file and a rename, and only when its
-  content changed. The example leaves `project_dir` unset on import.
+- **Generated project:** the import and the exported Makefile use the same
+  relative commands. Copy `software/firmware/` and run `make` to rebuild or
+  disassemble the ELF. Separate firmware projects use distinct `name=`
+  arguments. The compiler preserves timestamps for unchanged files.
 - **Load:** the [ELF loader](#where-the-code-goes) reads the loadable segments with
   Python's `struct` module (no objcopy or `pyelftools` step). It places them by virtual
   address into the IMEM and DMEM word lists. A segment with no file bytes outside both
@@ -524,11 +537,10 @@ core = make_rv32i_single_cycle_core(layout=layout, imem_init=fw.imem_init, dmem_
   supported.
 - **Hardware identity:** the contents are part of each RAM's entity name. To the build
   cache, new firmware is a new design. The helper declares what it reads with
-  `depends_on`: the C and assembly sources, the headers gcc lists in its `-MD`
-  dependency file, and an ELF named by `-D FIRMWARE`. So a repeat build and a testbench
+  `depends_on`: the C and assembly sources, the headers GCC lists in its dependency scan, and an ELF named by `-D FIRMWARE`. So a repeat build and a testbench
   on built hardware notice edited firmware without `--rebuild`
   ([Code that runs during design import](pypeline_guide.md#code-that-runs-during-design-import)).
-  The `-MD` file also lists the toolchain's own headers (`stdint.h` and newlib's), so a
+  The dependency scan also lists the toolchain's own headers (`stdint.h` and newlib's), so a
   toolchain change that changes them builds again too. Any other toolchain change needs
   `--rebuild`. The files the helper generates, the linker script and `bootstrap.S` among
   them, are not declared
@@ -765,21 +777,21 @@ checked against GHDL by
 ### Memory map
 
 A builder collects devices and places them in the MMIO window. It checks alignment and
-overlaps, then freezes into address constants plus one hardware function: the core
-factory's MMIO argument.
+overlaps, then freezes into address constants and a hardware function the top calls beside
+the core.
 
 ```python
-mm = MemoryMap(base=MEM_MAP_BASE_ADDR)
-mm.add("sim", sim_ctrl_device)              # M1's TOHOST keeps its address
+mm = MemoryMap(layout=layout)
+mm.add("sim", make_sim_ctrl_device(tohost=layout.tohost))  # M1's TOHOST keeps its address
 mm.add("leds", ctrl_regs_t=leds_ctrl_regs_t)        # the CPU writes, the design reads
 mm.add("board", status_regs_t=board_status_regs_t)  # the design drives, the CPU reads
 mm.add("cmd", handshake_mm_write=cmd_t)            # CPU to design, into a FIFO's write side
 mm.add("result", handshake_mm_read=result_t)       # design to CPU, from a FIFO's read side
-mm.freeze()
+mem_map = mm.freeze()
 ```
 
 - **Control registers** (the legacy `mm_ctrl_regs_t`): a struct that the CPU writes
-  with byte enables and the design reads.
+  with byte enables and the design reads. It starts at `reset=T(...)` or zero.
 - **Status registers** (the legacy `mm_status_regs_t`): a struct that the design
   drives and the CPU reads.
 - **Handshake registers** (the legacy `MM_STREAM`): the legacy valid/ready handshake,
@@ -803,11 +815,23 @@ mm.freeze()
   combinational makes no loop. Each register holds one transfer, and the FIFO behind
   it does the buffering.
 - **Mapping:** each struct maps whole, through `make_type_to_bytes`/`make_type_from_bytes`
-  and a word index, as the legacy `STRUCT_MM_ENTRY_NEW` does. No generic code names a
+  and constant word indices, as the legacy `STRUCT_MM_ENTRY_NEW` does. No generic code names a
   field.
 - **Per-device structs:** the legacy cores use one `mm_regs_t` holding every device's
   registers. Here each device has its own structs. The map then never selects a field by
   string, and each device can bring its own hardware.
+- **Ports present only as needed:** the frozen map's `mem_map_inputs` argument and
+  `mem_map_outputs` result field, and their structs `riscv_mem_map_inputs_t` and
+  `riscv_mem_map_outputs_t`, have one field per device with design inputs or outputs.
+  They are left out when no device has any, so the map never declares a struct with no
+  fields.
+
+The fixed bus follows the CPU-side pattern in VexRiscv's dBus adapters,
+LiteX CPU wrappers and Rocket Chip's TileLink nodes. Rocket's regmap,
+SpinalHDL's BusSlaveFactory and RegIf, and PeakRDL-regblock keep register banks
+separate from the bus interface. The optional port structs follow PeakRDL's
+hardware interface structs and Chisel's optional ports. LiteX also keeps
+its exported software beside the gateware.
 
 ### Struct layout shared with C
 
@@ -826,8 +850,9 @@ width.
 
 ### C header
 
-A generator next to `generate()` in `src/pypeline_host.py` walks the same leaves and
-writes `mem_map.h`, which contains:
+`MemoryMap.c_header()` in `cpu/mem_map.py` writes `mem_map.h`. Its typedefs and
+layout checks come from `c_typedefs` and `check_c_layout`, next to `generate()` in
+`src/pypeline_host.py`, which walk the same leaves. The header contains:
 
 - typedefs that use `stdint.h` types;
 - the window and device base addresses;
@@ -841,14 +866,16 @@ writes `mem_map.h`, which contains:
   the data and flip the flag. The data is written before the flag is set and read before
   it is cleared, and `volatile` keeps those accesses in order.
 
-The firmware helper takes the frozen map (`mem_map=`), calls the generator during import and
-compiles against the header. The build also writes the header to `<out_dir>/host/`, and
-`project_dir=` gets a copy.
+The firmware helper takes the map builder (`mem_map=mm`), generates the
+header during import and compiles against it. The project export includes
+the header alongside its source files and ELF under `software/firmware/`.
 
-**Demo:**
+### Demos and native simulation
 
-- LEDs, through control registers.
-- Buttons, switches and a cycle counter, through status registers.
+- Blinky polls the board's cycle count and `BLINK_CYCLES` interval and toggles the LED
+  control register. The same ELF loops on the board. A native-only checker finishes
+  after observing four LED transitions.
+- Buttons, switches, the cycle counter and the blink interval use the board status bank.
 - A combinational compute block between control registers (the operands) and status
   registers (the result). This shows the first accelerator pattern: the firmware writes
   operands, and the next instruction reads the result.
@@ -856,11 +883,71 @@ compiles against the header. The build also writes the header to `<out_dir>/host
   FIFO's write side, and its read side feeds a `handshake_mm_read` register. The
   firmware writes values and reads them back through the polling helpers.
 
+The shared example uses a 32-bit population count with the operand in the
+`compute` control bank and the result in the `compute_status` status bank.
+With a variable operand and registers on both sides, the standalone block's
+critical path is 5.017 ns (199.335 MHz) in a `--comb` build using the sky130
+`device_models` HVL TT 25 °C, 3.30 V, v4 model.
+
+The native timing comparison uses serial command wall times on an Intel Core
+i5-750 with Python 3.8.10 and RISC-V GCC 12.1. Each command uses
+`--sim --comb --run all` and a fresh output directory. The baseline is
+`990ce05a`. The two M3 arrangements include the full device map and use the
+same pre-demo firmware. Each row executes the same number of cycles in all
+three runs.
+
+| Firmware | Traps | Cycles | Baseline (s) | One MAIN (s) | Separate compute and FIFO MAINs (s) |
+|---|---|---:|---:|---:|---:|
+| `rv32ui/ld_st` | Off | 928 | 107.90 | 234.47 | 232.82 |
+| Checksum | Off | 688 | 82.17 | 174.06 | 172.54 |
+| `rv32ui/ld_st` | On | 1,005 | 117.92 | 257.62 | 254.33 |
+| Checksum | On | 726 | 86.75 | 192.89 | 194.06 |
+
+The shared example uses separate compute and FIFO MAINs. That arrangement
+has the lower total time across the four samples, and the ISA runs take
+about 2.16 times the baseline time.
+
+The native demos take 159 cycles for blinky with `BLINK_CYCLES=32`, 324 for
+compute, and 139 for loopback. The 1,005-cycle trap-enabled `ld_st` run sets
+the default `MAX_CYCLES` to four times that count, or 4,020.
+
+### Synthesis and fit
+
+The `--comb` synthesis wrapper registers the standalone `mem_map_synth_top`
+inputs and outputs. The sky130 HVL TT 25 °C, 3.30 V, v4 model reports
+31.881 ns and 2,365 cells, including 397 sequential cells. The
+`example_riscv_top` registration uses the trap-free checksum with 1,024 bytes
+of IMEM and 2,048 bytes of DMEM. The same model reports 1,129.277 ns and
+88,713 cells, including 17,861 sequential cells.
+
+The device-active comparison uses the same GCC 12.1 loopback ELF at M2
+baseline `990ce05a` and in M3. Each build disables traps and uses 512 bytes
+of IMEM and 16 bytes of DMEM. The M2 hardware exposes the simulation mailbox
+in its MMIO region. The loopback's FIFO accesses exercise the registers in
+M3. The pico-ice figures are routed with Yosys 0.48+51 and nextpnr-ice40
+0.7-142, using seed 1 and unconstrained pins. The Arty figures are synthesis
+estimates from Vivado 2019.2.
+
+| Tool and part | M2 with loopback ELF | M3 with loopback ELF |
+|---|---|---|
+| `device_models`, sky130 HVL | 158.192 ns, 16,923 cells, 1,218 sequential | 124.180 ns, 18,057 cells, 1,605 sequential |
+| `open_tools`, pico-ice UP5K SG48 | 11.04 MHz, 3,115 of 5,280 logic cells | 9.44 MHz, 4,194 of 5,280 logic cells |
+| `vivado`, Arty A7-35T `xc7a35ticsg324-1l` | 53.97 MHz, 1,687 slice LUTs, 66 registers | 47.52 MHz, 2,189 slice LUTs, 325 registers |
+
+The fit registrations use the trap-free `rv32ui/lui` program with 256 bytes
+of IMEM and 16 bytes of DMEM. Pico-ice routes at 12.17 MHz with 1,575 logic
+cells. Arty synthesis reports 56.68 MHz with 1,025 slice LUTs and 70
+registers. The README's default checksum builds enable traps and use 1,024
+bytes of IMEM and 2,048 bytes of DMEM. They report 816.235 ns and 90,988
+cells, including 18,019 sequential cells, on sky130, and 44.66 MHz with
+3,146 slice LUTs and 451 registers on Arty. For historical results with LUI
+and the checksum program, see [M2's fit measurements](#m2-machine-mode-traps-and-csrs).
+
 ### M3 exit criteria
 
 - **Field coverage:** firmware writes and reads every field of a test set of structs with
-  byte, halfword and word accesses. The set covers 8-, 16- and 32-bit fields, an array and
-  a nested struct. Native simulation checks the hardware values against Python's.
+  byte, halfword and word accesses. The set covers 8-, 16-, 32- and 64-bit fields, an array
+  and a nested struct. Native simulation checks the hardware values against Python's.
 - **Header unit test:** the header's offsets match Pypeline's leaf offsets, and `mm.add`
   rejects a misaligned struct with an error that names the field.
 - **Handshake registers:** in the loopback demo, the firmware writes as many values as
@@ -869,8 +956,11 @@ compiles against the header. The build also writes the header to `<out_dir>/host
   `mm_handshake_try_read` then fails. It passes in native simulation and GHDL, and
   `native_vs_vhdl_sim` compares it cycle by cycle.
 - **Blinky:** the blinky firmware drives the LED register in simulation.
-- **Docs:** a guide section, and [One walk, three consumers](pypeline_DESIGN.md#one-walk-three-consumers)
+- **Docs:** a guide section, and [One walk, four consumers](pypeline_DESIGN.md#one-walk-four-consumers)
   updated for the fourth consumer of the leaf walk.
+
+On the M3 tree based on `990ce05a`, `run_all.py --category native_sim -k riscv` passes
+all 99 of its tests and `--category native_vs_vhdl_sim -k riscv` all 100.
 
 ## M4: Console and UART
 
@@ -1039,7 +1129,9 @@ M6 is done when:
 - AXI-Lite and the shared resource bus as windows on the native port. Per-writer port
   allocation (`INST_ARRAY`) and library-made wires, instances and FIFOs, scoped by what
   the bus needs.
-- Sub-byte register fields and bitfield packing in the memory map and the header.
+- Packing multiple sub-byte register fields into one byte.
+- Per-field access modes (write one to clear, read to clear), write pulses and pop-on-load handshakes.
+- JSON or SVD register-map export, and sub-maps as windows.
 - Board wrapper generation, a candidate milestone after M6. The build would write the
   board top that M6 writes by hand (the PLL or MMCM instance, the reset from its lock
   signal, the pin constraints) and could run the vendor flow through to a bitstream.
@@ -1058,4 +1150,4 @@ M6 is done when:
 
 ## Open questions
 
-There are no outstanding design questions for M1 or M2.
+There are no outstanding design questions for M1 to M3.

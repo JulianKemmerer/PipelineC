@@ -144,6 +144,12 @@ the region: the native model cannot place those in time. `pypeline._sim_region_f
 its runtime twin for plain native runs with no build. The native path always runs at the
 default `strict` accuracy; `pipelinec` has no equivalent of `pypeline_sim.py`'s `--mode`.
 
+For an ordinary native run, `DO_OPTIONAL_SIM` supplies the command's output
+directory to `run_sim`. The runtime writes the software artifacts from its
+final import, including when a combinational simulation skips elaboration.
+The built-hardware replay call leaves the output directory owned by the
+original build. See [Software export during native simulation](pypeline_sim_DESIGN.md#pypeline_simpy--multi-main-clock-cycle-simulation).
+
 ### Simulating built hardware
 
 A testbench is simulated on the hardware built for the design's real top, never on a

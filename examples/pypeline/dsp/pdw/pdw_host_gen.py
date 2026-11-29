@@ -2,10 +2,10 @@
 """Produce this design's generated host module, `pypeline_host_types.py`.
 
 Every `pypelinec` build of `top.py` already writes it to
-`<out_dir>/host/pypeline_host_types.py`. This is the same thing without the
+`<out_dir>/software/pypeline_host_types.py`. This is the same thing without the
 build: importing `top` is what registers the wire formats (the factories reach
 `make_type_to_bytes`, the registration choke point) and what runs its
-`host_export` call, so a plain import plus `write_host_types` reproduces exactly
+`host_export` call, so a plain import plus `write_software` reproduces exactly
 what a build emits, in seconds rather than minutes.
 
 TWO USES.
@@ -51,7 +51,7 @@ def _design_paths():
 
 
 def generate(out_dir):
-    """Write `<out_dir>/host/pypeline_host_types.py`. Returns the path."""
+    """Write `<out_dir>/software/pypeline_host_types.py`. Returns the path."""
     for d in _design_paths():
         if d not in sys.path:
             sys.path.insert(0, d)
@@ -62,7 +62,7 @@ def generate(out_dir):
     # the three struct layouts) and its host_export call (the constants).
     import top  # noqa: F401
 
-    path = pypeline_host.write_host_types(out_dir, "top.py")
+    path = pypeline_host.write_software(out_dir, "top.py")
     if path is None:
         raise RuntimeError(
             "top.py registered no host types -- expected pdw_ctrl_t, "

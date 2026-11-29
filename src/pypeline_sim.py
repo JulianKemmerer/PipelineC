@@ -95,6 +95,7 @@ def run_sim(
     goal_mode=None,
     wave=None,
     wave_signals=(),
+    out_dir=None,
 ) -> None:
     """Run the native simulation.
 
@@ -127,6 +128,11 @@ def run_sim(
     unbuilt_latency_reads ({kind: {binding: value}}) are the .latency
     values that build read for tags it never instantiated; reading one returns
     the same value, and only calling it is an error.
+
+    out_dir, passed by SIM.DO_OPTIONAL_SIM, is the command's output directory:
+    the final design import's software goes to its software/ subdirectory
+    (pypeline_host.export_software). A replay on built hardware leaves it None,
+    so the directory keeps the artifacts of the build that owns it.
 
     A build records the results of an AUTO key used at several clock goals per
     goal (pypeline.GOAL_BINDING). Replaying such a record, a first import
@@ -201,6 +207,12 @@ def run_sim(
                 del sys.modules[name]
             pypeline.RESET_AUTO_MULTI_CYCLE_TRACKING()
             module = import_design(design_file)
+
+    # A --sim --comb run skips the build, so it exports from this import.
+    if out_dir is not None:
+        import pypeline_host
+
+        pypeline_host.export_software(out_dir, design_file)
 
     if design_params:
         _check_built_design_params(design_params, built_hardware_from)
@@ -807,6 +819,7 @@ def import_design(path: str):
     # prior import in the same process (param() values persist: one per process).
     pypeline._main_registry.clear()
     pypeline._hook_registry.clear()
+    pypeline._host_reset()
     pypeline._part_registry = None
     pypeline._syn_tool_registry = None
     pypeline._auto_pipeline_ram_served.clear()

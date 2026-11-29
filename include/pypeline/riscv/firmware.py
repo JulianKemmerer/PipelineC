@@ -165,41 +165,28 @@ _bootstrap:
 """
 
 
-def _write_if_changed(path, content):
-    # Readers of an exported project may run make while another build exports.
-    # Replace complete files atomically and preserve timestamps on unchanged inputs.
-    data = content.encode()
-    if path.is_file() and path.read_bytes() == data:
-        return
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-        try:
-            tmp.write(data)
-            tmp.close()
-            os.replace(src=tmp.name, dst=path)
-        finally:
-            if os.path.exists(tmp.name):
-                os.unlink(path=tmp.name)
-
-
-def _makefile(command):
+def _makefile(gcc, commands):
     # Recipe arguments pass through both make's dollar expansion and the shell.
     def recipe(argv):
         return shlex.join(split_command=argv).replace("$", "$$")
 
     # Use the compiler driver's own binutils, including with a renamed gcc.
-    gcc = command[0]
+    compiler = Path(gcc).name.replace("$", "$$").replace("#", "\\#")
+    gcc_recipe = '"$(RISCV_GCC)"'
     lines = [
+        f"RISCV_GCC ?= {compiler}",
+        "",
         ".PHONY: all dump-code dump-elf dump-comment",
         "",
         "all:",
-        "\t" + recipe(argv=command),
     ]
+    lines.extend("\t" + gcc_recipe + " " + recipe(argv=args) for args in commands)
     for target, tool, flags in (
         ("dump-code", "objdump", ["-d", "-Mnumeric,no-aliases"]),
         ("dump-elf", "readelf", ["-a"]),
         ("dump-comment", "objdump", ["-s", "--section", ".comment"]),
     ):
-        lookup = recipe(argv=[gcc, "-print-prog-name=" + tool])
+        lookup = gcc_recipe + " -print-prog-name=" + tool
         lines.extend(
             [
                 "",
@@ -210,22 +197,47 @@ def _makefile(command):
     return "\n".join(lines) + "\n"
 
 
+def _dependencies(gcc, flags, sources, directory):
+    inputs = set(sources)
+    for source in sources:
+        proc = subprocess.run(
+            [gcc, *flags, "-M", "-MT", "input", str(source)],
+            cwd=directory,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode:
+            raise RuntimeError(f"firmware dependency scan failed:\n{proc.stderr}")
+        rule = proc.stdout.replace("\\\n", " ").split(":", 1)[1]
+        # Make prerequisites escape whitespace, # and backslashes and double
+        # dollar signs. Quotes are ordinary characters in filenames.
+        for token in re.findall(r"(?:\\[ \t#\\]|[^ \t\n])+", rule):
+            name = re.sub(r"\\([ \t#\\])", r"\1", token).replace("$$", "$")
+            path = Path(os.path.abspath(directory / name))
+            if directory not in path.parents:
+                inputs.add(path)
+    return inputs
+
+
 def build(
     *,
     sources,
     layout,
     includes=(),
+    defines=(),
     bootstrap=True,
     with_traps=False,
-    project_dir=None,
+    mem_map=None,
+    name="firmware",
 ):
-    """Compile sources in a private directory and declare gcc's actual inputs.
+    """Compile from a relocatable project tree and register its output files.
 
-    `with_traps` enables Zicsr and defines `WITH_TRAPS=1` for the sources.
+    defines supplies C preprocessor definitions for the scan and the build.
+    with_traps enables Zicsr and defines WITH_TRAPS=1 for the sources.
     """
     # Keep tool discovery and ELF inspection usable by the software-only
     # test runner. Only a design build registers HDL parameters and inputs.
-    from pypeline import depends_on, param
+    from pypeline import depends_on, param, software_file
 
     windows = layout.memory_windows()
     compiler = param(
@@ -239,72 +251,84 @@ def build(
         raise RuntimeError(
             f"set RISCV_GCC to an executable or install {GCC} on PATH or at {FALLBACK}"
         )
-    sources = [str(Path(s).absolute()) for s in sources]
+    sources = [Path(os.path.abspath(source)) for source in sources]
     if not sources:
         raise ValueError("firmware build needs at least one source")
+    includes = [Path(os.path.abspath(include)) for include in includes]
     entry = "_bootstrap" if bootstrap else "_start"
-    linker = _linker_script(entry=entry, layout=layout)
     # Code generation flags are shared by the build, its dependency scan and
     # the exported project.
     arch_flags = ["-march=rv32i"]
     if with_traps:
         arch_flags = ["-march=rv32i_zicsr", "-DWITH_TRAPS=1"]
-    cflags = arch_flags + ["-mabi=ilp32", "-O2"]
-    command = [gcc] + cflags + ["-nostdlib", "-nostartfiles", "-T", "link.ld", "-MD"]
-    include_flags = ["-I" + str(Path(i).absolute()) for i in includes]
-    command += include_flags
-    if bootstrap:
-        command.append("bootstrap.S")
-    command += sources + ["-lgcc", "-o", "fw.elf"]
+    cflags = arch_flags + ["-mabi=ilp32", "-O2"] + [f"-D{define}" for define in defines]
+
+    generated = {
+        "link.ld": _linker_script(entry=entry, layout=layout).encode("utf-8"),
+    }
+    if mem_map is not None:
+        if mem_map.layout != layout:
+            raise ValueError("firmware and memory map must use the same AddressMap")
+        generated["mem_map.h"] = mem_map.c_header().encode("utf-8")
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
-        (directory / "link.ld").write_text(data=linker)
-        if bootstrap:
-            (directory / "bootstrap.S").write_text(data=_BOOTSTRAP)
-        proc = subprocess.run(args=command, cwd=tmp, capture_output=True, text=True)
-        if proc.returncode:
-            raise RuntimeError(f"firmware gcc failed:\n{proc.stderr}")
-        # With -o, -MD names the dependency file after the output, so every
-        # source of one compile-and-link command writes fw.d and only the last
-        # source's list survives. Scan the earlier sources with the same flags.
-        for i, source in enumerate(sources[:-1]):
-            dep = subprocess.run(
-                args=[gcc]
-                + cflags
-                + ["-M", "-MF", f"input{i}.d"]
-                + include_flags
-                + [source],
-                cwd=tmp,
-                capture_output=True,
-                text=True,
-            )
-            if dep.returncode:
-                raise RuntimeError(f"firmware dependency scan failed:\n{dep.stderr}")
-        inputs = set(map(Path, sources))
-        for depfile in directory.glob(pattern="*.d"):
-            rule = (
-                depfile.read_text().replace("\\\n", " ").split(sep=":", maxsplit=1)[1]
-            )
-            # Make prerequisites use backslash-escaped whitespace and #, and
-            # double dollar signs. Quotes in filenames are ordinary characters.
-            for token in re.findall(pattern=r"(?:\\[ \t#\\]|[^ \t\n])+", string=rule):
-                name = re.sub(
-                    pattern=r"\\([ \t#\\])", repl=r"\1", string=token
-                ).replace("$$", "$")
-                path = (directory / name).absolute()
-                if directory not in path.parents:
-                    inputs.add(path)
-        for path in sorted(inputs):
-            depends_on(path=path)
-        image = _image(
-            data=(directory / "fw.elf").read_bytes(), windows=windows, symbol=entry
+        for relative, data in generated.items():
+            (directory / relative).write_bytes(data)
+        inputs = _dependencies(
+            gcc,
+            cflags + ["-I."] + ["-I" + str(inc) for inc in includes],
+            sources,
+            directory,
         )
-    # Export the same recipe and linker inputs that produced the embedded image.
-    if project_dir is not None:
-        project = Path(project_dir)
-        project.mkdir(parents=True, exist_ok=True)
-        _write_if_changed(path=project / "link.ld", content=linker)
+        toolchain = Path(gcc).resolve().parent.parent
+        copied = set(sources) | {p for p in inputs if toolchain not in p.parents}
+        ancestor = Path(os.path.commonpath([p.parent for p in copied] + includes))
+
+        def mirror(path):
+            return Path("src") / path.relative_to(ancestor)
+
+        files = {
+            **generated,
+            **{mirror(path).as_posix(): path.read_bytes() for path in sorted(copied)},
+        }
+        compile_flags = (
+            cflags + ["-I."] + ["-I" + mirror(inc).as_posix() for inc in includes]
+        )
+        translation_units = [mirror(source).as_posix() for source in sources]
         if bootstrap:
-            _write_if_changed(path=project / "bootstrap.S", content=_BOOTSTRAP)
-        _write_if_changed(path=project / "Makefile", content=_makefile(command=command))
+            files["bootstrap.S"] = _BOOTSTRAP.encode("utf-8")
+            translation_units.insert(0, "bootstrap.S")
+        # Named objects keep assembly FILE symbols reproducible. Linking source
+        # files directly lets GCC give those objects random temporary names.
+        objects = [f"obj{i}.o" for i in range(len(translation_units))]
+        commands = [
+            compile_flags + ["-c", source, "-o", obj]
+            for source, obj in zip(translation_units, objects)
+        ]
+        commands.append(
+            cflags
+            + ["-nostdlib", "-nostartfiles", "-T", "link.ld"]
+            + objects
+            + ["-lgcc", "-o", "fw.elf"]
+        )
+        files["Makefile"] = _makefile(gcc, commands).encode("utf-8")
+        for relative, data in files.items():
+            path = directory / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        for args in commands:
+            proc = subprocess.run(
+                [gcc, *args], cwd=directory, capture_output=True, text=True
+            )
+            if proc.returncode:
+                raise RuntimeError(f"firmware gcc failed:\n{proc.stderr}")
+        files["fw.elf"] = (directory / "fw.elf").read_bytes()
+        image = _image(data=files["fw.elf"], windows=windows, symbol=entry)
+
+    for path in sorted(inputs):
+        depends_on(path=path)
+    # Check the recipe first, since two projects by the same name will usually
+    # differ in inputs, configuration or toolchain.
+    for relative, data in sorted(files.items()):
+        software_file(f"{name}/{relative}", data)
     return image

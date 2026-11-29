@@ -327,7 +327,7 @@ cand_tx = make_type_to_axis(candidate_rec_t, AXIS_N)
 
 
 # ---------------------------------------------------------------------------
-# What a host program needs, exported into <out_dir>/host/pypeline_host_types.py
+# What a host program needs, exported into <out_dir>/software/pypeline_host_types.py
 # (see docs/pypeline_guide.md's "Host-Side Generated Types").
 #
 # The three struct LAYOUTS are already there without this call: the

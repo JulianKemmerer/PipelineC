@@ -16,6 +16,9 @@ needs cocotb. See the repository's [tool setup](../../../docs/README.md#set-up-y
 | C demo in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all --out_dir "$OUT/native"` |
 | C demo in GHDL | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --cocotb --ghdl --run all --out_dir "$OUT/ghdl"` |
 | C demo without traps (ECALL and EBREAK halt) | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D WITH_TRAPS=0 --out_dir "$OUT/no-traps"` |
+| LED blinky in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D DEMO=blinky -D BLINK_CYCLES=32 --out_dir "$OUT/blinky"` |
+| MMIO population count | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D DEMO=compute --out_dir "$OUT/compute"` |
+| FIFO loopback | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D DEMO=loopback --out_dir "$OUT/loopback"` |
 | Synthesize with sky130 timing | `./src/pypelinec examples/pypeline/riscv/top.py --comb --syn_tool device_models --out_dir "$OUT/synth"` |
 | Synthesize the C demo for Arty A7-35T | `./src/pypelinec examples/pypeline/riscv/top.py --comb --part xc7a35ticsg324-1l --syn_tool vivado --out_dir "$OUT/arty-demo"` |
 | Run one ISA test in the upstream `p` environment | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D ISA_TEST=rv32ui/add --out_dir "$OUT/isa"` |
@@ -23,23 +26,33 @@ needs cocotb. See the repository's [tool setup](../../../docs/README.md#set-up-y
 | Run a machine-mode CSR test | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D ISA_TEST=rv32mi/csr --out_dir "$OUT/isa-csr"` |
 | Run an exported ELF | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D FIRMWARE="$OUT/firmware/fw.elf" --out_dir "$OUT/elf"` |
 
-The demo computes and checks a checksum using a table, string and libgcc
+The default C program computes and checks a checksum using a table, string and libgcc
 division. With traps, the default, it first takes an ECALL and checks that the
 handler ran once and returned with MRET. Success prints
 `TOHOST code=1 return_value=0`. For a per-instruction
 trace add `-D RISCV_TRACE=1`. For longer firmware set `-D MAX_CYCLES=...`.
 
-To export and disassemble the same firmware, run these commands with the same
-`OUT`. The Python helper writes a stand-alone project there.
+Select one of `DEMO`, `ISA_TEST` and `FIRMWARE`. Blinky polls the cycle
+counter and toggles the four `leds` outputs. A native checker ends the run
+after four LED transitions, while the firmware itself loops continuously.
+The board status bank also exposes the four `buttons` and `switches` inputs.
+Compute stores to `mm_compute->operand` and reads `mm_compute_status->popcount`
+on the next instruction. Loopback fills the FIFO and its two handshake
+registers, checks that an extra write fails, and verifies the read order and
+the empty read. Compute and loopback report success through `TOHOST`.
+
+To rebuild or disassemble the firmware, copy the exported project and run
+its Makefile. Put the cross compiler on PATH or set `RISCV_GCC` for `make`.
 
 ```sh
-PYTHONPATH=src:include/pypeline python3 -c 'import sys; from riscv import firmware; from cpu.mem_map import AddressMap; firmware.build(sources=["examples/pypeline/riscv/main.c"], layout=AddressMap(), with_traps=True, project_dir=sys.argv[1])' "$OUT/firmware"
+./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run 1 --out_dir "$OUT/export"
+cp -a "$OUT/export/software/firmware" "$OUT/firmware"
 make -C "$OUT/firmware" dump-code
 ```
 
 ## FPGA fit example
 
-The example exposes one output, `passed`, for every firmware selection. It goes
+The example exposes a `passed` output for every firmware selection. It goes
 high when the program writes a full word of 1 to its exit mailbox and stays high
 until reset. A separate simulation deadline checks for a timeout. The upstream
 LUI test, built without traps in the trap-free environment, has a short ROM that

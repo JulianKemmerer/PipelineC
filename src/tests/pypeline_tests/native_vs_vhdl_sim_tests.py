@@ -512,12 +512,13 @@ def get_tests() -> list:
                     requires=[riscv_gcc],
                 )
             )
-    # The C demo exits through bootstrap.S after checking its checksum.
-    # Both settings are explicit because the top defaults to traps. With
-    # traps, it also validates an ECALL and MRET through the C handler.
+    # Compare the checksum and MMIO demos through their exit stores. With
+    # traps, the checksum also exercises ECALL and MRET through the C handler.
     for name, extra_args in (
         ("example_riscv_top_comb", ["-D", "WITH_TRAPS=0"]),
         ("example_riscv_top_with_traps_comb", ["-D", "WITH_TRAPS=1"]),
+        ("example_riscv_top_compute_comb", ["-D", "DEMO=compute"]),
+        ("example_riscv_top_loopback_comb", ["-D", "DEMO=loopback"]),
     ):
         tests.append(
             Test(
@@ -540,6 +541,8 @@ def get_tests() -> list:
         )
     # Relocated firmware boots through reset, and independent cores halt with idle buses.
     for filename, requires in (
+        # Byte-enable merges and struct layout must also match in generated HDL.
+        ("riscv_mmio_fields_test.py", [riscv_gcc]),
         ("riscv_reset_test.py", [riscv_gcc]),
         ("riscv_halt_test.py", []),
         # Directed access faults, interrupt-enable stacking and CSR legality.

@@ -83,7 +83,7 @@ one paragraph per change.
   - [`strlen(arr)` Builtin](#strlenarr-builtin)
   - [Known Limitation: `Reg[T]` Initializers](#known-limitation-regt-initializers)
 - [Type ↔ Bytes Conversion](#type--bytes-conversion)
-  - [One walk, three consumers](#one-walk-three-consumers)
+  - [One walk, four consumers](#one-walk-four-consumers)
   - [The host-export registry](#the-host-export-registry)
 - [Byte-Stream Serialization](#byte-stream-serialization)
 - [Annotation Types](#annotation-types)
@@ -776,15 +776,16 @@ patching `linecache` so `inspect.getsource()` succeeds on the result, and tag it
 a plain local before bit-slicing them, and the nested-struct auto-registration helper
 — are in [`PY_TO_LOGIC_DESIGN.md`](PY_TO_LOGIC_DESIGN.md#type-to-bytes-conversion-byte_length-make_type_to_bytes-make_type_from_bytes).
 
-### One walk, three consumers
+### One walk, four consumers
 
-There are three places that must agree about where a field's bytes are: the generated
-hardware (`make_type_to_bytes`), in-repo software (`type_to_bytes`), and the standalone
-host module `pypelinec` writes into `<out_dir>/host/` (`src/pypeline_host.py`). None of
-them re-derives the layout. All three walk `_enumerate_leaves(t)`, size each leaf with
-`_leaf_bit_width()`, total with `byte_length()`, and take mask/sign from
-`_sim_cast_params()` — the same function `_sim_cast` uses, so an `int16_t` comes back
-negative identically in all three.
+Four consumers agree on field offsets. Generated hardware
+(`make_type_to_bytes`), in-repo software (`type_to_bytes`), and the
+standalone `software/pypeline_host_types.py` use the packed byte layout.
+The RV32 C generator in `src/pypeline_host.py` validates that the same
+layout meets natural C alignment and emits typedefs with size and leaf
+offset assertions. They share `_enumerate_leaves`, `_leaf_bit_width`
+and `byte_length`. Serialization uses `_sim_cast_params` for mask and
+sign, and the C declarations use it for signedness.
 
 That is a structural argument, not a convention, and it is what makes a *generated* host
 module the right answer rather than a hand-written one. A hand copy of a wire format
@@ -815,6 +816,13 @@ follow. And generated `@struct` types get `to_bytes`/`from_bytes` attributes whi
 `int.to_bytes`, and shadowing that would break ordinary integer code on the host. Enums
 convert through the module-level functions instead — the same call `pypeline.struct()`
 declines to make for the same reason.
+
+The import also registers firmware and other files with `software_file`. Its
+registry stores relative paths and bytes. `_host_reset` clears both registries
+before design imports, including re-parses. `pypeline_host.write_software`
+writes the host module alongside the registered files under `software/`. It
+atomically replaces changed files and removes stale artifacts. Declared inputs
+in the directory, such as an ELF the current import loads, are preserved.
 
 ---
 

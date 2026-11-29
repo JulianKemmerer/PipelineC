@@ -1,5 +1,5 @@
 # pyright: reportInvalidTypeForm=none
-"""The generated standalone host module: pypeline_host.generate / write_host_types.
+"""The generated standalone host module: pypeline_host.generate / write_software.
 
 A host that talks to a Pypeline design needs the design's byte layout, but
 cannot have a Pypeline checkout -- copying pypeline.py there does not help,
@@ -26,6 +26,7 @@ import sys
 import tempfile
 from enum import IntEnum
 from typing import NamedTuple
+from unittest import mock
 
 sys.path.insert(
     0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../")
@@ -33,13 +34,16 @@ sys.path.insert(
 
 import pypeline_host
 from pypeline import (
+    _declared_files,
     _host_register,
     _host_reset,
     byte_length,
     char_t,
+    depends_on,
     enum,
     host_export,
     host_exports,
+    software_file,
     int8_t,
     int16_t,
     make_type_to_bytes,
@@ -412,21 +416,59 @@ def test_bad_field_names_rejected():
     print("test_bad_field_names_rejected PASS")
 
 
-def test_write_host_types_places_and_skips():
-    tmp = tempfile.mkdtemp(prefix="pypeline_host_out_")
-    try:
+def test_write_software_places_and_skips():
+    with tempfile.TemporaryDirectory(prefix="pypeline_software_out_") as tmp:
         _host_reset()
-        assert (
-            pypeline_host.write_host_types(tmp, "d.py") is None
-        ), "a design that serializes nothing must get no host file"
-        assert not os.path.exists(os.path.join(tmp, "host"))
+        assert pypeline_host.write_software(tmp, "d.py") is None
+        assert not os.path.exists(os.path.join(tmp, "software"))
         _host_register(flat_t)
-        path = pypeline_host.write_host_types(tmp, "d.py")
-        assert path == os.path.join(tmp, "host", "pypeline_host_types.py")
+        path = pypeline_host.write_software(tmp, "d.py")
+        assert path == os.path.join(tmp, "software", "pypeline_host_types.py")
         assert "flat_t" in open(path).read()
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    print("test_write_host_types_places_and_skips PASS")
+
+
+def test_unchanged_software_preserves_mtime():
+    with tempfile.TemporaryDirectory() as tmp:
+        _host_reset()
+        _host_register(flat_t)
+        software_file("firmware/fw.elf", b"\x7fELF")
+        module = pypeline_host.write_software(tmp, "d.py")
+        elf = os.path.join(tmp, "software", "firmware", "fw.elf")
+        for path in (module, elf):
+            os.utime(path, (1, 1))
+        pypeline_host.write_software(tmp, "d.py")
+        assert all(os.stat(path).st_mtime == 1 for path in (module, elf))
+
+
+def test_unregistered_software_is_removed():
+    with tempfile.TemporaryDirectory() as tmp:
+        _host_reset()
+        _host_register(flat_t)
+        software_file("firmware/old.h", "obsolete")
+        module = pypeline_host.write_software(tmp, "d.py")
+        _host_reset()
+        software_file("firmware/new.h", "replacement")
+        assert pypeline_host.write_software(tmp, "d.py") is None
+        assert not os.path.exists(module)
+        folder = os.path.join(tmp, "software", "firmware")
+        assert os.listdir(folder) == ["new.h"]
+        _host_reset()
+
+
+def test_software_cleanup_keeps_declared_inputs():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+        _declared_files, clear=True
+    ):
+        _host_reset()
+        software_file("firmware/fw.elf", b"saved firmware")
+        software_file("firmware/Makefile", b"old recipe")
+        pypeline_host.write_software(tmp, "d.py")
+        elf = os.path.join(tmp, "software", "firmware", "fw.elf")
+        _host_reset()
+        depends_on(elf)
+        pypeline_host.write_software(tmp, "d.py")
+        assert open(elf, "rb").read() == b"saved firmware"
+        assert os.listdir(os.path.dirname(elf)) == ["fw.elf"]
 
 
 if __name__ == "__main__":

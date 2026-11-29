@@ -5209,6 +5209,13 @@ host_export(some_t,                       # a type never put on a wire
 
 The exported representation uses the same leaf order, widths, signedness, and total byte
 size as the hardware conversion functions, so no separate packing schema is required.
+Builds and native simulations that import a design write the host module
+under `<out_dir>/software/`. A design can also register text or binary
+files there with `software_file(path, data)` at import time. Use paths
+relative to the software directory. Repeated registrations of the same
+path must provide identical bytes. The directory reflects the current
+design, with unchanged files retaining their timestamps.
+
 How to generate and consume the standalone host module is documented under
 [Generated files and reports](README.md#generated-files-and-reports).
 
@@ -7098,6 +7105,8 @@ next to the library source it documents. See that file for the full reference.
 ## RISC-V CPU
 
 The single-cycle RV32I core runs import-built C firmware and upstream ISA tests.
+The core's fixed bus connects to control, status and FIFO handshake devices.
+The memory map supplies their C declarations in the exported firmware project.
 The example top enables machine-mode exceptions and CSRs by default
 (`-D WITH_TRAPS=0` turns them off). The core factory and firmware API take
 `with_traps=True` to enable them.

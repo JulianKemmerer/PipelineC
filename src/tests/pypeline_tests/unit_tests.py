@@ -17,6 +17,13 @@ def get_tests() -> list:
     tests = [
         # Synthetic ELF placement and invalid input diagnostics need no toolchain.
         Test("riscv_elf_test", "unit", [INST_DIR / "riscv_elf_test.py"]),
+        # Verify mapped C offsets and the header ABI with the RV32 compiler.
+        Test(
+            "riscv_mem_map_test",
+            "unit",
+            [INST_DIR / "riscv_mem_map_test.py"],
+            requires=[riscv_gcc],
+        ),
         # Compile the ISA suite and check images, symbols and declared dependencies.
         Test(
             "riscv_firmware_test",

@@ -5587,6 +5587,9 @@ being called more than once per process:
   `AUTO_PIPELINE` objects against the current latency cache. Compiler modules predate
   the snapshot and survive (required: the latency cache lives in `pypeline` module
   state).
+- **Software exports:** the import clears and fills the host-type and software-file
+  registries. `PARSE_FILE_FOR_BUILD` writes their artifacts after the first parse.
+  See [The host-export registry](pypeline_DESIGN.md#the-host-export-registry).
 - **Design source frozen for the whole build:** a later pass re-parses the design
   hours after the first one. If a design file were edited in between, that pass
   would elaborate different code than the one the sweep measured, or

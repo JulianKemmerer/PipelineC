@@ -1,4 +1,4 @@
-"""Run the checksum demo, an ISA test or a prebuilt ELF on the single-cycle core.
+"""Run demo firmware, an ISA test or a prebuilt ELF on the single-cycle core.
 
 The core is in include/pypeline/riscv/single_cycle.py. Its docstring maps each
 part of the core to the textbook single-cycle datapath. WITH_TRAPS, on by
@@ -9,7 +9,8 @@ ISA test environment, and builds the C demo with an ECALL handler.
 
 from pathlib import Path
 from pypeline import *
-from cpu.mem_map import AddressMap
+from cpu.mem_map import AddressMap, MemoryMap
+from cpu.mem_map_port import riscv_mem_map_mod_out_t
 from riscv.sim_ctrl import make_sim_ctrl_device
 from riscv.isa_tests import (
     INCLUDES,
@@ -20,12 +21,16 @@ from riscv.isa_tests import (
 )
 from riscv import firmware
 from riscv.single_cycle import make_rv32i_single_cycle_core
+from stream.stream_fifo import make_stream_fifo
 
 # Select one program. The ISA assembly supplies its own entry point.
+DEMO = param(name="DEMO", default="", choices=("", "blinky", "compute", "loopback"))
 ISA_TEST = param(
     name="ISA_TEST", default="", choices=("",) + ISA_TESTS + TRAP_ISA_TESTS
 )
 FIRMWARE = param(name="FIRMWARE", default="", help="prebuilt RV32I ELF")
+if sum(bool(selection) for selection in (DEMO, ISA_TEST, FIRMWARE)) > 1:
+    raise ValueError("choose one of DEMO, ISA_TEST and FIRMWARE")
 # Select machine traps in the core and ISA/C firmware builds together.
 WITH_TRAPS = param(
     name="WITH_TRAPS", default=True, help="Enable machine-mode traps and CSRs"
@@ -52,8 +57,66 @@ layout = AddressMap(
     mmio_size=param(name="MMIO_SIZE", default=0x100000000 - mmio_base),
     tohost=param(name="TOHOST", default=mmio_base),
 )
-if ISA_TEST and FIRMWARE:
-    raise ValueError("choose one of ISA_TEST and FIRMWARE")
+# Cycle interval exposed to firmware through the board's status registers.
+BLINK_CYCLES = param(name="BLINK_CYCLES", default=5000000)
+
+
+@struct
+class leds_ctrl_regs_t(NamedTuple):
+    led: uint4_t
+    padding: uint8_t[3]
+
+
+@struct
+class board_status_regs_t(NamedTuple):
+    buttons: uint4_t
+    switches: uint4_t
+    padding: uint8_t[2]
+    cpu_clock: uint32_t
+    blink_cycles: uint32_t
+
+
+@struct
+class compute_ctrl_regs_t(NamedTuple):
+    operand: uint32_t
+
+
+@struct
+class compute_status_regs_t(NamedTuple):
+    popcount: uint32_t
+
+
+@hw_func
+def compute_result(control: compute_ctrl_regs_t) -> compute_status_regs_t:
+    # Count into adjacent two-, four- and eight-bit lanes, then add the
+    # four byte counts in two levels. Zero has a zero result at reset.
+    operand = control.operand
+    pairs: uint32_t = (operand & 0x55555555) + ((operand >> 1) & 0x55555555)
+    nibbles: uint32_t = (pairs & 0x33333333) + ((pairs >> 2) & 0x33333333)
+    byte_counts: uint32_t = (nibbles & 0x0F0F0F0F) + ((nibbles >> 4) & 0x0F0F0F0F)
+    counts = uint_to_array_le(byte_counts, 8)
+    low: uint5_t = counts[0] + counts[1]
+    high: uint5_t = counts[2] + counts[3]
+    count: uint6_t = low + high
+    return compute_status_regs_t(popcount=count)
+
+
+# The shared map is compiled into both the hardware and the firmware header.
+mm = MemoryMap(layout=layout)
+mm.add("sim", make_sim_ctrl_device(tohost=layout.tohost))
+mm.add("leds", ctrl_regs_t=leds_ctrl_regs_t)
+mm.add("board", status_regs_t=board_status_regs_t)
+mm.add("compute", ctrl_regs_t=compute_ctrl_regs_t)
+mm.add("compute_status", status_regs_t=compute_status_regs_t)
+mm.add("fifo_in", handshake_mm_write=uint32_t)
+mm.add("fifo_out", handshake_mm_read=uint32_t)
+mem_map = mm.freeze()
+# Four backing entries plus the FIFO's FWFT output register.
+fifo = make_stream_fifo(uint32_t, depth=4)
+fifo_fwd_t = fifo.fwd_t
+fifo_fb_t = fifo.fb_t
+fifo_stream_t = fifo.stream_if_t.stream_t
+
 if FIRMWARE:
     fw = firmware.load(path=FIRMWARE, layout=layout)
 elif ISA_TEST:
@@ -66,28 +129,87 @@ elif ISA_TEST:
         bootstrap=False,
         layout=layout,
         with_traps=WITH_TRAPS,
+        mem_map=mm,
     )
 else:
+    source = "main.c"
+    if DEMO:
+        source = DEMO + ".c"
+    defines = ()
+    if DEMO == "loopback":
+        # The FIFO and the two handshake registers each contribute storage.
+        defines = (f"FIFO_CAPACITY={fifo.capacity_beats + 2}",)
     fw = firmware.build(
-        sources=(Path(__file__).with_name(name="main.c"),),
+        sources=(Path(__file__).with_name(source),),
         layout=layout,
+        defines=defines,
         with_traps=WITH_TRAPS,
+        mem_map=mm,
     )
 core = make_rv32i_single_cycle_core(
     layout=layout,
     imem_init=fw.imem_init,
     dmem_init=fw.dmem_init,
-    mem_map=make_sim_ctrl_device(tohost=layout.tohost),
     with_traps=WITH_TRAPS,
 )
 # Synchronous reset on the default clock.
 rst: Input[uint1_t] = make_reset()
+leds: Output[uint4_t]
+buttons: Input[uint4_t]
+switches: Input[uint4_t]
+
+
+# Compute and FIFO use the same clock as the CPU.
+compute_control: Wire[compute_ctrl_regs_t]
+compute_status: Wire[compute_status_regs_t]
+fifo_in_stream: Wire[fifo_stream_t]
+fifo_in_ready: Wire[uint1_t]
+fifo_out_stream: Wire[fifo_stream_t]
+fifo_out_ready: Wire[uint1_t]
+
+
+@MAIN
+def compute_main():
+    compute_status = compute_result(control=compute_control)
+
+
+@MAIN(reset=rst, reset_registers="all")
+def fifo_main():
+    ports = fifo(
+        in_stream_if=fifo_fwd_t(stream=fifo_in_stream),
+        out_stream_if=fifo_fb_t(ready=fifo_out_ready),
+    )
+    fifo_in_ready = ports.in_stream_if.ready
+    fifo_out_stream = ports.out_stream_if.stream
 
 
 @MAIN(reset=rst, reset_registers="all")
 def passed() -> uint1_t:
-    result = core()
-    return result.device_status == 1
+    mem_map_rsp: Feedback[riscv_mem_map_mod_out_t]
+    device_halt: Feedback[uint1_t]
+    cpu_clock: Reg[uint32_t]
+    cpu = core(mem_map_rsp=mem_map_rsp, device_halt=device_halt)
+    board: board_status_regs_t
+    board.buttons = buttons
+    board.switches = switches
+    board.cpu_clock = cpu_clock
+    board.blink_cycles = BLINK_CYCLES
+    inputs = mem_map.inputs_t(
+        board=board,
+        compute_status=compute_status,
+        fifo_in=fifo_fb_t(ready=fifo_in_ready),
+        fifo_out=fifo_fwd_t(stream=fifo_out_stream),
+    )
+    result = mem_map(req=cpu.mem_map_req, mem_map_inputs=inputs)
+    mem_map_rsp = result.rsp
+    device_halt = result.halt
+    outputs = result.mem_map_outputs
+    leds = outputs.leds.led
+    compute_control = outputs.compute
+    fifo_in_stream = outputs.fifo_in.stream
+    fifo_out_ready = outputs.fifo_out.ready
+    cpu_clock += 1
+    return outputs.sim.exit_code == 1
 
 
 # A hardware-language checker also runs in generated VHDL simulation.
@@ -96,3 +218,24 @@ def simulation_deadline():
     cycle: Reg[uint32_t]
     sim_assert(cycle < MAX_CYCLES, f"MAX_CYCLES reached at cycle {cycle}")
     cycle += 1
+
+
+# A native checker ends the simulation after four visible LED changes.
+_blinky_progress = {"led": 0, "changes": 0}
+
+
+@sim_output
+def blinky_check():
+    led = int(leds)
+    previous = _blinky_progress["led"]
+    if led != previous:
+        assert led == (previous ^ 15), f"unexpected LED transition {previous} to {led}"
+        _blinky_progress["led"] = led
+        _blinky_progress["changes"] += 1
+        if _blinky_progress["changes"] == 4:
+            print("Blinky observed four LED transitions")
+            sim_finish()
+
+
+if DEMO == "blinky":
+    MAIN(blinky_check)

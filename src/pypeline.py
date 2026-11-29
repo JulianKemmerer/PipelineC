@@ -40,6 +40,7 @@ import inspect as _inspect
 import itertools as _itertools
 import json as _json
 import os as _os
+from pathlib import PurePosixPath as _PurePosixPath
 import re as _re
 
 # VHDL-93/2008 reserved words (case-insensitive). PY_TO_LOGIC mangles Python
@@ -8260,7 +8261,7 @@ def type_from_bytes(t, data, endian: str = "little"):
 # ─────────────────────────────────────────────
 # Host-side export registry
 #
-# What gets written into a build's `<out_dir>/host/pypeline_host_types.py` --
+# What gets written into a build's `<out_dir>/software/pypeline_host_types.py` --
 # the standalone, stdlib-only module a host program copies to a machine that
 # has no Pypeline checkout (see src/pypeline_host.py for the generator, and
 # docs/pypeline_guide.md's "Host-Side Generated Types").
@@ -8284,6 +8285,39 @@ def type_from_bytes(t, data, endian: str = "little"):
 _HOST_EXPORTS: dict = {}
 # exported constant name -> value, insertion-ordered.
 _HOST_VALUES: dict = {}
+# Relative software artifact path -> immutable file contents for this import.
+_SOFTWARE_FILES: dict = {}
+
+
+def software_file(path, data) -> None:
+    """Register text or bytes to write below the build's software directory."""
+    relative = _PurePosixPath(path)
+    if (
+        not relative.parts
+        or relative.is_absolute()
+        or ".." in relative.parts
+        or "\\" in str(relative)
+        or "\0" in str(relative)
+        or relative.parts[0] == "pypeline_host_types.py"
+    ):
+        raise ValueError(f"invalid software file path {str(path)!r}")
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    if not isinstance(data, bytes):
+        raise TypeError("software_file data must be text or bytes")
+    key = relative.as_posix()
+    previous = _SOFTWARE_FILES.get(key)
+    if previous is not None:
+        if previous != data:
+            raise ValueError(
+                f"conflicting software file {key!r}. "
+                "Use firmware.build(name=...) for separate firmware projects."
+            )
+        return
+    for existing in _SOFTWARE_FILES:
+        if existing.startswith(key + "/") or key.startswith(existing + "/"):
+            raise ValueError(f"software file {key!r} conflicts with {existing!r}")
+    _SOFTWARE_FILES[key] = data
 
 
 def _host_register(t, endian: str = "little") -> None:
@@ -8381,6 +8415,7 @@ def _host_reset() -> None:
     see docs on canonical-name determinism)."""
     _HOST_EXPORTS.clear()
     _HOST_VALUES.clear()
+    _SOFTWARE_FILES.clear()
 
 
 # ─────────────────────────────────────────────

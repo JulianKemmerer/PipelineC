@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from pypeline import (
+    Feedback,
     MAIN,
     Reg,
     Wire,
@@ -12,6 +13,7 @@ from pypeline import (
     uint32_t,
 )
 from cpu.mem_map import AddressMap
+from cpu.mem_map_port import riscv_mem_map_mod_out_t
 from riscv.sim_ctrl import make_sim_ctrl_device
 from riscv import firmware
 from riscv.single_cycle import make_rv32i_single_cycle_core, riscv_out_t
@@ -35,9 +37,9 @@ fw = firmware.build(
 core = make_rv32i_single_cycle_core(
     imem_init=fw.imem_init,
     dmem_init=fw.dmem_init,
-    mem_map=make_sim_ctrl_device(tohost=layout.tohost),
     layout=layout,
 )
+sim_ctrl_device = make_sim_ctrl_device(tohost=layout.tohost)
 # Generator and CPU share the default clock.
 cpu_rst: Wire[uint1_t] = make_reset()
 cycle: Wire[uint32_t]
@@ -53,12 +55,17 @@ def reset_gen():
 
 @MAIN(reset=cpu_rst, reset_registers="all")
 def riscv() -> riscv_out_t:
+    mem_map_rsp: Feedback[riscv_mem_map_mod_out_t]
+    device_halt: Feedback[uint1_t]
     sim_assert(cycle < 9000, f"reset demo timed out at {cycle}")
-    o = core()
+    o = core(mem_map_rsp=mem_map_rsp, device_halt=device_halt)
     if (cycle == RESET_AT) | (cycle == RESET_AT + 1):
         sim_print(f"reset cycle={cycle} pc={o.pc}", debug=True)
         sim_assert(
             (o.pc == RESET_VECTOR) == (cycle == RESET_AT + 1),
             f"restart pc={o.pc} at {cycle}",
         )
+    mm_out = sim_ctrl_device(req=o.mem_map_req)
+    mem_map_rsp = mm_out.rsp
+    device_halt = mm_out.halt
     return o

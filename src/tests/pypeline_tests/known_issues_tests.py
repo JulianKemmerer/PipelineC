@@ -56,11 +56,55 @@ SWEEP_FLOAT32_BLOCKED = {
 
 def get_tests() -> list:
     tests = [
+        # Issue #192's Python form. The unassigned arm of a conditional
+        # Feedback has no drive in VHDL. Native sim reads its initial zero.
+        Test(
+            "feedback_missing_default_known_issue",
+            "known_issues",
+            [
+                PYPELINE_SIM_DEBUG,
+                INST_DIR / "feedback_missing_default_design.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+            ],
+            needs_out_dir=True,
+            expect_fail=True,
+            requires=["ghdl"],
+        ),
+        # A hyphen survives in the sim-control entity's generated name.
+        Test(
+            "sim_control_hyphen_known_issue",
+            "known_issues",
+            [PYPELINEC, INST_DIR / "sim-control_design.py", "--comb", "--no_synth"],
+            needs_out_dir=True,
+            expect_fail=True,
+        ),
+        # A plain binding of a struct is inferred by the elaborator, but the
+        # native AST rewriter only supports field stores on typed locals.
+        Test(
+            "native_untyped_struct_store_known_issue",
+            "known_issues",
+            [
+                PYPELINE_SIM_DEBUG,
+                INST_DIR / "native_untyped_struct_store_design.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+            ],
+            needs_out_dir=True,
+            expect_fail=True,
+            requires=["ghdl"],
+        ),
         # VHDL generation tries to parse Python's boolean spelling as a number.
         Test(
-            "bool_constant_known_issue", "known_issues",
+            "bool_constant_known_issue",
+            "known_issues",
             [PYPELINEC, INST_DIR / "bool_constant_design.py", "--comb", "--no_synth"],
-            needs_out_dir=True, expect_fail=True,
+            needs_out_dir=True,
+            expect_fail=True,
         ),
         # Issue #411. A local first assigned inside a runtime if (if/else or ternary) is
         # unknown after the if; native simulation runs both as a mux.

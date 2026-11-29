@@ -21,36 +21,45 @@ WHY IT CANNOT DRIFT. Nothing here re-derives the layout. The leaf walk
 (`_enumerate_leaves`), the leaf sizing (`_leaf_bit_width`), the total
 (`byte_length`) and the mask/sign rule (`_sim_cast_params`) are the very
 functions `type_to_bytes` and the hardware generator `make_type_to_bytes` use.
-One walk, three consumers. Since `type_to_bytes` is in turn asserted equal to
-simulated hardware (`inst/type_bytes_sw_test.py::test_sw_matches_hw`) and the
+One walk, four consumers: `c_typedefs` takes its C field offsets from the same
+leaves. Since `type_to_bytes` is in turn asserted equal to simulated hardware
+(`inst/type_bytes_sw_test.py::test_sw_matches_hw`) and the
 generated module is asserted equal to `type_to_bytes`
 (`inst/host_types_test.py`), the chain is: generated host module == in-repo
 software == native-sim hardware == VHDL hardware.
 
-WHAT LANDS WHERE. One file, `<out_dir>/host/pypeline_host_types.py`, written by
-`write_host_types()` from `PY_TO_LOGIC.PARSE_FILE_FOR_BUILD`, after a build's first
-parse of a `.py` design. Nothing
-is written when a design serializes no struct.
+WHAT LANDS WHERE. write_software() writes pypeline_host_types.py and the
+software files the design registered, such as firmware sources and binaries.
+The compiler writes them under <out_dir>/software/ after importing the design.
 
-Design notes: docs/pypeline_DESIGN.md, "One walk, three consumers". User guide:
+Design notes: docs/pypeline_DESIGN.md#one-walk-four-consumers. User guide:
 docs/pypeline_guide.md, "Host Type Export Declarations".
 """
 
 import os
+import re
+import tempfile
+from pathlib import Path
 
 from pypeline import (
+    _access_expr,
     _array_elem_ctype,
     _array_len,
     _bytes_type_key,
+    _check_bytes_type,
     _enumerate_leaves,
     _leaf_bit_width,
     _sim_cast_params,
+    _SOFTWARE_FILES,
+    DECLARED_FILES,
     byte_length,
     host_exports,
 )
 
+# File name of the standalone Python serializer.
 MODULE_NAME = "pypeline_host_types"
-HOST_SUBDIR = "host"
+# Output subtree managed by write_software.
+SOFTWARE_SUBDIR = "software"
 
 # struct-module format characters for the leaf widths that have one. A type
 # whose every leaf is one of these (and which is otherwise flat) gets a
@@ -660,23 +669,178 @@ def generate(exports, values, src_file):
     return "\n".join(lines)
 
 
-def write_host_types(out_dir, src_file, exports=None, values=None):
-    """Write `<out_dir>/host/pypeline_host_types.py` for the current build.
+# C11 keywords and GCC extensions that are keywords in the firmware compiler.
+_C_KEYWORDS = frozenset(
+    """auto break case char const continue default do double else enum extern
+    float for goto if inline int long register restrict return short signed
+    sizeof static struct switch typedef union unsigned void volatile while
+    _Alignas _Alignof _Atomic _Bool _Complex _Generic _Imaginary _Noreturn
+    _Static_assert _Thread_local asm typeof __asm __asm__ __typeof __typeof__
+    __attribute __attribute__ __extension__""".split()
+)
 
-    Returns the path written, or None when the design registered no type --
-    a design that never puts a struct on a wire gets no host file, rather than
-    an empty one.
+
+def _is_c_identifier(name):
+    return (
+        bool(re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", name)) and name not in _C_KEYWORDS
+    )
+
+
+def _c_leaves(t):
+    offset = 0
+    for path, leaf in _enumerate_leaves(t):
+        size = (_leaf_bit_width(leaf) + 7) // 8
+        yield _access_expr("", path).lstrip("."), size, offset
+        offset += size
+
+
+def check_c_layout(t):
+    """Check the packed layout against RV32 ILP32 C and return its alignment."""
+    _check_bytes_type(t, "check_c_layout")
+    structs = [record for record in _deps(t) if _kind(record) == "struct"]
+    for record in dict.fromkeys([*structs, t]):
+        alignment = 1
+        for name, size, offset in _c_leaves(record):
+            field = record.__name__ + ("." + name if name else "")
+            if size not in (1, 2, 4, 8):
+                raise ValueError(
+                    f"{field} occupies {size} bytes. Use a 1, 2, 4 or 8 byte field."
+                )
+            if offset % size:
+                raise ValueError(
+                    f"{field} at byte {offset} needs {size}-byte alignment. "
+                    f"Add a {size - offset % size}-byte padding field before it."
+                )
+            alignment = max(alignment, size)
+        length = byte_length(record)
+        # Nested structs need their own padding even when a following sibling
+        # would happen to make the enclosing struct the right size.
+        if length == 0 or length % alignment:
+            raise ValueError(
+                f"{record.__name__} has size {length} and needs {alignment}-byte alignment. "
+                "Add a trailing padding field."
+            )
+    return alignment
+
+
+def _c_declaration(t, name):
+    if _kind(t) == "array":
+        return _c_declaration(_array_elem_ctype(t), f"{name}[{_array_len(t)}]")
+    if _kind(t) == "struct":
+        return f"{t.__name__} {name}"
+    prefix = "int" if _leaf_signed(t) else "uint"
+    return f"{prefix}{byte_length(t) * 8}_t {name}"
+
+
+def c_typedefs(types):
+    """Generate natural-alignment C records with assertions for every leaf."""
+    lines = ["#include <stddef.h>", "#include <stdint.h>"]
+    emitted = {}
+    for t in types:
+        check_c_layout(t)
+        for record in _deps(t):
+            if _kind(record) != "struct":
+                continue
+            name = record.__name__
+            if not _is_c_identifier(name):
+                raise ValueError(f"invalid C struct name {name!r}")
+            canonical = _bytes_type_key(record)
+            if name in emitted:
+                if emitted[name] != canonical:
+                    raise ValueError(f"different C structs share the name {name!r}")
+                continue
+            emitted[name] = canonical
+            lines.extend(("", "typedef struct {"))
+            for field, field_t in record.__annotations__.items():
+                if not _is_c_identifier(field):
+                    raise ValueError(f"invalid C field {name}.{field}")
+                lines.append(f"    {_c_declaration(field_t, field)};")
+            lines.append(f"}} {name};")
+            lines.append(
+                f'_Static_assert(sizeof({name}) == {byte_length(record)}, "{name} size");'
+            )
+            for field, _, offset in _c_leaves(record):
+                lines.append(
+                    f"_Static_assert(offsetof({name}, {field}) == {offset}, "
+                    f'"{name}.{field} offset");'
+                )
+    return "\n".join(lines) + "\n"
+
+
+def _write_if_changed(path, data):
+    if path.is_file() and path.read_bytes() == data:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        try:
+            tmp.write(data)
+            tmp.close()
+            os.replace(src=tmp.name, dst=path)
+        finally:
+            if os.path.exists(tmp.name):
+                os.unlink(tmp.name)
+
+
+def write_software(out_dir, src_file):
+    """Write this import's software files and return its host module path, if any."""
+    root = Path(os.path.abspath(out_dir)) / SOFTWARE_SUBDIR
+    files = dict(_SOFTWARE_FILES)
+    exports, values = host_exports()
+    module = MODULE_NAME + ".py"
+    if exports:
+        files[module] = generate(exports, values, src_file).encode("utf-8")
+    if root.is_symlink():
+        raise ValueError(f"software directory is a symlink: {root}")
+
+    # A prebuilt ELF can be taken directly from a previous export in this
+    # directory. The current import's declared inputs must remain readable
+    # for later imports and for the next identical command.
+    protected = set()
+    if root.is_dir():
+        for filename in DECLARED_FILES():
+            source = Path(filename)
+            for path in (source, source.resolve()):
+                if root in path.parents:
+                    protected.add(path)
+                    protected.update(path.parents)
+        for relative, data in files.items():
+            path = root / relative
+            if path in protected and (not path.is_file() or path.read_bytes() != data):
+                raise ValueError(f"software output {path} would overwrite a declared input")
+
+    # Discard unregistered files and empty directories before writes, including
+    # paths that change from files to directories (or vice versa).
+    for directory, subdirs, names in os.walk(root, topdown=False):
+        parent = Path(directory)
+        for name in names + subdirs:
+            path = parent / name
+            if path in protected:
+                continue
+            if path.is_dir() and not path.is_symlink():
+                if not any(path.iterdir()):
+                    path.rmdir()
+            elif path.is_symlink() or path.relative_to(root).as_posix() not in files:
+                path.unlink()
+    for relative, data in sorted(files.items()):
+        _write_if_changed(root / relative, data)
+    if root.is_dir() and not any(root.iterdir()):
+        root.rmdir()
+    return str(root / module) if exports else None
+
+
+def export_software(out_dir, src_file):
+    """write_software for a compiler run, which prints the host module's path.
+
+    Non-fatal on purpose: the software is an additional artifact, not part of
+    the hardware. A design the generator cannot express (a struct field named
+    like a generated attribute, say) still gets its HDL or its simulation, and
+    the warning makes the omission visible. PY_TO_LOGIC.PARSE_FILE_FOR_BUILD
+    and pypeline_sim.run_sim both export through here.
     """
-    if exports is None or values is None:
-        reg_exports, reg_values = host_exports()
-        exports = reg_exports if exports is None else exports
-        values = reg_values if values is None else values
-    if not exports:
-        return None
-    text = generate(exports, values, src_file)
-    host_dir = os.path.join(out_dir, HOST_SUBDIR)
-    os.makedirs(host_dir, exist_ok=True)
-    path = os.path.join(host_dir, MODULE_NAME + ".py")
-    with open(path, "w") as f:
-        f.write(text)
-    return path
+    try:
+        path = write_software(out_dir, src_file)
+    except Exception as err:
+        print(f"WARNING: could not write software files: {err}", flush=True)
+        return
+    if path is not None:
+        print("Host software types:", path, flush=True)

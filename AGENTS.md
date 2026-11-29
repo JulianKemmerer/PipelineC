@@ -167,6 +167,10 @@ For test-runner commands, see [Testing](#testing).
   Elaborating the design in the up-to-date check took WireGuard's check from 2 s to
   68 s; declaring the files an import reads (`pypeline.depends_on`) catches the same
   firmware edits and keeps it at 2 s.
+- **Keep a handed-off plan current.** Apply each decision the human makes while you
+  plan to the plan text before handing it off, its Deferred and follow-up lists
+  included. The implementing session copies the plan into code and docs, so an option
+  the human rejected must not survive in it, even as deferred work.
 - Implement agreed designs faithfully. Don't add heuristic bounds, arbitrary floors or
   behavioral limits nobody asked for unless they're confirmed and tested.
 - If a simplification turns out unsafe during implementation, fix it and say so plainly.
@@ -382,7 +386,10 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   makes focused testing harder. Follow the test review's guidance on preserving
   coverage while sharing setup; do not merge or delete tests merely to reduce file
   counts. When adding a `test_*` function, verify that the registered invocation
-  runs it: importing a design through `pypelinec` skips its `__main__` test harness.
+  runs it: importing a design through `pypelinec` skips its `__main__` test harness,
+  and a file whose `__main__` calls its cases by name (`double_parse_file_test.py`)
+  rather than through `_test_main.run_module_tests()` needs the new call added there.
+  Check the registered run's log for the new case's output.
 - **Layout in `inst/`:** `*_test.py` files are registered tests (`registration_audit_test`
   enforces that every one is registered), `*_design.py` files are fixtures. Keep
   regression cases and known-issue reproducers in these files rather than inlining
@@ -470,6 +477,10 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   [Documentation conventions](docs/pypeline_DESIGN.md#documentation-conventions).
 - **Edit in place.** Change the section that already covers the subject. Never append
   summary paragraphs or trailing notes.
+- **Re-read what a scripted edit wrote.** After a script, `sed` or multi-line
+  replacement, read the changed lines in the file. A literal `\n` in Markdown, a
+  sentence run onto the last item of a list, or a module docstring replaced by an
+  import passes every test, the link test included.
 - **Audience separation.** User guides (`README.md`, `docs/README.md`,
   `docs/pypeline_guide.md`) cover user workflows, CLI usage and behavior in plain
   terms. Implementation details and internal data structures belong in the module's

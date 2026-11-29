@@ -73,7 +73,7 @@ mkdir -p "$PDW_BUILD/air-t-host"
 cp examples/pypeline/dsp/pdw/airt_pdw_test.py \
    examples/pypeline/dsp/pdw/gr_pdw_record.py \
    examples/pypeline/dsp/pdw/pdw_verify.py \
-   "$PDW_BUILD/host/pypeline_host_types.py" "$PDW_BUILD/air-t-host/"
+   "$PDW_BUILD/software/pypeline_host_types.py" "$PDW_BUILD/air-t-host/"
 python3 "$PDW_BUILD/air-t-host/airt_pdw_test.py" --dry-run --rate 125e6
 ```
 
@@ -742,7 +742,7 @@ the radio**, with no Pypeline checkout:
 | `pdw_verify.py` | the independent FFT check of a record against its samples |
 
 `pypeline_host_types.py` is generated and must not be edited. Every `pypelinec`
-build of `top.py` drops it in `<out_dir>/host/`, and
+build of `top.py` drops it in `<out_dir>/software/`, and
 `python3 pdw_host_gen.py <dir>` produces the same file without a build. It comes
 from the same leaf walk the hardware serializer is built from, so the frame this
 project sends cannot disagree with the frame the hardware expects. Nothing generated is committed — no

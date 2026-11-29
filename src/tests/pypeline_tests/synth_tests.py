@@ -85,6 +85,8 @@ SYNTH_TEST_FILES = [
     ("vga_test_pattern.py", EXAMPLES_PYPELINE_DIR, ["--comb"], VIVADO),
     ("float32_add_test.py", INST_DIR, ["--comb"], DM),
     ("float_ops_test.py", INST_DIR, ["--comb"], DM),
+    # The four register device kinds and their generated map.
+    ("mem_map_synth_top.py", INST_DIR, ["--comb"], DM),
     ("fixed_point_test.py", INST_DIR, ["--comb"], DM),
     # DSP primitives added for the PDW measurement engine. Native sim never
     # emits VHDL, so a synthesis run is the only thing that can catch e.g. a

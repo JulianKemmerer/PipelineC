@@ -752,12 +752,17 @@ def get_tests() -> list:
                     requires=[riscv_gcc],
                 )
             )
-    # The C demo exits through bootstrap.S after checking its checksum.
-    # Both settings are explicit because the top defaults to traps. With
-    # traps, it also validates an ECALL and MRET through the C handler.
+    # The checksum demo covers both trap configurations. The MMIO demos
+    # check compute and FIFO accesses, and blinky finishes in its native checker.
     for name, extra_args in (
         ("example_riscv_top_sim", ["-D", "WITH_TRAPS=0"]),
         ("example_riscv_top_with_traps_sim", ["-D", "WITH_TRAPS=1"]),
+        ("example_riscv_top_compute_sim", ["-D", "DEMO=compute"]),
+        ("example_riscv_top_loopback_sim", ["-D", "DEMO=loopback"]),
+        (
+            "example_riscv_top_blinky_sim",
+            ["-D", "DEMO=blinky", "-D", "BLINK_CYCLES=32"],
+        ),
     ):
         tests.append(
             Test(
@@ -776,8 +781,24 @@ def get_tests() -> list:
                 requires=[riscv_gcc],
             )
         )
-    # The exported firmware Makefile builds the import's words, its ELF runs
-    # through -D FIRMWARE, and an unchanged export rewrites no file.
+    # Firmware exercises all byte lanes, nested members and native-width fields.
+    tests.append(
+        Test(
+            "riscv_mmio_fields_test",
+            "native_sim",
+            [
+                PYPELINEC,
+                INST_DIR / "riscv_mmio_fields_test.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+            ],
+            needs_out_dir=True,
+            requires=[riscv_gcc],
+        )
+    )
+    # Copy both exported projects, rebuild their RAM images and boot the ELFs.
     tests.append(
         Test(
             "riscv_firmware_makefile_test",

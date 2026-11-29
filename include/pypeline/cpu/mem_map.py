@@ -1,6 +1,25 @@
-"""Compile-time CPU address windows for firmware and hardware."""
+"""CPU address windows, register devices and firmware header generation."""
 
 from dataclasses import dataclass
+import inspect
+import keyword
+from types import MappingProxyType
+from typing import NamedTuple
+
+from pypeline import *
+from pypeline import (
+    _collect_struct_types,
+    _exec_generated_func,
+    _name_digest,
+    _name_identity,
+)
+from pypeline_host import _is_c_identifier, c_typedefs, check_c_layout
+from cpu.mem_map_port import (
+    address_in_range,
+    riscv_mem_map_mod_in_t,
+    riscv_mem_map_mod_out_t,
+)
+from stream import make_stream_interface
 
 # First byte of data RAM.
 DMEM_BASE_ADDR = 0x4000_0000
@@ -57,3 +76,504 @@ class AddressMap:
     @property
     def mmio_last(self):
         return self.mmio_base + self.mmio_size - 1
+
+
+# Polling helpers share the legacy argument order. The blocking macros assign the
+# typed payload, while the size-based helpers work on arbitrary byte sequences.
+_HANDSHAKE_HELPERS = r"""
+#define mm_handshake_write(hs_name, in_ptr) do { \
+    while (mm_##hs_name->hs_name##_valid) {} \
+    mm_##hs_name->hs_name = *(in_ptr); \
+    mm_##hs_name->hs_name##_valid = 1; \
+} while (0)
+
+#define mm_handshake_read(out_ptr, hs_name) do { \
+    while (!mm_##hs_name->hs_name##_valid) {} \
+    *(out_ptr) = mm_##hs_name->hs_name; \
+    mm_##hs_name->hs_name##_valid = 0; \
+} while (0)
+
+#define mm_handshake_try_read(success_ptr, out_ptr, hs_name) do { \
+    *(success_ptr) = 0; \
+    if (mm_##hs_name->hs_name##_valid) { \
+        *(out_ptr) = mm_##hs_name->hs_name; \
+        mm_##hs_name->hs_name##_valid = 0; \
+        *(success_ptr) = 1; \
+    } \
+} while (0)
+
+static inline int try_write_handshake(volatile void *hs_data,
+    volatile uint32_t *hs_valid, const volatile void *data_in, int size)
+{
+    if (*hs_valid) {
+        return 0;
+    }
+    for (int i = 0; i < size; ++i) {
+        ((volatile uint8_t *)hs_data)[i] = ((const volatile uint8_t *)data_in)[i];
+    }
+    *hs_valid = 1;
+    return 1;
+}
+
+static inline int try_read_handshake(volatile void *data_out, int size,
+    const volatile void *hs_data, volatile uint32_t *hs_valid)
+{
+    if (!*hs_valid) {
+        return 0;
+    }
+    for (int i = 0; i < size; ++i) {
+        ((volatile uint8_t *)data_out)[i] = ((const volatile uint8_t *)hs_data)[i];
+    }
+    *hs_valid = 0;
+    return 1;
+}"""
+
+
+class _Device(NamedTuple):
+    base: int
+    size: int
+    alignment: int
+    hardware: object
+    regs_t: object
+    inputs_t: object
+    outputs_t: object
+    has_halt: bool
+    stream_device: bool
+
+
+class MemoryMap:
+    """Place devices inside an AddressMap's MMIO window."""
+
+    def __init__(self, *, layout=AddressMap()):
+        self.layout = layout
+        # Entries stay in declaration order for generated ports and header macros.
+        self._devices = {}
+        # A map retains its hardware function after the first freeze.
+        self._frozen = None
+
+    def add(
+        self,
+        name,
+        device=None,
+        *,
+        base=None,
+        size=None,
+        ctrl_regs_t=None,
+        status_regs_t=None,
+        handshake_mm_write=None,
+        handshake_mm_read=None,
+        reset=None,
+    ):
+        """Add one custom device, register struct or stream handshake."""
+        if self._frozen is not None:
+            raise ValueError(f"cannot add {name!r} to a frozen memory map")
+        folded = name.lower() if isinstance(name, str) else ""
+        if (
+            not folded
+            or not _is_c_identifier(name)
+            or folded in ("rsp", "halt", "mem_map_inputs", "mem_map_outputs")
+        ):
+            raise ValueError(f"invalid memory map device name {name!r}")
+        if folded in (n.lower() for n in self._devices):
+            raise ValueError(f"duplicate memory map device name {name!r}")
+        kinds = (
+            device,
+            ctrl_regs_t,
+            status_regs_t,
+            handshake_mm_write,
+            handshake_mm_read,
+        )
+        if sum(kind is not None for kind in kinds) != 1:
+            raise ValueError(f"{name}: choose one device or register kind")
+        if reset is not None and (
+            ctrl_regs_t is None or not isinstance(reset, ctrl_regs_t)
+        ):
+            raise ValueError(f"{name}: reset must be a value of ctrl_regs_t")
+
+        regs_t = ctrl_regs_t if ctrl_regs_t is not None else status_regs_t
+        data_t = (
+            handshake_mm_write if handshake_mm_write is not None else handshake_mm_read
+        )
+        if data_t is not None:
+            _check_field_name(name)
+            regs_t = _handshake_regs(name, data_t)
+        alignment = 4
+        if device is not None:
+            base = getattr(device, "base", None) if base is None else base
+            size = getattr(device, "size", None) if size is None else size
+        else:
+            if getattr(regs_t, "_fields", None) is None:
+                raise ValueError(f"{name}: register bank needs a Pypeline struct")
+            alignment = max(alignment, check_c_layout(regs_t))
+            if size is not None and size != byte_length(regs_t):
+                raise ValueError(
+                    f"{name}: size must equal the size of the mapped struct"
+                )
+            size = byte_length(regs_t)
+            if size % 4:
+                raise ValueError(
+                    f"{name}: mapped struct needs trailing padding to a whole word"
+                )
+        if not isinstance(size, int) or size <= 0 or size % 4:
+            raise ValueError(f"{name}: size must be a positive number of whole words")
+        if base is None:
+            base = self._next_base(size, alignment)
+        if not isinstance(base, int):
+            raise ValueError(f"{name}: base must be an integer byte address")
+
+        if ctrl_regs_t is not None:
+            if reset is None:
+                reset = sim_zero(ctrl_regs_t)
+            device = _make_control_device(ctrl_regs_t, reset, base)
+        if status_regs_t is not None:
+            device = _make_status_device(status_regs_t, base)
+        if data_t is not None:
+            device = _make_handshake_device(
+                name, data_t, regs_t, base, handshake_mm_write is not None
+            )
+        inputs_t, outputs_t, has_halt = _device_ports(name, device)
+        if inputs_t is not None or outputs_t is not None:
+            _check_field_name(name)
+        self._devices[name] = _Device(
+            base,
+            size,
+            alignment,
+            device,
+            regs_t,
+            inputs_t,
+            outputs_t,
+            has_halt,
+            data_t is not None,
+        )
+
+    def _next_base(self, size, alignment):
+        base = self.layout.mmio_base
+        for entry in sorted(self._devices.values(), key=lambda dev: dev.base):
+            base = (base + alignment - 1) // alignment * alignment
+            if base + size <= entry.base:
+                return base
+            base = max(base, entry.base + entry.size)
+        return (base + alignment - 1) // alignment * alignment
+
+    def freeze(self):
+        """Validate the windows and return the map's hardware function."""
+        if self._frozen is None:
+            previous = None
+            end = self.layout.mmio_base
+            for name, entry in sorted(
+                self._devices.items(), key=lambda pair: pair[1].base
+            ):
+                if entry.base % entry.alignment:
+                    raise ValueError(
+                        f"{name}: base must be {entry.alignment}-byte aligned"
+                    )
+                if (
+                    entry.base < self.layout.mmio_base
+                    or entry.base + entry.size - 1 > self.layout.mmio_last
+                ):
+                    raise ValueError(f"{name}: window is outside MMIO")
+                if entry.base < end:
+                    raise ValueError(f"{name}: window overlaps {previous}")
+                previous = name
+                end = entry.base + entry.size
+            self._frozen = make_mem_map(tuple(self._devices.items()))
+        return self._frozen
+
+    def c_header(self):
+        """Return the firmware's C declarations, addresses and handshake helpers."""
+        self.freeze()
+        layout = self.layout
+        structs = [
+            dev.regs_t for dev in self._devices.values() if dev.regs_t is not None
+        ]
+        lines = [
+            "#ifndef PYPELINE_MEM_MAP_H",
+            "#define PYPELINE_MEM_MAP_H",
+            c_typedefs(structs),
+            f"#define IMEM_BASE_ADDR {layout.imem_base:#x}u",
+            f"#define IMEM_SIZE {layout.imem_size:#x}u",
+            f"#define DMEM_BASE_ADDR {layout.dmem_base:#x}u",
+            f"#define DMEM_SIZE {layout.dmem_size:#x}u",
+            f"#define MEM_MAP_BASE_ADDR {layout.mmio_base:#x}u",
+        ]
+        for name, dev in self._devices.items():
+            macro = "MM_" + name.upper()
+            c_type = "uint32_t" if dev.regs_t is None else dev.regs_t.__name__
+            lines += [
+                "",
+                f"#define {macro}_ADDR {dev.base:#x}u",
+                f"#define {macro}_END_ADDR {dev.base + dev.size:#x}ull",
+                f"static volatile {c_type}* const mm_{name} = "
+                f"(volatile {c_type}*)(uintptr_t){macro}_ADDR;",
+            ]
+        lines += ["", _HANDSHAKE_HELPERS, "#endif", ""]
+        return "\n".join(lines)
+
+
+def _check_field_name(name):
+    # NamedTuple hardware fields must also be legal public Python attributes.
+    if name.startswith("_") or keyword.iskeyword(name):
+        raise ValueError(f"invalid Pypeline device field name {name!r}")
+
+
+def _device_ports(name, device):
+    if not is_hw_func(device):
+        raise ValueError(f"{name}: expected a @hw_func device")
+    args = tuple(inspect.signature(device).parameters)
+    arg_types = hw_arg_types(device)
+    if (
+        args not in (("req",), ("req", "inputs"))
+        or arg_types[0] is not riscv_mem_map_mod_in_t
+    ):
+        raise ValueError(f"{name}: device must take req and optional inputs")
+    out = getattr(device.return_t, "__annotations__", {})
+    if (
+        out.get("rsp") is not riscv_mem_map_mod_out_t
+        or out.get("halt", uint1_t) is not uint1_t
+        or set(out) - {"rsp", "halt", "outputs"}
+    ):
+        raise ValueError(
+            f"{name}: device must return rsp and optional halt and outputs"
+        )
+    return (
+        arg_types[1] if len(arg_types) == 2 else None,
+        out.get("outputs"),
+        "halt" in out,
+    )
+
+
+def _make_register_access(regs_t, base):
+    words = byte_length(regs_t) // 4
+    last = base + words * 4 - 1
+    to_bytes = make_type_to_bytes(regs_t)
+    from_bytes = make_type_from_bytes(regs_t)
+
+    @hw_func
+    def read_regs(req: riscv_mem_map_mod_in_t, regs: regs_t) -> riscv_mem_map_mod_out_t:
+        rv: riscv_mem_map_mod_out_t
+        offset_read = array_to_uint_le(req.rd_byte_ens)
+        offset_write = array_to_uint_le(req.wr_byte_ens)
+        if (offset_read | offset_write) != 0:
+            rv.addr_is_mapped = address_in_range(addr=req.addr, base=base, last=last)
+        if offset_read != 0:
+            packed = to_bytes(regs)
+            data: uint8_t[4]
+            for word in range(words):
+                if req.addr == base + word * 4:
+                    for lane in range(4):
+                        data[lane] = packed[word * 4 + lane]
+            rv.rd_data = array_to_uint_le(data)
+        return rv
+
+    @hw_func
+    def write_regs(req: riscv_mem_map_mod_in_t, regs: regs_t) -> regs_t:
+        rv = regs
+        if array_to_uint_le(req.wr_byte_ens) != 0:
+            packed = to_bytes(regs)
+            data = uint_to_array_le(req.wr_data, 8)
+            for word in range(words):
+                if req.addr == base + word * 4:
+                    for lane in range(4):
+                        if req.wr_byte_ens[lane]:
+                            packed[word * 4 + lane] = data[lane]
+            rv = from_bytes(packed)
+        return rv
+
+    return read_regs, write_regs
+
+
+def _make_control_device(regs_t, reset, base):
+    read_regs, write_regs = _make_register_access(regs_t, base)
+    out_t = struct(
+        NamedTuple(
+            "ctrl_regs_out_t",
+            [
+                ("rsp", riscv_mem_map_mod_out_t),
+                ("outputs", regs_t),
+            ],
+        )
+    )
+
+    @hw_func
+    def ctrl_regs(req: riscv_mem_map_mod_in_t) -> out_t:
+        regs: Reg[regs_t] = reset
+        rv: out_t
+        rv.rsp = read_regs(req=req, regs=regs)
+        rv.outputs = regs
+        regs = write_regs(req=req, regs=regs)
+        return rv
+
+    return ctrl_regs
+
+
+def _make_status_device(regs_t, base):
+    read_regs, _ = _make_register_access(regs_t, base)
+    out_t = struct(NamedTuple("status_regs_out_t", [("rsp", riscv_mem_map_mod_out_t)]))
+
+    @hw_func
+    def status_regs(req: riscv_mem_map_mod_in_t, inputs: regs_t) -> out_t:
+        rv: out_t
+        rv.rsp = read_regs(req=req, regs=inputs)
+        return rv
+
+    return status_regs
+
+
+def _handshake_regs(name, data_t):
+    alignment = max(4, check_c_layout(data_t))
+    size = byte_length(data_t)
+    padding = (-size - 4) % alignment
+    before_valid = -size % 4
+    after_valid = padding - before_valid
+    fields = [(name, data_t)]
+    if before_valid:
+        fields.append((name + "_padding_before_valid", uint8_t[before_valid]))
+    fields.append((name + "_valid", uint32_t))
+    if after_valid:
+        fields.append((name + "_padding_after_valid", uint8_t[after_valid]))
+    return struct(NamedTuple(name + "_handshake_t", fields))
+
+
+def _make_handshake_device(name, data_t, regs_t, base, cpu_writes):
+    read_regs, write_regs = _make_register_access(regs_t, base)
+    stream_if = make_stream_interface(data_t)
+    input_half, output_half = stream_if.fwd_t, stream_if.fb_t
+    if cpu_writes:
+        input_half, output_half = stream_if.fb_t, stream_if.fwd_t
+    # Paired interface halves must share a port name when they appear as
+    # direct hardware arguments and results. The device's inputs/outputs
+    # names are fixed, so carry each half inside an ordinary struct here.
+    # The generated map unwraps these records at the device call.
+    inputs_t = struct(NamedTuple("handshake_inputs_t", [("stream_if", input_half)]))
+    outputs_t = struct(NamedTuple("handshake_outputs_t", [("stream_if", output_half)]))
+    out_t = struct(
+        NamedTuple(
+            "handshake_out_t",
+            [
+                ("rsp", riscv_mem_map_mod_out_t),
+                ("outputs", outputs_t),
+            ],
+        )
+    )
+    prefix = "handshake_mm_write" if cpu_writes else "handshake_mm_read"
+    digest = _name_digest(_name_identity((name, regs_t, base)))
+    func_name = f"{prefix}_{digest}"
+    valid = name + "_valid"
+    lines = [
+        "@hw_func",
+        f"def {func_name}(req: riscv_mem_map_mod_in_t, inputs: inputs_t) -> out_t:",
+        "    regs: Reg[regs_t]",
+        "    rv: out_t",
+        "    rv.rsp = read_regs(req=req, regs=regs)",
+    ]
+    if cpu_writes:
+        lines += [
+            f"    rv.outputs.stream_if.stream.data = regs.{name}",
+            f"    rv.outputs.stream_if.stream.valid = regs.{valid} != 0",
+            f"    if (regs.{valid} != 0) & inputs.stream_if.ready:",
+            f"        regs.{valid} = 0",
+        ]
+    else:
+        lines += [
+            f"    rv.outputs.stream_if.ready = regs.{valid} == 0",
+            f"    if (regs.{valid} == 0) & inputs.stream_if.stream.valid:",
+            f"        regs.{name} = inputs.stream_if.stream.data",
+            f"        regs.{valid} = 1",
+        ]
+    # The pending hardware update is the base for the byte merge. In the
+    # case of simultaneous CPU and device writes the CPU's addressed lanes win.
+    lines += ["    regs = write_regs(req=req, regs=regs)", "    return rv"]
+    ns = dict(
+        globals(),
+        regs_t=regs_t,
+        inputs_t=inputs_t,
+        out_t=out_t,
+        read_regs=read_regs,
+        write_regs=write_regs,
+    )
+    for t in (regs_t, inputs_t, out_t):
+        ns.update(_collect_struct_types(t))
+    return _exec_generated_func(func_name, "\n".join(lines) + "\n", ns)
+
+
+def make_mem_map(devices):
+    def port_type(t, dev):
+        return t.__annotations__["stream_if"] if dev.stream_device else t
+
+    input_fields = [
+        (name, port_type(dev.inputs_t, dev))
+        for name, dev in devices
+        if dev.inputs_t is not None
+    ]
+    output_fields = [
+        (name, port_type(dev.outputs_t, dev))
+        for name, dev in devices
+        if dev.outputs_t is not None
+    ]
+    inputs_t = (
+        struct(NamedTuple("riscv_mem_map_inputs_t", input_fields))
+        if input_fields
+        else None
+    )
+    outputs_t = (
+        struct(NamedTuple("riscv_mem_map_outputs_t", output_fields))
+        if output_fields
+        else None
+    )
+    fields = [("rsp", riscv_mem_map_mod_out_t), ("halt", uint1_t)]
+    if outputs_t is not None:
+        fields.append(("mem_map_outputs", outputs_t))
+    out_t = struct(NamedTuple("mem_map_out_t", fields))
+    ns = dict(globals(), inputs_t=inputs_t, out_t=out_t)
+    for t in (inputs_t, out_t):
+        if t is not None:
+            ns.update(_collect_struct_types(t))
+    func_name = f"mem_map_{_name_digest(_name_identity(devices))}"
+    args = "req: riscv_mem_map_mod_in_t"
+    if inputs_t is not None:
+        args += ", mem_map_inputs: inputs_t"
+    lines = ["@hw_func", f"def {func_name}({args}) -> out_t:", "    rv: out_t"]
+    if devices:
+        lines += [
+            "    reading = array_to_uint_le(req.rd_byte_ens) != 0",
+            "    active = reading | (array_to_uint_le(req.wr_byte_ens) != 0)",
+            "    zero_ens: uint1_t[4]",
+            "    idle = riscv_mem_map_mod_in_t(addr=req.addr, wr_data=req.wr_data, "
+            "wr_byte_ens=zero_ens, rd_byte_ens=zero_ens)",
+        ]
+    for i, (name, dev) in enumerate(devices):
+        caller = f"device_{i}"
+        ns[caller] = dev.hardware
+        inputs = ""
+        if dev.inputs_t is not None:
+            argument = f"mem_map_inputs.{name}"
+            if dev.stream_device:
+                type_name = f"inputs_type_{i}"
+                ns[type_name] = dev.inputs_t
+                argument = f"{type_name}(stream_if={argument})"
+            inputs = f", inputs={argument}"
+        lines += [
+            f"    hit_{i}: uint1_t = 0",
+            "    if active:",
+            f"        hit_{i} = address_in_range(addr=req.addr, "
+            f"base={dev.base}, last={dev.base + dev.size - 1})",
+            f"    req_{i} = idle",
+            f"    if hit_{i}:",
+            f"        req_{i} = req",
+            f"    dev_{i} = {caller}(req=req_{i}{inputs})",
+            f"    if hit_{i}:",
+            f"        rv.rsp.addr_is_mapped = dev_{i}.rsp.addr_is_mapped",
+            "        if reading:",
+            f"            rv.rsp.rd_data = dev_{i}.rsp.rd_data",
+        ]
+        if dev.has_halt:
+            lines.append(f"    rv.halt = rv.halt | dev_{i}.halt")
+        if dev.outputs_t is not None:
+            suffix = ".stream_if" if dev.stream_device else ""
+            lines.append(f"    rv.mem_map_outputs.{name} = dev_{i}.outputs{suffix}")
+    lines.append("    return rv")
+    mem_map = _exec_generated_func(func_name, "\n".join(lines) + "\n", ns)
+    mem_map.inputs_t = inputs_t
+    mem_map.outputs_t = outputs_t
+    mem_map.devices = MappingProxyType(dict(devices))
+    return mem_map

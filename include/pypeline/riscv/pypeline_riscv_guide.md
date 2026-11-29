@@ -37,94 +37,108 @@ computes and an earlier one uses in the same cycle.
 
 ```mermaid
 flowchart LR
-    n0["pc_register"]
-    n1["if_stage"]
-    n2["id_stage"]
-    n3["ex_stage"]
-    n4["mem_stage"]
-    n5["wb_stage"]
+    n2["pc_register"]
+    n3["if_stage"]
+    n4["id_stage"]
+    n5["ex_stage"]
+    n6["mem_stage"]
+    n7["wb_stage"]
+    subgraph inputs[" "]
+        n0["mem_map_rsp<br>input  riscv_mem_map_mod_out_t (33b)"]
+        n1["device_halt<br>input  uint1_t (1b)"]
+    end
+    style inputs fill:none,stroke:none
     subgraph outputs[" "]
-        n6["pc<br>output  uint32_t (32b)"]
-        n7["device_status<br>output  uint32_t (32b)"]
         n8["mem_out_of_range<br>output  uint1_t (1b)"]
-        n9["illegal_instruction<br>output  uint1_t (1b)"]
-        n10["halt<br>output  uint1_t (1b)"]
+        n9["mem_map_req<br>output  riscv_mem_map_mod_in_t (72b)"]
+        n10["pc<br>output  uint32_t (32b)"]
+        n11["illegal_instruction<br>output  uint1_t (1b)"]
+        n12["halt<br>output  uint1_t (1b)"]
     end
     style outputs fill:none,stroke:none
-    n0 -->|"pc_out.pc"| n1
-    n0 -->|"pc_out.running"| n2
-    n0 -->|"pc_out.running"| n4
-    n0 -->|"pc_out.pc"| n6
-    n0 -->|"pc_out.halt"| n10
-    n1 -->|"if_out: pc, instr"| n2
-    n1 -->|"if_out: pc, pc_plus4"| n3
-    n1 -->|"if_out.pc"| n4
-    n1 -->|"if_out.pc_plus4"| n5
-    n2 -->|"id_stage → ex_stage.id_out"| n3
-    n2 -->|"id_out: read_data2, decoded"| n4
-    n2 -->|"id_out.decoded"| n5
-    n2 -->|"id_out.decoded.illegal_instruction"| n9
-    n3 -.->|"ex_out.next_pc"| n0
-    n3 -->|"ex_out.alu_result"| n4
-    n3 -->|"ex_out.alu_result"| n5
-    n4 -->|"mem_out: read_data, device_halt"| n5
-    n4 -->|"mem_out.device_status"| n7
-    n4 -->|"mem_out.mem_out_of_range"| n8
-    n5 -.->|"wb_out.halt"| n0
-    n5 -.->|"wb_out.rd_write"| n2
-    n5 ~~~ n6
+    n0 -->|"mem_map_rsp"| n6
+    n1 -->|"device_halt"| n7
+    n2 -->|"pc_out.pc"| n3
+    n2 -->|"pc_out.running"| n4
+    n2 -->|"pc_out.running"| n6
+    n2 -->|"pc_out.pc"| n10
+    n2 -->|"pc_out.halt"| n12
+    n3 -->|"if_out: pc, instr"| n4
+    n3 -->|"if_out: pc, pc_plus4"| n5
+    n3 -->|"if_out.pc"| n6
+    n3 -->|"if_out.pc_plus4"| n7
+    n4 -->|"id_stage → ex_stage.id_out"| n5
+    n4 -->|"id_out: read_data2, decoded"| n6
+    n4 -->|"id_out.decoded"| n7
+    n4 -->|"id_out.decoded.illegal_instruction"| n11
+    n5 -.->|"ex_out.next_pc"| n2
+    n5 -->|"ex_out.alu_result"| n6
+    n5 -->|"ex_out.alu_result"| n7
+    n6 -->|"mem_out.read_data"| n7
+    n6 -->|"mem_out.mem_out_of_range"| n8
+    n6 -->|"mem_out.mem_map_req"| n9
+    n7 -.->|"wb_out.halt"| n2
+    n7 -.->|"wb_out.rd_write"| n4
+    n7 ~~~ n8
 ```
 
 With traps, the example's default, the trap unit selects the final next PC and register write.
 
 ```mermaid
 flowchart LR
-    n0["pc_register"]
-    n1["if_stage"]
-    n2["id_stage"]
-    n3(("& ~<br>2 ops"))
-    n4["ex_stage"]
-    n5["mem_stage"]
-    n6["wb_stage"]
-    n7["trap_unit"]
+    n2["pc_register"]
+    n3["if_stage"]
+    n4["id_stage"]
+    n5(("& ~<br>2 ops"))
+    n6["ex_stage"]
+    n7["mem_stage"]
+    n8["wb_stage"]
+    n9["trap_unit"]
+    subgraph inputs[" "]
+        n0["device_halt<br>input  uint1_t (1b)"]
+        n1["mem_map_rsp<br>input  riscv_mem_map_mod_out_t (33b)"]
+    end
+    style inputs fill:none,stroke:none
     subgraph outputs[" "]
-        n8["pc<br>output  uint32_t (32b)"]
-        n9["device_status<br>output  uint32_t (32b)"]
-        n10["illegal_instruction<br>output  uint1_t (1b)"]
-        n11["mem_out_of_range<br>output  uint1_t (1b)"]
-        n12["halt<br>output  uint1_t (1b)"]
+        n10["pc<br>output  uint32_t (32b)"]
+        n11["illegal_instruction<br>output  uint1_t (1b)"]
+        n12["mem_out_of_range<br>output  uint1_t (1b)"]
+        n13["mem_map_req<br>output  riscv_mem_map_mod_in_t (72b)"]
+        n14["halt<br>output  uint1_t (1b)"]
     end
     style outputs fill:none,stroke:none
-    n0 -->|"pc_out.pc"| n1
-    n0 -->|"pc_out.running"| n2
-    n0 -->|"pc_out.running"| n3
-    n0 -->|"pc_out.running"| n7
-    n0 -->|"pc_out.pc"| n8
-    n0 -->|"pc_out.halt"| n12
-    n1 -->|"if_out: pc, instr"| n2
-    n1 -->|"if_out.fetch_fault"| n3
-    n1 -->|"if_out: pc, pc_plus4"| n4
-    n1 -->|"if_out.pc"| n5
-    n1 -->|"if_out.pc_plus4"| n6
-    n1 -->|"if_out: pc, instr, fetch_fault"| n7
-    n2 -->|"id_stage → ex_stage.id_out"| n4
-    n2 -->|"id_out: read_data2, decoded"| n5
-    n2 -->|"id_out.decoded"| n6
-    n2 -->|"id_out: decoded, read_data1"| n7
-    n3 -->|"mem_stage.running"| n5
-    n4 -->|"ex_out.alu_result"| n5
-    n4 -->|"ex_out.alu_result"| n6
-    n4 -->|"ex_out.next_pc"| n7
-    n5 -.->|"mem_out.device_halt"| n0
-    n5 -->|"mem_out: read_data, device_halt"| n6
-    n5 -->|"mem_out: misaligned, mem_out_of_range"| n7
-    n5 -->|"mem_out.device_status"| n9
-    n5 -->|"mem_out.mem_out_of_range"| n11
-    n6 -->|"wb_out.rd_write"| n7
-    n7 -.->|"trap_out.next_pc"| n0
-    n7 -.->|"trap_out.rd_write"| n2
-    n7 -->|"trap_out.illegal_instruction"| n10
-    n7 ~~~ n8
+    n0 -.->|"device_halt"| n2
+    n0 -->|"device_halt"| n8
+    n1 -->|"mem_map_rsp"| n7
+    n2 -->|"pc_out.pc"| n3
+    n2 -->|"pc_out.running"| n4
+    n2 -->|"pc_out.running"| n5
+    n2 -->|"pc_out.running"| n9
+    n2 -->|"pc_out.pc"| n10
+    n2 -->|"pc_out.halt"| n14
+    n3 -->|"if_out: pc, instr"| n4
+    n3 -->|"if_out.fetch_fault"| n5
+    n3 -->|"if_out: pc, pc_plus4"| n6
+    n3 -->|"if_out.pc"| n7
+    n3 -->|"if_out.pc_plus4"| n8
+    n3 -->|"if_out: pc, instr, fetch_fault"| n9
+    n4 -->|"id_stage → ex_stage.id_out"| n6
+    n4 -->|"id_out: read_data2, decoded"| n7
+    n4 -->|"id_out.decoded"| n8
+    n4 -->|"id_out: decoded, read_data1"| n9
+    n5 -->|"mem_stage.running"| n7
+    n6 -->|"ex_out.alu_result"| n7
+    n6 -->|"ex_out.alu_result"| n8
+    n6 -->|"ex_out.next_pc"| n9
+    n7 -->|"mem_out.read_data"| n8
+    n7 -->|"mem_out: misaligned, mem_out_of_range"| n9
+    n7 -->|"mem_out.mem_out_of_range"| n12
+    n7 -->|"mem_out.mem_map_req"| n13
+    n8 -->|"wb_out.rd_write"| n9
+    n9 -.->|"trap_out.next_pc"| n2
+    n9 -.->|"trap_out.rd_write"| n4
+    n9 -->|"trap_out.illegal_instruction"| n11
+    n9 ~~~ n10
 ```
 
 To refresh the core views, build the example with `--comb --no_synth`, open
@@ -147,7 +161,9 @@ byte of each region. The hardware uses `address_in_range` for membership and
 `region_offset` for the byte offset from a RAM base. Instruction fetches must be word-aligned. The IMEM base is
 the reset vector. On the example top, use `-D IMEM_BASE=...`, `DMEM_BASE`,
 `MMIO_BASE` and their corresponding `*_SIZE` parameters to set the regions.
-`TOHOST` defaults to the MMIO base and occupies two words inside it.
+`TOHOST` defaults to the MMIO base and occupies two words inside it. When
+setting `MMIO_SIZE`, allow space for all the example's register banks and
+for any gap left by a relocated `TOHOST`.
 
 RV32I leaves misaligned load/store behavior to the execution environment.
 This core supports naturally aligned accesses only. A byte may use any address,
@@ -172,10 +188,17 @@ Reload the image to restore its initial values.
 
 ## Core and device port
 
+The core's fixed bus uses `riscv_mem_map_mod_in_t` for the request and
+`riscv_mem_map_mod_out_t` for the response, both in `cpu.mem_map_port`. The
+top calls the core and its device once per clock and connects the response
+and halt request with `Feedback`.
+
 ```python
+from pypeline import MAIN, Feedback, uint1_t
 from cpu.mem_map import AddressMap
-from riscv.sim_ctrl import make_sim_ctrl_device
+from cpu.mem_map_port import riscv_mem_map_mod_out_t
 from riscv import firmware
+from riscv.sim_ctrl import make_sim_ctrl_device
 from riscv.single_cycle import make_rv32i_single_cycle_core
 
 # MMIO below both RAMs, with unmapped space between the regions.
@@ -185,34 +208,47 @@ layout = AddressMap(
 )
 fw = firmware.build(sources=[source], layout=layout)
 core = make_rv32i_single_cycle_core(
-    imem_init=fw.imem_init, dmem_init=fw.dmem_init,
-    layout=layout, mem_map=make_sim_ctrl_device(tohost=layout.tohost),
+    imem_init=fw.imem_init, dmem_init=fw.dmem_init, layout=layout,
 )
+device = make_sim_ctrl_device(tohost=layout.tohost)
+
+@MAIN
+def passed() -> uint1_t:
+    mem_map_rsp: Feedback[riscv_mem_map_mod_out_t]
+    device_halt: Feedback[uint1_t]
+    cpu = core(mem_map_rsp=mem_map_rsp, device_halt=device_halt)
+    result = device(req=cpu.mem_map_req)
+    mem_map_rsp = result.rsp
+    device_halt = result.halt
+    return result.outputs.exit_code == 1
 ```
 
-Call `core()` once per clock. Separate call sites instantiate independent cores, including when they use the same factory result. Each factory can take its own layout, firmware and device. The single-cycle result gives the current
-`pc`, `illegal_instruction`, `mem_out_of_range`, `halt` and live `device_status`.
-With traps off, ECALL, EBREAK and a device halt request each stop execution.
-With traps enabled, ECALL and EBREAK enter the handler, and the device can
-still halt the core. On the first halt
-cycle the PC identifies the stopping instruction. At the edge it returns to the
-reset vector, where it stays until reset. Register writes and RAM/MMIO
-transfers are disabled on subsequent cycles. The peripheral continues clocking.
-A testbench that needs the stopping PC or fault flags captures them on the first
+Separate call sites instantiate independent cores, including when they use
+the same factory result. Each factory can take its own layout and firmware.
+The result gives the current `pc`, `illegal_instruction`, `mem_out_of_range`,
+`halt` and `mem_map_req`. With traps off, ECALL, EBREAK and a device halt
+request each stop execution. With traps enabled, ECALL and EBREAK enter the
+handler, and the device can still halt the core. On the first halt cycle the
+PC identifies the stopping instruction. At the edge it returns to the reset
+vector, where it stays until reset. Register writes and RAM/MMIO transfers
+are disabled on subsequent cycles. The peripheral continues clocking. A
+testbench that needs the stopping PC or fault flags captures them on the first
 halt cycle. FENCE completes in one cycle. The Harvard core has read-only
 instruction memory. FENCE.I is an illegal instruction in both configurations.
 
-A custom `@hw_func` device takes `addr: uint32_t`, `wr_data: uint32_t`,
-`wr_byte_ens: uint1_t[4]` and `rd_byte_ens: uint1_t[4]` as named inputs.
-It receives a word-aligned byte address. Byte enables and store data are
-shifted to their little-endian word lanes. Both enables are clear when the
-core is idle or the address is misaligned or outside MMIO. The device
-qualifies its transfers with its address decode. Return a
-`cpu.mem_map_port.riscv_mem_map_mod_out_t` with
-`addr_is_mapped`, combinational `rd_data`, a `halt` request and a 32-bit
-`device_status` word for the caller. A one-cycle request suffices. The core
-checks the address claim for active MMIO accesses, selects the requested
-load lanes, and sign-extends LB and LH.
+The request has a word-aligned byte address (`addr`), `wr_data` and the
+four-bit lane arrays `wr_byte_ens` and `rd_byte_ens`. Store data and enables
+are shifted to their little-endian word lanes. The core clears both enables
+when it is idle or the address is misaligned or outside MMIO.
+
+A custom `@hw_func` device takes the request as `req` and can accept design
+inputs in an `inputs` argument. It returns a struct with `rsp` and optional
+`halt` and `outputs` fields. Devices qualify transfers with their address
+decode. The response claims active mapped accesses with `addr_is_mapped`
+and returns combinational `rd_data` for reads. Keep both fields zero on idle
+cycles. The core checks the claim for active MMIO accesses, selects the
+requested load lanes, and sign-extends LB and LH. Connect design-side outputs
+directly where they are used.
 
 C startup and the ISA tests report completion by writing the linked `tohost`
 symbol. This exit mailbox is a host-interface convention and can be used with
@@ -224,6 +260,78 @@ value. An even code or a partial store also fails. In hardware the device reques
 holds the raw exit code from a full-word write until reset. The example drives
 its success pin when that code equals 1. The upper word at `TOHOST + 4`
 accepts stores and both words read zero.
+
+## Memory map
+
+Build a `MemoryMap(layout=layout)` and add devices by name before calling
+`freeze()`. The frozen map is a hardware function with a `req` argument
+and an optional `mem_map_inputs` struct. Each field of that struct is named
+for the device it drives. The result carries the bus `rsp`, the OR of the
+devices' halt requests, and `mem_map_outputs` when devices expose outputs.
+Connect `rsp` and `halt` to the core through the same Feedback join shown
+above. Read design-side outputs directly from the map result.
+
+```python
+from cpu.mem_map import MemoryMap
+
+mm = MemoryMap(layout=layout)
+mm.add("sim", make_sim_ctrl_device(tohost=layout.tohost))
+mm.add("leds", ctrl_regs_t=leds_ctrl_regs_t, reset=leds_ctrl_regs_t(led=0, padding=[0, 0, 0]))
+mm.add("board", status_regs_t=board_status_regs_t)
+mm.add("fifo_in", handshake_mm_write=uint32_t)
+mm.add("fifo_out", handshake_mm_read=uint32_t)
+mem_map = mm.freeze()
+fw = firmware.build(sources=[source], layout=layout, mem_map=mm)
+```
+
+The map places devices in the next aligned space in MMIO unless you provide
+a `base=` address. A custom device needs a `size=` in bytes, or it can
+provide `base` and `size` attributes as the simulation-control device does.
+Names are C identifiers, unique ignoring case. Device names used as port
+fields must also be valid public Python field names. The map checks window
+bounds, alignment and overlap. Inspect a frozen map with
+`mem_map.devices[name].base`, `.size`, `mem_map.inputs_t`, and
+`mem_map.outputs_t`.
+
+| Device | CPU access | Design port |
+|---|---|---|
+| `ctrl_regs_t=T` | Byte-enabled reads and writes | Outputs the register value, initialized to `reset=T(...)` or zero |
+| `status_regs_t=T` | Combinational reads. Stores are accepted and ignored | Takes the current status in its inputs |
+| `handshake_mm_write=T` | Wait for valid to clear, write the data, then set valid | Drives the stream's `fwd_t`, receives its `fb_t`, and clears valid on acceptance |
+| `handshake_mm_read=T` | Wait for valid to set, read the data, then clear valid | Receives the stream's `fwd_t`, drives its `fb_t`, and captures the data when empty |
+
+Connect the FIFO's corresponding interface halves to the handshake devices.
+Each holds one transfer. The CPU's addressed byte lanes win when it writes
+the valid flag in the same cycle the device updates it. The device's stream
+data and flow control come from its registers, so they can connect to a
+FIFO with combinational ready.
+
+## C header
+
+Pass `mem_map=mm` to `firmware.build` and include `mem_map.h` in C.
+The header gives the IMEM, DMEM and MMIO layout, `MM_<NAME>_ADDR` and
+`MM_<NAME>_END_ADDR` device boundaries, and `volatile` pointers such as
+`mm_leds`. The end address is exclusive.
+
+The C typedefs use natural RV32 ILP32 alignment. Each leaf takes one, two,
+four or eight bytes and begins at a multiple of its size. Each struct's size
+is a multiple of its largest leaf, including nested structs. A mapped
+register bank occupies whole words. Add explicit padding to meet these
+rules. For example, `uint4_t` occupies a byte as `uint8_t` in C, and the
+hardware keeps its low four bits. The generator checks offsets and sizes
+and adds a `_Static_assert` for every field and array element. An RV32 load
+or store of a 64-bit value takes two word accesses, so the reader can see the
+halves from different cycles.
+
+Handshake banks put data in a field named after the device, followed by a
+word-aligned `<name>_valid`. For example, the blocking helpers use
+`mm_handshake_write(fifo_in, &value)` and
+`mm_handshake_read(&value, fifo_out)`. Use
+`mm_handshake_try_read(&success, &value, fifo_out)` for a nonblocking read.
+The inline `try_write_handshake(data_reg, valid_reg, data_in, size)` and
+`try_read_handshake(data_out, size, data_reg, valid_reg)` helpers return 1
+on a transfer. They use volatile accesses and write data before setting
+valid or read data before clearing it.
 
 ## Traps and CSRs
 
@@ -279,22 +387,22 @@ the exceptions.
 
 ## Building firmware
 
-`firmware.build(*, sources, layout, includes=(), bootstrap=True, with_traps=False, project_dir=None)` returns two lists of 32-bit words sized to the memory
+`firmware.build(*, sources, layout, includes=(), defines=(), bootstrap=True, with_traps=False, mem_map=None, name="firmware")` returns two lists of 32-bit words sized to the memory
 windows. Pass paths relative to the invoking directory or anchor a source to
 the design with `Path(__file__).with_name("main.c")`. Set `-D RISCV_GCC=...`
 or the `RISCV_GCC` environment variable to select gcc. Otherwise the helper
 searches PATH for `riscv32-unknown-elf-gcc`, then its conventional installation
 under `/opt/riscv/bin`.
 
-The command runs in a fresh temporary directory on each import.
-
-```sh
-riscv32-unknown-elf-gcc -march=rv32i -mabi=ilp32 -O2 -nostdlib -nostartfiles -T link.ld -MD -I... bootstrap.S sources... -lgcc -o fw.elf
-```
+GCC scans each translation unit for dependencies, then compiles and links in
+a temporary project using relative source and include paths. Compilation uses
+`-march=rv32i -mabi=ilp32 -O2`. Linking uses `-nostdlib -nostartfiles -T link.ld`
+and `-lgcc`. Fixed object filenames keep ELF bytes stable across repeated imports.
 
 With `with_traps=True`, the build and its exported recipe use
 `-march=rv32i_zicsr -DWITH_TRAPS=1`. The dependency scan uses the same flags
-so conditional firmware headers are tracked too.
+so conditional firmware headers are tracked too. Use `defines=` for more
+preprocessor definitions, for example `defines=("CAPACITY=7",)`.
 
 The firmware build follows the [PipelineC firmware example](../../../examples/pico-ice/ice_makefile_pipelinec/risc-v/firmware/Makefile), which credits [MicroRV32’s basic C build](https://github.com/agra-uni-bremen/microrv32/tree/master/microrv32/sw/basic-c). Its [linker script](../../../examples/pico-ice/ice_makefile_pipelinec/risc-v/firmware/link.ld) also thanks dutracgi and cites the [Memfault linker-script guide](https://interrupt.memfault.com/blog/how-to-write-linker-scripts-for-firmware).
 
@@ -314,16 +422,19 @@ defines `_start` at the IMEM base. The loader checks ELF class, endianness, mach
 entry and segment bounds. It places file bytes by virtual address, zero-fills
 the rest of each loadable segment, and skips disjoint NOLOAD segments.
 
-The import declares the sources and transitive project and toolchain headers
-from gcc's dependency information. One compile-and-link command writes every
-source's list to the same `fw.d`, so with several sources the helper also asks
-the preprocessor for the earlier sources' lists. The generated startup, linker
-script and temporary ELF stay private. A repeated build detects edits to declared inputs.
-To use a prebuilt ELF call `firmware.load(path=elf_path, layout=layout)`. This
-also declares the ELF as a build input. Specify `project_dir=` to export the
-Makefile, linker script and optional startup for manual builds. Each file is
-replaced atomically when its content changes. The example opts in only when
-you export a project explicitly.
+The import declares the original sources and transitive project and toolchain
+headers from GCC's dependency scan. A repeated build detects edits to those
+inputs. To use a prebuilt ELF, call `firmware.load(path=elf_path, layout=layout)`.
+That also declares the ELF as a build input.
+
+The compiler exports the project under `<out_dir>/software/firmware/`. It
+includes the C header when you pass a map, the linked `fw.elf`, `link.ld`, `Makefile`, optional `bootstrap.S`
+and the sources and non-toolchain headers under `src/`. Their relative
+includes still work after copying the project. Run `make` from the copy,
+with the cross compiler on PATH or selected through `RISCV_GCC`. The same
+recipe has `dump-code`, `dump-elf` and `dump-comment` targets.
+Use `firmware.build(name=...)` when one design imports several distinct
+projects. Each name gets its own directory under `software/`.
 
 ## ISA tests and traces
 
@@ -352,8 +463,8 @@ runs to its exit store. The top asserts a `MAX_CYCLES` deadline.
 `-D RISCV_TRACE=1` prints, for each instruction, the PC and
 instruction word, the register write (`reg_write`, `rd` and the data), and
 the memory access (`mem_write`, the address, rs2's value and the unshifted
-byte mask). It prints before the memory stage, so a store that ends the
-simulation still appears. With traps enabled, a second line appears for trap
+byte mask). The core prints before the top calls the simulation-control device, so an
+exit store still appears in the trace. With traps enabled, a second line appears for trap
 entry, MRET and CSR writes. It includes the cause for trap entry, the final
 next PC, and the CSR address and write operand when a CSR write is enabled.
 The native and GHDL runs compare both lines cycle by cycle.

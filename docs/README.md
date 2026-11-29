@@ -1439,10 +1439,14 @@ Consume the explicit manifests and indexes instead of globbing generated directo
 - `clock_crossings.log` (and `clock_crossings.json` for scripts) lists every async wire
   leaf and global FIFO of a Pypeline design, with its clocks, kind, hardware, depth and
   source line ([The crossing report](pypeline_guide.md#the-crossing-report)).
-- `host/pypeline_host_types.py` is a standalone standard-library-only Python module for
+- `software/pypeline_host_types.py` is a standalone standard-library-only Python module for
   types registered by byte serialization or `host_export(...)`. Copy it beside host
   software; exported structs are namedtuples with `zero()`, `_replace`, `to_bytes`,
   `from_bytes`, and `BYTE_LENGTH`, while exported enums are `IntEnum`s.
+- `software/firmware/` holds the Makefile, sources, generated firmware inputs
+  and ELF for a RISC-V design that builds firmware during import. Copy this
+  project to rebuild the firmware. The [firmware guide](../include/pypeline/riscv/pypeline_riscv_guide.md#building-firmware)
+  describes the export.
 
 Timing-specific generated entities are not a stable integration API. Depend on the
 stable top, import record declarations from `c_structs_pkg`, or add a small scalar-port

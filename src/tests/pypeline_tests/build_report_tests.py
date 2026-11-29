@@ -671,7 +671,7 @@ def get_tests() -> list:
     )
     # area_estimate_build_report_test (sky130 area estimate and measurement
     # reporting) is in known_issues_tests.py until #393 is fixed.
-    # The generated host module: a real build must drop one in <out_dir>/host/
+    # The generated host module: a real build writes one in <out_dir>/software/
     # whose bytes agree with pypeline's own type_to_bytes for the design's type.
     tests.append(
         Test(

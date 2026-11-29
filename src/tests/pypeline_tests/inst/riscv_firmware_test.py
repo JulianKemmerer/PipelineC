@@ -25,8 +25,15 @@ from riscv.firmware import find_gcc
 from cpu.mem_map import AddressMap
 
 
+def _build(**kwargs):
+    # Each helper call models an independent design import unless the test
+    # exercises registrations from several calls in one import.
+    with mock.patch.dict(pypeline._SOFTWARE_FILES, clear=True):
+        return firmware.build(**kwargs)
+
+
 def isa_image(name):
-    return firmware.build(
+    return _build(
         sources=[RISCV_TESTS_DIR / "isa" / (name + ".S")],
         layout=AddressMap(imem_size=4096, dmem_size=1024),
         includes=INCLUDES,
@@ -50,7 +57,7 @@ def test_physical_environment_tests_fit():
     layout = AddressMap(imem_size=8192, dmem_size=1024)
     assert len(TRAP_ISA_TESTS) == 12
     for name in ISA_TESTS + TRAP_ISA_TESTS:
-        fw = firmware.build(
+        fw = _build(
             sources=[RISCV_TESTS_DIR / "isa" / (name + ".S")],
             layout=layout,
             includes=P_INCLUDES,
@@ -65,7 +72,7 @@ def test_physical_environment_mailbox_has_its_own_segment():
     with tempfile.TemporaryDirectory() as tmp:
         layout = AddressMap(imem_base=0x4000, imem_size=4096, tohost=0x80000040)
         with mock.patch.object(firmware, "_image", wraps=firmware._image) as image:
-            firmware.build(
+            _build(
                 sources=[RISCV_TESTS_DIR / "isa/rv32ui/add.S"],
                 layout=layout,
                 includes=P_INCLUDES,
@@ -95,7 +102,7 @@ def test_physical_environment_requires_aligned_tohost():
     with TestCase().assertRaisesRegex(
         RuntimeError, "p environment's 64-byte alignment"
     ):
-        firmware.build(
+        _build(
             sources=[RISCV_TESTS_DIR / "isa/rv32ui/add.S"],
             layout=AddressMap(imem_size=4096, tohost=0x80000004),
             includes=P_INCLUDES,
@@ -110,16 +117,61 @@ def test_trap_flags_in_exported_recipe():
         source = root / "main.c"
         source.write_text("int main(void) {return 0;}\n")
         for with_traps in (False, True):
-            firmware.build(
-                sources=[source],
-                layout=AddressMap(),
-                project_dir=root,
-                with_traps=with_traps,
-            )
-            recipe = (root / "Makefile").read_text()
+            with mock.patch.dict(pypeline._SOFTWARE_FILES, clear=True):
+                firmware.build(
+                    sources=[source], layout=AddressMap(), with_traps=with_traps
+                )
+                recipe = pypeline._SOFTWARE_FILES["firmware/Makefile"].decode()
             assert ("-march=rv32i_zicsr" in recipe) == with_traps
             assert ("-DWITH_TRAPS=1" in recipe) == with_traps
             assert ("-march=rv32i " in recipe) == (not with_traps)
+
+
+def test_software_files_contain_relative_project_and_elf():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+        pypeline._SOFTWARE_FILES, clear=True
+    ):
+        root = Path(tmp)
+        source = root / "main.c"
+        header = root / "common.h"
+        header.write_text("#define RESULT 0\n")
+        source.write_text(
+            "#if EXAMPLE_CAPACITY != 7\n#error missing capacity\n#endif\n"
+            '#include "common.h"\nint main(void) {return RESULT;}\n'
+        )
+        firmware.build(
+            sources=[source],
+            layout=AddressMap(),
+            name="example",
+            defines=("EXAMPLE_CAPACITY=7",),
+        )
+        files = pypeline._SOFTWARE_FILES
+        assert files["example/src/main.c"] == source.read_bytes()
+        assert files["example/src/common.h"] == header.read_bytes()
+        assert files["example/fw.elf"].startswith(b"\x7fELF")
+        assert {"example/link.ld", "example/bootstrap.S"} <= files.keys()
+        recipe = files["example/Makefile"].decode()
+        assert "src/main.c" in recipe
+        assert "-DEXAMPLE_CAPACITY=7" in recipe
+        assert str(root) not in recipe
+        assert str(Path(find_gcc(os.environ.get("RISCV_GCC"))).parent) not in recipe
+
+
+def test_firmware_project_name_collision():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+        pypeline._SOFTWARE_FILES, clear=True
+    ):
+        root = Path(tmp)
+        source = root / "main.c"
+        source.write_text("int main(void) {return 0;}\n")
+        args = dict(sources=[source], layout=AddressMap())
+        assert firmware.build(**args) == firmware.build(**args)
+        with TestCase().assertRaisesRegex(
+            ValueError, r"firmware/Makefile.*firmware.build\(name="
+        ):
+            firmware.build(**args, with_traps=True)
+        firmware.build(**args, with_traps=True, name="traps")
+        assert "traps/fw.elf" in pypeline._SOFTWARE_FILES
 
 
 def test_trap_flags_in_earlier_source_dependency_scan():
@@ -134,9 +186,7 @@ def test_trap_flags_in_earlier_source_dependency_scan():
         main.write_text("int part(void); int main(void) {return part();}\n")
         for with_traps in (False, True):
             with mock.patch.dict(pypeline._declared_files, clear=True):
-                firmware.build(
-                    sources=[part, main], layout=AddressMap(), with_traps=with_traps
-                )
+                _build(sources=[part, main], layout=AddressMap(), with_traps=with_traps)
                 assert (str(header) in pypeline.DECLARED_FILES()) == with_traps
 
 
@@ -153,9 +203,7 @@ def test_declared_dependencies_are_external_inputs():
         header = Path(tmp) / "my header.h"
         header.write_text("#include <stdint.h>\n")
         source.write_text('#include "my header.h"\nint main(void) {return 0;}\n')
-        firmware.build(
-            sources=[source], layout=AddressMap(imem_size=1024, dmem_size=128)
-        )
+        _build(sources=[source], layout=AddressMap(imem_size=1024, dmem_size=128))
         # Ask the preprocessor independently for transitive toolchain headers.
         rule = subprocess.check_output(
             [gcc, "-march=rv32i", "-mabi=ilp32", "-M", "-x", "c", "-"],
@@ -179,7 +227,7 @@ def test_each_translation_unit_declares_its_headers():
         header.write_text("#define VALUE 0\n")
         sources[0].write_text('#include "part.h"\nint part(void) {return VALUE;}\n')
         sources[1].write_text("int part(void); int main(void) {return part();}\n")
-        firmware.build(sources=sources, layout=AddressMap(imem_size=256, dmem_size=128))
+        _build(sources=sources, layout=AddressMap(imem_size=256, dmem_size=128))
         assert set(pypeline.DECLARED_FILES()) == {
             str(path) for path in sources + [header]
         }
@@ -218,7 +266,7 @@ def test_linker_symbols_and_dmem_sections():
             tohost=0x8010,
         )
         with mock.patch.object(firmware, "_image", inspect):
-            fw = firmware.build(sources=(source,), layout=layout)
+            fw = _build(sources=(source,), layout=layout)
         assert (
             symbols["_bootstrap"] == layout.imem_base
             and symbols["__stacktop"] == layout.dmem_base + 128
@@ -254,7 +302,7 @@ def test_entry_must_be_reset_vector():
             ".section .text.init\n.word 0\n.globl _start\n_start: j _start\n"
         )
         with TestCase().assertRaisesRegex(ValueError, "entry _start at 0x00000004"):
-            firmware.build(
+            _build(
                 sources=[source],
                 layout=AddressMap(imem_size=128, dmem_size=128),
                 bootstrap=False,

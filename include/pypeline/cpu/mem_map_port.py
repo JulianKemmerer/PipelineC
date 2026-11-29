@@ -1,15 +1,21 @@
-"""Device response and byte-address arithmetic for memory-mapped CPU ports."""
+"""Device request, response and byte-address arithmetic for memory-mapped CPU ports."""
 
 from typing import NamedTuple
 from pypeline import *
 
 
 @struct
+class riscv_mem_map_mod_in_t(NamedTuple):
+    addr: uint32_t
+    wr_data: uint32_t
+    wr_byte_ens: uint1_t[4]
+    rd_byte_ens: uint1_t[4]
+
+
+@struct
 class riscv_mem_map_mod_out_t(NamedTuple):
     addr_is_mapped: uint1_t
     rd_data: uint32_t
-    halt: uint1_t
-    device_status: uint32_t
 
 
 @hw_func

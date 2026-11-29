@@ -1205,7 +1205,10 @@ Every test that compiles firmware requires the RISC-V gcc and skips without it
 | Test | Category | What it covers |
 |---|---|---|
 | `riscv_elf_test` | `unit` | the ELF loader on synthetic images, without a toolchain: placement by virtual address, zero fill past a segment's file bytes, a segment with no file bytes outside the windows skipped, a segment outside the windows or overflowing one named in the error, non-ELF, ELF64, big-endian, wrong-machine and truncated input rejected |
-| `riscv_firmware_test` | `unit` | both ISA configurations build and load at the default reset vector. Repeated builds give identical words and every translation unit declares its inputs, including trap-enabled headers. The test checks relocated ELF sections and symbols, the upstream mailbox's alignment and NOLOAD segment, and the exported trap flags. Invalid windows and an entry different from the reset vector are rejected |
+| `riscv_firmware_test` | `unit` | both ISA configurations build and load at the default reset vector. Repeated builds give identical words and every translation unit declares its inputs, including trap-enabled headers. The test checks relocated ELF sections and symbols, the upstream mailbox's alignment and NOLOAD segment, the exported trap flags, the registry's name collision check and the relative Makefile paths. Invalid windows and an entry different from the reset vector are rejected |
+| `riscv_mem_map_test` | `unit` | map placement, alignment, names and overlap, plus GCC validation of every C field offset and rejection of a corrupted declaration |
+| `riscv_mmio_fields_test` | `native_sim`, `native_vs_vhdl_sim` | firmware reads and writes byte, halfword and word lanes of control/status registers, including arrays, nested and 64-bit fields. At exit, the fixture checks each control value against Python |
+| `mem_map_synth_top` | `synth_device_models` | the generated map with a control bank, a status bank and both stream handshake devices |
 | `riscv_isa_rv32ui_<name>` (40 tests) | `native_sim` | one ISA program each, through `top.py --run all -D WITH_TRAPS=0` in the replacement environment: it stores 1 to `TOHOST` before the `MAX_CYCLES` deadline |
 | `riscv_isa_rv32ui_<name>_comb` (40 tests) | `native_vs_vhdl_sim` (`--comb`) | the same programs with `RISCV_TRACE=1`: native simulation and GHDL print the same PC, instruction, register write, store and exit code every cycle |
 | `riscv_isa_rv32ui_p_<name>`, `riscv_isa_rv32mi_p_<name>` | `native_sim` | the RV32I and machine-mode programs exit successfully in the upstream `p` environment |
@@ -1213,9 +1216,12 @@ Every test that compiles firmware requires the RISC-V gcc and skips without it
 | `example_riscv_top_sim` | `native_sim` | the example's C demo without traps (`-D WITH_TRAPS=0`), compiled during import, passes its checksum |
 | `example_riscv_top_comb` | `native_vs_vhdl_sim` (`--comb`) | the C demo's trace without traps, cycle by cycle |
 | `example_riscv_top_with_traps_sim`, `example_riscv_top_with_traps_comb` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | the example's default: the C demo takes one ECALL, returns from the machine handler with MRET and completes its checksum |
-| `riscv_firmware_makefile_test` | `native_sim` | `project_dir=`: the exported Makefile builds the import's words, its ELF runs through `-D FIRMWARE`, and an unchanged export rewrites no file |
+| `example_riscv_top_blinky_sim` | `native_sim` | the native checker sees four alternating LED transitions with a small `BLINK_CYCLES` |
+| `example_riscv_top_compute_sim`, `example_riscv_top_compute_comb` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | firmware stores operands and reads the combinational population count on the next instruction, then checks it against a C reference |
+| `example_riscv_top_loopback_sim`, `example_riscv_top_loopback_comb` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | firmware fills the FIFO and both handshake registers, verifies full and empty polling and checks that every value returns in order |
+| `riscv_firmware_makefile_test` | `native_sim` | copies the exported native-run firmware projects for the C demo and an upstream `p` ISA test, rebuilds with `make`, compares the RAM images and boots both copied ELFs with `-D FIRMWARE` |
 | `riscv_reset_test` | `native_vs_vhdl_sim` (`--comb`) | reset returns the PC to the relocated IMEM base on the next cycle. The C demo boots again using relocated DMEM and finishes at the configured mailbox |
-| `riscv_halt_test` | `native_vs_vhdl_sim` (`--comb`) | two instances of one core start on different cycles and independently reach EBREAK. A third, relocated core halts on a store, returns to its reset vector and forwards the live peripheral status without repeating the transfer |
+| `riscv_halt_test` | `native_vs_vhdl_sim` (`--comb`) | two instances of one core start on different cycles and independently reach EBREAK. A third, relocated core halts on a store, returns to its reset vector and reports the live peripheral output without repeating the transfer |
 | `riscv_trap_test` | `native_vs_vhdl_sim` (`--comb`) | directed assembly checks fetch, load and store access faults, cancellation of writes, EBREAK and the MIE/MPIE stack, read-only and absent CSRs, WFI, and `mtvec`/`mepc` alignment |
 | `riscv_fit_arty`, `riscv_fit_pico_ice` | `synth_vivado`, `synth_open_tools` | the shared top without traps running rv32ui/lui with a success pin on Arty A7-35T and pico-ice UP5K FPGA parts |
 | `example_riscv_top` | `synth_device_models` (`--comb`) | the C demo's top without traps, with a 1,024-byte IMEM and a 2,048-byte DMEM, through sky130 synthesis |
@@ -1957,7 +1963,7 @@ See `docs/pypeline_sim_DESIGN.md`'s Limitations section for the full contract
 
 ## Testing generated host code
 
-The standalone host module a build writes to `<out_dir>/host/` (see
+The standalone host module a build writes to `<out_dir>/software/` (see
 [Host Type Export Declarations](pypeline_guide.md#host-type-export-declarations)) is tested in a
 way worth copying whenever "this artifact must work somewhere else" is the claim:
 
@@ -1965,9 +1971,11 @@ way worth copying whenever "this artifact must work somewhere else" is the claim
   text in a **subprocess whose `sys.path` cannot reach this repo** — and which asserts
   `import pypeline` fails before doing anything else — then compares what that process
   decodes and encodes against `pypeline.type_to_bytes`/`type_from_bytes`, over random
-  frames in both endians.
+  frames in both endians. It also checks software file timestamps, stale-file
+  removal, and preservation of an active declared input.
 - `inst/host_types_build_test.py` (`build_report_device_models`) checks the BUILD: it runs `pypelinec`
   for real, lifts the file out of the output directory, and repeats that comparison on it.
+  A forced rebuild exercises the artifact cleanup while preserving the unchanged module's timestamp.
 
 Two rules make those tests mean something, both learned by mutation-testing them:
 

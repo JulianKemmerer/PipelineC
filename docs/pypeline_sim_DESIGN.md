@@ -1666,6 +1666,12 @@ the `param()` declarations, then runs the same post-import `-D` checks as `PARSE
 and prints the parameter table once per process. In the `pypelinec --sim` flow the
 table is the one the build installed, so the simulation sees the build's values.
 
+For a `pypelinec` native run with a software output directory, `run_sim`
+exports the software from its final design import before simulation starts.
+Replay on built hardware omits that output directory, preserving the built
+top's artifacts. The cycle comparison driver exports through its compiler
+children into their separate native and VHDL directories.
+
 ### The MAINs that run: global instances, root frames, refusals
 
 **The MAINs.** `run_sim` runs every registered `@MAIN` (`_main_registry`): `@MAIN` defs,

@@ -146,6 +146,7 @@ def _DO_OPTIONAL_SIM(
                 syn_tool=getattr(args, "syn_tool", None),
                 wave=getattr(args, "wave", None),
                 wave_signals=getattr(args, "wave_signals", ()),
+                out_dir=SYN.SYN_OUTPUT_DIRECTORY,
                 **hardware,
             )
     else:

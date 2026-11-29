@@ -245,13 +245,18 @@ its scratch directory and writes a modified `main.c` there. An example-local
 Python import or additional firmware input therefore also needs to be present in
 that copy. Running the example in place does not exercise this fixture dependency.
 
-The RISC-V trace comparisons on the M2 tree based on `719d19f5` also depend on
-where `single_cycle_core` prints. `sim_ctrl_device` ends native simulation
-inside the memory-stage call on the exit store, while GHDL completes the
-cycle. The pre-memory trace uses the resolved register-write Feedback so the
-exit store has an instruction line in both simulators. A new post-memory trace
-must account for the exit cycle. The comparison harness checks both simulator
+The RISC-V trace comparisons depend on call order at the bus join.
+`sim_ctrl_device` ends native simulation on the exit store, while GHDL
+completes the cycle. The core prints the instruction and CSR trace before
+the top invokes the device. Any additional tagged prints from the top must
+account for the exit cycle. The comparison harness checks both simulator
 exit codes and compares tagged lines within each cycle.
+
+`diagram_render_test` passes the runner's per-test `TMPDIR` to Chrome. A
+nested scratch root can make Chrome's singleton socket path exceed the Unix
+socket limit and abort before it reads the page. The same test passes through
+a short symlink to the scratch root. `diagram_feedback_pair_test` already
+accounts for this in its subprocess environment.
 
 The following are small infrastructure changes that help runtime and interpretation:
 
