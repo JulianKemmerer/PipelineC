@@ -681,6 +681,17 @@ def get_tests() -> list:
             needs_out_dir=True,
         )
     )
+    # The pico-ice i2s_rx_eth_tx example for both boards (--comb --no_synth, no
+    # synthesis tool): top-level pins, the RMII pin swap of the pico2-ice,
+    # clock crossings, and the generated host module's bytes for a sample pair.
+    tests.append(
+        Test(
+            name="pico_ice_i2s_rx_eth_tx_test",
+            category=DM,
+            cmd=[INST_DIR / "pico_ice_i2s_rx_eth_tx_test.py"],
+            needs_out_dir=True,
+        )
+    )
     return tests
 
 

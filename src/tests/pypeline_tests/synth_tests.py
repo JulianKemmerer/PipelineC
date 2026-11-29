@@ -245,6 +245,14 @@ def get_tests() -> list:
             [],
             OPEN_TOOLS,
         ),
+        # Two clocks (the 22.579 MHz I2S master clock and the PHY's 50 MHz):
+        # I2S MAC, ethernet framing, RMII MACs and their FIFOs on iCE40.
+        (
+            "example_pico_ice_i2s_rx_eth_tx",
+            EXAMPLES_PYPELINE_DIR / "pico_ice" / "i2s_rx_eth_tx" / "i2s_rx_eth_tx_top.py",
+            [],
+            OPEN_TOOLS,
+        ),
         ("example_arty_top", EXAMPLES_PYPELINE_DIR / "arty" / "top.py", [], VIVADO),
     ]:
         tests.append(_synth_test(name, [path, "--comb"] + extra_args, tool))

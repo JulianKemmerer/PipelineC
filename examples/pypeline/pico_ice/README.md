@@ -32,6 +32,7 @@ PipelineC repo.
 |---|---|---|
 | [top.py](top.py) | `make clean all` | Blinks the red channel of the RGB LED once a second |
 | [vga_top.py](vga_top.py) | `make clean all PYPELINE_TOP_FILE=vga_top.py` | 640x480 VGA test pattern on a 12-bit VGA PMOD plugged into PMOD0+PMOD1 |
+| [i2s_rx_eth_tx/i2s_rx_eth_tx_top.py](i2s_rx_eth_tx/i2s_rx_eth_tx_top.py) | `make clean all PYPELINE_TOP_FILE=i2s_rx_eth_tx/i2s_rx_eth_tx_top.py PLL_CLK_MHZ=22.579 NEXTPNR_ARGS="--pre-pack i2s_rx_eth_tx/i2s_rx_eth_tx_clocks.py"` | Audio from an I2S PMOD on PMOD1 sent as Ethernet frames through an RMII PHY on PMOD0, see [I2S audio to Ethernet](#i2s-audio-to-ethernet) |
 
 ## What the Makefile does
 
@@ -90,6 +91,77 @@ If the design does not meet timing at `PLL_CLK_MHZ`, `nextpnr` fails with an err
 ```
 ERROR: Max frequency for clock 'pll_clk_$glb_clk': 59.73 MHz (FAIL at 100.00 MHz)
 ```
+
+## I2S audio to Ethernet
+
+[i2s_rx_eth_tx/i2s_rx_eth_tx_top.py](i2s_rx_eth_tx/i2s_rx_eth_tx_top.py) receives stereo audio
+from a Digilent [Pmod I2S2](https://reference.digilentinc.com/pmod/pmodi2s2/reference-manual) on PMOD1 and
+sends each sample pair as one Ethernet frame through a LAN8720 RMII PHY board on PMOD0. It is
+the Pypeline version of the old PipelineC design
+[i2s_rx_eth_tx_top.c](../../pico-ice/ice_makefile_pipelinec/i2s_rx_eth_tx/i2s_rx_eth_tx_top.c),
+converted function by function, so the two read side by side. The old design is described in
+the PipelineC wiki's
+[pico-ice Audio -> Ethernet](https://github.com/JulianKemmerer/PipelineC/wiki/Example:-StreamSoC#pico-ice-audio---ethernet)
+section of the StreamSoC page, with its receiving side, and the wiki also has
+[I2S Audio](https://github.com/JulianKemmerer/PipelineC/wiki/Example:-I2S-Audio) and
+[Ethernet](https://github.com/JulianKemmerer/PipelineC/wiki/Example:-Ethernet) pages. The
+receiving device is the old
+[eth_to_i2s](../../stream_soc/eth_to_i2s/hardware/device.c) design, which reads these frames
+and cannot change.
+
+```
+make clean all PYPELINE_TOP_FILE=i2s_rx_eth_tx/i2s_rx_eth_tx_top.py PLL_CLK_MHZ=22.579 \
+    NEXTPNR_ARGS="--pre-pack i2s_rx_eth_tx/i2s_rx_eth_tx_clocks.py" OSS_CAD_SUITE=/path/to/oss-cad-suite
+```
+
+**Pins.** The names are the `ICE_XX` pins of [ice40.pcf](ice40.pcf), from the pin maps of the
+old C board headers. The I2S PMOD, in
+[board/pico_ice/i2s_pmod1.py](../../../include/pypeline/board/pico_ice/i2s_pmod1.py):
+MCLK `ICE_43` (tx) and `ICE_42` (rx), LRCK `ICE_38` and `ICE_36`, SCLK `ICE_34` and `ICE_32`,
+data out `ICE_31` and data in `ICE_28`. The RMII PHY, in
+[board/pico_ice/rmii_pmod0.py](../../../include/pypeline/board/pico_ice/rmii_pmod0.py):
+50 MHz clock `ICE_4`, rx0 `ICE_2`, rx1 `ICE_48`, crs_dv `ICE_3`, tx0 `ICE_46`, tx_en `ICE_47`
+and tx1 `ICE_45`. The LAN8720 board is not a real standard PMOD: it is inserted offset in the
+PMOD connector, with only the RMII signals connected and VCC and GND jumpered. The on-board
+RGB LED blinks blue from the 50 MHz clock, a check that the PHY's clock is there.
+
+**Boards.** `make ... BOARD=PICO2` builds for the pico2-ice, whose PMOD0 pins differ: tx_en is
+`ICE_45`, tx1 is `ICE_47` and rx1 is `ICE_44`
+([board/pico2_ice/rmii_pmod0.py](../../../include/pypeline/board/pico2_ice/rmii_pmod0.py)).
+Those pins are from the old `pico2_ice.h` and have not been tried on hardware. The PMOD1 pins
+are the pico-ice's on both boards; the old `pico2_ice.h` declares no input on PMOD1 b, so
+`ICE_28` as the I2S data input is untested on the pico2-ice.
+
+**Clocks.** There are two. The PLL makes the 22.579 MHz I2S master clock, `PLL_CLK_MHZ`
+(`pll_clk`, as for the other designs, but this one stops with an error for any other value,
+since the Pmod I2S2 needs that master clock for 44.1 kHz audio). The PHY makes the 50 MHz RMII
+clock, which comes in on `ICE_4`. Samples cross from the I2S clock to the RMII clock in an
+async FIFO, with skid buffers, as in the C design. [i2s_rx_eth_tx_clocks.py](i2s_rx_eth_tx/i2s_rx_eth_tx_clocks.py)
+tells `nextpnr-ice40` both rates (`--pre-pack`); the build's
+[clock_crossings.log](../../../docs/README.md#generated-files-and-reports) lists the FIFOs.
+
+**Reset.** As in the C design, there is no Pypeline reset: the PLL's `pll_locked` input is the
+I2S MAC's `reset_n` signal, an ordinary signal that holds its state machines in their start
+state while it is 0.
+
+**Frames.** Each frame holds one `i2s_sample_in_mem_t`, 8 bytes: the left then the right
+sample, each a signed 24-bit sample sign extended to an int32 and sent least significant byte
+first (see [i2s/i2s_32b.py](../../../include/pypeline/i2s/i2s_32b.py)). The destination MAC
+address is `A0:B1:C2:D3:E4:F5`, the source is zero and the ethertype is `FFFF`. Frames are
+padded to the 60 byte minimum and end with the CRC32, as for any Ethernet frame. The MAC
+adds no inter-packet gap of its own.
+A build also writes `software/pypeline_host_types.py`, a stand-alone Python module that packs
+and unpacks those 8 bytes for software on the receiving host.
+
+**Timing.** The 50 MHz clock has little margin on the iCE40UP5K, and whether a build meets it
+depends on both the placement seed and the generated netlist, so a compiler change can move the
+result either way. With nextpnr-ice40 0.7-142 from the OSS CAD Suite (Yosys 0.48+51, `icepll`
+clock 22.579 MHz) and the compiler at commit `656e3491`, seeds 0, 2, 3 and 5 met 50 MHz (50.6
+to 54.5 MHz) and seeds 1 and 4 failed (48.5 and 49.0 MHz); the 22.579 MHz clock met timing with
+every seed. When `nextpnr` stops with `ERROR: Max frequency for clock ... FAIL at 50.00 MHz`,
+`make ... NEXTPNR_SEED=3` builds the same netlist with another placement seed. The critical path
+is in `rmii_tx_mac`'s bit counter and state logic (`net/rmii_eth_mac.py`), where routing is about
+two thirds of the delay.
 
 A very complete `Makefile` example is provided for the UPduino v3 by Xark:
 <https://github.com/XarkLabs/upduino-example/>

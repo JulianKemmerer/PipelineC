@@ -1231,6 +1231,24 @@ Every test that compiles firmware requires the RISC-V gcc and skips without it
 `--category native_sim -k riscv` and `--category native_vs_vhdl_sim -k riscv`
 select the native and comparison sets. [Measured cost](cpu_planning.md#isa-tests).
 
+## pico-ice example coverage
+
+The pico-ice designs in [examples/pypeline/pico_ice](../examples/pypeline/pico_ice/README.md)
+have no simulation of their own, as the old PipelineC demos had none. Their blocks
+(`include/pypeline/i2s`, `include/pypeline/net`) are checked at the byte level instead,
+in native simulation on one clock, and the whole `i2s_rx_eth_tx` design is built:
+
+| Test | Category | What it covers |
+|---|---|---|
+| `example_pico_ice_top`, `example_pico_ice_vga_top` | `synth_open_tools` | the blinky and VGA designs through the iCE40 open tools flow |
+| `example_pico_ice_i2s_rx_eth_tx` | `synth_open_tools` (`--comb`) | the I2S to Ethernet design on iCE40UP5K, with its two clocks |
+| `pico_ice_i2s_rx_eth_tx_test` | `build_report_device_models` | `--comb --no_synth` builds for `BOARD=PICO` and `BOARD=PICO2`, with no synthesis tool: the top-level pins (no default-clock port), the RMII `tx_en` and `rx1` pins of each board in the generated VHDL, the crossing report (two synchronous FIFOs and the I2S to RMII clock async FIFO) and the generated host module's bytes for a sample pair, run from a process that cannot import this repo |
+| `i2s_mac_rx_test` | `native_sim` | the I2S MAC receive side decodes three left and right sample pairs from a hardware model of the Pmod I2S2's ADC, one of them negative |
+| `eth_8_tx_frame_test` | `native_sim` | the bytes of three frames, from a sample pair through `make_type_to_axis`, `eth_8_tx` and `rmii_tx_mac`, put back together from the RMII dibits and compared to a frame built in Python (preamble, MACs, ethertype, payload, padding and `zlib.crc32`) |
+
+The TX FIFO between the two clocks, and the whole design on hardware, are not simulated:
+native simulation runs one clock ([Simulation across clocks](pypeline_guide.md#simulation-across-clocks)).
+
 ## Reset coverage
 
 Synchronous resets ([guide](pypeline_guide.md#resets)):

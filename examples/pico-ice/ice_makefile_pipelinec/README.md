@@ -11,6 +11,8 @@ Build with `make` and deploy it to the pico-ice with `make prog_pico`, and `make
 to program with drag-and-drop.
 
 For the Pypeline (Python) version of this flow see [examples/pypeline/pico_ice](../../pypeline/pico_ice).
+It includes a Pypeline version of the `i2s_rx_eth_tx` demo,
+[i2s_rx_eth_tx_top.py](../../pypeline/pico_ice/i2s_rx_eth_tx/i2s_rx_eth_tx_top.py).
 
 If your design does not meet the default 12MHz timing, `nextpnr` will fail with an error like:
 `ERROR: Max frequency for clock 'clk_12p0$SB_IO_IN_$glb_clk': XX.XX MHz (FAIL at 12.00 MHz)`.

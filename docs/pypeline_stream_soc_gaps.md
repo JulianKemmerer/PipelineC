@@ -235,8 +235,8 @@ of it; this is porting work.
 
 | Device | C to port | Notes |
 |---|---|---|
-| Ethernet frame RX/TX | `include/net/eth_32.c` (410 lines), MAC filter, `axis32_max_len_limiter` | Width converters and struct-from-AXIS already exist |
-| Audio over Ethernet | `include/i2s/i2s_32b.h` (91), `eth_to_i2s/hardware/device.c` | Sample types and the deserializer glue |
+| Ethernet frame RX/TX | `include/net/eth_32.c` (410 lines), MAC filter, `axis32_max_len_limiter` | Width converters and struct-from-AXIS already exist. The 8 bit TX framing (`eth_8_tx`) and the RMII MACs are ported in [`include/pypeline/net`](../include/pypeline/net); `eth_8_rx` and `eth_32.c` are not |
+| Audio over Ethernet | `include/i2s/i2s_32b.h` (91), `eth_to_i2s/hardware/device.c` | Sample types and the deserializer glue. The I2S MAC, the sample types and the transmit side (the [pico-ice example](../examples/pypeline/pico_ice/README.md#i2s-audio-to-ethernet)) are ported in [`include/pypeline/i2s`](../include/pypeline/i2s); the receiving device (`eth_to_i2s`) is not |
 | FFT engine | `fft/hardware/device.c` (521: FSM, RAM 2:1 packing, butterfly), the shared parts of `fft/software/fft.h` | Omega ROM can be computed in Python; `rev()` needs a bit-reverse helper (gap 11) |
 | Power spectrum | `power/software/power.h` (`fixed_sqrt`, 111) | `limited_while` loops become `for` loops with an exit flag; `dsp/magnitude.py` computes I²+Q² but has no square root |
 | Camera control | `include/sccb/sccb.h` (571), `sccb/hardware/device.c` | I²C-like FSM; SIO_D needs separate `_o`/`_i`/`_t` ports (gap 10) |

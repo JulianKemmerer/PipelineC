@@ -128,6 +128,25 @@ def get_tests() -> list:
             cmd=[PYPELINE_SIM, INST_DIR / "global_wires_sim_test.py", "--run", "10"],
         )
     )
+    # The pico-ice i2s_rx_eth_tx example's blocks (single clock; the example's
+    # async FIFO is not in either chain). The ADC model decodes into the sample
+    # pairs the I2S MAC receives, including a negative one.
+    tests.append(
+        Test(
+            name="i2s_mac_rx_test",
+            category="native_sim",
+            cmd=[PYPELINE_SIM, INST_DIR / "i2s_mac_rx_test.py", "--run", "6000"],
+        )
+    )
+    # The bytes of the frames the example sends, sample pair to RMII dibits: a
+    # device on the other end decodes them and cannot change.
+    tests.append(
+        Test(
+            name="eth_8_tx_frame_test",
+            category="native_sim",
+            cmd=[PYPELINE_SIM, INST_DIR / "eth_8_tx_frame_test.py", "--run", "4000"],
+        )
+    )
     # Instance identity is arithmetic-mode independent.  Strict mode is
     # covered by the native-vs-GHDL compares (and, for loops, the direct
     # sim_call regression above); exercise loose mode and the raw-int wrapper

@@ -785,6 +785,14 @@ in its [README](../examples/pypeline/pico_ice/README.md) file.
 * [vga_top.py](../examples/pypeline/pico_ice/vga_top.py) is another design for the same
   flow: a VGA test pattern on a VGA PMOD, using the `board.pico_ice.vga_pmod01` module
   for its PMOD pins (`make clean all PYPELINE_TOP_FILE=vga_top.py`).
+* [i2s_rx_eth_tx](../examples/pypeline/pico_ice/i2s_rx_eth_tx/i2s_rx_eth_tx_top.py) sends
+  audio from an I2S PMOD as Ethernet frames through an RMII PHY, on two clocks. It is the
+  Pypeline version of the old PipelineC
+  [i2s_rx_eth_tx](../examples/pico-ice/ice_makefile_pipelinec/i2s_rx_eth_tx/i2s_rx_eth_tx_top.c)
+  design, with the I2S and Ethernet libraries in
+  [include/pypeline/i2s](../include/pypeline/i2s) and
+  [include/pypeline/net](../include/pypeline/net); see its
+  [README section](../examples/pypeline/pico_ice/README.md#i2s-audio-to-ethernet).
 * [top.sv](../examples/pypeline/pico_ice/top.sv) is the wrapper around the Pypeline
   generated code, where things like PLL modules are instantiated.
 * [ice40.pcf](../examples/pypeline/pico_ice/ice40.pcf) is the pinout for this design.

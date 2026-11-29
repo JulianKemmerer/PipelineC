@@ -6045,7 +6045,9 @@ ETH_RX_CLK: Input[uint1_t] = eth_clk           # eth_clk's port is the pin ETH_R
 ```
 
 `pll_clk: Input[uint1_t] = make_clock(85.0)` binds the unnamed 85 MHz clock, the one
-`@MAIN(85.0)` runs on. A clock bound to a pin must be some `@MAIN`'s clock, and a clock has
+`@MAIN(85.0)` runs on. A `@MAIN` can also read the pin as an ordinary `uint1_t`, to send the
+clock out of another pin (the [pico-ice I2S example](../examples/pypeline/pico_ice/README.md#i2s-audio-to-ethernet)
+drives its I2S master clock outputs this way). A clock bound to a pin must be some `@MAIN`'s clock, and a clock has
 one pin: two clocks of one rate on two pins need names.
 
 Board modules under [include/pypeline/board](../include/pypeline/board) export their

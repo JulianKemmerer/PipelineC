@@ -9,12 +9,19 @@
 #    make clean all
 #    # VGA test pattern on PMOD0+PMOD1, see vga_top.py
 #    make clean all PYPELINE_TOP_FILE=vga_top.py
+#    # I2S PMOD on PMOD1 to Ethernet (RMII PHY on PMOD0), the PLL makes the I2S
+#    # master clock, see i2s_rx_eth_tx/i2s_rx_eth_tx_top.py
+#    make clean all PYPELINE_TOP_FILE=i2s_rx_eth_tx/i2s_rx_eth_tx_top.py PLL_CLK_MHZ=22.579 NEXTPNR_ARGS="--pre-pack i2s_rx_eth_tx/i2s_rx_eth_tx_clocks.py"
 #    # Program the FPGA, applies to all designs
 #    make prog_pico
 #
 #  PICO2 ICE:
 #    # Same build commands as pico-ice, then program the FPGA
 #    make prog_pico2
+#    # If nextpnr reports 'FAIL at' a clock rate, another placement seed may meet it
+#    make all PYPELINE_TOP_FILE=... NEXTPNR_SEED=3
+#    # A design with different pins on the pico2-ice (BOARD=PICO is the default)
+#    make clean all PYPELINE_TOP_FILE=i2s_rx_eth_tx/i2s_rx_eth_tx_top.py PLL_CLK_MHZ=22.579 NEXTPNR_ARGS="--pre-pack i2s_rx_eth_tx/i2s_rx_eth_tx_clocks.py" BOARD=PICO2
 YOSYS = $(OSS_CAD_SUITE)/bin/yosys
 NEXTPNR = $(OSS_CAD_SUITE)/bin/nextpnr-ice40
 ICEPACK = $(OSS_CAD_SUITE)/bin/icepack
@@ -26,11 +33,16 @@ PYPELINEC = $(PIPELINEC_REPO)/src/pypelinec
 TOP_NAME ?= top
 PYPELINE_TOP_FILE ?= $(TOP_NAME).py
 SV_TOP_FILE ?= $(TOP_NAME).sv
+# Only for designs with a BOARD design parameter: PICO or PICO2
+BOARD ?=
 
 # Only one PLL producing one clock in design for now...
 PLL_CLK_MHZ ?= 25.0
 # Default nextpnr targetting the PLL clock freq
 NEXTPNR_FREQ ?= $(PLL_CLK_MHZ)
+# nextpnr placement seed. A design with tight timing can meet it with another
+# seed (nextpnr takes only one --seed, so it is not set through NEXTPNR_ARGS)
+NEXTPNR_SEED ?= 0
 NEXTPNR_ARGS ?= --freq $(NEXTPNR_FREQ)
 
 all: pypeline gateware.bin
@@ -58,7 +70,7 @@ gateware.bin: $(SV_TOP_FILE)
 	echo 'read_verilog -sv $(SV_TOP_FILE) pll.v' >> yosys_build.ys
 	echo 'synth_ice40 -top $(TOP_NAME) -json $*.json' >> yosys_build.ys
 	$(YOSYS) -q -m ghdl -s yosys_build.ys 2> yosys_stderr.log
-	$(NEXTPNR) -q --seed 0 --up5k --package sg48 --pcf ice40.pcf --json $*.json --asc $*.asc $(NEXTPNR_ARGS)
+	$(NEXTPNR) -q --seed $(NEXTPNR_SEED) --up5k --package sg48 --pcf ice40.pcf --json $*.json --asc $*.asc $(NEXTPNR_ARGS)
 	$(ICEPACK) $*.asc $@
 
 .bin.uf2:
@@ -66,6 +78,6 @@ gateware.bin: $(SV_TOP_FILE)
 
 # Pypeline design -> VHDL files listed in pypeline_output/vhdl_files.txt
 pypeline:
-	$(PYPELINEC) $(PYPELINE_TOP_FILE) --top pypeline_top --out_dir pypeline_output --comb --no_synth -D PLL_CLK_MHZ=$(PLL_CLK_MHZ) > pypelinec.log
+	$(PYPELINEC) $(PYPELINE_TOP_FILE) --top pypeline_top --out_dir pypeline_output --comb --no_synth -D PLL_CLK_MHZ=$(PLL_CLK_MHZ) $(if $(BOARD),-D BOARD=$(BOARD)) > pypelinec.log
 
 .SUFFIXES: .v .sv .asc .bin .uf2
