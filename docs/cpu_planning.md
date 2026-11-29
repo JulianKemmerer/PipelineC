@@ -46,10 +46,11 @@ cycle diff) where a row says so, and the GCC toolchain described under
   - [Synthesis and fit](#synthesis-and-fit)
   - [M3 exit criteria](#m3-exit-criteria)
 - [M4: Console and UART](#m4-console-and-uart)
-- [M5: Table-driven decoder and ISA extensions](#m5-table-driven-decoder-and-isa-extensions)
+- [M5: Hardware bring-up](#m5-hardware-bring-up)
+- [M6: Board-level integration](#m6-board-level-integration)
+- [M7: Table-driven decoder and ISA extensions](#m7-table-driven-decoder-and-isa-extensions)
   - [Single-cycle implementation review](#single-cycle-implementation-review)
-  - [M5 exit criteria](#m5-exit-criteria)
-- [M6: Hardware bring-up](#m6-hardware-bring-up)
+  - [M7 exit criteria](#m7-exit-criteria)
 - [Deferred](#deferred)
 - [Open questions](#open-questions)
 
@@ -103,9 +104,9 @@ Constraints until a milestone lifts them:
 | Clocks | One clock domain |
 | Execution | Single-cycle: one instruction per clock. Multi-cycle and pipelined cores, the legacy FSM core among them, are [deferred](#deferred) |
 | Memory | On-chip, separate instruction and data memories (Harvard), combinational read |
-| ISA | RV32I, little-endian, machine mode only. FENCE is a no-op. The example top enables [machine-mode traps and CSRs](#m2-machine-mode-traps-and-csrs) by default: ECALL and EBREAK enter the handler, and the core provides the CSRs the riscv-tests `p` environment uses. With `-D WITH_TRAPS=0`, and in the core factory's default, ECALL and EBREAK halt. [M5](#m5-table-driven-decoder-and-isa-extensions) adds extensions. No interrupts |
+| ISA | RV32I, little-endian, machine mode only. FENCE is a no-op. The example top enables [machine-mode traps and CSRs](#m2-machine-mode-traps-and-csrs) by default: ECALL and EBREAK enter the handler, and the core provides the CSRs the riscv-tests `p` environment uses. With `-D WITH_TRAPS=0`, and in the core factory's default, ECALL and EBREAK halt. [M7](#m7-table-driven-decoder-and-isa-extensions) adds extensions. No interrupts |
 | MMIO structs | Fields of 1, 2, 4 or 8 bytes at naturally aligned offsets ([Struct layout shared with C](#struct-layout-shared-with-c)) |
-| Targets | Native Python simulation and cocotb + GHDL. Arty A7 (Artix-7, Vivado) is the first board. pico-ice (iCE40 UP5K, GHDL + Yosys + nextpnr) runs a small blink firmware only ([M6](#m6-hardware-bring-up)) |
+| Targets | Native Python simulation and cocotb + GHDL. Arty A7 (Artix-7, Vivado) is the first board. pico-ice (iCE40 UP5K, GHDL + Yosys + nextpnr) runs a small blink firmware only ([M5](#m5-hardware-bring-up)) |
 
 ## What Pypeline provides today
 
@@ -142,13 +143,13 @@ on `PATH`; the legacy Makefiles say `export PATH=$PATH:/opt/riscv/bin`.
 | Selecting a hardware struct field by string | In a hardware body, `getattr(regs, "led")` and `setattr(o, "led", v)` both fail: "only supported with compile-time constant arguments" | Not needed: the memory map maps each device's structs whole, through bytes. Add compile-time `getattr` only when a design needs it |
 | C header export | `pypeline_host.py` emits C typedefs alongside the Python host module support | The map generates `mem_map.h` during import, before GCC builds the RAM contents |
 | Packed C structs for MMIO | Pypeline's byte layout matches `-fpack-struct=1`, but packing changes how GCC accesses fields. With GCC 12.1 (`-march=rv32i -O2`, with or without `-mstrict-align`), a `uint32_t` field write through a pointer to a packed struct becomes four `lbu` + `sb` pairs. A write through a constant address stays one `sw`. A register with side effects, such as a UART TX, would see four byte writes and four reads | Mapped structs keep natural alignment, so the plain C layout equals Pypeline's. The header uses no packing and checks every offset with `_Static_assert` ([Struct layout shared with C](#struct-layout-shared-with-c)) |
-| Struct constants from a Python table | A `for` loop over a module-level list of `(mask, match, ctrl_t(...))` rows fails at `c = ctrl` with "Cannot emit non-int Python value as hardware". It is one of the forms of [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), whose inventory entry and reproducer include it. A typed local in the loop, `k: ctrl_t = ctrl`, elaborates | Fix #402 before [M5](#m5-table-driven-decoder-and-isa-extensions) |
-| A wire or port declared inside a module-level `if` | Bug, [#404](https://github.com/JulianKemmerer/PipelineC/issues/404): an `Output[T]` gets no port, and the `@MAIN`'s write to it is dropped with no error. A `Wire[T]` read by another `@MAIN` stops the build with "Unknown name". Native simulation treats both as wires | Fix before [M6](#m6-hardware-bring-up), whose board tops choose pins. Until then, choose variants by conditional `import` |
+| Struct constants from a Python table | A `for` loop over a module-level list of `(mask, match, ctrl_t(...))` rows fails at `c = ctrl` with "Cannot emit non-int Python value as hardware". It is one of the forms of [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), whose inventory entry and reproducer include it. A typed local in the loop, `k: ctrl_t = ctrl`, elaborates | Fix #402 before [M7](#m7-table-driven-decoder-and-isa-extensions) |
+| A wire or port declared inside a module-level `if` | Bug, [#404](https://github.com/JulianKemmerer/PipelineC/issues/404): an `Output[T]` gets no port, and the `@MAIN`'s write to it is dropped with no error. A `Wire[T]` read by another `@MAIN` stops the build with "Unknown name". Native simulation treats both as wires | Fix before [M5](#m5-hardware-bring-up), whose board tops choose pins. Until then, choose variants by conditional `import` |
 | Reversed bit slice `x[0:7]` | Bug, [#405](https://github.com/JulianKemmerer/PipelineC/issues/405): built as `x[7:0]`; native simulation raises | The CPU needs no reversed slice |
 | Bit index from a hardware value, `x[i]` | Not supported ([#362](https://github.com/JulianKemmerer/PipelineC/issues/362)) | Load and store byte lanes index a `uint_to_array_le` array instead |
 | Bit store into a struct field or array element, `s.f[0] = v` | Not supported ([#362](https://github.com/JulianKemmerer/PipelineC/issues/362)): elaboration stops with an internal error, native simulation with a `TypeError`. Bit stores into a local, a parameter, a `Reg` or a wire work in both | Store into a local and write the field back. JALR clears bit 0 of a local: `result[0] = 0` |
 | Reading a field of a call's result, `f(x).y` | Elaboration stops with an internal error ([#71](https://github.com/JulianKemmerer/PipelineC/issues/71)) | Bind the result to a local first: `o = ram(...)`, then `o.p0.rd_data` |
-| Memories on iCE40 | The UP5K has no distributed RAM: its block RAMs (EBR) and SPRAM read on a clock edge. It has 5,280 LUT4s and 5,280 flip-flops. Combinational-read memories therefore become flip-flops or logic: a 2 KiB DMEM alone is 16,384 bits. A constant IMEM is a ROM that synthesis reduces to logic, so a short program whose memory is mostly zeros may fit | Arty is the first board. [M6](#m6-hardware-bring-up) tries pico-ice with a blink firmware and the smallest memories that hold it. A registered-read core is [deferred](#deferred) |
+| Memories on iCE40 | The UP5K has no distributed RAM: its block RAMs (EBR) and SPRAM read on a clock edge. It has 5,280 LUT4s and 5,280 flip-flops. Combinational-read memories therefore become flip-flops or logic: a 2 KiB DMEM alone is 16,384 bits. A constant IMEM is a ROM that synthesis reduces to logic, so a short program whose memory is mostly zeros may fit | Arty is the first board. [M5](#m5-hardware-bring-up) tries pico-ice with a blink firmware and the smallest memories that hold it. A registered-read core is [deferred](#deferred) |
 | Wires, ports, instances and FIFOs made by library code | Not supported. A `@MAIN` that a library factory makes cannot reach the design's wires | The design module owns the pins and joins the core and its devices through local feedback |
 | Native simulation speed | On the M2 tree based on `e30c7dd2`, with Python 3.8 on an Intel Core i5-750, run alone with tracing off, `pypelinec top.py --sim --comb --run all` simulates `rv32ui/ld_st` at 9.0 cycles per second: 928 cycles in 103.0 s with traps off, 1,005 cycles in 112.1 s with traps enabled. At `69be5ff8`, the M1 core ran `ld_st` at 77 cycles per second (928 cycles in 12.1 s). M0's decode spike ran at 499. M3's shared top, with every demo device in its memory map, runs the same trap-enabled `ld_st` 1,005 cycles in 254.33 s, about 4.0 cycles per second ([M3's native timing table](#demos-and-native-simulation)) | Enough for the ISA tests, whose longest program, `ld_st` with traps enabled, runs 1,005 cycles. At M3's speed 10,000 cycles take about 42 minutes: M4 measures its console tests and profiles native simulation if they are too slow |
 | Verilator and CXXRTL simulation | The conversion they run drops `sim_print` and `sim_finish()` ([Other HDL simulators](README.md#other-hdl-simulators)), and `--verilator --run all` crashes ([#406](https://github.com/JulianKemmerer/PipelineC/issues/406)) | Not used by these milestones: tests run in native simulation and cocotb + GHDL, and the console is an MMIO device ([M4](#m4-console-and-uart)) |
@@ -220,7 +221,7 @@ Run these commands from the example directory with `pypelinec` on PATH.
 | FIFO loopback | `pypelinec top.py --sim --comb --run all -D DEMO=loopback` |
 | M1's core, without traps | `pypelinec top.py --sim --comb --run all -D WITH_TRAPS=0` |
 | Prebuilt ELF | `pypelinec top.py --sim --comb --run all -D FIRMWARE=app.elf` |
-| Board VHDL, from M6 | `pypelinec board_top.py`; the vendor flow after it is manual ([M6](#m6-hardware-bring-up)) |
+| Board VHDL, from M5 | `pypelinec board_top.py`; the vendor flow after it is manual ([M5](#m5-hardware-bring-up)), until [M6](#m6-board-level-integration) runs it |
 
 Each of these compiles the firmware while it imports the design, and a run that imports
 the design twice compiles it twice ([Spikes](#spikes)). Only a project with its own
@@ -237,13 +238,13 @@ add them:
 | M3 | `mem_map.h`, with the handshake registers' polling helpers | The frozen memory map |
 | `DEMO=loopback` | `FIFO_CAPACITY` C definition | The FIFO's `capacity_beats` plus the two handshake registers |
 | M4 | The console's registers in `mem_map.h`, and its C library | The console device |
-| M5 | `-march` (`rv32im` with the M plugin), the riscv-tests suites to run, and a header of wrappers for a custom instruction | The plugin list, and the custom instruction plugin's rows |
+| M7 | `-march` (`rv32im` with the M plugin), the riscv-tests suites to run, and a header of wrappers for a custom instruction | The plugin list, and the custom instruction plugin's rows |
 
 Four rules keep each run one command:
 
 - **One description, two consumers.** The firmware helper and the core factory share
   the address layout and the `with_traps` option. The top connects the frozen
-  map to the core and gives the same map to the firmware helper. M5 adds plugins.
+  map to the core and gives the same map to the firmware helper. M7 adds plugins.
   It derives the linker script, the header and `-march` from them, so the firmware and
   the hardware cannot disagree, and the top states each choice once.
 - **The top's module-level code sets the order.** The hardware definitions come
@@ -279,7 +280,7 @@ Four rules keep each run one command:
   - the [pinned riscv-tests sources](../include/pypeline/riscv/riscv-tests/README.md):
     the rv32ui and rv32mi wrappers, the rv64 files they include, the scalar macros
     and upstream license. The `p` header, `encoding.h` and their license come
-    from the pinned environment. M5 adds rv32um and its rv64um includes.
+    from the pinned environment. M7 adds rv32um and its rv64um includes.
   - the replacement test environment and its tohost exit mailbox.
 - `include/pypeline/cpu/`: the parts no ISA owns:
   - the address layout and fixed memory-mapped request and response;
@@ -287,8 +288,8 @@ Four rules keep each run one command:
   - M4 adds the console device using the stream handshakes.
 - `include/pypeline/uart/`, from M4: the UART MAC. It is not CPU-specific, so it sits
   beside `vga/` and `axi/`.
-- `examples/pypeline/riscv/`: top-level designs and demo firmware; from M6, the board
-  wrappers and Makefiles.
+- `examples/pypeline/riscv/`: top-level designs and demo firmware; from M5, the board
+  wrappers and Makefiles; from M6, the board descriptions that replace them.
 - Tests: fixtures in `src/tests/pypeline_tests/inst/`, registered as
   [RISC-V CPU coverage](pypeline_TESTS.md#risc-v-cpu-coverage) describes.
   Firmware tests use a callable `Test.requires` check that shares gcc discovery
@@ -309,8 +310,9 @@ Four rules keep each run one command:
 | [M2](#m2-machine-mode-traps-and-csrs) | Optional machine-mode CSRs, ECALL, EBREAK, MRET and exception traps | Diagram layout for a two-way pair with Feedback | Done. The unmodified riscv-tests `p` environment passes with `rv32ui` and the supported `rv32mi` set in native simulation and GHDL |
 | [M3](#m3-memory-mapped-control-and-status-registers) | Memory map with struct registers for LEDs, buttons and a cycle counter; handshake registers (`MM_STREAM`) for FIFOs; C header export with the polling helpers | Nothing: [#382](https://github.com/JulianKemmerer/PipelineC/issues/382), which it needed, is fixed | Done. Firmware reads and writes every field of the mapped structs, checked field by field, and the FIFO loopback through handshake registers passes, in native simulation and GHDL |
 | [M4](#m4-console-and-uart) | Console MMIO device and UART | Nothing (#382 is fixed) | "Hello" prints in native simulation and GHDL; an echo test passes |
-| [M5](#m5-table-driven-decoder-and-isa-extensions) | Table-driven decoder, single-cycle datapath review and extension plugins starting with M | Fix [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), including its table form | The table decoder matches M1's decoder; `rv32um` passes |
-| [M6](#m6-hardware-bring-up) | Arty bring-up, then a pico-ice blink | Fix the dropped conditional declaration, [#404](https://github.com/JulianKemmerer/PipelineC/issues/404) | The same firmware runs in simulation and on Arty; blink runs on pico-ice, or its utilization is recorded |
+| [M5](#m5-hardware-bring-up) | Arty bring-up, then a pico-ice blink | Fix the dropped conditional declaration, [#404](https://github.com/JulianKemmerer/PipelineC/issues/404) | The same firmware runs in simulation and on Arty; blink runs on pico-ice, or its utilization is recorded |
+| [M6](#m6-board-level-integration) | Board descriptions that supply the clock, reset, pins and constraints, and a board top generated from them; the vendor flow run through to a bitstream | M5 done, and a survey of existing board descriptions (such as LiteX's) that picks the source of the board data | One command per board builds the bitstream for the same firmware on Arty and on pico-ice, with no hand-written board top or constraint file |
+| [M7](#m7-table-driven-decoder-and-isa-extensions) | Table-driven decoder, single-cycle datapath review and extension plugins starting with M | Fix [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), including its table form | The table decoder matches M1's decoder; `rv32um` passes |
 
 ## M0: Audit
 
@@ -340,15 +342,15 @@ Every open bug has an entry in the [issues inventory](issues_inventory.md) and a
 | Reading a field of a call's result, `f(x).y`, stops elaboration | The `decode()` testbench | Already [#71](https://github.com/JulianKemmerer/PipelineC/issues/71) |
 
 Each open one has a workaround in the gaps table; #408, #409 and the single-bit store are
-fixed. #402 and #404 are fixed before M5 and M6.
+fixed. #404 and #402 are fixed before M5 and M7.
 
 ### Legacy sources
 
 | Source | Decision | Notes |
 |---|---|---|
 | `include/risc-v/risc-v.h`: opcode and funct constants | Port, renamed | Module-level integers. The opcode names stay. The funct3 and funct7 names lose their M-extension halves (`FUNCT3_ADD_SUB_MUL` becomes `FUNCT3_ADD_SUB`), and OP and OP-IMM share one name per ALU code, so the core reads like the RV32I tables |
-| `risc-v.h`: `decode()` | Port, renamed | One `if`/`elif` tree, as in C. The per-instruction `printf`s become M1's `RISCV_TRACE` prints. Dropped: `print_rs1_read`/`print_rs2_read`, which only steer those prints, and `is_rv32i`/`is_rv32_mul`/`is_rv32_div`, autopipeline split flags that M5's plugins replace. The immediate moves to its own `imm_gen`, where each chain of `int13_uint1_12(...)` helpers becomes one `concat`. The fields and control signals take the textbook names (`src1` becomes `rs1`, `reg_wr` becomes `reg_write`, `mem_to_reg` and `pc_plus4_to_reg` become `result_src`). Added for M1: FENCE as a no-op, ECALL and EBREAK as halt |
-| `risc-v.h`: `execute()` | Port | JALR's `int32_uint1_0(result, 0)` becomes the single-bit store `result[0] = 0`. The M extension's `execute_rv32_mul` and `execute_rv32_div` move to M5's M plugin |
+| `risc-v.h`: `decode()` | Port, renamed | One `if`/`elif` tree, as in C. The per-instruction `printf`s become M1's `RISCV_TRACE` prints. Dropped: `print_rs1_read`/`print_rs2_read`, which only steer those prints, and `is_rv32i`/`is_rv32_mul`/`is_rv32_div`, autopipeline split flags that M7's plugins replace. The immediate moves to its own `imm_gen`, where each chain of `int13_uint1_12(...)` helpers becomes one `concat`. The fields and control signals take the textbook names (`src1` becomes `rs1`, `reg_wr` becomes `reg_write`, `mem_to_reg` and `pc_plus4_to_reg` become `result_src`). Added for M1: FENCE as a no-op, ECALL and EBREAK as halt |
+| `risc-v.h`: `execute()` | Port | JALR's `int32_uint1_0(result, 0)` becomes the single-bit store `result[0] = 0`. The M extension's `execute_rv32_mul` and `execute_rv32_div` move to M7's M plugin |
 | `risc-v.h`: `select_reg_wr_data()`, `select_next_pc()` | Port as `result_mux` and `next_pc_mux` | Legacy load handling is split three ways: `decode()` sets byte enables, the DMEM wrapper shifts and truncates, and `select_reg_wr_data()` sign-extends. M1 joins them in the memory stage, `data_memory` |
 | `examples/risc-v/risc-v_decl.h` | Redesigned as M1's core factory | Same datapath. The macro instance (`riscv_name` and `#define`d sizes and contents) becomes factory arguments, and `#pragma FEEDBACK` becomes `Feedback[T]`. Its `halt` and `return_value` outputs are declared but never assigned; M1's halt comes from ECALL, EBREAK and the `TOHOST` write |
 | `include/risc-v/reg_file.h` | Port | The same three-port RAM and `x0` write gate. M1 adds the `x0` read mux, so `x0` does not depend on the RAM's initial contents |
@@ -357,7 +359,7 @@ fixed. #402 and #404 are fixed before M5 and M6.
 | `include/risc-v/mem_map.h`: `STRUCT_MM_ENTRY_NEW` | Redesigned in M3 | Each device's structs are mapped whole through bytes, instead of one `mm_regs_t` for every device |
 | `mem_map.h`: `MM_STREAM`, `HANDSHAKE_MM_READ`/`_WRITE` and the C `mm_handshake_*` macros | Kept in M3 | They become M3's [handshake registers](#memory-map), and the generated header keeps the C macros. `MM_STREAM` is a data field plus a `uint32_t` valid flag that both sides write. `HANDSHAKE_MM_READ` captures a stream into the registers while the flag is clear and sets it; `HANDSHAKE_MM_WRITE` drives a stream from them while the flag is set and clears it on a transfer. The firmware's `mm_handshake_read`/`_try_read`/`_write` wait on the flag, copy the data and flip the flag. The pico-ice firmware's `mem_map.h` has the same handshake as functions, `try_read_handshake` and `try_write_handshake`, used for its `uart_rx` and `uart_tx` registers. StreamSoC's mem-map module (`examples/stream_soc/cpu/hardware/devices.c`) applies the CPU's store after the handshake logic, so a store in the same cycle wins |
 | `mem_map.h`: `STRUCT_MM_ENTRY_NEWEST`, `BYTES4_MM_WRITE_LOGIC`, `MM_SHARED_AXI_TO_FROM_HOST` | Dropped or deferred | `NEWEST` is a word-indexed form of the same mapping, which M3 builds its own way. The AXI windows are deferred |
-| `examples/risc-v/risc-v.c`, `examples/pico-ice/ice_makefile_pipelinec/risc-v/single_cycle_risc-v_top.c` | Redesigned in M3 and M6 | Their memory-map modules write fields (`o.outputs`, `mem_map_outputs`) that the current headers do not declare, so they probably do not build. From the code; not built |
+| `examples/risc-v/risc-v.c`, `examples/pico-ice/ice_makefile_pipelinec/risc-v/single_cycle_risc-v_top.c` | Redesigned in M3 and M5 | Their memory-map modules write fields (`o.outputs`, `mem_map_outputs`) that the current headers do not declare, so they probably do not build. From the code; not built |
 | Firmware: the `Makefile`, `link.ld`, `bootstrap.S` and `bin2vhdl.py` in `examples/pico-ice/.../firmware/` and `examples/risc-v/gcc_test/` | Dropped | The firmware helper replaces them. The legacy build uses `-O3 -mstrict-align -lm` without `-nostdlib`. `bootstrap.S` sets `sp`, calls `main` and has nothing after the call. `.bss` sits inside `.data`, so objcopy writes its zeros, and `.data` has a load address in ROM that nothing uses |
 | Demo programs | The pico-ice `main.c` is ported | M1 ports it without its UART, which M4 adds. The `gcc_test` demos (FFT, frame buffer, I2S, game of life) use StreamSoC devices and are not ported |
 | `examples/risc-v/cocotb/test_top.py` | Dropped | The simulation-control device's `sim_assert` and `sim_finish()` replace its checks. It reads `halt` and `main_return`, which the single-cycle core does not drive |
@@ -671,7 +673,7 @@ PC and halt request through three named Feedback values. With traps enabled,
 the trap unit supplies the final register write and PC, and the device alone
 supplies the halt request. The stage-local fault assertions apply to traps-off
 builds. The diagram viewer lets the Feedback rule orient the pair between the
-PC register and the trap unit. The trap unit becomes the second plugin in M5.
+PC register and the trap unit. The trap unit becomes the second plugin in M7.
 
 What the `p` environment needs, from riscv-test-env `6de71edb`'s `env/p/riscv_test.h`
 and M0's disassembly of `rv32ui` `add` built with it:
@@ -995,7 +997,102 @@ M4 is done when:
 - a UART TX-to-RX loopback at a small baud divisor passes in simulation;
 - the UART block has a synthesis test.
 
-## M5: Table-driven decoder and ISA extensions
+## M5: Hardware bring-up
+
+**Before it starts:** fix [#404](https://github.com/JulianKemmerer/PipelineC/issues/404), a wire or port
+declared inside a module-level `if` being dropped. Board tops choose pins per board, and a dropped
+pin shows up only on the board. Watch Vivado's log for `TIMING LOOPS!`
+([#318](https://github.com/JulianKemmerer/PipelineC/issues/318): Vivado removes logic it
+treats as a timing loop, cause unknown).
+
+- **Arty first:** the single-cycle core, with memories in LUT RAM. The A7-35T has
+  400 Kbit of distributed RAM. The board top reuses `examples/pypeline/arty`'s
+  `board.vhd` (an MMCM) and its Vivado Makefile.
+- **pico-ice second, blink only:** the same single-cycle core with a blink firmware and
+  the smallest IMEM and DMEM that hold it. IMEM is a constant ROM that synthesis reduces
+  to logic, so its zero words cost nothing. DMEM and the register file (31 × 32 bits)
+  become flip-flops. The top reuses `examples/pypeline/pico_ice`'s `top.sv` (an icepll
+  PLL) and Makefile. If it does not fit, M5 records the utilization; the registered-read
+  core it would need is deferred.
+- **Final VHDL, then by hand:** the `pypelinec` command builds the firmware and writes
+  the final VHDL and its file list, `vhdl_files.txt`. The user then runs the rest by
+  hand, as in the board examples: the vendor flow, with the board wrapper (`board.vhd`
+  or `top.sv`, holding the PLL) and the constraints, and then programming the board.
+  The example README gives these steps. Rebuild the bitstream after every firmware
+  edit, because the firmware is in the IMEM and DMEM contents. The board examples'
+  Makefile rules depend only on the wrapper and the constraints, so their documented
+  command is `make clean all`. [M6](#m6-board-level-integration) generates the wrapper
+  and runs the vendor flow from the build.
+- **Clock and reset:** the CPU `@MAIN` runs on the PLL clock, under the reset made from
+  `pll_locked`, with `reset_registers="all"`.
+- **Pins:**
+  - LEDs from M3's control registers;
+  - buttons and switches into its status registers;
+  - on Arty, UART TX and RX from M4, on the USB-UART pins from Digilent's master `.xdc`;
+  - `halt` and the pass/fail code shown on LEDs.
+
+M5 is done when:
+
+- the same firmware (blinky, UART hello, MMIO compute) runs in simulation and on Arty;
+- blink runs on pico-ice, or the plan records its utilization and what would make it
+  fit;
+- each board top has a registered synthesis test: Vivado for Arty and open tools for
+  pico-ice, as `example_arty_top` and `example_pico_ice_top` do;
+- the example README gives the manual steps from the final VHDL to a programmed board,
+  and lists the hardware checks to run by hand.
+
+## M6: Board-level integration
+
+**Before it starts:** M5 is done, so the hand-written board tops, constraint files and
+vendor flows exist for two boards and show what a generator has to write. Then a survey
+picks where per-board data comes from. It compares the following, and records the
+decision with its dependency and licence cost:
+
+- **LiteX's [litex-boards](https://github.com/litex-hub/litex-boards):** one Python
+  platform file per board, listing the part, the default clock, the pins with their IO
+  standards, and the connectors. It could be read as data, with no LiteX dependency in
+  the generated design.
+- **This repository's own pin groups:** `include/pypeline/board/` already has
+  per-board pin and clock modules (`arty`, `pico_ice`, `pico2_ice`).
+- **A Pypeline-native description** that either of the above converts into.
+
+Pypeline supplies the whole board top. A board description gives the build what M5
+wrote by hand: the part and package, the clock pin and frequency, the PLL or MMCM
+parameters, the reset made from the lock signal, the pin names with IO standards, and
+the vendor flow. `pypelinec` writes the board top and the constraint file, and runs the
+flow through to a bitstream with `--pins`.
+
+- **Board description:** per board, a Python object with the part, clock, reset source,
+  PLL settings, pin groups and the vendor flow. The CPU top names the devices it
+  maps, and the board description says which pins back them (LEDs, buttons,
+  switches, UART). The top then holds no pin names.
+- **Generated board top and constraints:** the clock input, the PLL or MMCM, the reset
+  from its lock signal and the pin constraints, in the board's own format (`.xdc` for
+  Arty, `.pcf` for pico-ice). They replace `board.vhd`, `top.sv` and the constraint
+  files M5 copied from the board examples.
+- **Vendor flow from the build:** `--pins` already runs the OpenXC7 and Gowin flows to
+  a bitstream. M6 extends the same path to the flows M5 used (Vivado for Arty and
+  nextpnr-ice40 for pico-ice), through the one decision point in `SYN.py` that every
+  backend already calls, not per backend. If per-backend work turns out to be needed,
+  the plan says so before the work starts.
+- **Firmware rebuilds:** an edit to the firmware reruns the one command, because the
+  firmware is in the IMEM and DMEM contents. The up-to-date check already declares the
+  firmware files.
+- **Second board as the test of generality:** a board added from its description alone,
+  with no new generator code.
+
+M6 is done when:
+
+- one `pypelinec` command per board turns the same firmware (blinky, UART hello, MMIO
+  compute) into a bitstream for Arty and for pico-ice, and the result matches M5's
+  hand-built bitstreams in utilization and timing;
+- no board top, PLL wrapper or constraint file for those boards is written by hand;
+- a third board is added with a description only;
+- each generated board top has a registered synthesis test;
+- the guide documents the board description and the example README replaces its manual
+  steps with the one command.
+
+## M7: Table-driven decoder and ISA extensions
 
 **Before it starts:** fix [#402](https://github.com/JulianKemmerer/PipelineC/issues/402),
 including the table form in its reproducer. The decoder's rows hold control-struct
@@ -1016,7 +1113,7 @@ module-level constants work.
   enabled plugins.
 - **First extension, M:** `mul`, `mulh*`, `div*` and `rem*`, checked with `rv32um`
   through the `p` environment. In a single-cycle core these instructions are
-  combinational and set the clock rate. M5 measures that; a multi-cycle execute stays
+  combinational and set the clock rate. M7 measures that; a multi-cycle execute stays
   deferred.
 - **Second candidate:** a custom-0 instruction that wraps a Pypeline function (CFU
   style). Its plugin also generates a C header from its rows: one inline function per
@@ -1039,7 +1136,7 @@ module-level constants work.
   - fine-grained gate netlists must be judged with the planned sweep: `--coarse`
     under-measured the trial badly.
 
-  If the feature exists by M5, the decoder is its first CPU user and joins the
+  If the feature exists by M7, the decoder is its first CPU user and joins the
   comparison against M1's decoder below.
 
 ### Single-cycle implementation review
@@ -1060,9 +1157,9 @@ concatenation for setting or clearing fixed fields. Also evaluate optional
 `AUTO_COMB_DELAY_OPT` and `AUTO_COMB_AREA_OPT` policies for execute and other combinational
 blocks.
 
-### M5 exit criteria
+### M7 exit criteria
 
-M5 is done when:
+M7 is done when:
 
 - each adopted datapath change preserves the ISA traces and has measured area and timing;
 - the table decoder matches M1's decoder on every RV32I encoding class, checked through
@@ -1070,52 +1167,8 @@ M5 is done when:
 - `rv32ui` and the M2 `rv32mi` set pass with the table decoder;
 - `rv32um` passes with the M plugin;
 - elaboration time and synthesis results are recorded against M1's decoder, and against
-  the optimized-netlist decoder if that feature exists, and M5 decides whether M1's
+  the optimized-netlist decoder if that feature exists, and M7 decides whether M1's
   decoder stays.
-
-## M6: Hardware bring-up
-
-**Before it starts:** fix [#404](https://github.com/JulianKemmerer/PipelineC/issues/404), a wire or port
-declared inside a module-level `if` being dropped. Board tops choose pins per board, and a dropped
-pin shows up only on the board. Watch Vivado's log for `TIMING LOOPS!`
-([#318](https://github.com/JulianKemmerer/PipelineC/issues/318): Vivado removes logic it
-treats as a timing loop, cause unknown).
-
-- **Arty first:** the single-cycle core, with memories in LUT RAM. The A7-35T has
-  400 Kbit of distributed RAM. The board top reuses `examples/pypeline/arty`'s
-  `board.vhd` (an MMCM) and its Vivado Makefile.
-- **pico-ice second, blink only:** the same single-cycle core with a blink firmware and
-  the smallest IMEM and DMEM that hold it. IMEM is a constant ROM that synthesis reduces
-  to logic, so its zero words cost nothing. DMEM and the register file (31 × 32 bits)
-  become flip-flops. The top reuses `examples/pypeline/pico_ice`'s `top.sv` (an icepll
-  PLL) and Makefile. If it does not fit, M6 records the utilization; the registered-read
-  core it would need is deferred.
-- **Final VHDL, then by hand:** the `pypelinec` command builds the firmware and writes
-  the final VHDL and its file list, `vhdl_files.txt`. The user then runs the rest by
-  hand, as in the board examples: the vendor flow, with the board wrapper (`board.vhd`
-  or `top.sv`, holding the PLL) and the constraints, and then programming the board.
-  The example README gives these steps. Rebuild the bitstream after every firmware
-  edit, because the firmware is in the IMEM and DMEM contents. The board examples'
-  Makefile rules depend only on the wrapper and the constraints, so their documented
-  command is `make clean all`. Generating the wrapper and running the vendor flow from
-  the build are [deferred](#deferred).
-- **Clock and reset:** the CPU `@MAIN` runs on the PLL clock, under the reset made from
-  `pll_locked`, with `reset_registers="all"`.
-- **Pins:**
-  - LEDs from M3's control registers;
-  - buttons and switches into its status registers;
-  - on Arty, UART TX and RX from M4, on the USB-UART pins from Digilent's master `.xdc`;
-  - `halt` and the pass/fail code shown on LEDs.
-
-M6 is done when:
-
-- the same firmware (blinky, UART hello, MMIO compute) runs in simulation and on Arty;
-- blink runs on pico-ice, or the plan records its utilization and what would make it
-  fit;
-- each board top has a registered synthesis test: Vivado for Arty and open tools for
-  pico-ice, as `example_arty_top` and `example_pico_ice_top` do;
-- the example README gives the manual steps from the final VHDL to a programmed board,
-  and lists the hardware checks to run by hand.
 
 ## Deferred
 
@@ -1132,12 +1185,6 @@ M6 is done when:
 - Packing multiple sub-byte register fields into one byte.
 - Per-field access modes (write one to clear, read to clear), write pulses and pop-on-load handshakes.
 - JSON or SVD register-map export, and sub-maps as windows.
-- Board wrapper generation, a candidate milestone after M6. The build would write the
-  board top that M6 writes by hand (the PLL or MMCM instance, the reset from its lock
-  signal, the pin constraints) and could run the vendor flow through to a bitstream.
-  Its first step is a survey of existing board descriptions that could supply per-board
-  pins and clocks, such as LiteX's
-  [litex-boards](https://github.com/litex-hub/litex-boards).
 - Multiple clock domains, and the vendor IP the StreamSoC port needs (DDR3, Ethernet).
 - Whole-SoC verification at scale: `@sim_model`s of vendor IP, and Verilator or CXXRTL
   drivers.
@@ -1150,4 +1197,4 @@ M6 is done when:
 
 ## Open questions
 
-There are no outstanding design questions for M1 to M3.
+There are no outstanding design questions for M1 to M5.
