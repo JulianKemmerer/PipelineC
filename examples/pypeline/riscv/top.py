@@ -9,6 +9,7 @@ ISA test environment, and builds the C demo with an ECALL handler.
 
 from pathlib import Path
 from pypeline import *
+from cpu.console import add_console
 from cpu.mem_map import AddressMap, MemoryMap
 from cpu.mem_map_port import riscv_mem_map_mod_out_t
 from riscv.sim_ctrl import make_sim_ctrl_device
@@ -24,7 +25,9 @@ from riscv.single_cycle import make_rv32i_single_cycle_core
 from stream.stream_fifo import make_stream_fifo
 
 # Select one program. The ISA assembly supplies its own entry point.
-DEMO = param(name="DEMO", default="", choices=("", "blinky", "compute", "loopback"))
+DEMO = param(
+    name="DEMO", default="", choices=("", "blinky", "compute", "loopback", "hello", "echo")
+)
 ISA_TEST = param(
     name="ISA_TEST", default="", choices=("",) + ISA_TESTS + TRAP_ISA_TESTS
 )
@@ -57,6 +60,8 @@ layout = AddressMap(
     mmio_size=param(name="MMIO_SIZE", default=0x100000000 - mmio_base),
     tohost=param(name="TOHOST", default=mmio_base),
 )
+# The MAC minimum suits simulation. Board tops use uart_clks_per_bit(clock_mhz, baud).
+UART_CLKS_PER_BIT = param(name="UART_CLKS_PER_BIT", default=2)
 # Cycle interval exposed to firmware through the board's status registers.
 BLINK_CYCLES = param(name="BLINK_CYCLES", default=5000000)
 
@@ -110,6 +115,7 @@ mm.add("compute", ctrl_regs_t=compute_ctrl_regs_t)
 mm.add("compute_status", status_regs_t=compute_status_regs_t)
 mm.add("fifo_in", handshake_mm_write=uint32_t)
 mm.add("fifo_out", handshake_mm_read=uint32_t)
+console = add_console(mm, clks_per_bit=UART_CLKS_PER_BIT)
 mem_map = mm.freeze()
 # Four backing entries plus the FIFO's FWFT output register.
 fifo = make_stream_fifo(uint32_t, depth=4)
@@ -157,6 +163,8 @@ rst: Input[uint1_t] = make_reset()
 leds: Output[uint4_t]
 buttons: Input[uint4_t]
 switches: Input[uint4_t]
+uart_txd: Output[uint1_t]
+uart_rxd: Input[uint1_t]
 
 
 # Compute and FIFO use the same clock as the CPU.
@@ -166,6 +174,12 @@ fifo_in_stream: Wire[fifo_stream_t]
 fifo_in_ready: Wire[uint1_t]
 fifo_out_stream: Wire[fifo_stream_t]
 fifo_out_ready: Wire[uint1_t]
+# UART stream halves through the separate console MAIN.
+uart_if = console.stream_if_t
+uart_tx_stream: Wire[uart_if.stream_t]
+uart_tx_ready: Wire[uint1_t]
+uart_rx_stream: Wire[uart_if.stream_t]
+uart_rx_ready: Wire[uint1_t]
 
 
 @MAIN
@@ -184,6 +198,18 @@ def fifo_main():
 
 
 @MAIN(reset=rst, reset_registers="all")
+def console_main():
+    ports = console(
+        uart_tx_if=uart_if.fwd_t(stream=uart_tx_stream),
+        uart_rx_if=uart_if.fb_t(ready=uart_rx_ready),
+        rx=uart_rxd,
+    )
+    uart_tx_ready = ports.uart_tx_if.ready
+    uart_rx_stream = ports.uart_rx_if.stream
+    uart_txd = ports.tx
+
+
+@MAIN(reset=rst, reset_registers="all")
 def passed() -> uint1_t:
     mem_map_rsp: Feedback[riscv_mem_map_mod_out_t]
     device_halt: Feedback[uint1_t]
@@ -199,6 +225,8 @@ def passed() -> uint1_t:
         compute_status=compute_status,
         fifo_in=fifo_fb_t(ready=fifo_in_ready),
         fifo_out=fifo_fwd_t(stream=fifo_out_stream),
+        uart_tx=uart_if.fb_t(ready=uart_tx_ready),
+        uart_rx=uart_if.fwd_t(stream=uart_rx_stream),
     )
     result = mem_map(req=cpu.mem_map_req, mem_map_inputs=inputs)
     mem_map_rsp = result.rsp
@@ -208,6 +236,8 @@ def passed() -> uint1_t:
     compute_control = outputs.compute
     fifo_in_stream = outputs.fifo_in.stream
     fifo_out_ready = outputs.fifo_out.ready
+    uart_tx_stream = outputs.uart_tx.stream
+    uart_rx_ready = outputs.uart_rx.ready
     cpu_clock += 1
     return outputs.sim.exit_code == 1
 

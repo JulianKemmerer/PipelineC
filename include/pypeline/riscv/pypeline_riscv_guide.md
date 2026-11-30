@@ -306,6 +306,46 @@ the valid flag in the same cycle the device updates it. The device's stream
 data and flow control come from its registers, so they can connect to a
 FIFO with combinational ready.
 
+Before freezing the map, a device can register firmware sources with
+`mm.add_c_sources(sources, includes=())`. The map stores absolute paths and
+checks that each source file exists. Top-level firmware can list its own
+sources and use `mem_map=mm` to bring in the devices' sources and headers.
+
+## Console
+
+Call [`add_console`](../cpu/console.py) as
+`add_console(mm, clks_per_bit=2, tx_depth=16, rx_depth=16, line_chars=80)`
+before freezing the memory map. It adds the `uart_tx` write handshake and
+the `uart_rx` read handshake for bytes, and registers the console's C
+library. The returned hardware function connects each handshake to a FIFO
+and a [UART MAC](../uart/uart_mac.py). Its `uart_tx_if` argument takes the TX
+forward stream and returns ready in the matching result field. Its
+`uart_rx_if` argument takes RX ready and returns the forward stream. The
+function also takes an `rx` pin and returns `tx` and `rx_overflow`.
+`tx_capacity_beats` and `rx_capacity_beats` give the FIFO capacities.
+Each handshake register can hold one additional byte.
+
+The example connects those stream halves over four wires to a separate
+`console_main` on the CPU's clock and reset. Its pins are `uart_txd` and
+`uart_rxd`. Set `-D UART_CLKS_PER_BIT=...` to choose the bit period. The
+default of 2 is the minimum for simulation. For a board clock, compute the
+divisor with `uart_clks_per_bit(clock_mhz, baud=115200)`. RX waits for a high
+sample after synchronization. The shared top can therefore simulate with
+its receive pin undriven, which reads as zero natively and `'U'` in GHDL.
+
+The native simulation console collects bytes when the TX FIFO accepts them.
+A newline prints the current line, a carriage return is skipped, and a
+full line prints before the next byte is appended. The output callback and
+its line buffer are outside the generated hardware. GHDL runs the serial
+transmitter at the selected baud divisor, and the pin-level tests check the
+bytes it sends.
+
+C firmware includes [`console.h`](../cpu/console.h) for the nonblocking
+`try_write_uart` and `try_read_uart` helpers, the blocking `putchar`,
+`puts` and `getchar` functions, and `print_dec` and `print_hex`.
+`print_dec` prints a signed 32-bit integer. `print_hex` prints eight
+uppercase digits. Use this header in place of `stdio.h`.
+
 ## C header
 
 Pass `mem_map=mm` to `firmware.build` and include `mem_map.h` in C.
@@ -399,6 +439,12 @@ a temporary project using relative source and include paths. Compilation uses
 `-march=rv32i -mabi=ilp32 -O2`. Linking uses `-nostdlib -nostartfiles -T link.ld`
 and `-lgcc`. Fixed object filenames keep ELF bytes stable across repeated imports.
 
+When the map contributes C sources, GCC scans and compiles them using the
+same flags and include search paths as the program. The build asks GCC for
+its target archiver with `-print-prog-name=ar`, creates `libdevices.a` and
+links it before `-lgcc`. The linker pulls in the archive members that satisfy
+references in the firmware.
+
 With `with_traps=True`, the build and its exported recipe use
 `-march=rv32i_zicsr -DWITH_TRAPS=1`. The dependency scan uses the same flags
 so conditional firmware headers are tracked too. Use `defines=` for more
@@ -428,11 +474,13 @@ inputs. To use a prebuilt ELF, call `firmware.load(path=elf_path, layout=layout)
 That also declares the ELF as a build input.
 
 The compiler exports the project under `<out_dir>/software/firmware/`. It
-includes the C header when you pass a map, the linked `fw.elf`, `link.ld`, `Makefile`, optional `bootstrap.S`
-and the sources and non-toolchain headers under `src/`. Their relative
+includes the C header when you pass a map, the linked `fw.elf`, `link.ld`,
+`Makefile`, optional `bootstrap.S`, the device archive when present, and the
+sources and non-toolchain headers under `src/`. Their relative
 includes still work after copying the project. Run `make` from the copy,
-with the cross compiler on PATH or selected through `RISCV_GCC`. The same
-recipe has `dump-code`, `dump-elf` and `dump-comment` targets.
+with the cross compiler on PATH or selected through `RISCV_GCC`. The copied
+recipe also rebuilds the device archive with that compiler's archiver. It has
+`dump-code`, `dump-elf` and `dump-comment` targets.
 Use `firmware.build(name=...)` when one design imports several distinct
 projects. Each name gets its own directory under `software/`.
 

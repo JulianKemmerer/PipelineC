@@ -829,6 +829,13 @@ any rate, so these tests check the rate itself.
   The build passes `--pipeline_min_effort 0`: a trim trial of this design hits
   [#381](https://github.com/JulianKemmerer/PipelineC/issues/381) (see the [issues inventory](issues_inventory.md)).
 
+## UART coverage
+
+| Test | Category | What it covers |
+|---|---|---|
+| `uart_loopback_test`, `uart_loopback_test_comb` | `native_sim`, `native_vs_vhdl_sim` | independent TX-to-RX loopbacks at divisors 2 and 5, with all-zero, all-one, alternating and ASCII bytes. The minimum-divisor lane checks each pin level of the first frame against a reference waveform. The factories reject a divisor of 1 |
+| `uart_synth_top` | `synth_device_models` | UART TX and RX with observable byte-stream and serial ports at the divisor for 100 MHz and 115200 baud |
+
 ## Stream performance measurement coverage
 
 The library is in `include/pypeline/stream/stream_perf*.py` and `stream_bottleneck.py`;
@@ -1205,8 +1212,8 @@ Every test that compiles firmware requires the RISC-V gcc and skips without it
 | Test | Category | What it covers |
 |---|---|---|
 | `riscv_elf_test` | `unit` | the ELF loader on synthetic images, without a toolchain: placement by virtual address, zero fill past a segment's file bytes, a segment with no file bytes outside the windows skipped, a segment outside the windows or overflowing one named in the error, non-ELF, ELF64, big-endian, wrong-machine and truncated input rejected |
-| `riscv_firmware_test` | `unit` | both ISA configurations build and load at the default reset vector. Repeated builds give identical words and every translation unit declares its inputs, including trap-enabled headers. The test checks relocated ELF sections and symbols, the upstream mailbox's alignment and NOLOAD segment, the exported trap flags, the registry's name collision check and the relative Makefile paths. Invalid windows and an entry different from the reset vector are rejected |
-| `riscv_mem_map_test` | `unit` | map placement, alignment, names and overlap, plus GCC validation of every C field offset and rejection of a corrupted declaration |
+| `riscv_firmware_test` | `unit` | both ISA configurations build and load at the default reset vector. Repeated builds give identical words and every translation unit declares its inputs, including trap-enabled headers. The test checks relocated ELF sections and symbols, the upstream mailbox's alignment and NOLOAD segment, the exported trap flags, the registry's name collision check and the relative Makefile paths. Invalid windows and an entry different from the reset vector are rejected. Device library sources and headers are tracked and mirrored, referenced members link, and an unused archive leaves the ELF byte-identical |
+| `riscv_mem_map_test` | `unit` | map placement, alignment, names and overlap, plus GCC validation of every C field offset and rejection of a corrupted declaration. Missing device C sources and registration after freeze are rejected |
 | `riscv_mmio_fields_test` | `native_sim`, `native_vs_vhdl_sim` | firmware reads and writes byte, halfword and word lanes of control/status registers, including arrays, nested and 64-bit fields. At exit, the fixture checks each control value against Python |
 | `mem_map_synth_top` | `synth_device_models` | the generated map with a control bank, a status bank and both stream handshake devices |
 | `riscv_isa_rv32ui_<name>` (40 tests) | `native_sim` | one ISA program each, through `top.py --run all -D WITH_TRAPS=0` in the replacement environment: it stores 1 to `TOHOST` before the `MAX_CYCLES` deadline |
@@ -1219,7 +1226,10 @@ Every test that compiles firmware requires the RISC-V gcc and skips without it
 | `example_riscv_top_blinky_sim` | `native_sim` | the native checker sees four alternating LED transitions with a small `BLINK_CYCLES` |
 | `example_riscv_top_compute_sim`, `example_riscv_top_compute_comb` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | firmware stores operands and reads the combinational population count on the next instruction, then checks it against a C reference |
 | `example_riscv_top_loopback_sim`, `example_riscv_top_loopback_comb` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | firmware fills the FIFO and both handshake registers, verifies full and empty polling and checks that every value returns in order |
-| `riscv_firmware_makefile_test` | `native_sim` | copies the exported native-run firmware projects for the C demo and an upstream `p` ISA test, rebuilds with `make`, compares the RAM images and boots both copied ELFs with `-D FIRMWARE` |
+| `riscv_console_print_test` | `native_sim` | the native console's printed lines: on a CPU-free fixture with an 8-character buffer, a CR LF line, a line one byte over capacity, an empty line and an exactly full line; then the shared top's hello demo prints exactly its banner and number line |
+| `riscv_console_hello_sim`, `riscv_console_hello_comb` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | a UART receiver verifies the banner, `INT32_MIN`, zero, a positive decimal and eight uppercase hex digits on the TX pin. The test waits for firmware success and the final transmitted byte |
+| `riscv_console_echo_sim`, `riscv_console_echo_comb` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | a ROM-fed UART sends input over RX. Another UART checks the banner and case-swapped response on TX. The comparison registrations diff the received bytes and CPU traces cycle by cycle |
+| `riscv_firmware_makefile_test` | `native_sim` | copies the exported native-run firmware projects for the C demo and an upstream `p` ISA test, rebuilds with `make`, compares the RAM images and boots both copied ELFs with `-D FIRMWARE`. A project that references a device library rebuilds to a byte-identical ELF |
 | `riscv_reset_test` | `native_vs_vhdl_sim` (`--comb`) | reset returns the PC to the relocated IMEM base on the next cycle. The C demo boots again using relocated DMEM and finishes at the configured mailbox |
 | `riscv_halt_test` | `native_vs_vhdl_sim` (`--comb`) | two instances of one core start on different cycles and independently reach EBREAK. A third, relocated core halts on a store, returns to its reset vector and reports the live peripheral output without repeating the transfer |
 | `riscv_trap_test` | `native_vs_vhdl_sim` (`--comb`) | directed assembly checks fetch, load and store access faults, cancellation of writes, EBREAK and the MIE/MPIE stack, read-only and absent CSRs, WFI, and `mtvec`/`mepc` alignment |
@@ -1229,7 +1239,9 @@ Every test that compiles firmware requires the RISC-V gcc and skips without it
 | `riscv_firmware_rebuild_test` | `build_report_device_models` | three sky130 builds of a copy of the example without traps, with small memories: a repeat build is up to date, and editing `main.c` or a header it includes builds again and names the file |
 
 `--category native_sim -k riscv` and `--category native_vs_vhdl_sim -k riscv`
-select the native and comparison sets. [Measured cost](cpu_planning.md#isa-tests).
+select the native and comparison sets. A comparison runs its native simulation too, so
+a change that needs GHDL runs only the comparison set.
+[Measured cost](cpu_planning.md#isa-tests).
 
 ## pico-ice example coverage
 

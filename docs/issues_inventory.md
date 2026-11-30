@@ -4,7 +4,7 @@ This lists every open [PipelineC issue][issues], most serious first, for contrib
 
 Feature ideas and design questions live in [Discussions][discussions]. Before starting on code, read [`CONTRIBUTING.md`](../CONTRIBUTING.md): changes usually start with a discussion.
 
-- **Baseline:** commit `5d2a9ca62616932aa401c8a3b07973afbb357ce5`. Every `file:line` reference points into that commit, except references into `src/C_TO_LOGIC.py`, `src/LOGIC.py` and `src/RAW_VHDL.py`, which point into commit `5f81adf4` (`LOGIC.py` was split out of `C_TO_LOGIC.py` before it). The entries for [#353][i353], [#358][i358], [#369][i369], [#370][i370], [#371][i371], [#372][i372], [#379][i379], [#381][i381], [#383][i383], [#385][i385], [#386][i386], [#389][i389] to [#391][i391] and [#393][i393] to [#402][i402], [#404][i404] to [#406][i406], [#410][i410] and [#411][i411] cite code newer than the baseline, so they name functions instead. [#390][i390] was verified on commit `16f70fd2`.
+- **Baseline:** commit `5d2a9ca62616932aa401c8a3b07973afbb357ce5`. Every `file:line` reference points into that commit, except references into `src/C_TO_LOGIC.py`, `src/LOGIC.py` and `src/RAW_VHDL.py`, which point into commit `5f81adf4` (`LOGIC.py` was split out of `C_TO_LOGIC.py` before it). The entries for [#353][i353], [#358][i358], [#369][i369], [#370][i370], [#371][i371], [#372][i372], [#379][i379], [#381][i381], [#383][i383], [#385][i385], [#386][i386], [#389][i389] to [#391][i391] and [#393][i393] to [#402][i402], [#404][i404] to [#406][i406], [#410][i410], [#411][i411] and [#416][i416] cite code newer than the baseline, so they name functions instead. [#390][i390] was verified on commit `16f70fd2`.
 - **Verified** means reproduced on that commit, in some cases by simulating the generated VHDL in GHDL. Unverified entries come from reading the code or from the issue thread.
 
 ## Before you start
@@ -63,7 +63,7 @@ Issues #353 and later include their reproducers in the issue itself.
 
 - `python3 src/tests/pypeline_tests/run_all.py` runs the Python suites. It accepts `-j N` and `--category …`.
 - `src/tests/c_tests/test_builds.sh "--comb --no_synth"` builds the C examples.
-- `python3 src/tests/pypeline_tests/known_issues_tests.py` runs expect-fail reproducers of known bugs, including those for [#358][i358], [#369][i369] to [#372][i372], [#376][i376], [#378][i378], [#379][i379], [#381][i381], [#383][i383], [#385][i385], [#386][i386], [#389][i389], [#391][i391], [#401][i401] to [#406][i406], [#410][i410] and [#411][i411]. A fixed bug shows up as XPASS.
+- `python3 src/tests/pypeline_tests/known_issues_tests.py` runs expect-fail reproducers of known bugs, including those for [#358][i358], [#369][i369] to [#372][i372], [#376][i376], [#378][i378], [#379][i379], [#381][i381], [#383][i383], [#385][i385], [#386][i386], [#389][i389], [#391][i391], [#401][i401] to [#406][i406], [#410][i410], [#411][i411] and [#416][i416]. A fixed bug shows up as XPASS.
 
 ## Ranking
 
@@ -136,7 +136,8 @@ Within each group, bugs that affect both front ends come first, problems in the 
 | 56 | [#390][i390] | Both | A hierarchy with inferred multiplies is sliced as if its DSP leaves shrank with it: a Karatsuba body needs 10–34 stages where ~5 would do | Yes, Vivado |
 | 57 | [#396][i396] | Both | AUTO_PIPELINE does not know DSP48 boundaries, so its registers land in the fabric (feature request) | No, from the issue |
 | 58 | [#393][i393] | Both | sky130 area estimates leave out primitives whose delay is modeled from measured widths | Yes |
-| 59 | [#403][i403] | C | The top level's `#pragma INST_ARRAY` connections come out in a hash-dependent order, so `top.vhd` changes between builds | Yes |
+| 59 | [#416][i416] | Python | A wire that only a simulation-only `@MAIN` reads gets no port, so synthesis drops the hardware that computes it; one that only such a `@MAIN` drives stops elaboration | Yes |
+| 60 | [#403][i403] | C | The top level's `#pragma INST_ARRAY` connections come out in a hash-dependent order, so `top.vhd` changes between builds | Yes |
 
 ## Wrong hardware, or simulation disagrees with hardware
 
@@ -944,7 +945,38 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t area_estimate_build_report_test -j 1` (XFAIL while the bug is present; needs yosys and GHDL; mode 1 builds `inst/leaf_1ll_cap_design.py`) fails with "mode-1 build left leaf areas uncached after its own forced remeasure pass", on commit `deac5d21` too. The test stops there, so its modes 2 and 3 do not run while the bug is present. It is registered in `known_issues`; once fixed, it moves back to `build_report_device_models`.
 - **Workaround:** none known. The estimate reports how many leaf areas it is missing.
 
-### 59. [#403][i403]: the top level's `#pragma INST_ARRAY` connections come out in a hash-dependent order
+### 59. [#416][i416]: a wire that only a simulation-only `@MAIN` reads or drives gets no top-level port
+
+- **Front end:** Python; simulation-only `@MAIN`s are Python-only. Verified on the working
+  tree based on `fc2fd4d5`.
+- **What happens:** a build leaves out the simulation-only `@MAIN`s (`@MAIN` over
+  `@sim_input` or `@sim_output`) of a testbench, and with them the uses of the wires that
+  connect the testbench to its hardware.
+  - A `Wire[T]` that hardware writes and only a `@sim_output` `@MAIN` reads gets no reader
+    and no port. Nothing then observes the logic that computes it, so synthesis removes that
+    logic without a warning, and the build's timing and area describe less than the design.
+  - A `Wire[T]` that only a `@sim_input` `@MAIN` drives stops elaboration with
+    `Global Wire 'stim' must be written by at least 1 function, got 0`. An `Input[T]`
+    driven the same way already becomes a top-level input port.
+- **Proposal:** give each such wire a top-level port: an output for a wire that a
+  simulation-only `@MAIN` reads, an input for one it drives. A build then cuts out the
+  testbench functions and keeps the hardware they connect to.
+- **Where to look:** simulation-only `@MAIN` bodies are never elaborated, so
+  `LOGIC.BUILD_GLOBAL_WIRE_ACCESS` records none of their reads and writes. The global wire
+  checks after it in `PY_TO_LOGIC._PARSE_FILE_ONCE` raise the writer error, and
+  `VHDL.WRITE_MULTIMAIN_TOP` ports only `parser_state.input_wires` and `output_wires`.
+  Native simulation already finds the wires a `@sim_input` or `@sim_output` body names
+  (`_GlobalWireRewriter` in `pypeline.py`, applied by `_sim_type_wrap`); the elaborator
+  would need the same list.
+- **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t sim_only_wire_ports_known_issue -j 1`
+  (XFAIL while the feature is missing). [`inst/sim_only_wire_ports_test.py`](../src/tests/pypeline_tests/inst/sim_only_wire_ports_test.py)
+  builds a design for each case with `--no_synth` and looks for the wire's port in
+  `top.vhd`. It runs both cases before it reports.
+- **Workaround:** declare the wire `Output[T]` when hardware writes it and a checker reads
+  it, or `Input[T]` when the stimulus drives it. A `@sim_output` body reads an `Output[T]`
+  by name, and a `@sim_input` drives an `Input[T]`.
+
+### 60. [#403][i403]: the top level's `#pragma INST_ARRAY` connections come out in a hash-dependent order
 
 - **Front ends:** C only (`#pragma INST_ARRAY` is C-only). Only the order of concurrent assignments and of one comment changes, so the hardware is the same.
 - **What happens:** with two or more `INST_ARRAY` globals on one side, or an `INST_ARRAY` read array read by two or more MAINs, the instance-array connection blocks in `top/top.vhd` come out in a different order from one `PYTHONHASHSEED` to the next, and the comment above them prints a Python set (`{'a_global', 'b_global'}`). `inst/c_inst_array_order_design.c` (two write-side globals, each read by two MAINs) writes different `top.vhd` files with `PYTHONHASHSEED=0` and `=1`; sorted, they differ only in that comment. A generated file should depend only on the design, and any cache keyed by its text (`--syn_cache`) misses. `examples/instance_array.c` has one global per side and one reader, so it is not affected. Some C instance names (loop iterations, for example) carry `id()`-derived suffixes that change between runs on their own; the fixture's `top.vhd` has none.
@@ -1010,6 +1042,7 @@ Within each group, bugs that affect both front ends come first, problems in the 
 [i412]: https://github.com/JulianKemmerer/PipelineC/issues/412
 [i414]: https://github.com/JulianKemmerer/PipelineC/issues/414
 [i415]: https://github.com/JulianKemmerer/PipelineC/issues/415
+[i416]: https://github.com/JulianKemmerer/PipelineC/issues/416
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

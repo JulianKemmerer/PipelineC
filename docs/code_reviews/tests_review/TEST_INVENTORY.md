@@ -2590,6 +2590,21 @@ Python entry registered; module auto-discovery. Registration(s): `unit:registrat
 | [test_every_test_file_is_registered_somewhere](../../../src/tests/pypeline_tests/inst/registration_audit_test.py#L73) | Every test file is registered somewhere. |
 | [test_registered_filenames_actually_exist](../../../src/tests/pypeline_tests/inst/registration_audit_test.py#L90) | Registered filenames actually exist. |
 
+### inst/riscv_console_test.py
+
+Hardware fixture with `PROGRAM=hello` and `PROGRAM=echo`, each registered in
+`native_sim` and `native_vs_vhdl_sim`. A ROM-driven transmitter supplies the
+echo input. A receiver checks the serialized output, including the firmware
+number formatting. GHDL prints no console text;
+`native_sim:riscv_console_print_test` checks the native console's lines.
+
+### inst/riscv_console_print_test.py
+
+Python wrapper registered as `native_sim:riscv_console_print_test`. It runs
+`riscv_console_lines_design.py` (console line breaks with no CPU) and the shared
+top's `DEMO=hello` natively, and compares the lines printed during the cycles
+with the expected text.
+
 ### inst/self_timed_factory_test.py
 
 Python entry registered; custom entrypoint/manual calls. Registration(s): `native_sim:self_timed_factory_test`.
@@ -3263,6 +3278,17 @@ Python entry registered; module auto-discovery. Registration(s): `unit:typed_pip
 | [test_incomplete_group_is_rejected](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L1128) | Incomplete group is rejected. |
 | [test_internal_selector_is_deterministic_and_strict](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L1150) | Internal selector is deterministic and strict. |
 | [test_internal_placement_file_rejects_empty_request](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L1174) | Internal placement file rejects empty request. |
+
+### inst/uart_loopback_test.py
+
+Hardware fixture. Registrations are `native_sim:uart_loopback_test` and
+`native_vs_vhdl_sim:uart_loopback_test_comb`. The fixture checks two divisors
+and asserts both byte order and the first frame's pin timing.
+
+### inst/uart_synth_top.py
+
+Hardware fixture registered as `synth_device_models:uart_synth_top`. The serial
+pins and the byte streams keep both MACs observable at a board divisor.
 
 ### inst/valid_join_test.py
 

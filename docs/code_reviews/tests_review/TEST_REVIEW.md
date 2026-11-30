@@ -258,6 +258,12 @@ socket limit and abort before it reads the page. The same test passes through
 a short symlink to the scratch root. `diagram_feedback_pair_test` already
 accounts for this in its subprocess environment.
 
+On the working tree based on `fc2fd4d5`, `common.make_tmp_root` uses
+`DEFAULT_TMP_DIR` whenever that directory is writable. Setting `TMPDIR` to
+a requested subdirectory leaves the runner output at the default location.
+`common.run_test` then sets each child's `TMPDIR` from the runner's choice.
+Expose a runner output-root option so both paths follow a caller's workspace.
+
 The following are small infrastructure changes that help runtime and interpretation:
 
 - **Track real resource use.** `run_all -j` limits outer tests, but the native/GHDL driver launches two compiler processes and the multi-clock Vivado wrapper launches XPM/builtin builds together. Compiler/backend `-j` adds another layer. Use CPU/memory/tool tokens or explicit inner-job caps; scheduling every expensive test first can worsen contention. Keep duration-based scheduling within the available resource budget, rather than relying on a Boolean `long_pole` forever.

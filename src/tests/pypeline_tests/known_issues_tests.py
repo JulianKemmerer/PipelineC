@@ -474,6 +474,18 @@ def get_tests() -> list:
             requires=["ghdl"],
         )
     )
+    # #416: a wire that only a simulation-only @MAIN reads gets no top-level port, and
+    # one that only such a @MAIN drives stops elaboration. The test runs both
+    # --no_synth builds before it reports.
+    tests.append(
+        Test(
+            name="sim_only_wire_ports_known_issue",
+            category="known_issues",
+            cmd=[INST_DIR / "sim_only_wire_ports_test.py"],
+            needs_out_dir=True,
+            expect_fail=True,
+        )
+    )
     # x[0:7] (low index first) is accepted: the VHDL reads x(7 downto 0),
     # unreversed, and native sim raises "negative shift count". The cycle diff
     # fails while native sim raises and GHDL's sim_assert (y == 0x80) fails;

@@ -1,0 +1,181 @@
+# pyright: reportInvalidTypeForm=none
+"""Asynchronous 8N1 UART with valid/ready byte streams.
+
+The TX and RX state machines come from the legacy PipelineC UART:
+https://github.com/JulianKemmerer/PipelineC/blob/master/include/uart/uart_mac.h
+
+TX has no UART_TX_CHEAT_CYCLES adjustment, so each bit lasts the full
+divisor even at small divisors. RX synchronizes the asynchronous pin through
+two flops initialized to UART_IDLE. Shift registers perform byte serialization
+and deserialization directly, without the legacy serializer/deserializer macros.
+"""
+
+from enum import auto
+from typing import NamedTuple
+
+from pypeline import (
+    PypelineEnum,
+    Reg,
+    enum,
+    hw_func,
+    make_uint_t,
+    struct,
+    uint1_t,
+    uint2_t,
+    uint3_t,
+    uint8_t,
+)
+from stream import make_stream_interface
+
+# Line levels for idle, start and stop.
+UART_IDLE = 1
+UART_START = 0
+UART_STOP = UART_IDLE
+# Number of data bits between start and stop.
+UART_WORD_BITS = 8
+# RX spends at least one clock in the start bit before counting a data period.
+_MIN_CLKS_PER_BIT = 2
+# Both MACs connect to the ordinary byte-stream interface.
+_stream_if_t = make_stream_interface(uint8_t)
+
+
+@enum
+class uart_tx_state_t(PypelineEnum):
+    TX_IDLE = auto()
+    TX_SEND_START = auto()
+    TX_TRANSMIT = auto()
+    TX_SEND_STOP = auto()
+
+
+@enum
+class uart_rx_state_t(PypelineEnum):
+    RX_IDLE = auto()
+    RX_WAIT_START = auto()
+    RX_RECEIVE = auto()
+
+
+@struct
+class uart_tx_mac_t(NamedTuple):
+    tx: uint1_t
+    in_stream_if: _stream_if_t.fb_t
+
+
+@struct
+class uart_rx_mac_t(NamedTuple):
+    out_stream_if: _stream_if_t.fwd_t
+    overflow: uint1_t
+
+
+def uart_clks_per_bit(clock_mhz, baud=115200):
+    """Truncate the clock-to-baud ratio, as in the legacy UART."""
+    return int(clock_mhz * 1e6 / baud)
+
+
+def _clock_counter_type(clks_per_bit):
+    if type(clks_per_bit) is not int or clks_per_bit < _MIN_CLKS_PER_BIT:
+        raise ValueError(f"clks_per_bit must be an integer >= {_MIN_CLKS_PER_BIT}")
+    return make_uint_t((clks_per_bit - 1).bit_length())
+
+
+def make_uart_tx_mac(clks_per_bit):
+    """Accept one byte when ready and transmit start, eight data bits, and stop."""
+    clk_count_t = _clock_counter_type(clks_per_bit)
+
+    @hw_func
+    def uart_tx_mac(in_stream_if: _stream_if_t.fwd_t) -> uart_tx_mac_t:
+        state: Reg[uart_tx_state_t]
+        clk_counter: Reg[clk_count_t]
+        bit_counter: Reg[uint3_t]
+        shifter: Reg[uint8_t]
+        tx: Reg[uint1_t] = UART_IDLE
+        rv: uart_tx_mac_t
+        rv.tx = tx
+        rv.in_stream_if.ready = state == uart_tx_state_t.TX_IDLE
+
+        if state == uart_tx_state_t.TX_IDLE:
+            if in_stream_if.stream.valid:
+                shifter = in_stream_if.stream.data
+                clk_counter = 0
+                tx = UART_START
+                state = uart_tx_state_t.TX_SEND_START
+        elif clk_counter == clks_per_bit - 1:
+            clk_counter = 0
+            if state == uart_tx_state_t.TX_SEND_START:
+                bit_counter = 0
+                tx = shifter[0]
+                shifter >>= 1
+                state = uart_tx_state_t.TX_TRANSMIT
+            elif state == uart_tx_state_t.TX_TRANSMIT:
+                if bit_counter == UART_WORD_BITS - 1:
+                    tx = UART_STOP
+                    state = uart_tx_state_t.TX_SEND_STOP
+                else:
+                    bit_counter += 1
+                    tx = shifter[0]
+                    shifter >>= 1
+            elif state == uart_tx_state_t.TX_SEND_STOP:
+                state = uart_tx_state_t.TX_IDLE
+        else:
+            clk_counter += 1
+        return rv
+
+    return uart_tx_mac
+
+
+def make_uart_rx_mac(clks_per_bit):
+    """Pulse valid once per byte and flag a byte that the consumer cannot accept."""
+    clk_count_t = _clock_counter_type(clks_per_bit)
+    # Count the first low sample as clock one of the start bit. With divisor
+    # two, that sample enters RX_RECEIVE and the first data sample is two
+    # clocks later, on the first clock of the data bit.
+    half_clks = clks_per_bit // 2
+
+    @hw_func
+    def uart_rx_mac(rx: uint1_t, out_stream_if: _stream_if_t.fb_t) -> uart_rx_mac_t:
+        state: Reg[uart_rx_state_t]
+        clk_counter: Reg[clk_count_t]
+        bit_counter: Reg[uint3_t]
+        shifter: Reg[uint8_t]
+        valid: Reg[uint1_t]
+        rx_meta: Reg[uint1_t] = UART_IDLE
+        rx_sync: Reg[uint1_t] = UART_IDLE
+        rx_sampled: Reg[uint2_t]
+
+        rv: uart_rx_mac_t
+        rv.out_stream_if.stream.data = shifter
+        rv.out_stream_if.stream.valid = valid
+        rv.overflow = valid & ~out_stream_if.ready
+        valid = 0
+
+        if state == uart_rx_state_t.RX_IDLE:
+            # Wait until the synchronizer contains pin samples. Its reset
+            # value alone would arm RX on a permanently low or undriven pin.
+            if rx_sampled[1] & (rx_sync == UART_IDLE):
+                clk_counter = 0
+                state = uart_rx_state_t.RX_WAIT_START
+        elif state == uart_rx_state_t.RX_WAIT_START:
+            if rx_sync == UART_START:
+                if clk_counter == half_clks - 1:
+                    clk_counter = 0
+                    bit_counter = 0
+                    state = uart_rx_state_t.RX_RECEIVE
+                else:
+                    clk_counter += 1
+        elif state == uart_rx_state_t.RX_RECEIVE:
+            if clk_counter == clks_per_bit - 1:
+                clk_counter = 0
+                shifter = (shifter >> 1) | (uint8_t(rx_sync) << (UART_WORD_BITS - 1))
+                if bit_counter == UART_WORD_BITS - 1:
+                    valid = 1
+                    state = uart_rx_state_t.RX_IDLE
+                else:
+                    bit_counter += 1
+            else:
+                clk_counter += 1
+
+        rx_sampled = (rx_sampled << 1) | 1
+        rx_sync = rx_meta
+        rx_meta = rx
+        return rv
+
+    return uart_rx_mac

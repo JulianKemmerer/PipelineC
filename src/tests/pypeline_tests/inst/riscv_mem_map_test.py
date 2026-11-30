@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 from unittest import TestCase
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -108,6 +109,23 @@ def test_unsupported_leaf_width_is_named():
 
     with TestCase().assertRaisesRegex(ValueError, r"has_24_bit_t\.wide_field.*3 bytes"):
         check_c_layout(has_24_bit_t)
+
+
+def test_missing_device_c_source_is_named():
+    with tempfile.TemporaryDirectory() as tmp:
+        missing = Path(tmp) / "missing_device.c"
+        with TestCase().assertRaisesRegex(FileNotFoundError, re.escape(str(missing))):
+            MemoryMap().add_c_sources((missing,))
+
+
+def test_frozen_map_cannot_add_device_c_sources():
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "device.c"
+        source.touch()
+        mm = MemoryMap()
+        mm.freeze()
+        with TestCase().assertRaisesRegex(ValueError, "frozen memory map"):
+            mm.add_c_sources((source,))
 
 
 def _header():

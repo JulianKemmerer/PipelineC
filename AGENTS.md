@@ -170,10 +170,19 @@ For test-runner commands, see [Testing](#testing).
   requirement, including any the task's brief suggests. Put both numbers in the plan.
   Elaborating the design in the up-to-date check took WireGuard's check from 2 s to
   68 s; declaring the files an import reads (`pypeline.depends_on`) catches the same
-  firmware edits and keeps it at 2 s. Time each pair alone on the machine, from frozen
-  copies, interleaved (A, B, B, A) with the same command and fresh output directories,
-  and record the load average with each run. A pair measured under different loads
-  compares the loads: rerun it rather than report the comparison as inconclusive.
+  firmware edits and keeps it at 2 s. Run A and B once each, from frozen copies, with
+  the same command and fresh output directories; other jobs may share the machine.
+  Only a cost far beyond load noise, as large and plain as that one, is a finding.
+  Don't serialize or repeat runs to settle a few percent. Time only changes to the
+  compiler or simulator: a design or library change is not timed.
+- **Verify each thing once.** A plan's verification list names each run at the step
+  that first needs it. A later step reruns only the tests of what that step changed,
+  and the final check reruns nothing that has passed since. Each listed run shows
+  something no other listed run shows, chosen by
+  [Choose what to run](#choose-what-to-run). The plan for the RISC-V console (M4 in
+  `docs/cpu_planning.md`) reran the 92 ISA programs in both simulators after two of
+  its phases, when one program and the demos that use the console showed the same;
+  those reruns took 17 of the milestone's 25 test-hours.
 - **Keep a handed-off plan current.** Apply each decision the human makes while you
   plan to the plan text before handing it off, its Deferred and follow-up lists
   included. The implementing session copies the plan into code and docs, so an option
@@ -287,6 +296,12 @@ For test-runner commands, see [Testing](#testing).
   instance has one), and give new pipelined blocks one too.
 - **Read the critical path, don't guess.** Before changing a design for timing, read
   the failing path from the synthesis tool's log in the output directory.
+- **Measure the design, not its testbench.** Simulation helpers built as hardware (a
+  `sim_print` line buffer, a synthesizable testbench like WireGuard's `syn_tb`) are real
+  registers and logic, and synthesis counts them. Synthesize the design without them
+  rather than looking for ways to hide them from synthesis results. Output that only a
+  simulator needs, such as console text, can go in a native `@sim_output` callback,
+  which builds no hardware.
 - **Measure a feature's cost on inputs that use it.** Synthesis removes registers and
   logic whose results nothing observes, and constant inputs (firmware in a ROM, a
   tied-off port, a constant parameter) can leave a whole feature unobserved. The
@@ -357,6 +372,20 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   default `run_all.py` starts hours of vendor synthesis first; run it only for broad
   compiler or backend changes. A change to shared planner or sweep policy (behavior
   that applies to every design of a kind) also needs that policy's broader categories.
+- **Native simulation is usually enough.** Add the GHDL comparison
+  (`native_vs_vhdl_sim`) for VHDL-specific work: raw `vhdl()`, a change to the
+  generated HDL or the code that writes it, a new hardware block's own registration,
+  or a reported native/GHDL difference. A `native_vs_vhdl_sim` run includes the native
+  simulation, so when a test has both registrations, run one: the comparison when the
+  change needs GHDL, else the native one. Registering both is fine; running both to
+  confirm one change repeats the native run.
+- **Sample the designs a library change reaches.** A change with no `src/` edit runs
+  the tests of the files it changed and its new tests, plus one or two tests of each
+  design that imports those files. It does not rerun every registration of those
+  designs: the code they share with the change is what one of them already shows.
+- **Run each test once per change.** A test that passed runs again only when code it
+  covers changed after it ran. Don't run tests only to time them: the runner prints
+  each test's time.
 - **The per-tool sweep matrix** (`-k sweep_float32`) only needs the backends whose code
   or shared timing parsing the change touched. Restrict it with the corresponding
   `--category synth_<tool>` selections.
@@ -502,10 +531,9 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   `*_DESIGN.md`.
 - **Numbers carry their conditions** (tool, part, model version, a commit hash where
   it pins an artifact), not the date they were measured.
-- **Measure a documented number on its own run.** A time taken while other test or
-  build jobs share the machine describes the load, not the code. Rerun it alone, or
-  leave it in the report. Put each measurement in one doc and link to it from the
-  others.
+- **Put each measurement in one doc** and link to it from the others. A time taken
+  while other jobs share the machine is rough: give its conditions, and don't rerun
+  it alone or serialize runs to sharpen it.
 - **Follow the file's existing shape.** A new section matches its neighbors: a
   coverage section in `docs/pypeline_TESTS.md` is one `Test | Category | What it
   covers` table, in the `## ... coverage` section for its feature (a new one if none

@@ -1,0 +1,92 @@
+# pyright: reportInvalidTypeForm=none
+"""CPU console with byte FIFOs between the memory map and the UART pins."""
+
+from pathlib import Path
+from typing import NamedTuple
+
+from pypeline import (
+    Feedback,
+    Reg,
+    char_t,
+    hw_func,
+    make_uint_t,
+    sim_output,
+    struct,
+    uint1_t,
+    uint8_t,
+)
+from stream.stream_fifo import make_stream_fifo
+from uart.uart_mac import make_uart_rx_mac, make_uart_tx_mac
+
+
+def add_console(mm, *, clks_per_bit, tx_depth=16, rx_depth=16, line_chars=80):
+    """Add the two handshake registers and return their shared UART hardware."""
+    if type(line_chars) is not int or line_chars < 1:
+        raise ValueError("line_chars must be a positive integer")
+    tx_mac = make_uart_tx_mac(clks_per_bit)
+    rx_mac = make_uart_rx_mac(clks_per_bit)
+    tx_fifo = make_stream_fifo(uint8_t, depth=tx_depth)
+    rx_fifo = make_stream_fifo(uint8_t, depth=rx_depth)
+    stream_if_t = tx_fifo.stream_if_t
+    length_t = make_uint_t(line_chars.bit_length())
+
+    mm.add("uart_tx", handshake_mm_write=uint8_t)
+    mm.add("uart_rx", handshake_mm_read=uint8_t)
+    directory = Path(__file__).parent
+    mm.add_c_sources((directory / "console.c",), includes=(directory,))
+
+    @struct
+    class console_t(NamedTuple):
+        uart_tx_if: stream_if_t.fb_t
+        uart_rx_if: stream_if_t.fwd_t
+        tx: uint1_t
+        rx_overflow: uint1_t
+
+    @sim_output
+    def print_byte(byte: uint8_t):
+        # Simulator registers give each console its own buffer and reset.
+        line: Reg[char_t[line_chars]]
+        length: Reg[length_t]
+        if byte != ord("\r"):
+            if (byte == ord("\n")) | (length == line_chars):
+                print(line)
+                line = ""
+                length = 0
+            if byte != ord("\n"):
+                line[length] = byte
+                length += 1
+
+    @hw_func
+    def console(
+        uart_tx_if: stream_if_t.fwd_t, uart_rx_if: stream_if_t.fb_t, rx: uint1_t
+    ) -> console_t:
+        tx_ready: Feedback[uint1_t]
+        rx_ready: Feedback[uint1_t]
+
+        tx_queue = tx_fifo(
+            in_stream_if=uart_tx_if, out_stream_if=stream_if_t.fb_t(ready=tx_ready)
+        )
+        sender = tx_mac(in_stream_if=tx_queue.out_stream_if)
+        tx_ready = sender.in_stream_if.ready
+
+        receiver = rx_mac(rx=rx, out_stream_if=stream_if_t.fb_t(ready=rx_ready))
+        rx_queue = rx_fifo(
+            in_stream_if=receiver.out_stream_if, out_stream_if=uart_rx_if
+        )
+        rx_ready = rx_queue.in_stream_if.ready
+
+        # Tap accepted bytes, so console output does not wait for wire transmission.
+        if uart_tx_if.stream.valid & tx_queue.in_stream_if.ready:
+            print_byte(uart_tx_if.stream.data)
+
+        return console_t(
+            uart_tx_if=tx_queue.in_stream_if,
+            uart_rx_if=rx_queue.out_stream_if,
+            tx=sender.tx,
+            rx_overflow=receiver.overflow,
+        )
+
+    console.stream_if_t = stream_if_t
+    console.tx_capacity_beats = tx_fifo.capacity_beats
+    console.rx_capacity_beats = rx_fifo.capacity_beats
+    return console

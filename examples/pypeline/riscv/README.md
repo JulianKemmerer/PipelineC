@@ -19,6 +19,8 @@ needs cocotb. See the repository's [tool setup](../../../docs/README.md#set-up-y
 | LED blinky in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D DEMO=blinky -D BLINK_CYCLES=32 --out_dir "$OUT/blinky"` |
 | MMIO population count | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D DEMO=compute --out_dir "$OUT/compute"` |
 | FIFO loopback | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D DEMO=loopback --out_dir "$OUT/loopback"` |
+| UART hello in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D DEMO=hello --out_dir "$OUT/hello"` |
+| Build the UART echo design | `./src/pypelinec examples/pypeline/riscv/top.py --comb --no_synth -D DEMO=echo --out_dir "$OUT/echo"` |
 | Synthesize with sky130 timing | `./src/pypelinec examples/pypeline/riscv/top.py --comb --syn_tool device_models --out_dir "$OUT/synth"` |
 | Synthesize the C demo for Arty A7-35T | `./src/pypelinec examples/pypeline/riscv/top.py --comb --part xc7a35ticsg324-1l --syn_tool vivado --out_dir "$OUT/arty-demo"` |
 | Run one ISA test in the upstream `p` environment | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D ISA_TEST=rv32ui/add --out_dir "$OUT/isa"` |
@@ -40,6 +42,18 @@ Compute stores to `mm_compute->operand` and reads `mm_compute_status->popcount`
 on the next instruction. Loopback fills the FIFO and its two handshake
 registers, checks that an extra write fails, and verifies the read order and
 the empty read. Compute and loopback report success through `TOHOST`.
+
+Hello prints a banner and a line with decimal and hexadecimal values before
+reporting success through `TOHOST`. Echo prints the banner and continuously
+echoes incoming UART bytes with ASCII letter case swapped. With no traffic on
+`uart_rxd`, the shared echo simulation waits for input until `MAX_CYCLES`.
+The [pin-level test](../../../src/tests/pypeline_tests/inst/riscv_console_test.py)
+drives input and checks the resulting UART bytes in both simulators.
+
+The console uses the `uart_txd` and `uart_rxd` pins. In simulation, the
+default `UART_CLKS_PER_BIT=2` keeps serial frames short. Set
+`-D UART_CLKS_PER_BIT=...` to choose another bit period. Board tops can
+compute the divisor with `uart_clks_per_bit(clock_mhz, baud)`.
 
 To rebuild or disassemble the firmware, copy the exported project and run
 its Makefile. Put the cross compiler on PATH or set `RISCV_GCC` for `make`.

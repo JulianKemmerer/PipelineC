@@ -22,7 +22,7 @@ from riscv.isa_tests import (
     TRAP_ISA_TESTS,
 )
 from riscv.firmware import find_gcc
-from cpu.mem_map import AddressMap
+from cpu.mem_map import AddressMap, MemoryMap
 
 
 def _build(**kwargs):
@@ -153,6 +153,78 @@ def test_software_files_contain_relative_project_and_elf():
         recipe = files["example/Makefile"].decode()
         assert "src/main.c" in recipe
         assert "-DEXAMPLE_CAPACITY=7" in recipe
+        assert str(root) not in recipe
+        assert str(Path(find_gcc(os.environ.get("RISCV_GCC"))).parent) not in recipe
+
+
+def _device_library(root):
+    include = root / "device headers"
+    include.mkdir()
+    header = include / "device.h"
+    header.write_text("#define DEVICE_VALUE 7\nint device_value(void);\n")
+    source = root / "device.c"
+    source.write_text(
+        '#include "device.h"\nint device_value(void) {return DEVICE_VALUE;}\n'
+    )
+    mm = MemoryMap()
+    mm.add_c_sources((source,), includes=(include,))
+    return mm, source, header
+
+
+def test_unreferenced_device_archive_preserves_elf_bytes():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+        pypeline._SOFTWARE_FILES, clear=True
+    ):
+        root = Path(tmp)
+        source = root / "main.c"
+        source.write_text("int main(void) {return 0;}\n")
+        mm, _, _ = _device_library(root)
+        firmware.build(
+            sources=[source], layout=mm.layout, mem_map=MemoryMap(), name="bare"
+        )
+        firmware.build(sources=[source], layout=mm.layout, mem_map=mm)
+        files = pypeline._SOFTWARE_FILES
+        assert files["firmware/fw.elf"] == files["bare/fw.elf"]
+        assert "libdevices.a" not in files["bare/Makefile"].decode()
+
+
+def test_referenced_device_archive_member_is_linked():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+        pypeline._SOFTWARE_FILES, clear=True
+    ):
+        root = Path(tmp)
+        source = root / "main.c"
+        source.write_text(
+            '#include "device.h"\nint main(void) {return device_value();}\n'
+        )
+        mm, _, _ = _device_library(root)
+        firmware.build(sources=[source], layout=mm.layout, mem_map=mm)
+        elf = root / "fw.elf"
+        elf.write_bytes(pypeline._SOFTWARE_FILES["firmware/fw.elf"])
+        gcc = find_gcc(explicit=os.environ.get("RISCV_GCC"))
+        nm = subprocess.check_output([gcc, "-print-prog-name=nm"], text=True).strip()
+        symbols = subprocess.check_output([nm, elf], text=True)
+        assert re.search(r"\bT device_value$", symbols, re.M), symbols
+
+
+def test_device_archive_project_uses_relative_paths():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+        pypeline._SOFTWARE_FILES, clear=True
+    ), mock.patch.dict(pypeline._declared_files, clear=True):
+        root = Path(tmp)
+        source = root / "main.c"
+        source.write_text("int main(void) {return 0;}\n")
+        mm, device, header = _device_library(root)
+        firmware.build(sources=[source], layout=mm.layout, mem_map=mm)
+        files = pypeline._SOFTWARE_FILES
+        assert {str(source), str(device), str(header)} == set(pypeline.DECLARED_FILES())
+        for path in (source, device, header):
+            assert files[f"firmware/src/{path.relative_to(root)}"] == path.read_bytes()
+        assert files["firmware/libdevices.a"].startswith(b"!<arch>\n")
+        recipe = files["firmware/Makefile"].decode()
+        assert "-print-prog-name=ar" in recipe
+        assert "rcs libdevices.a lib0.o" in recipe
+        assert "obj1.o libdevices.a -lgcc" in recipe
         assert str(root) not in recipe
         assert str(Path(find_gcc(os.environ.get("RISCV_GCC"))).parent) not in recipe
 

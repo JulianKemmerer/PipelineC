@@ -180,7 +180,21 @@ def _makefile(gcc, commands):
         "",
         "all:",
     ]
-    lines.extend("\t" + gcc_recipe + " " + recipe(argv=args) for args in commands)
+    for tool, args in commands:
+        if tool == "ar":
+            lookup = gcc_recipe + " -print-prog-name=ar"
+            lines.extend(
+                [
+                    '\tar="$$(' + lookup + ')" && \\',
+                    '\tcase "$$ar" in /*) ;; *) ar="./$$ar";; esac && \\',
+                    '\ttest -f "$$ar" && \\',
+                    '\trm -f libdevices.a && "$$ar" '
+                    + recipe(argv=args)
+                    + ' || { echo "firmware archiver failed: $$ar" >&2; exit 1; }',
+                ]
+            )
+        else:
+            lines.append("\t" + gcc_recipe + " " + recipe(argv=args))
     for target, tool, flags in (
         ("dump-code", "objdump", ["-d", "-Mnumeric,no-aliases"]),
         ("dump-elf", "readelf", ["-a"]),
@@ -266,22 +280,26 @@ def build(
     generated = {
         "link.ld": _linker_script(entry=entry, layout=layout).encode("utf-8"),
     }
+    library_sources = []
     if mem_map is not None:
         if mem_map.layout != layout:
             raise ValueError("firmware and memory map must use the same AddressMap")
         generated["mem_map.h"] = mem_map.c_header().encode("utf-8")
+        library_sources = mem_map._c_sources
+        includes.extend(mem_map._c_includes)
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         for relative, data in generated.items():
             (directory / relative).write_bytes(data)
+        all_sources = sources + library_sources
         inputs = _dependencies(
             gcc,
             cflags + ["-I."] + ["-I" + str(inc) for inc in includes],
-            sources,
+            all_sources,
             directory,
         )
         toolchain = Path(gcc).resolve().parent.parent
-        copied = set(sources) | {p for p in inputs if toolchain not in p.parents}
+        copied = set(all_sources) | {p for p in inputs if toolchain not in p.parents}
         ancestor = Path(os.path.commonpath([p.parent for p in copied] + includes))
 
         def mirror(path):
@@ -302,26 +320,57 @@ def build(
         # files directly lets GCC give those objects random temporary names.
         objects = [f"obj{i}.o" for i in range(len(translation_units))]
         commands = [
-            compile_flags + ["-c", source, "-o", obj]
+            ("gcc", compile_flags + ["-c", source, "-o", obj])
             for source, obj in zip(translation_units, objects)
         ]
+        executables = {"gcc": gcc}
+        if library_sources:
+            lookup = subprocess.run(
+                [gcc, "-print-prog-name=ar"],
+                cwd=directory,
+                capture_output=True,
+                text=True,
+            )
+            ar_name = lookup.stdout.strip()
+            ar = directory / ar_name
+            if lookup.returncode or not ar.is_file():
+                raise RuntimeError(
+                    f"cannot find archiver from {gcc} -print-prog-name=ar: "
+                    f"{ar_name!r}\n{lookup.stderr}"
+                )
+            executables["ar"] = str(ar)
+            library_objects = [f"lib{i}.o" for i in range(len(library_sources))]
+            commands.extend(
+                ("gcc", compile_flags + ["-c", mirror(source).as_posix(), "-o", obj])
+                for source, obj in zip(library_sources, library_objects)
+            )
+            commands.append(("ar", ["rcs", "libdevices.a"] + library_objects))
+            objects.append("libdevices.a")
         commands.append(
-            cflags
-            + ["-nostdlib", "-nostartfiles", "-T", "link.ld"]
-            + objects
-            + ["-lgcc", "-o", "fw.elf"]
+            (
+                "gcc",
+                cflags
+                + ["-nostdlib", "-nostartfiles", "-T", "link.ld"]
+                + objects
+                + ["-lgcc", "-o", "fw.elf"],
+            )
         )
         files["Makefile"] = _makefile(gcc, commands).encode("utf-8")
         for relative, data in files.items():
             path = directory / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-        for args in commands:
+        for tool, args in commands:
             proc = subprocess.run(
-                [gcc, *args], cwd=directory, capture_output=True, text=True
+                [executables[tool], *args],
+                cwd=directory,
+                capture_output=True,
+                text=True,
             )
             if proc.returncode:
-                raise RuntimeError(f"firmware gcc failed:\n{proc.stderr}")
+                raise RuntimeError(f"firmware {tool} failed:\n{proc.stderr}")
+        if library_sources:
+            files["libdevices.a"] = (directory / "libdevices.a").read_bytes()
         files["fw.elf"] = (directory / "fw.elf").read_bytes()
         image = _image(data=files["fw.elf"], windows=windows, symbol=entry)
 

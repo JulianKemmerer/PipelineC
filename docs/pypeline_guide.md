@@ -6664,8 +6664,9 @@ its hierarchy may hold a register (`Reg`) or compute anything (arithmetic, compa
 - casts;
 - `Wire`/`Input`/`Output` connections and `Feedback` wires;
 - other `@wires` functions;
-- `sim_print`/`sim_assert`/`sim_finish`. Logic that only feeds them, like the condition
-  of `if done: sim_finish()`, never reaches synthesis.
+- `sim_print`/`sim_assert`/`sim_finish`. Elaboration also allows logic that only feeds
+  them, like the condition of `if done: sim_finish()`. That logic is generated like any
+  other, and a synthesis tool may keep it.
 
 Anything else is an `ElaborationError` that names the register or operator and its source
 line. A `vhdl()` body can't be inspected, so a `@wires` function written in raw VHDL is
@@ -6804,6 +6805,11 @@ before its cycle's wires have converged, so a check there reads stale values. An
 `@sim_output` body runs only after convergence. Native simulation runs the `@MAIN`s of a
 cycle in registration order, and a `sim_finish()` ends the cycle where it is called, so
 register the `@MAIN` that finishes after the ones whose last-cycle checks matter.
+
+A build leaves simulation-only `@MAIN`s out. A `Wire[T]` that only they read gets no
+port, so synthesis removes the hardware that computes it, and one that only they drive
+stops elaboration. Declare such a value `Output[T]` or `Input[T]` to give it a top-level
+port ([#416](issues_inventory.md#59-416i416-a-wire-that-only-a-simulation-only-main-reads-or-drives-gets-no-top-level-port)).
 
 ### `sim_print` — printf-style console output
 

@@ -45,6 +45,8 @@ COMB_TEST_FILES = [
     ("self_check_auto_pipeline_ram_target_test.py", INST_DIR, []),
     ("self_check_dsp_rom_test.py", INST_DIR, []),
     ("valid_join_test.py", INST_DIR, []),
+    # Match the byte probes from both UART loopbacks, and assert raw pin timing.
+    ("uart_loopback_test.py", INST_DIR, []),
     ("lut_atan2_test.py", INST_DIR, []),
     ("self_check_auto_pipeline_ram_test.py", INST_DIR, []),
     ("self_check_auto_comb_area_opt_composition_test.py", INST_DIR, []),
@@ -532,6 +534,28 @@ def get_tests() -> list:
                     requires=[riscv_gcc],
                 )
             )
+    # The hardware testbench sends and decodes UART bytes in both simulators.
+    for program in ("hello", "echo"):
+        tests.append(
+            Test(
+                f"riscv_console_{program}_comb",
+                "native_vs_vhdl_sim",
+                [
+                    PYPELINE_SIM_DEBUG,
+                    INST_DIR / "riscv_console_test.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"PROGRAM={program}",
+                    "-D",
+                    "RISCV_TRACE=1",
+                ],
+                needs_out_dir=True,
+                requires=[riscv_gcc, "ghdl"],
+            )
+        )
     # Compare the checksum and MMIO demos through their exit stores. With
     # traps, the checksum also exercises ECALL and MRET through the C handler.
     for name, extra_args in (

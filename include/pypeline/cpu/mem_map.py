@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 import inspect
 import keyword
+import os
+from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple
 
@@ -150,6 +152,22 @@ class MemoryMap:
         self._devices = {}
         # A map retains its hardware function after the first freeze.
         self._frozen = None
+        # Firmware translation units contributed by devices.
+        self._c_sources = []
+        # Device include directories shared by all firmware translation units.
+        self._c_includes = []
+
+    def add_c_sources(self, sources, includes=()):
+        """Register device C sources and their include directories before freeze."""
+        if self._frozen is not None:
+            raise ValueError("cannot add C sources to a frozen memory map")
+        source_paths = [Path(os.path.abspath(source)) for source in sources]
+        include_paths = [Path(os.path.abspath(include)) for include in includes]
+        for path in source_paths:
+            if not path.is_file():
+                raise FileNotFoundError(f"device C source does not exist: {path}")
+        self._c_sources = list(dict.fromkeys(self._c_sources + source_paths))
+        self._c_includes = list(dict.fromkeys(self._c_includes + include_paths))
 
     def add(
         self,

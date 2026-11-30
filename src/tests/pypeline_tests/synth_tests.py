@@ -87,6 +87,8 @@ SYNTH_TEST_FILES = [
     ("float_ops_test.py", INST_DIR, ["--comb"], DM),
     # The four register device kinds and their generated map.
     ("mem_map_synth_top.py", INST_DIR, ["--comb"], DM),
+    # Serial pins and backpressured byte ports at a board-rate UART divisor.
+    ("uart_synth_top.py", INST_DIR, ["--comb"], DM),
     ("fixed_point_test.py", INST_DIR, ["--comb"], DM),
     # DSP primitives added for the PDW measurement engine. Native sim never
     # emits VHDL, so a synthesis run is the only thing that can catch e.g. a

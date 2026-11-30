@@ -138,6 +138,22 @@ def get_tests() -> list:
             cmd=[PYPELINE_SIM, INST_DIR / "i2s_mac_rx_test.py", "--run", "6000"],
         )
     )
+    # Pin timing and two independent UART loopbacks at small divisors.
+    tests.append(
+        Test(
+            name="uart_loopback_test",
+            category="native_sim",
+            cmd=[
+                PYPELINEC,
+                INST_DIR / "uart_loopback_test.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+            ],
+            needs_out_dir=True,
+        )
+    )
     # The bytes of the frames the example sends, sample pair to RMII dibits: a
     # device on the other end decodes them and cannot change.
     tests.append(
@@ -817,7 +833,38 @@ def get_tests() -> list:
             requires=[riscv_gcc],
         )
     )
-    # Copy both exported projects, rebuild their RAM images and boot the ELFs.
+    # The native console's text: line breaks on a CPU-free fixture, and the
+    # shared top's hello demo (the README command) with its printed lines checked.
+    tests.append(
+        Test(
+            "riscv_console_print_test",
+            "native_sim",
+            [INST_DIR / "riscv_console_print_test.py"],
+            needs_out_dir=True,
+            requires=[riscv_gcc],
+        )
+    )
+    # Check the hello and echo firmware at the UART pins in native simulation.
+    for program in ("hello", "echo"):
+        tests.append(
+            Test(
+                f"riscv_console_{program}_sim",
+                "native_sim",
+                [
+                    PYPELINEC,
+                    INST_DIR / "riscv_console_test.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"PROGRAM={program}",
+                ],
+                needs_out_dir=True,
+                requires=[riscv_gcc],
+            )
+        )
+    # Rebuild exported firmware projects, including one that links a device archive.
     tests.append(
         Test(
             "riscv_firmware_makefile_test",

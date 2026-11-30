@@ -119,7 +119,8 @@ end top;
   simulators, synthesis backends, and installing them.
 * The [examples/pypeline](../examples/pypeline) directory has more example code, among
   it a [single-cycle RISC-V CPU](../examples/pypeline/riscv/README.md) that runs C
-  firmware and upstream ISA tests, with optional machine-mode traps and CSRs.
+  firmware and upstream ISA tests, with a UART console and optional machine-mode
+  traps and CSRs.
 * Coming from the C front end? See [`docs/pipelinec_to_pypeline.md`](pipelinec_to_pypeline.md)
   for a pattern-by-pattern translation reference.
 
@@ -1451,8 +1452,8 @@ Consume the explicit manifests and indexes instead of globbing generated directo
   types registered by byte serialization or `host_export(...)`. Copy it beside host
   software; exported structs are namedtuples with `zero()`, `_replace`, `to_bytes`,
   `from_bytes`, and `BYTE_LENGTH`, while exported enums are `IntEnum`s.
-- `software/firmware/` holds the Makefile, sources, generated firmware inputs
-  and ELF for a RISC-V design that builds firmware during import. Copy this
+- `software/firmware/` holds the Makefile, sources, generated firmware inputs,
+  ELF and any device archive for a RISC-V design that builds firmware during import. Copy this
   project to rebuild the firmware. The [firmware guide](../include/pypeline/riscv/pypeline_riscv_guide.md#building-firmware)
   describes the export.
 

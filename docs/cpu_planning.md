@@ -151,7 +151,7 @@ on `PATH`; the legacy Makefiles say `export PATH=$PATH:/opt/riscv/bin`.
 | Reading a field of a call's result, `f(x).y` | Elaboration stops with an internal error ([#71](https://github.com/JulianKemmerer/PipelineC/issues/71)) | Bind the result to a local first: `o = ram(...)`, then `o.p0.rd_data` |
 | Memories on iCE40 | The UP5K has no distributed RAM: its block RAMs (EBR) and SPRAM read on a clock edge. It has 5,280 LUT4s and 5,280 flip-flops. Combinational-read memories therefore become flip-flops or logic: a 2 KiB DMEM alone is 16,384 bits. A constant IMEM is a ROM that synthesis reduces to logic, so a short program whose memory is mostly zeros may fit | Arty is the first board. [M5](#m5-hardware-bring-up) tries pico-ice with a blink firmware and the smallest memories that hold it. A registered-read core is [deferred](#deferred) |
 | Wires, ports, instances and FIFOs made by library code | Not supported. A `@MAIN` that a library factory makes cannot reach the design's wires | The design module owns the pins and joins the core and its devices through local feedback |
-| Native simulation speed | On the M2 tree based on `e30c7dd2`, with Python 3.8 on an Intel Core i5-750, run alone with tracing off, `pypelinec top.py --sim --comb --run all` simulates `rv32ui/ld_st` at 9.0 cycles per second: 928 cycles in 103.0 s with traps off, 1,005 cycles in 112.1 s with traps enabled. At `69be5ff8`, the M1 core ran `ld_st` at 77 cycles per second (928 cycles in 12.1 s). M0's decode spike ran at 499. M3's shared top, with every demo device in its memory map, runs the same trap-enabled `ld_st` 1,005 cycles in 254.33 s, about 4.0 cycles per second ([M3's native timing table](#demos-and-native-simulation)) | Enough for the ISA tests, whose longest program, `ld_st` with traps enabled, runs 1,005 cycles. At M3's speed 10,000 cycles take about 42 minutes: M4 measures its console tests and profiles native simulation if they are too slow |
+| Native simulation speed | On the M2 tree based on `e30c7dd2`, with Python 3.8 on an Intel Core i5-750, run alone with tracing off, `pypelinec top.py --sim --comb --run all` simulates `rv32ui/ld_st` at 9.0 cycles per second: 928 cycles in 103.0 s with traps off, 1,005 cycles in 112.1 s with traps enabled. At `69be5ff8`, the M1 core ran `ld_st` at 77 cycles per second (928 cycles in 12.1 s). M0's decode spike ran at 499. M3's shared top, with every demo device in its memory map, runs the same trap-enabled `ld_st` 1,005 cycles in 254.33 s, about 4.0 cycles per second ([M3's native timing table](#demos-and-native-simulation)). [M4](#m4-console-and-uart) runs it in 250.85 s with the idle console | Enough for the ISA tests, whose longest program, `ld_st` with traps enabled, runs 1,005 cycles. At M3's speed 10,000 cycles take about 42 minutes. Each M4 console test runs natively in under six minutes, so native simulation has not been profiled |
 | Verilator and CXXRTL simulation | The conversion they run drops `sim_print` and `sim_finish()` ([Other HDL simulators](README.md#other-hdl-simulators)), and `--verilator --run all` crashes ([#406](https://github.com/JulianKemmerer/PipelineC/issues/406)) | Not used by these milestones: tests run in native simulation and cocotb + GHDL, and the console is an MMIO device ([M4](#m4-console-and-uart)) |
 
 ## Architecture
@@ -219,6 +219,7 @@ Run these commands from the example directory with `pypelinec` on PATH.
 | LED blinky | `pypelinec top.py --sim --comb --run all -D DEMO=blinky -D BLINK_CYCLES=32` |
 | Population count | `pypelinec top.py --sim --comb --run all -D DEMO=compute` |
 | FIFO loopback | `pypelinec top.py --sim --comb --run all -D DEMO=loopback` |
+| UART hello | `pypelinec top.py --sim --comb --run all -D DEMO=hello` |
 | M1's core, without traps | `pypelinec top.py --sim --comb --run all -D WITH_TRAPS=0` |
 | Prebuilt ELF | `pypelinec top.py --sim --comb --run all -D FIRMWARE=app.elf` |
 | Board VHDL, from M5 | `pypelinec board_top.py`; the vendor flow after it is manual ([M5](#m5-hardware-bring-up)), until [M6](#m6-board-level-integration) runs it |
@@ -237,7 +238,7 @@ add them:
 | `WITH_TRAPS=1` | `-march=rv32i_zicsr -DWITH_TRAPS=1` | The core's trap and CSR option |
 | M3 | `mem_map.h`, with the handshake registers' polling helpers | The frozen memory map |
 | `DEMO=loopback` | `FIFO_CAPACITY` C definition | The FIFO's `capacity_beats` plus the two handshake registers |
-| M4 | The console's registers in `mem_map.h`, and its C library | The console device |
+| M4 | The console's registers in `mem_map.h` and its C library in `libdevices.a` | `add_console` and the frozen memory map |
 | M7 | `-march` (`rv32im` with the M plugin), the riscv-tests suites to run, and a header of wrappers for a custom instruction | The plugin list, and the custom instruction plugin's rows |
 
 Four rules keep each run one command:
@@ -285,9 +286,10 @@ Four rules keep each run one command:
 - `include/pypeline/cpu/`: the parts no ISA owns:
   - the address layout and fixed memory-mapped request and response;
   - `cpu/mem_map.py`: the map builder, register devices and C header.
-  - M4 adds the console device using the stream handshakes.
-- `include/pypeline/uart/`, from M4: the UART MAC. It is not CPU-specific, so it sits
-  beside `vga/` and `axi/`.
+  - `cpu/console.py` connects the byte handshakes, FIFOs and UART lanes.
+    `cpu/console.h` and `cpu/console.c` expose the firmware console.
+- `include/pypeline/uart/uart_mac.py` provides reusable TX and RX MACs,
+  alongside the other interface libraries.
 - `examples/pypeline/riscv/`: top-level designs and demo firmware; from M5, the board
   wrappers and Makefiles; from M6, the board descriptions that replace them.
 - Tests: fixtures in `src/tests/pypeline_tests/inst/`, registered as
@@ -309,7 +311,7 @@ Four rules keep each run one command:
 | [M1](#m1-single-cycle-rv32i-core-firmware-build-and-isa-tests) | Single-cycle RV32I core ported from the legacy core; firmware built during import; resets; `rv32ui` with a replacement test environment | Library workarounds for #71, #362 and a local first assigned inside an `if` | Done. All 40 programs pass in native simulation and GHDL. The C demo builds and runs from one command |
 | [M2](#m2-machine-mode-traps-and-csrs) | Optional machine-mode CSRs, ECALL, EBREAK, MRET and exception traps | Diagram layout for a two-way pair with Feedback | Done. The unmodified riscv-tests `p` environment passes with `rv32ui` and the supported `rv32mi` set in native simulation and GHDL |
 | [M3](#m3-memory-mapped-control-and-status-registers) | Memory map with struct registers for LEDs, buttons and a cycle counter; handshake registers (`MM_STREAM`) for FIFOs; C header export with the polling helpers | Nothing: [#382](https://github.com/JulianKemmerer/PipelineC/issues/382), which it needed, is fixed | Done. Firmware reads and writes every field of the mapped structs, checked field by field, and the FIFO loopback through handshake registers passes, in native simulation and GHDL |
-| [M4](#m4-console-and-uart) | Console MMIO device and UART | Nothing (#382 is fixed) | "Hello" prints in native simulation and GHDL; an echo test passes |
+| [M4](#m4-console-and-uart) | Console MMIO device, UART and firmware library | Nothing (#382 is fixed) | Done. Hello prints in native simulation, and the hello and echo UART tests agree with GHDL cycle by cycle |
 | [M5](#m5-hardware-bring-up) | Arty bring-up, then a pico-ice blink | Fix the dropped conditional declaration, [#404](https://github.com/JulianKemmerer/PipelineC/issues/404) | The same firmware runs in simulation and on Arty; blink runs on pico-ice, or its utilization is recorded |
 | [M6](#m6-board-level-integration) | Board descriptions that supply the clock, reset, pins and constraints, and a board top generated from them; the vendor flow run through to a bitstream | M5 done, and a survey of existing board descriptions (such as LiteX's) that picks the source of the board data | One command per board builds the bitstream for the same firmware on Arty and on pico-ice, with no hand-written board top or constraint file |
 | [M7](#m7-table-driven-decoder-and-isa-extensions) | Table-driven decoder, single-cycle datapath review and extension plugins starting with M | Fix [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), including its table form | The table decoder matches M1's decoder; `rv32um` passes |
@@ -359,9 +361,10 @@ fixed. #404 and #402 are fixed before M5 and M7.
 | `include/risc-v/mem_map.h`: `STRUCT_MM_ENTRY_NEW` | Redesigned in M3 | Each device's structs are mapped whole through bytes, instead of one `mm_regs_t` for every device |
 | `mem_map.h`: `MM_STREAM`, `HANDSHAKE_MM_READ`/`_WRITE` and the C `mm_handshake_*` macros | Kept in M3 | They become M3's [handshake registers](#memory-map), and the generated header keeps the C macros. `MM_STREAM` is a data field plus a `uint32_t` valid flag that both sides write. `HANDSHAKE_MM_READ` captures a stream into the registers while the flag is clear and sets it; `HANDSHAKE_MM_WRITE` drives a stream from them while the flag is set and clears it on a transfer. The firmware's `mm_handshake_read`/`_try_read`/`_write` wait on the flag, copy the data and flip the flag. The pico-ice firmware's `mem_map.h` has the same handshake as functions, `try_read_handshake` and `try_write_handshake`, used for its `uart_rx` and `uart_tx` registers. StreamSoC's mem-map module (`examples/stream_soc/cpu/hardware/devices.c`) applies the CPU's store after the handshake logic, so a store in the same cycle wins |
 | `mem_map.h`: `STRUCT_MM_ENTRY_NEWEST`, `BYTES4_MM_WRITE_LOGIC`, `MM_SHARED_AXI_TO_FROM_HOST` | Dropped or deferred | `NEWEST` is a word-indexed form of the same mapping, which M3 builds its own way. The AXI windows are deferred |
+| `include/uart/uart_mac.h` and `uart_mac.c` | Ported in M4 | Each TX bit lasts the full divisor. RX has a two-flop pin synchronizer. Shift registers replace the serializer and deserializer macros |
 | `examples/risc-v/risc-v.c`, `examples/pico-ice/ice_makefile_pipelinec/risc-v/single_cycle_risc-v_top.c` | Redesigned in M3 and M5 | Their memory-map modules write fields (`o.outputs`, `mem_map_outputs`) that the current headers do not declare, so they probably do not build. From the code; not built |
 | Firmware: the `Makefile`, `link.ld`, `bootstrap.S` and `bin2vhdl.py` in `examples/pico-ice/.../firmware/` and `examples/risc-v/gcc_test/` | Dropped | The firmware helper replaces them. The legacy build uses `-O3 -mstrict-align -lm` without `-nostdlib`. `bootstrap.S` sets `sp`, calls `main` and has nothing after the call. `.bss` sits inside `.data`, so objcopy writes its zeros, and `.data` has a load address in ROM that nothing uses |
-| Demo programs | The pico-ice `main.c` is ported | M1 ports it without its UART, which M4 adds. The `gcc_test` demos (FFT, frame buffer, I2S, game of life) use StreamSoC devices and are not ported |
+| Demo programs | The pico-ice `main.c` is ported | M1 ports the core demo. M4 ports its UART case swap to `echo.c` and provides console formatting in `hello.c`. The `gcc_test` demos (FFT, frame buffer, I2S, game of life) use StreamSoC devices and are not ported |
 | `examples/risc-v/cocotb/test_top.py` | Dropped | The simulation-control device's `sim_assert` and `sim_finish()` replace its checks. It reads `halt` and `main_return`, which the single-cycle core does not drive |
 | `examples/stream_soc/cpu/` | Input to M3 | Its FSM core is deferred. Its single `mm_regs_t` and its `MM_ENTRIES` table of `REGS` and `SHARED_AXI` windows become M3's per-device builder, without the AXI windows. It compiles with `-fpack-struct=1`, which M3's natural alignment replaces |
 
@@ -966,36 +969,125 @@ all 99 of its tests and `--category native_vs_vhdl_sim -k riscv` all 100.
 
 ## M4: Console and UART
 
-**Before it starts:** nothing. The console device calls two `make_stream_fifo` FIFOs,
-TX and RX, from one `@MAIN`, and each keeps its own native-simulation state
-([#382](https://github.com/JulianKemmerer/PipelineC/issues/382) is fixed).
+**Before it starts:** nothing. The console's two `make_stream_fifo` instances keep
+independent native-simulation state in one `@MAIN`
+([#382](https://github.com/JulianKemmerer/PipelineC/issues/382)), and its native line
+buffer is a character array that keeps its declared length.
 
-- **UART MAC:** a port of `include/uart/uart_mac.h` (TX and RX, with the baud divisor
-  derived from the clock rate) to Pypeline streams, buffered with `make_stream_fifo`.
+- **UART MAC:** [`uart_mac.py`](../include/pypeline/uart/uart_mac.py) ports TX and
+  RX from `include/uart/uart_mac.h` to byte streams. The divisor comes from the
+  clock rate and baud. The loopback verifies divisors 2 and 5 in both simulators.
+  At the 100 MHz and 115200 baud divisor (868), the `--comb` synthesis fixture
+  reports a 5.230 ns critical path (191.201 MHz), 456 cells and 75 sequential cells
+  with the sky130 `device_models` HVL TT 25 °C, 3.30 V, v4 model.
 - **Console device:** the pico-ice firmware's two handshake registers, `uart_tx` and
   `uart_rx`, both of `uint8_t`. `uart_tx` is a `handshake_mm_write` register that
   feeds the TX FIFO's write side, and `uart_rx` is a `handshake_mm_read` register fed
   by the RX FIFO's read side. A load has no side effect: the firmware clears
   `uart_rx_valid` after taking the byte. A single-cycle core drives an address every
   cycle, so a pop-on-read register would need `rd_byte_ens`, and this design avoids
-  that.
-- **Simulation console:** `sim_print` adds its own newline, so one print per character
-  does not work. The device collects TX bytes into a `char_t[N]` line buffer and prints
-  it with `sim_print` at each newline. Console output then appears the same way in native
-  simulation and in GHDL.
+  that. The four stream halves connect the map to a separate console MAIN in
+  the shared top, including when ISA firmware leaves the console idle.
+- **Simulation console:** a native `@sim_output` callback collects bytes in a
+  `char_t[N]` line buffer as the TX FIFO accepts them. It prints at a newline or
+  before appending past capacity, and skips carriage returns. Only native simulation
+  prints the text. A line buffer that GHDL could print from would be hardware in the
+  design, and synthesis results would count it; a synthesizable testbench around the
+  shared top would avoid that but is more than the console needs. Both simulators
+  check the serial bytes through the pin-level fixtures.
 - **Firmware library:** `putchar`, `puts`, `getchar`, and decimal and hex number output,
   without `printf`. `putchar` and `getchar` call the pico-ice firmware's
-  `try_write_uart` and `try_read_uart`, which use the polling helpers. The console device brings these C sources, and the firmware helper
-  compiles the sources of every device in the map, so a top lists only its own.
-- **Stimulus:** a simulation-only `@MAIN` over `@sim_input` feeds RX bytes.
+  `try_write_uart` and `try_read_uart`, which use the polling helpers. The console
+  registers its C source through `MemoryMap.add_c_sources`. The firmware helper
+  builds device sources into `libdevices.a` and the linker loads referenced
+  members. The top lists its own sources.
+- **Stimulus:** A ROM-fed UART transmitter drives the console RX pin in the echo
+  fixture. Both simulators run that stimulus and a second UART checks TX output.
+  The hello fixture lets the mailbox halt the CPU and waits for the TX FIFO to
+  drain through the pin before ending the test.
+- **Firmware demos:** [`hello.c`](../examples/pypeline/riscv/hello.c) prints the
+  banner and number line, then exits. [`echo.c`](../examples/pypeline/riscv/echo.c)
+  prints the same banner and swaps the case of received ASCII letters.
 
-M4 is done when:
+The idle-console timing comparison uses Python 3.8.10 and RISC-V GCC 12.1 on an
+Intel Core i5-750, with fresh output directories and tracing off. Each pair
+uses serial A/B/B/A runs of the same native command. A is `3556d10e`, and B is
+the M4 tree based on `fc2fd4d5` with the native console callback. Both runs in
+each group execute the same number of cycles.
 
-- "Hello from Pypeline CPU!" prints in native simulation and GHDL;
-- an echo test passes with RX stimulus, and `native_vs_vhdl_sim` compares it cycle by
-  cycle;
-- a UART TX-to-RX loopback at a small baud divisor passes in simulation;
-- the UART block has a synthesis test.
+| Firmware | Traps | Cycles | M3 median (s) | M4 median (s) | Change |
+|---|---|---:|---:|---:|---:|
+| `rv32ui/ld_st` | Off | 928 | 222.12 | 228.16 | +2.7% |
+| Checksum | Off | 688 | 166.77 | 173.10 | +3.8% |
+| `rv32ui/ld_st` | On | 1,005 | 245.85 | 250.85 | +2.0% |
+| Checksum | On | 726 | 179.51 | 184.17 | +2.6% |
+
+The firmware build compiles one additional translation unit, `console.c`,
+with an additional dependency scan and archive step. Even an ISA build
+rebuilds when `console.c` changes. The sampled `ld_st`, checksum, blinky,
+compute and loopback ELFs are byte-identical to the M3 builds.
+
+The trap-free `rv32ui/lui` fit build uses 256 bytes of IMEM and 16 bytes of DMEM.
+The pico-ice builds use Yosys 0.48+51 and nextpnr-ice40 0.7-142 with seed 1
+and unconstrained pins. The Arty figures are synthesis estimates from Vivado
+2019.2.
+
+| Tool and part | [M3 fit build](#synthesis-and-fit) | M4 fit build |
+|---|---|---|
+| `open_tools`, pico-ice UP5K SG48 | 12.17 MHz, 1,575 of 5,280 logic cells | 11.77 MHz, 1,817 of 5,280 logic cells |
+| `vivado`, Arty A7-35T `xc7a35ticsg324-1l` | 56.68 MHz, 1,025 slice LUTs, 70 registers | 55.21 MHz, 1,214 slice LUTs, 176 registers |
+
+The shared top's trap-free checksum synthesis uses 1,024 bytes of IMEM and
+2,048 bytes of DMEM. The sky130 `device_models` HVL TT 25 °C, 3.30 V, v4 model
+reports 1,119.579 ns, 91,565 cells and 18,317 sequential cells.
+
+The new native tests run one at a time on the same Python and GCC setup as
+the idle measurements. The traced rows run the native commands with
+`RISCV_TRACE=1`, as used by the GHDL comparisons.
+
+| Native run | Cycles | Wall time (s) |
+|---|---:|---:|
+| UART loopback | 403 | 1.3 |
+| Shared top hello | 944 | 323.5 |
+| Hello pin fixture | 1,263 | 350.0 |
+| Echo pin fixture | 698 | 240.8 |
+| Hello pin fixture with CPU trace | 1,263 | 343.78 |
+| Echo pin fixture with CPU trace | 698 | 239.31 |
+
+The shared-top watchdog defaults to 4,020 cycles, four times the longest
+passing shared-top run of 1,005 cycles in trap-enabled `rv32ui/ld_st`.
+
+The registered hello and echo comparisons match the native and GHDL UART
+bytes and CPU traces cycle by cycle. Both simulators reject a broken
+`INT32_MIN` conversion, swapped TX FIFO bytes, and a dropped RX byte.
+With the demos integrated, `run_all.py --category native_sim -k riscv`
+and `run_all.py --category native_vs_vhdl_sim -k riscv` each pass all
+102 tests. The two standalone UART loopback registrations also pass.
+
+The device-active synthesis comparison loads one GCC 12.1 hello ELF into
+`3556d10e` and M4. Both tops use traps off, 616 bytes of IMEM and 96 bytes of
+DMEM. The image has 68 bytes of read-only data and a 16-byte stack frame.
+The chosen DMEM size fits both and keeps the stack aligned to 16 bytes.
+M4 uses the shared top's default UART divisor. The FPGA comparisons use
+the same tool versions, parts and pin settings as the idle-console runs.
+
+| Tool and part | M3 with hello ELF | M4 with hello ELF |
+|---|---|---|
+| `device_models`, sky130 HVL TT 25 °C, 3.30 V, v4 | 150.385 ns, 23,511 cells, 2,245 sequential | 150.177 ns, 26,512 cells, 2,701 sequential |
+| `open_tools`, pico-ice UP5K SG48 | 6,885 of 5,280 logic cells (130%). Placement fails | 7,255 of 5,280 logic cells (137%). Placement fails |
+| `vivado`, Arty A7-35T `xc7a35ticsg324-1l` | 46.04 MHz, 2,343 slice LUTs, 325 registers | 44.70 MHz, 2,704 slice LUTs, 525 registers |
+
+The hello image exceeds pico-ice capacity in both builds. M5 uses blink on
+pico-ice, as described under [hardware bring-up](#m5-hardware-bring-up).
+
+M4 meets all four exit criteria.
+
+- "Hello from Pypeline CPU!" prints in native simulation and the UART transmits
+  the expected bytes in native simulation and GHDL.
+- The echo test passes with RX stimulus, and `native_vs_vhdl_sim` compares it
+  cycle by cycle.
+- The UART TX-to-RX loopback passes at small baud divisors in both simulators.
+- The standalone UART meets its synthesis test.
 
 ## M5: Hardware bring-up
 
