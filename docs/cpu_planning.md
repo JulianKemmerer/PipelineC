@@ -48,9 +48,6 @@ cycle diff) where a row says so, and the GCC toolchain described under
 - [M4: Console and UART](#m4-console-and-uart)
 - [M5: Hardware bring-up](#m5-hardware-bring-up)
 - [M6: Board-level integration](#m6-board-level-integration)
-- [M7: Table-driven decoder and ISA extensions](#m7-table-driven-decoder-and-isa-extensions)
-  - [Single-cycle implementation review](#single-cycle-implementation-review)
-  - [M7 exit criteria](#m7-exit-criteria)
 - [Deferred](#deferred)
 - [Open questions](#open-questions)
 
@@ -104,7 +101,7 @@ Constraints until a milestone lifts them:
 | Clocks | One clock domain |
 | Execution | Single-cycle: one instruction per clock. Multi-cycle and pipelined cores, the legacy FSM core among them, are [deferred](#deferred) |
 | Memory | On-chip, separate instruction and data memories (Harvard), combinational read |
-| ISA | RV32I, little-endian, machine mode only. FENCE is a no-op. The example top enables [machine-mode traps and CSRs](#m2-machine-mode-traps-and-csrs) by default: ECALL and EBREAK enter the handler, and the core provides the CSRs the riscv-tests `p` environment uses. With `-D WITH_TRAPS=0`, and in the core factory's default, ECALL and EBREAK halt. [M7](#m7-table-driven-decoder-and-isa-extensions) adds extensions. No interrupts |
+| ISA | RV32I, little-endian, machine mode only. FENCE is a no-op. The example top enables [machine-mode traps and CSRs](#m2-machine-mode-traps-and-csrs) by default: ECALL and EBREAK enter the handler, and the core provides the CSRs the riscv-tests `p` environment uses. With `-D WITH_TRAPS=0`, and in the core factory's default, ECALL and EBREAK halt. The [RISC-V guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work) lists extensions. No interrupts |
 | MMIO structs | Fields of 1, 2, 4 or 8 bytes at naturally aligned offsets ([Struct layout shared with C](#struct-layout-shared-with-c)) |
 | Targets | Native Python simulation and cocotb + GHDL. Arty A7 (Artix-7, Vivado) is the first board. pico-ice (iCE40 UP5K, GHDL + Yosys + nextpnr) runs a small blink firmware only ([M5](#m5-hardware-bring-up)) |
 
@@ -143,7 +140,7 @@ on `PATH`; the legacy Makefiles say `export PATH=$PATH:/opt/riscv/bin`.
 | Selecting a hardware struct field by string | In a hardware body, `getattr(regs, "led")` and `setattr(o, "led", v)` both fail: "only supported with compile-time constant arguments" | Not needed: the memory map maps each device's structs whole, through bytes. Add compile-time `getattr` only when a design needs it |
 | C header export | `pypeline_host.py` emits C typedefs alongside the Python host module support | The map generates `mem_map.h` during import, before GCC builds the RAM contents |
 | Packed C structs for MMIO | Pypeline's byte layout matches `-fpack-struct=1`, but packing changes how GCC accesses fields. With GCC 12.1 (`-march=rv32i -O2`, with or without `-mstrict-align`), a `uint32_t` field write through a pointer to a packed struct becomes four `lbu` + `sb` pairs. A write through a constant address stays one `sw`. A register with side effects, such as a UART TX, would see four byte writes and four reads | Mapped structs keep natural alignment, so the plain C layout equals Pypeline's. The header uses no packing and checks every offset with `_Static_assert` ([Struct layout shared with C](#struct-layout-shared-with-c)) |
-| Struct constants from a Python table | A `for` loop over a module-level list of `(mask, match, ctrl_t(...))` rows fails at `c = ctrl` with "Cannot emit non-int Python value as hardware". It is one of the forms of [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), whose inventory entry and reproducer include it. A typed local in the loop, `k: ctrl_t = ctrl`, elaborates | Fix #402 before [M7](#m7-table-driven-decoder-and-isa-extensions) |
+| Struct constants from a Python table | A `for` loop over a module-level list of `(mask, match, ctrl_t(...))` rows fails at `c = ctrl` with "Cannot emit non-int Python value as hardware". It is one of the forms of [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), whose inventory entry and reproducer include it. A typed local in the loop, `k: ctrl_t = ctrl`, elaborates | Fix #402 before the table decoder in the [RISC-V guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work) |
 | A wire or port declared inside a module-level `if` | Bug, [#404](https://github.com/JulianKemmerer/PipelineC/issues/404): an `Output[T]` gets no port, and the `@MAIN`'s write to it is dropped with no error. A `Wire[T]` read by another `@MAIN` stops the build with "Unknown name". Native simulation treats both as wires | Fix before [M5](#m5-hardware-bring-up), whose board tops choose pins. Until then, choose variants by conditional `import` |
 | Reversed bit slice `x[0:7]` | Bug, [#405](https://github.com/JulianKemmerer/PipelineC/issues/405): built as `x[7:0]`; native simulation raises | The CPU needs no reversed slice |
 | Bit index from a hardware value, `x[i]` | Not supported ([#362](https://github.com/JulianKemmerer/PipelineC/issues/362)) | Load and store byte lanes index a `uint_to_array_le` array instead |
@@ -170,7 +167,8 @@ on `PATH`; the legacy Makefiles say `export PATH=$PATH:/opt/riscv/bin`.
    `riscv_mem_map_mod_out_t`, in `cpu/mem_map_port.py`. The core leaves the
    memory map out of its signature: the top calls the map beside the core and
    joins them with `Feedback`, so several cores can coexist without global wires
-   between hierarchy levels. A device's halt request reaches the core as a
+   between hierarchy levels. No building block of the CPU library depends on a global
+   wire; the top level may use them to compose a SoC. A device's halt request reaches the core as a
    separate `device_halt` input, and a device's status, such as the
    simulation-control exit code, is a design-side output of the device.
 
@@ -239,13 +237,12 @@ add them:
 | M3 | `mem_map.h`, with the handshake registers' polling helpers | The frozen memory map |
 | `DEMO=loopback` | `FIFO_CAPACITY` C definition | The FIFO's `capacity_beats` plus the two handshake registers |
 | M4 | The console's registers in `mem_map.h` and its C library in `libdevices.a` | `add_console` and the frozen memory map |
-| M7 | `-march` (`rv32im` with the M plugin), the riscv-tests suites to run, and a header of wrappers for a custom instruction | The plugin list, and the custom instruction plugin's rows |
 
 Four rules keep each run one command:
 
 - **One description, two consumers.** The firmware helper and the core factory share
   the address layout and the `with_traps` option. The top connects the frozen
-  map to the core and gives the same map to the firmware helper. M7 adds plugins.
+  map to the core and gives the same map to the firmware helper.
   It derives the linker script, the header and `-march` from them, so the firmware and
   the hardware cannot disagree, and the top states each choice once.
 - **The top's module-level code sets the order.** The hardware definitions come
@@ -281,7 +278,7 @@ Four rules keep each run one command:
   - the [pinned riscv-tests sources](../include/pypeline/riscv/riscv-tests/README.md):
     the rv32ui and rv32mi wrappers, the rv64 files they include, the scalar macros
     and upstream license. The `p` header, `encoding.h` and their license come
-    from the pinned environment. M7 adds rv32um and its rv64um includes.
+    from the pinned environment.
   - the replacement test environment and its tohost exit mailbox.
 - `include/pypeline/cpu/`: the parts no ISA owns:
   - the address layout and fixed memory-mapped request and response;
@@ -314,7 +311,6 @@ Four rules keep each run one command:
 | [M4](#m4-console-and-uart) | Console MMIO device, UART and firmware library | Nothing (#382 is fixed) | Done. Hello prints in native simulation, and the hello and echo UART tests agree with GHDL cycle by cycle |
 | [M5](#m5-hardware-bring-up) | Arty bring-up, then a pico-ice blink | Fix the dropped conditional declaration, [#404](https://github.com/JulianKemmerer/PipelineC/issues/404) | The same firmware runs in simulation and on Arty; blink runs on pico-ice, or its utilization is recorded |
 | [M6](#m6-board-level-integration) | Board descriptions that supply the clock, reset, pins and constraints, and a board top generated from them; the vendor flow run through to a bitstream | M5 done, and a survey of existing board descriptions (such as LiteX's) that picks the source of the board data | One command per board builds the bitstream for the same firmware on Arty and on pico-ice, with no hand-written board top or constraint file |
-| [M7](#m7-table-driven-decoder-and-isa-extensions) | Table-driven decoder, single-cycle datapath review and extension plugins starting with M | Fix [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), including its table form | The table decoder matches M1's decoder; `rv32um` passes |
 
 ## M0: Audit
 
@@ -344,15 +340,15 @@ Every open bug has an entry in the [issues inventory](issues_inventory.md) and a
 | Reading a field of a call's result, `f(x).y`, stops elaboration | The `decode()` testbench | Already [#71](https://github.com/JulianKemmerer/PipelineC/issues/71) |
 
 Each open one has a workaround in the gaps table; #408, #409 and the single-bit store are
-fixed. #404 and #402 are fixed before M5 and M7.
+fixed. #404 is fixed before M5, and #402 before the table decoder in the [RISC-V guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work).
 
 ### Legacy sources
 
 | Source | Decision | Notes |
 |---|---|---|
 | `include/risc-v/risc-v.h`: opcode and funct constants | Port, renamed | Module-level integers. The opcode names stay. The funct3 and funct7 names lose their M-extension halves (`FUNCT3_ADD_SUB_MUL` becomes `FUNCT3_ADD_SUB`), and OP and OP-IMM share one name per ALU code, so the core reads like the RV32I tables |
-| `risc-v.h`: `decode()` | Port, renamed | One `if`/`elif` tree, as in C. The per-instruction `printf`s become M1's `RISCV_TRACE` prints. Dropped: `print_rs1_read`/`print_rs2_read`, which only steer those prints, and `is_rv32i`/`is_rv32_mul`/`is_rv32_div`, autopipeline split flags that M7's plugins replace. The immediate moves to its own `imm_gen`, where each chain of `int13_uint1_12(...)` helpers becomes one `concat`. The fields and control signals take the textbook names (`src1` becomes `rs1`, `reg_wr` becomes `reg_write`, `mem_to_reg` and `pc_plus4_to_reg` become `result_src`). Added for M1: FENCE as a no-op, ECALL and EBREAK as halt |
-| `risc-v.h`: `execute()` | Port | JALR's `int32_uint1_0(result, 0)` becomes the single-bit store `result[0] = 0`. The M extension's `execute_rv32_mul` and `execute_rv32_div` move to M7's M plugin |
+| `risc-v.h`: `decode()` | Port, renamed | One `if`/`elif` tree, as in C. The per-instruction `printf`s become M1's `RISCV_TRACE` prints. Dropped: `print_rs1_read`/`print_rs2_read`, which only steer those prints, and `is_rv32i`/`is_rv32_mul`/`is_rv32_div`, autopipeline split flags that the plugins in the [RISC-V guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work) replace. The immediate moves to its own `imm_gen`, where each chain of `int13_uint1_12(...)` helpers becomes one `concat`. The fields and control signals take the textbook names (`src1` becomes `rs1`, `reg_wr` becomes `reg_write`, `mem_to_reg` and `pc_plus4_to_reg` become `result_src`). Added for M1: FENCE as a no-op, ECALL and EBREAK as halt |
+| `risc-v.h`: `execute()` | Port | JALR's `int32_uint1_0(result, 0)` becomes the single-bit store `result[0] = 0`. The M extension's `execute_rv32_mul` and `execute_rv32_div` move to the M plugin in the [RISC-V guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work) |
 | `risc-v.h`: `select_reg_wr_data()`, `select_next_pc()` | Port as `result_mux` and `next_pc_mux` | Legacy load handling is split three ways: `decode()` sets byte enables, the DMEM wrapper shifts and truncates, and `select_reg_wr_data()` sign-extends. M1 joins them in the memory stage, `data_memory` |
 | `examples/risc-v/risc-v_decl.h` | Redesigned as M1's core factory | Same datapath. The macro instance (`riscv_name` and `#define`d sizes and contents) becomes factory arguments, and `#pragma FEEDBACK` becomes `Feedback[T]`. Its `halt` and `return_value` outputs are declared but never assigned; M1's halt comes from ECALL, EBREAK and the `TOHOST` write |
 | `include/risc-v/reg_file.h` | Port | The same three-port RAM and `x0` write gate. M1 adds the `x0` read mux, so `x0` does not depend on the RAM's initial contents |
@@ -676,7 +672,7 @@ PC and halt request through three named Feedback values. With traps enabled,
 the trap unit supplies the final register write and PC, and the device alone
 supplies the halt request. The stage-local fault assertions apply to traps-off
 builds. The diagram viewer lets the Feedback rule orient the pair between the
-PC register and the trap unit. The trap unit becomes the second plugin in M7.
+PC register and the trap unit. The trap unit becomes the second plugin in the [RISC-V guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work).
 
 What the `p` environment needs, from riscv-test-env `6de71edb`'s `env/p/riscv_test.h`
 and M0's disassembly of `rv32ui` `add` built with it:
@@ -1184,84 +1180,6 @@ M6 is done when:
 - the guide documents the board description and the example README replaces its manual
   steps with the one command.
 
-## M7: Table-driven decoder and ISA extensions
-
-**Before it starts:** fix [#402](https://github.com/JulianKemmerer/PipelineC/issues/402),
-including the table form in its reproducer. The decoder's rows hold control-struct
-constants, so `c = ctrl` from a module-level table must elaborate. The typed-local
-workaround (`k: ctrl_t = ctrl`) works, but the table should read the way the guide says
-module-level constants work.
-
-- **Decoder table:** each instruction is a Python row of name, mask, match and control
-  values. A compile-time loop over the rows builds `decode()`. Traces use the same table
-  to name instructions.
-- **`decoded_t`:** the legacy decoder's output struct, built with
-  `struct(NamedTuple(...))` from the field lists of the enabled plugins.
-- **Plugins:** a plugin is a Python object that contributes rows, control fields and an
-  execute function. It can also bring state or MMIO devices. The core factory takes a
-  list of plugins. RV32I itself is the first one, and M2's CSRs and traps the second.
-  The firmware helper takes the same list. It sets `-march` from it (`rv32im` with the
-  M plugin), and the ISA test registration runs only the riscv-tests suites of the
-  enabled plugins.
-- **First extension, M:** `mul`, `mulh*`, `div*` and `rem*`, checked with `rv32um`
-  through the `p` environment. In a single-cycle core these instructions are
-  combinational and set the clock rate. M7 measures that; a multi-cycle execute stays
-  deferred.
-- **Second candidate:** a custom-0 instruction that wraps a Pypeline function (CFU
-  style). Its plugin also generates a C header from its rows: one inline function per
-  instruction, emitting it with the assembler's `.insn` directive, so firmware calls it
-  by name. GCC 12.1 assembles `.insn r CUSTOM_0, ...` under `-march=rv32i`.
-- **Optimized decoder netlist (optional, needs a compiler feature):** a combinational
-  function tagged for optimization would be synthesized on its own with Yosys and ABC.
-  The optimized gate netlist would then come back as ordinary Pypeline operators
-  (bitwise ops, adds, muxes). The source can then be written for clarity, as a table
-  loop or a plain `if`/`elif` chain, and still get an optimized netlist. Unlike a
-  `vhdl()` body, the result stays visible to the elaborator, so autopipelining can cut
-  it. No such tag exists yet; it is a separate compiler task. A manual trial on a
-  radix-2 divider step (sky130, `abc -fast`) measured:
-  - cells and delay fell from 1,249 and 10.7 ns to 754 and 5.8 ns, against 449 and
-    5.3 ns for hand-written flat VHDL;
-  - the 32-step divider met its goal in 77 pipeline stages, against 81 without the
-    netlist;
-  - limiting ABC's gate list to AND, OR, XOR and MUX avoids gates that Pypeline must
-    build from two operators (NAND, NOR, XNOR, ANDNOT, ORNOT);
-  - fine-grained gate netlists must be judged with the planned sweep: `--coarse`
-    under-measured the trial badly.
-
-  If the feature exists by M7, the decoder is its first CPU user and joins the
-  comparison against M1's decoder below.
-
-### Single-cycle implementation review
-
-Review the instruction encodings, decoder and execute selectors as idiomatic Pypeline.
-Compare alternative byte-lane steering for stores and sign extension for loads.
-Preserve alignment faults, exact window bounds and idle write enables. Use the ISA
-trace comparisons and the independent-core halt and reset tests to check behavior.
-Measure alternatives on the same part with the same ROM, memory sizes and synthesis
-settings. Compare LUTs and the reported critical path before adopting a more complex
-encoding or mux. At decoder optimization, evaluate simpler implementations of
-`address_in_range` for aligned layouts, down to a single address bit where membership
-is exactly equivalent across the entire address space. Check boundaries and
-unmapped gaps for each specialization. For an in-range byte address, compare
-`region_offset` subtraction with low-bit extraction when the capacity is a power
-of two and the base is aligned to it. Compare constant masks with bit slices and
-concatenation for setting or clearing fixed fields. Also evaluate optional
-`AUTO_COMB_DELAY_OPT` and `AUTO_COMB_AREA_OPT` policies for execute and other combinational
-blocks.
-
-### M7 exit criteria
-
-M7 is done when:
-
-- each adopted datapath change preserves the ISA traces and has measured area and timing;
-- the table decoder matches M1's decoder on every RV32I encoding class, checked through
-  `sim_call` with an exhaustive sweep of the opcode and funct fields plus random words;
-- `rv32ui` and the M2 `rv32mi` set pass with the table decoder;
-- `rv32um` passes with the M plugin;
-- elaboration time and synthesis results are recorded against M1's decoder, and against
-  the optimized-netlist decoder if that feature exists, and M7 decides whether M1's
-  decoder stays.
-
 ## Deferred
 
 - Multi-cycle and pipelined cores, multi-cycle devices with stalls, and the cores whose
@@ -1285,6 +1203,7 @@ M7 is done when:
 - MicroPython. It needs much more memory and ideally RV32IMC; `uctypes` layouts could
   come from the same leaf walk.
 - A UART or JTAG bridge, so host Python reads and writes registers by memory-map name.
+- The table-driven decoder, extension plugins (M first), a custom-instruction plugin, the optimized decoder netlist and the single-cycle datapath review, in the [RISC-V guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work). A manual trial of the optimized netlist on a radix-2 divider step (sky130, `abc -fast`) measured cells and delay falling from 1,249 and 10.7 ns to 754 and 5.8 ns, against 449 and 5.3 ns for hand-written flat VHDL; the 32-step divider met its goal in 77 pipeline stages against 81 without the netlist. `--coarse` under-measured the trial badly, so judge fine-grained gate netlists with the planned sweep.
 - Compile-time `getattr` on hardware structs, until a design needs it.
 
 ## Open questions

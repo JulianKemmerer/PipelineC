@@ -292,6 +292,10 @@ For test-runner commands, see [Testing](#testing).
   one clock ([Simulation across clocks](docs/pypeline_guide.md#simulation-across-clocks)).
   Check multi-clock behavior with HDL simulation or synthesis, and each clock's logic
   in a single-clock design.
+- **Library building blocks don't use global wires.** A block must compose without
+  `Wire[T]` globals, taking its inputs and outputs as arguments and returns (or `Feedback`
+  pairs). Global wires are for the user's choice at the final top level, such as a SoC
+  that joins devices that way.
 - **Never hardcode a latency.** Read it from a `.latency` value (an `AUTO_PIPELINE`
   instance has one), and give new pipelined blocks one too.
 - **Read the critical path, don't guess.** Before changing a design for timing, read

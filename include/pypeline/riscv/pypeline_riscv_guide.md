@@ -517,3 +517,64 @@ entry, MRET and CSR writes. It includes the cause for trap entry, the final
 next PC, and the CSR address and write operand when a CSR write is enabled.
 The native and GHDL runs compare both lines cycle by cycle.
 [Test coverage](../../../docs/pypeline_TESTS.md#risc-v-cpu-coverage).
+
+## Future work
+
+These extensions are not built yet.
+
+- **Fix [#402](../../../docs/issues_inventory.md#36-402i402-a-module-level-struct-or-array-constant-used-directly-in-a-hardware-function-does-not-elaborate) first.** The decoder's rows hold
+  control-struct constants, so `c = ctrl` from a module-level table must elaborate. The
+  typed-local workaround (`k: ctrl_t = ctrl`) works, but the table should read the way the
+  guide says module-level constants work.
+- **Decoder table:** each instruction is a Python row of name, mask, match and control
+  values. A compile-time loop over the rows builds `decode()`. Traces use the same table
+  to name instructions.
+- **`decoded_t`:** built with `struct(NamedTuple(...))` from the field lists of the
+  enabled plugins.
+- **Plugins:** a plugin is a Python object that contributes rows, control fields and an
+  execute function. It can also bring state or MMIO devices. The core factory takes a
+  list of plugins. RV32I is the first one, and the CSRs and traps the second. The
+  firmware helper takes the same list. It sets `-march` from it (`rv32im` with the M
+  plugin), and the ISA test registration runs only the riscv-tests suites of the enabled
+  plugins. The pinned riscv-tests sources gain `rv32um` and its `rv64um` includes.
+- **First extension, M:** `mul`, `mulh*`, `div*` and `rem*`, checked with `rv32um`
+  through the `p` environment. In a single-cycle core these instructions are
+  combinational and set the clock rate, so the work measures that. A multi-cycle execute
+  stays deferred.
+- **Custom instruction:** a custom-0 instruction that wraps a Pypeline function (CFU
+  style). Its plugin also generates a C header from its rows: one inline function per
+  instruction, emitting it with the assembler's `.insn` directive, so firmware calls it by
+  name. GCC 12.1 assembles `.insn r CUSTOM_0, ...` under `-march=rv32i`.
+- **Optimized decoder netlist** (needs a compiler feature): a combinational function
+  tagged for optimization would be synthesized on its own with Yosys and ABC. The
+  optimized gate netlist would come back as ordinary Pypeline operators, so the source
+  can be a table loop or a plain `if`/`elif` chain and still get an optimized netlist.
+  Unlike a `vhdl()` body, the result stays visible to the elaborator, so autopipelining
+  can cut it. No such tag exists. A manual trial on a divider step cut cells and delay
+  sharply; limiting ABC's gate list to AND, OR, XOR and MUX avoids gates that Pypeline
+  must build from two operators (NAND, NOR, XNOR, ANDNOT, ORNOT). Judge fine-grained
+  gate netlists with the sweep, not `--coarse`.
+- **Single-cycle implementation review:** review the instruction encodings, decoder and
+  execute selectors as idiomatic Pypeline. Compare alternative byte-lane steering for
+  stores and sign extension for loads, preserving alignment faults, exact window bounds
+  and idle write enables. Measure alternatives on the same part with the same ROM, memory
+  sizes and synthesis settings, comparing LUTs and the reported critical path, before
+  adopting a more complex encoding or mux. For `address_in_range`, evaluate simpler
+  forms for aligned layouts, down to a single address bit where membership is exactly
+  equivalent across the address space, and check boundaries and unmapped gaps. Compare
+  `region_offset` subtraction with low-bit extraction for power-of-two capacities, and
+  constant masks with bit slices and concatenation. Also evaluate the
+  `AUTO_COMB_DELAY_OPT` and `AUTO_COMB_AREA_OPT` policies for execute and other
+  combinational blocks.
+
+Each adopted change needs:
+
+- the ISA traces preserved, and measured area and timing;
+- the table decoder matching the current decoder on every RV32I encoding class, checked
+  through `sim_call` with an exhaustive sweep of the opcode and funct fields plus random
+  words;
+- `rv32ui` and the `rv32mi` set passing with the table decoder, and `rv32um` with the M
+  plugin;
+- elaboration time and synthesis results recorded against the current decoder, and
+  against the optimized-netlist decoder if that feature exists, to decide whether the
+  current decoder stays.
