@@ -1635,8 +1635,10 @@ def greet() -> char_t[16]:
 ```
 
 A shorter literal is zero-padded on the right; a literal longer than the declared array
-raises an error at elaboration time. String literals also work as struct-field
-initializers, function return values, and directly as call arguments:
+raises an error at elaboration time. String literals also work as direct
+assignments to struct fields, function return values, and call arguments. Inside a
+struct constructor or a list of rows they don't elaborate yet
+([Limitations](#limitations--not-yet-supported)), so assign the field as `make_packet` does:
 
 ```python
 @struct
@@ -6832,6 +6834,9 @@ def print_name(name: char_t[16]):
     sim_print(f"name={name} len={strlen(name)}")
 ```
 
+In native simulation and GHDL, a `char_t[N]` prints its characters up to the
+first NUL, or all `N` characters when there is no NUL, following C's `%s`.
+
 ### `sim_assert` / `sim_finish` — simulation control
 
 Two more `sim_print`-style builtins for controlling simulation itself. Like `sim_print`,
@@ -7163,6 +7168,8 @@ tracks the row.
 | Language | **`@enum` member names that are VHDL reserved words or port names** | Invalid VHDL | Member names are emitted verbatim into the generated VHDL enumeration type and are *not* sanitized (unlike locals and struct fields, which `_sanitize_vhdl_name` mangles), so a member called `ON`, `OPEN`, `OUT`, `BUS`, `RELEASE`, `REGISTER`, `RANGE`, `NEXT`, `REM` or `SIGNAL` produces uncompilable VHDL. VHDL names also ignore case, so in a function with a parameter `read_data` (or the implicit `return_output`), a member `READ_DATA` is hidden by the port. Rename the member or the parameter. Native simulation cannot see this — only a `synth_*`-category or GHDL run can, which is why every enum-bearing design wants one | [#358](issues_inventory.md#29-358i358-enum-member-names-clash-with-other-vhdl-names) |
 | Language | **Underscores in string literals** | Invalid VHDL | The literal is cut at the first `_` and loses its closing quote. The build and native simulation succeed; GHDL and synthesis tools reject the file. Use a string without `_`, or initialize the `char_t[N]` data numerically | [#356](https://github.com/JulianKemmerer/PipelineC/issues/356) |
 | Language | **An initializer on a `Reg[T]` whose element type is `char_t`** | Not supported | Rejected with a clear error; a zero-initialized char register works (see [Char arrays](#char-arrays-strings)) | [#357](https://github.com/JulianKemmerer/PipelineC/issues/357) |
+| Language | **A string literal inside a struct constructor or a list of rows** | Build error | `rec = record_t(name="ab")` or `grid = ["ab", "cd"]`, also as an annotated initializer or in a `return`, stops elaboration with `Unsupported constant value`; native simulation runs it. The constructor works as a call argument. Declare the value, then assign the literal to each field or row (see [Char arrays](#char-arrays-strings)) | [#362](issues_inventory.md#37-362i362-unsupported-python-constructs-crash-with-internal-errors) |
+| Language | **`sim_print` of a whole multidimensional `char_t` array** | Invalid VHDL | `{grid}` for a `char_t[2][4]` builds, and native simulation prints the list of rows, but GHDL rejects the generated print. Interpolate one row at a time, `{grid[0]}` | [inventory](issues_inventory.md#44-printing-a-whole-multidimensional-character-array-produces-invalid-vhdl) |
 | Language | **Float literals as hardware values** | Not supported | Use `float_t.as_const(value)` at elaboration time | [#345](https://github.com/JulianKemmerer/PipelineC/discussions/345) |
 | Language | **Global wires through `from module import ...`** | Not supported | `from module import *` and `from module import name` work for functions, types and constants. A `Wire[T]` has no Python value to import, so use `import module` and `module.w` (see [Calling functions across files](#calling-functions-across-files)) | — |
 | Language | **Initializers on `Wire[T]` / `Input[T]` / `Output[T]`** | Not allowed | Assign inside `@MAIN` instead | — |

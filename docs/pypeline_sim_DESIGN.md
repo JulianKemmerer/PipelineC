@@ -432,7 +432,7 @@ Regression test: `src/tests/pypeline_tests/inst/struct_ctor_narrow_test.py`.
 ### `_TypedAnnAssignRewriter` — Truncation at Every Typed Assignment
 
 An `ast.NodeTransformer` applied by `_build_reg_sim_func` to the function body AST.
-Rules 1–2 cast scalar writes, Rules 3–4 handle struct/array locals and registers, Rule 5
+Rules 1–2 cast typed writes, Rules 3–4 handle struct/array locals and registers, Rule 5
 lowers augmented assignment onto Rules 2/4, Rule 6 tracks typed parameters like locals, and
 Rule 7 turns a bit store into an integer into a rebinding:
 
@@ -442,9 +442,10 @@ var: uint16_t = expr    →    var = _sim_cast(expr, uint16_t)
 ```
 
 **Rule 2 — Plain re-assignment to a previously-declared typed variable** (`Assign` node
-where `var` was declared with a scalar integer annotation earlier in the same function):
+with a declared integer or char/byte array target):
 ```python
-var = expr    →    var = _sim_cast(expr, declared_type)
+scalar = expr    →    scalar = _sim_cast(expr, declared_type)
+array = expr     →    array = _sim_cast_deep(expr, declared_type)
 ```
 
 Rule 2 covers loop-body re-assignments like `t = t + d` where `t: int16_t` was declared
@@ -467,15 +468,20 @@ elaborates and simulates identically for exactly this reason: both backends reso
 loop iteration produced the narrower value.
 
 Like the elaborator side, **this free reassignment-across-widths behavior is specific to
-scalar int/uint locals** (Rule 2's own guard: "scalar integer annotation"). A struct or
-array local does not get this treatment here either — it falls to the entirely separate
-Rule 3/3b/4 lens-based machinery below (`_sim_lens_set` + `_sim_cast_deep`), which casts
-only the specific *leaf* ctype it can statically resolve and has no notion of "resize the
-whole compound value to a differently-shaped declared type." A soft-operator author
-relying on "reassign a differently-sized value, the runtime/backend will reconcile it" —
-as `include/pypeline/operators/soft_mult.py`'s carry-save multiplier does throughout its
-per-level reduction loop — should keep that pattern to plain unsigned integers on both
-sides of the sim/elaborate boundary.
+scalar int/uint locals**. A whole-value write to a `char_t` or `uint8_t` array local,
+parameter, register or feedback variable (at any nesting depth: Rule 2 finds the name in
+`_compound_declared` and gates on `_is_char_like_array`) goes through `_sim_cast_deep`.
+Each element takes the element type, and a string is zero-padded to the declared length,
+so a later element store finds every slot. Whole-value writes to structs and other arrays
+are not cast. The separate Rule 3/3b/4 lens machinery below (`_sim_lens_set` +
+`_sim_cast_deep`) casts only the specific *leaf* ctype it can statically resolve. Neither
+path resizes a whole compound value to a differently-shaped declared type: a list of
+another length keeps its length
+([#359](issues_inventory.md#30-359i359-an-array-of-a-different-length-is-accepted-and-produces-invalid-vhdl)).
+A soft-operator author relying on "reassign a differently-sized value, the
+runtime/backend will reconcile it" — as `include/pypeline/operators/soft_mult.py`'s
+carry-save multiplier does throughout its per-level reduction loop — should keep that
+pattern to plain unsigned integers on both sides of the sim/elaborate boundary.
 
 The rewriter traverses the entire function body recursively; `_declared_types` is populated
 top-to-bottom so declarations always precede uses in well-structured hardware code.
@@ -497,8 +503,8 @@ even though the same source elaborates fine through the real AST elaborator
 (`PY_TO_LOGIC.py`, which has no such gap; see [`PY_TO_LOGIC_DESIGN.md`](PY_TO_LOGIC_DESIGN.md)).
 Rule 3 closes that gap by zero-initializing the variable, exactly mirroring how `Reg[T]`
 bare declarations are zero-initialized (see [`Reg[T]` Simulation](#regt-simulation--stateful-registers-across-clock-cycles)
-below). `var: T = value` (an initializer already present) needs no rewrite — plain Python
-already binds the name — but the variable is still tracked (see Rule 4).
+below). `var: T = value` deep-casts the initializer and tracks the variable for
+later writes (Rules 2 and 4).
 
 `_is_compound_pypeline_type(ctype)` distinguishes struct (`hasattr(ctype, "_fields")`) and
 array (`hasattr(ctype, "_ctype_name") and "[" in ctype._ctype_name`) annotations from
@@ -521,8 +527,8 @@ reg.field = expr                   # → reg = _sim_lens_set(reg, ["field"], exp
 when it's compound, the variable name is added to `_compound_declared` exactly as Rule 3 does,
 but **the `AnnAssign` node itself is left untouched** — `reg`'s read/zero-init is handled
 separately by `_build_reg_sim_func` step 6 below (`_sim_reg_read`/`__reg_zero_<name>__`), not by
-`_make_sim_zero` at the rewrite site. The only effect of Rule 3b is making Rule 4 fire for nested
-writes through `reg`.
+`_make_sim_zero` at the rewrite site. Rule 3b enables Rule 4 for nested writes and
+Rule 2 for whole char/byte array writes through `reg`.
 
 Before this rule existed, `reg.field = expr` (any nesting depth, scalar **or** array-typed field)
 fell through untouched, then ran as plain Python attribute assignment on the immutable
@@ -746,15 +752,16 @@ A `char_t[N]` simulation value is a **`CharArray`** (`pypeline.py`) — a `list`
 
 ```python
 class CharArray(list):
-    def __str__(self): ...   # stops at the first NUL (0) element, mirrors hardware %s
+    def __str__(self): ...   # stops at the first NUL (0) element
     def __eq__(self, other): ...  # compares equal to a plain Python str via str(self)
 ```
 
-This is what lets every sim-side string boundary — `sim_call` args/kwargs, `sim_call`
-return values, `Reg[T]` init, struct-field construction, and local var/field assignment
-inside a simulated function body — accept a bare Python `str` on the way in and compare
-equal / `str()`-format correctly on the way out, with **no user-facing conversion
-functions** — `CharArray` makes the conversion automatic at every boundary.
+Call arguments and return values, register initializers, struct fields, annotated
+initializers and whole-value assignments use deep casting to produce `CharArray`
+values. A bare Python `str` can supply the value at these boundaries. Zero
+initialization also produces a `CharArray`, and element stores preserve it in
+`_sim_lens_set`. Each row of a nested character array is a `CharArray` in an
+outer list. VHDL's `to_string` uses the same first-NUL rule as `CharArray.__str__`.
 
 `CharArray`'s `__str__` is deliberately distinct from `strlen()`, which returns the array's
 *declared capacity* (see [pypeline_DESIGN.md](pypeline_DESIGN.md#char-array-support)), not
@@ -762,19 +769,16 @@ the NUL-terminated content length `str()` stops at — conflating the two would 
 semantic difference behind one overloaded name. `uint8_t[N]` arrays are deliberately **not**
 wrapped in `CharArray` — they're raw byte arrays, not display strings.
 
-**`_sim_cast_deep(value, ctype)`** (the pre-existing generic recursive array caster) is the
-single mechanism behind all of this: extended to accept a bare `str` for any target whose
-array element is `char`/`uint8_t` (zero-padding/length-checking exactly like the
-elaboration-side `_elab_str_literal`), and to wrap the result in `CharArray` whenever the
-element is specifically `char` — at any nesting depth, so a `char_t[3][3]` grid built from
-`["ab", "cd", "ef"]` recurses correctly. Every call site below now routes through this one
-function instead of a bespoke `isinstance(v, str)` branch:
+**`_sim_cast_deep(value, ctype)`** accepts a bare `str` for an array whose element
+is `char` or `uint8_t`. It checks the string's length and pads it like the
+elaboration-side `_elab_str_literal`. It shares `_sim_array_value` with
+`_make_sim_zero` and `_sw_finish` to wrap each one-dimensional `char` array in
+`CharArray`. A `char_t[3][3]` grid built from `["ab", "cd", "ef"]` has three
+such rows. These call sites use the same deep cast:
 
-1. **`_TypedAnnAssignRewriter` Rule 1** (`var: char_t[N] = "literal"`) and **Rule 4**
-   (`.field = "literal"` / `[i] = "literal"`) both emit a call to the same
-   `_sim_cast_deep`-wrapping helper (`_make_deep_cast`) used for every other compound-typed
-   write — no separate string-literal-detection code path needed once `_sim_cast_deep`
-   itself understands `str`.
+1. **`_TypedAnnAssignRewriter`** emits the cast through `_make_deep_cast` for
+   annotated initializers, whole assignments (Rule 2) and partial writes
+   such as `.field = "literal"` or `[i] = "literal"` (Rule 4).
 2. **Call-argument casting** (`_sim_cast_call_arg` for positional args, `_run_body`'s kwarg
    loop) — gated by `_is_char_like_array(pt)` (true for an array, at any nesting depth,
    whose ultimate element is `char`/`uint8_t`) rather than `isinstance(v, str)`, so both a
@@ -1993,7 +1997,8 @@ the generated VHDL's:
   `to_dec_string` for a type wider than VHDL's 32-bit `integer`;
 - Pypeline's `hex()` prints the value's bits, sign-extended to whole digits, as `to_hstring`
   does;
-- `chr()` and a `char_t[N]` array (`CharArray`) print characters.
+- `chr()` prints one character. A `char_t[N]` array (`CharArray`) prints
+  characters up to the first NUL, or all `N` when there is no NUL.
 
 Format specs (`{n:x}`) and a bare `char_t` are elaboration errors.
 

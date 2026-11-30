@@ -55,6 +55,13 @@ run before a failing assertion of the same cycle reports. The two functions rely
 other's timing, and only their comments say so. Any new statement that stops the simulator
 needs the same treatment, and its place in that order.
 
+The text a `%s` prints is defined twice (working tree based on `3556d10e`). The print and
+assertion entities share the VHDL `to_string` of `PRINTF_TO_STRING_FUNC_TEXT`, and native
+simulation formats the same value with `CharArray.__str__` in `pypeline.py`. Both stop at
+the first NUL, and nothing but their comments ties them together: a change to one must be
+made to the other. `native_vs_vhdl_sim:sim_print_char_array_nul_comb` compares them for
+padded, full-width, all-NUL and embedded-NUL arrays.
+
 ## Validation
 
 The original review reproduced no VHDL miscompile. The enum-default regression above establishes package elaboration legality and default values, including sparse, signed, wide one-hot and nested aggregate cases; it does not establish other HDL behavior. Compile generated VHDL with GHDL for enum conversions, CE, fixed/automatic pipelines and supported FIFO crossings. Compare native/HDL cycle behavior where native simulation supports the design. Render the same entity twice from equivalent physical inputs under different planner states and require identical bytes.

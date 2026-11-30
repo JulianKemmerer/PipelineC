@@ -68,7 +68,11 @@ For test-runner commands, see [Testing](#testing).
   do alongside it without affecting it. Otherwise, or once that work is done, use a
   blocking wait or a completion notification. Don't spend tokens polling log files or
   process status, and don't invent work to stay active. Let required tests finish:
-  duration alone is not a reason to stop them.
+  duration alone is not a reason to stop them, and neither is handing off sooner. A
+  plan's verification list is part of the work. One standing exception: `pdw_tb` and
+  the long DSP native-simulation testbenches may be stopped once everything else in
+  their category has passed. A stopped runner reports its in-flight tests as FAIL;
+  they did not run ([Report what you couldn't run](#report-results-honestly)).
 
 ## Before you change code
 
@@ -166,7 +170,10 @@ For test-runner commands, see [Testing](#testing).
   requirement, including any the task's brief suggests. Put both numbers in the plan.
   Elaborating the design in the up-to-date check took WireGuard's check from 2 s to
   68 s; declaring the files an import reads (`pypeline.depends_on`) catches the same
-  firmware edits and keeps it at 2 s.
+  firmware edits and keeps it at 2 s. Time each pair alone on the machine, from frozen
+  copies, interleaved (A, B, B, A) with the same command and fresh output directories,
+  and record the load average with each run. A pair measured under different loads
+  compares the loads: rerun it rather than report the comparison as inconclusive.
 - **Keep a handed-off plan current.** Apply each decision the human makes while you
   plan to the plan text before handing it off, its Deferred and follow-up lists
   included. The implementing session copies the plan into code and docs, so an option
@@ -189,10 +196,13 @@ For test-runner commands, see [Testing](#testing).
   can no longer run. Search `src/` and `docs/` for the old function and rule names and
   fix every comment and doc that cites them, in other modules too. Re-read the
   comments next to any code whose behavior you change.
-- **Edit comments, don't compress them.** When behavior changes, rewrite the sentences
-  it makes false and keep the rest: why a step is non-fatal, which re-imports clear a
-  registry, the cross-references. A one-line summary in place of an explanation
-  loses what the next reader needs.
+- **Edit comments and docs, don't compress them.** When behavior changes, rewrite the
+  sentences it makes false and keep the rest: why a step is non-fatal, which re-imports
+  clear a registry, the cross-references, the advice to users of the code. A one-line
+  summary in place of an explanation loses what the next reader needs. A design-doc
+  paragraph that a fix makes partly false is edited the same way: a rewrite of
+  `pypeline_sim_DESIGN.md`'s note on Rule 2's scope once kept the new case and dropped
+  which writes stay uncast, why, and what a soft-operator author should do about it.
 - **Check every consumer of a changed contract.** Before changing what a value
   means or when it may be read (a `.latency`, an identity hash, a cache key, a
   record format), find every reader in `src/`, `include/`, `examples/`, the tests and
@@ -412,9 +422,10 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   an XFAIL records that failure, not correct behavior. If exit status cannot capture
   the bug, use explicit assertions and document the verdict semantics. The category
   is excluded from the default run. Investigate an XPASS and, once the fix is
-  verified, promote the reproducer to the appropriate normal regression category
-  and update the issue inventory. Do not count an unrelated setup failure as proof
-  that a known bug reproduced.
+  verified, promote the reproducer to the appropriate normal regression category,
+  rewrite its comments and docstring that still describe the bug as present, and
+  update the issue inventory. Do not count an unrelated setup failure as proof
+  that a known bug reproduced: read each XFAIL log for the entry's error.
 
 ### Report results honestly
 
@@ -438,7 +449,10 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   change on its own, and say which results support which.
 - **Report what you couldn't run.** Not every machine has every vendor tool. Skips,
   timeouts and missing-tool failures are not passes. Say which tests you couldn't
-  run and why, along with the commands needed to complete that coverage.
+  run and why, along with the commands needed to complete that coverage. A required
+  run you stopped belongs on that list, with its command: a stopped runner's FAIL is
+  neither a failure of the code nor a pass. Put the list before the results, so a
+  reader can't take a short run list for the plan's.
 
 ## Documentation
 
@@ -466,7 +480,8 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   you changed or fixed: that is `git log`): a hidden
   coupling, a misleading name or comment, state with no clear owner, a rule
   duplicated elsewhere. Put it in the section that covers it, name the functions and
-  the commit or tree it describes, give the evidence, and label a suspected problem
+  the commit or tree it describes (as its neighbors write it, `(working tree based on
+  <commit>)`, not the task's name), give the evidence, and label a suspected problem
   as suspected. Write what stays true after your change: "in `<commit>`, X did Y"
   about the bug you just fixed is a change record, even with a hash. A finding is
   reference material, not a session log.
@@ -493,8 +508,9 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   others.
 - **Follow the file's existing shape.** A new section matches its neighbors: a
   coverage section in `docs/pypeline_TESTS.md` is one `Test | Category | What it
-  covers` table. Per-test timing tables and shell loops that repeat a runner
-  selection belong in the report.
+  covers` table, in the `## ... coverage` section for its feature (a new one if none
+  fits), not inside a rules or reference section. Per-test timing tables and shell
+  loops that repeat a runner selection belong in the report.
 - **Cite other docs by anchor**, from code comments too: `SYN_DESIGN.md#6-caches`,
   not "section 6".
 - **Every `docs/*_DESIGN.md` has the convention note and a complete
@@ -527,7 +543,10 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   branches on ([Find the trigger in the code, not the report](#write-tests)) and try
   the other forms that reach it. A ternary that introduces a local was once filed
   alone, but it lowers to an `if`, and every runtime `if` that introduces a local
-  fails the same way. That is the entry, and its reproducer has both forms.
+  fails the same way. That is the entry, and its reproducer has both forms. Run each
+  form the entry lists. When the first failure stops the run, as an elaboration error
+  does, give each form its own registration (a `-D` parameter selects it), or the
+  later forms are never shown to fail.
 - **Keep ranks whole numbers.** Insert a new entry at its rank and renumber the
   entries below it, in the ranking table and in the headings. Fix any link to a
   renumbered anchor. Don't invent a rank like `38a`.

@@ -12,8 +12,9 @@ then the register behind `c` holds 4, so an uncopied argument would print
 
 Both runs fail on the assertion, so neither exit code shows the bug. This
 wrapper runs both and exits 0 only when native simulation printed "c=1" to
-"c=3" and failed with "c reached 3", and GHDL printed the same lines and
-failed with the same message. Registered in build_report_tests.py.
+"c=3" and failed with "c reached 3 tag=<AB>", and GHDL printed the same lines
+and failed with the same message. Both logs must omit the NUL bytes padding
+the character-array tag. Registered in build_report_tests.py.
 """
 
 import argparse
@@ -25,7 +26,7 @@ THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 PYPELINEC = os.path.join(THIS_DIR, "..", "..", "..", "pypelinec")
 DESIGN = os.path.join(THIS_DIR, "sim_assert_fail_print_design.py")
 PRINTS = ["c=1", "c=2", "c=3"]
-MESSAGE = "c reached 3"
+MESSAGE = "c reached 3 tag=<AB>"
 
 
 def _run(extra_args, out_dir):
@@ -49,6 +50,8 @@ def _problems(label, out, rc):
         problems.append(f"{label} printed c=4, after the failing cycle.")
     if MESSAGE not in out:
         problems.append(f"{label} did not report '{MESSAGE}'.")
+    if "\x00" in out:
+        problems.append(f"{label} printed a NUL byte.")
     return problems
 
 

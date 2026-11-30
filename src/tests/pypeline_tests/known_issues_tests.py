@@ -434,6 +434,46 @@ def get_tests() -> list:
             requires=["ghdl"],
         )
     )
+    # _elab_compound_init elaborates a string literal inside a struct
+    # constructor or a list of rows as an untyped constant, raising
+    # NotImplementedError before it can use the char array type. One
+    # registration per form: elaboration stops at the first error.
+    for form in ("struct", "grid"):
+        tests.append(
+            Test(
+                name=f"char_array_compound_literal_{form}_known_issue",
+                category="known_issues",
+                cmd=[
+                    PYPELINEC,
+                    INST_DIR / "char_array_compound_literal_design.py",
+                    "--comb",
+                    "--no_synth",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+            )
+        )
+    # A whole char grid infers %s, whose to_string accepts only one row.
+    # GHDL rejects the call while native simulation prints a list of rows.
+    tests.append(
+        Test(
+            name="sim_print_char_array_grid_known_issue",
+            category="known_issues",
+            cmd=[
+                PYPELINE_SIM_DEBUG,
+                INST_DIR / "sim_print_char_array_grid_design.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+            ],
+            needs_out_dir=True,
+            expect_fail=True,
+            requires=["ghdl"],
+        )
+    )
     # x[0:7] (low index first) is accepted: the VHDL reads x(7 downto 0),
     # unreversed, and native sim raises "negative shift count". The cycle diff
     # fails while native sim raises and GHDL's sim_assert (y == 0x80) fails;

@@ -94,6 +94,38 @@ def test_print_name():
     print("test_print_name PASS")
 
 
+def test_char_array_element_store_prints_text():
+    @hw_func
+    def print_text():
+        text: char_t[4] = "ABCD"
+        text[1] = ord("Z")
+        sim_print(f"text=<{text}>")
+
+    sim_reset()
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        sim_call(print_text)
+    assert buf.getvalue() == "text=<AZCD>\n", repr(buf.getvalue())
+    print("test_char_array_element_store_prints_text PASS")
+
+
+def test_char_array_whole_assignment_keeps_length():
+    @hw_func
+    def print_text():
+        text: char_t[4]
+        text = "AB"
+        text[2] = ord("C")
+        text[3] = ord("D")
+        sim_print(f"text=<{text}>")
+
+    sim_reset()
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        sim_call(print_text)
+    assert buf.getvalue() == "text=<ABCD>\n", repr(buf.getvalue())
+    print("test_char_array_whole_assignment_keeps_length PASS")
+
+
 def test_sim_call_always_fires():
     # sim_call() never sets _sim_converging, so sim_print always fires -- deterministic,
     # unlike pypeline_sim.py's multi-MAIN convergence loop (see global_wires_sim_test.py).
@@ -223,6 +255,8 @@ def test_hex_format_spec_rejected_at_elaboration():
 if __name__ == "__main__":
     test_counter_prints()
     test_print_name()
+    test_char_array_element_store_prints_text()
+    test_char_array_whole_assignment_keeps_length()
     test_sim_call_always_fires()
     test_extra_positional_arg_rejected_in_sim()
     test_bare_char_array_elaborates()

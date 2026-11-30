@@ -335,6 +335,26 @@ def get_tests() -> list:
         )
         for filename, source_dir, extra_args in COMB_TEST_FILES
     ]
+    # Character-array text stops at the first NUL and stays printable after
+    # indexed writes and whole assignments. The ROM feeds the console pattern.
+    for case in ("nul", "element_store", "whole_assignment", "line_buffer"):
+        tests.append(
+            Test(
+                name=f"sim_print_char_array_{case}_comb",
+                category="native_vs_vhdl_sim",
+                cmd=[
+                    PYPELINE_SIM_DEBUG,
+                    INST_DIR / "sim_print_char_array_test.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"CASE={case}",
+                ],
+                needs_out_dir=True,
+            )
+        )
     tests += [
         Test(
             name=filename[: -len(".py")],

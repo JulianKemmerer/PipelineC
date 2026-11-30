@@ -518,7 +518,8 @@ def get_tests() -> list:
         )
     )
     # A sim_print on the cycle a sim_assert fails appears in the cocotb + GHDL
-    # log as in native simulation, and the message prints that cycle's values.
+    # log as in native simulation. The message prints that cycle's values and
+    # stops the character-array tag at its first NUL.
     # Both simulations fail on the assertion, so the wrapper compares their
     # output. About 15 seconds: one native and one GHDL run.
     tests.append(

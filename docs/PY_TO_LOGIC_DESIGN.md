@@ -4575,6 +4575,8 @@ self.submodule_instance_to_printf_format_string = {}     # Logic.__init__
   `uint32_t` or wider, an `int33_t` or wider) prints through `to_dec_string`, which the
   module then declares (`VHDL.PRINTF_DEC_STRING_FUNCS_TEXT`); narrower ones keep
   `integer'image(to_integer(x))`, so their entities' text does not depend on the wide case.
+  A `%s` argument prints through `to_string`, which stops at the first NUL and is
+  declared inside `translate_off` like `to_dec_string`.
 
 `Logic.__init__`/`DEEPCOPY`/`MERGE_COMB_LOGIC` follow the exact
 `vhdl_module_text`/`submodule_instance_to_ast_meta` patterns respectively for both fields

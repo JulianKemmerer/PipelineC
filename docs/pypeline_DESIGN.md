@@ -682,12 +682,10 @@ is excluded from generic integer arithmetic promotion (`_arith_promote`), matchi
 frontend's own behavior where `char` is interchangeable with `uint8_t` only via an
 explicit swap in binary ops, not general promotion.
 
-Fixed-size char arrays (`char_t[N]`) require **no other special-casing anywhere** in the
-array/struct machinery: `_array_elem_ctype`, `_array_len`, `_make_sim_zero`,
-`_sim_cast_deep` (this file) and `_is_array`/`_annotation_to_ctype`/struct discovery
-(`PY_TO_LOGIC.py`) are all generic over any scalar element ctype already. A `char_t[16]`
-struct field, function param/return, or nested `char_t[3][3]` grid works through the
-exact same code paths as `uint8_t[16]` today.
+Fixed-size char arrays (`char_t[N]`) use the generic array shape and struct
+discovery machinery. In native simulation, `_make_sim_zero` and `_sim_cast_deep`
+use `_sim_array_value` to represent each one-dimensional char array as a
+`CharArray`. See [native char-array casting](pypeline_sim_DESIGN.md#char-arrays--chararray-and-unified-deep-casting).
 
 ### String Literal Initializers
 

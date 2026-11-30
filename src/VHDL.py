@@ -4904,18 +4904,23 @@ def C_CONST_STR_TO_VHDL_CONST_STR(c_str):
     return vhdl
 
 
-# %s conversion of a byte array, declared by every module that prints a
-# format string (GET_PRINTF_MODULE_TEXT, GET_SIM_ASSERT_MODULE_TEXT)
-PRINTF_TO_STRING_FUNC_TEXT = """
+# %s conversion of a byte array up to its first NUL, declared by every module
+# that prints a format string (GET_PRINTF_MODULE_TEXT, GET_SIM_ASSERT_MODULE_TEXT).
+# Only their translate_off processes call it.
+PRINTF_TO_STRING_FUNC_TEXT = """-- synthesis translate_off
   function to_string(bytes : byte_array_t) return string is
     variable rv : string(1 to bytes'length) := (others => NUL);
   begin
-    for i in 0 to bytes'length -1 loop
-      rv(i+1) := character'val(to_integer(bytes(i)));
+    for i in 0 to bytes'length - 1 loop
+      if to_integer(bytes(i)) = 0 then
+        return rv(1 to i);
+      end if;
+      rv(i + 1) := character'val(to_integer(bytes(i)));
     end loop;
     return rv;
   end function;
-  """
+-- synthesis translate_on
+"""
 
 # Decimal image of an unsigned/signed of any width, declared after
 # PRINTF_TO_STRING_FUNC_TEXT by a module whose %d/%u argument does not fit

@@ -8171,10 +8171,7 @@ def _sw_finish(value, t):
     is wrapped too."""
     elem = _array_elem_ctype(t)
     if elem is not None:
-        inner = [_sw_finish(v, elem) for v in value]
-        if getattr(elem, "_ctype_name", None) == "char":
-            return CharArray(inner)
-        return inner
+        return _sim_array_value([_sw_finish(v, elem) for v in value], elem)
     if hasattr(t, "_fields"):
         return t(*(_sw_finish(getattr(value, f), t.__annotations__[f]) for f in t._fields))
     return value
@@ -9187,7 +9184,8 @@ def _make_sim_zero(ctype):
     elem_ctype = _array_elem_ctype(ctype)
     if elem_ctype is not None:
         n = _array_len(ctype)
-        return [_make_sim_zero(elem_ctype) for _ in range(n)]
+        elems = [_make_sim_zero(elem_ctype) for _ in range(n)]
+        return _sim_array_value(elems, elem_ctype)
     return _sim_cast(0, ctype)
 
 
@@ -9203,7 +9201,7 @@ def sim_zero(ctype):
 
 class CharArray(list):
     """Sim-mode representation of a char_t[N] value: a list of SimVal(char_t) that also
-    behaves like the Python str it represents, mirroring hardware's %s/strlen display
+    behaves like the Python str it represents, mirroring hardware's %s display
     convention (stops at the first NUL byte). This is what lets sim_call args/kwargs,
     sim_call return values, and sim_print interpolation all accept/produce plain Python
     str transparently, with no user-facing conversion helpers required."""
@@ -9229,6 +9227,13 @@ class CharArray(list):
         return not self.__eq__(other)
 
     __hash__ = None
+
+
+def _sim_array_value(elems, elem_ctype):
+    """Use CharArray for a row of char values and a list for other arrays."""
+    if getattr(elem_ctype, "_ctype_name", None) == "char":
+        return CharArray(elems)
+    return elems
 
 
 def _str_to_scalar_message(value, ctype):
@@ -9263,9 +9268,8 @@ def _sim_cast_deep(value, ctype):
         if isinstance(value, str):
             raise TypeError(_str_to_scalar_message(value, ctype))
         return _sim_cast(value, ctype)
-    elem_name = getattr(elem_ctype, "_ctype_name", None)
     if isinstance(value, str):
-        if elem_name not in ("char", "uint8_t"):
+        if getattr(elem_ctype, "_ctype_name", None) not in ("char", "uint8_t"):
             raise TypeError(f"string value not valid for array type {ctype!r}")
         n = _array_len(ctype)
         if len(value) > n:
@@ -9274,16 +9278,14 @@ def _sim_cast_deep(value, ctype):
             )
         codes = [ord(c) for c in value] + [0] * (n - len(value))
         elems = [_sim_cast(c, elem_ctype) for c in codes]
-        return CharArray(elems) if elem_name == "char" else elems
-    elems = [_sim_cast_deep(v, elem_ctype) for v in value]
-    return CharArray(elems) if elem_name == "char" else elems
+        return _sim_array_value(elems, elem_ctype)
+    return _sim_array_value([_sim_cast_deep(v, elem_ctype) for v in value], elem_ctype)
 
 
 def _is_char_like_array(ctype):
     """True if ctype is an array (at any nesting depth) whose ultimate scalar element
-    is char or uint8_t -- used to narrowly gate sim_call arg/kwarg/return casting to
-    char-array-shaped values, leaving other array types (e.g. uint32_t[N]) passing
-    through sim_call untouched, exactly as they do today."""
+    is char or uint8_t. Gates deep casting at call boundaries and previously
+    declared whole-array assignments so other array types pass through."""
     elem = _array_elem_ctype(ctype)
     while elem is not None and _array_elem_ctype(elem) is not None:
         elem = _array_elem_ctype(elem)
@@ -9347,7 +9349,8 @@ def _sim_bit_store(base, key, value):
 def _sim_lens_set(obj, path, value):
     """Return a copy of obj with the nested element at path replaced by value.
 
-    Handles NamedTuple structs (immutable -> _replace) and lists (copy + index set).
+    Handles NamedTuple structs (immutable -> _replace) and lists (copy + index set),
+    preserving CharArray for character arrays.
     path is a list of field-name strings (struct attribute) or ints (array index),
     root-to-leaf order.
     """
@@ -9358,7 +9361,7 @@ def _sim_lens_set(obj, path, value):
         child = getattr(obj, head)
         return obj._replace(**{head: _sim_lens_set(child, rest, value)})
     try:
-        new_list = list(obj)
+        new_list = CharArray(obj) if isinstance(obj, CharArray) else list(obj)
     except TypeError:
         if isinstance(obj, int):
             # `s.f[0] = v` / `a[1][0] = v`: elaboration does not build it either
@@ -10434,12 +10437,14 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
 
     Two rewrite rules:
     1. `var: scalar_int_type = expr`  →  `var = _sim_cast(expr, T)` (AnnAssign with value)
-    2. `var = expr` (plain Assign) where `var` was previously declared with a scalar
-       integer annotation  →  `var = _sim_cast(expr, T)` using the declared type
+    2. `var = expr` (plain Assign) where `var` has a declared scalar integer type
+       → `var = _sim_cast(expr, T)`. A declared char/uint8_t array type uses
+       `var = _sim_cast_deep(expr, T)` to type the elements and pad string values.
 
     Rule 2 matches hardware semantics: a signal's type is declared once and every
     subsequent write to it truncates, even bare re-assignments (`t = t + d` in a loop
     behaves identically to `t: int16_t = t + d` when `t: int16_t` was declared earlier).
+    It covers locals, registers, feedback variables and typed parameters.
 
     Must be applied AFTER _GlobalWireRewriter: wire AnnAssigns have already been
     converted to Expr(Call) nodes by that pass, so this rewriter only sees non-wire
@@ -10491,7 +10496,7 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
         # Names the function being visited declares `global` or `nonlocal`:
         # never rule 7's untyped locals (see visit_Global)
         self._not_locals = set()
-        # True if any compound zero-init, lens or bit-store rewrite happened
+        # True if a compound assignment, zero-init, lens or bit-store rewrite happened
         self.modified = False
 
     def visit_FunctionDef(self, node):
@@ -10554,9 +10559,11 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
         )
 
     def _make_deep_cast(self, value_node, ctype, ref_node):
-        """Return a _sim_cast_deep(value_node, __sim_ann_L_C__) Call node -- casts a
-        Rule-4 partial-write value (scalar or array-of-scalar) to the statically-resolved
-        leaf ctype before it's threaded through _sim_lens_set."""
+        """Return a _sim_cast_deep(value_node, __sim_ann_L_C__) Call node.
+
+        Use the declared type for a whole value or the leaf type for a
+        Rule-4 partial write before it goes through _sim_lens_set.
+        """
         key = f"__sim_ann_{ref_node.lineno}_{ref_node.col_offset}__deep__"
         self._ann_ctypes_out[key] = ctype
         return _ast.Call(
@@ -10659,10 +10666,10 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
         if isinstance(ann_val, (_RegType, _FeedbackType)):
             if _is_compound_pypeline_type(ann_val.inner_ctype):
                 # Reg[T]/Feedback[T] where T is a struct/array: the read-back value is
-                # an immutable NamedTuple (or plain list), exactly like a bare compound
-                # local, so nested .field=/[i]= writes need the same lens-rewrite. The
-                # AnnAssign itself is left untouched — _build_reg_sim_func handles
-                # Reg/Feedback read/zero-init separately.
+                # an immutable NamedTuple or a list (CharArray for char rows), like a
+                # bare compound local, so nested .field=/[i]= writes need the same
+                # lens rewrite. The AnnAssign itself is left untouched —
+                # _build_reg_sim_func handles Reg/Feedback read/zero-init separately.
                 self._compound_declared[node.target.id] = ann_val.inner_ctype
             elif _is_scalar_pypeline_int(ann_val.inner_ctype):
                 # Reg[T]/Feedback[T] where T is scalar: the read-back value is a
@@ -10695,7 +10702,12 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
         if isinstance(target, _ast.Name):
             ctype = self._declared_types.get(target.id)
             if ctype is None:
-                # not a previously-declared scalar-typed variable
+                if target.id in self._compound_declared:
+                    ctype = self._compound_declared[target.id]
+                    if _is_char_like_array(ctype):
+                        self.modified = True
+                        node.value = self._make_deep_cast(node.value, ctype, node)
+                    return node
                 if target.id not in self._not_locals:
                     self._untyped_locals.add(target.id)
                 return node

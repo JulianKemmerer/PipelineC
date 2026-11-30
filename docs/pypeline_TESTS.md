@@ -1296,7 +1296,8 @@ covered:
   `char_array_test`, `enum_test`, `bit_math_test`, `bit_store_test`), the `sim_*` APIs
   (`sim_input_test`, `sim_output_direct_wire_test`, `sim_only_main_test`, `sim_print_test`,
   `sim_assert_finish_test`,
-  `sim_print_hex_signed_test`, `sim_print_decimal_test`, `sim_finish_print_test`,
+  `sim_print_hex_signed_test`, `sim_print_decimal_test`, `sim_print_char_array_test`,
+  `sim_finish_print_test`,
   `sim_assert_fail_print_test`, `main_args_sim_test`);
 - elaboration-rule, error and API tests, whose designs are rejected or whose subject is a
   call form or a naming or clock rule (`interface_type_error_test`,
@@ -1957,6 +1958,23 @@ golden rather than by a build.
   `test_antisymmetric_fold` and `test_halfband_zero_tap_skip` between them cover
   all three `SGN[j]` values, so they pin the elaboration-time branch that
   replaced `SGN[j] * window[B[j]].val`.
+
+## Character-array printing coverage
+
+A `char_t[N]` prints the characters before its first NUL in native simulation and in
+GHDL. The `sim_print_char_array_test.py` cases compare the two simulators' text, one
+registration per way a value is produced.
+
+| Test | Category | What it covers |
+|---|---|---|
+| `sim_print_char_array_nul_comb` | `native_vs_vhdl_sim` (`--comb`) | padded, full-width, all-NUL and embedded-NUL arrays: VHDL's `to_string` stops at the first NUL, as `CharArray.__str__` does |
+| `sim_print_char_array_element_store_comb` | `native_vs_vhdl_sim` (`--comb`) | constant- and runtime-index stores into a zero-initialized register, a store into an initialized local, a row of a `char_t[2][4]` and a struct field keep native simulation's `CharArray` |
+| `sim_print_char_array_whole_assignment_comb` | `native_vs_vhdl_sim` (`--comb`) | a short string assigned to a local, a register and a parameter keeps the declared length for later element stores; so do clearing from a bare array and assigning `""` |
+| `sim_print_char_array_line_buffer_comb` | `native_vs_vhdl_sim` (`--comb`) | a byte ROM drained through a character register, the console line printer's shape: short, CR LF, exactly full, overfull and empty lines |
+| `sim_assert_fail_print_test` | `build_report_device_models` | the failing assertion's message prints a padded character array without its NULs in both simulators |
+| `sim_print_test` | `native_sim` | without GHDL: native text after an element store, and after a whole assignment followed by element stores |
+| `sim_print_char_array_grid_known_issue` | `known_issues` | interpolating a whole `char_t[2][4]` produces VHDL that GHDL rejects ([inventory](issues_inventory.md#44-printing-a-whole-multidimensional-character-array-produces-invalid-vhdl)) |
+| `char_array_compound_literal_struct_known_issue`, `char_array_compound_literal_grid_known_issue` | `known_issues` | a string literal in a struct constructor or a list of rows stops elaboration ([inventory](issues_inventory.md#37-362i362-unsupported-python-constructs-crash-with-internal-errors)) |
 
 ## `native_vs_vhdl_sim` probe rules
 
