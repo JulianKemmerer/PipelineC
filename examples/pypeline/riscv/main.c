@@ -1,3 +1,7 @@
+/* The default demo. With traps, take one ECALL through a C trap handler.
+ * Then compute a checksum from a table, a string, initialized and zeroed
+ * globals and libgcc division. main returns 0 when everything matches. */
+
 #include <stdint.h>
 
 static const uint32_t table[] = {3, 1, 4, 1, 5, 9, 2, 6};

@@ -1,3 +1,5 @@
+/* Print a banner and a line of decimal and hexadecimal numbers. */
+
 #include "console.h"
 
 int main(void)

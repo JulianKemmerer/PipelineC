@@ -1,3 +1,8 @@
+/* Fill the loopback through the fifo_in handshake register, then drain it
+ * through fifo_out. FIFO_CAPACITY, defined by top.py, counts the FIFO's
+ * entries and the two handshake registers. main returns 0 on success, or
+ * the number of the check that failed. */
+
 #include "mem_map.h"
 
 static uint32_t pattern(unsigned index)
@@ -12,9 +17,11 @@ int main(void)
         mm_handshake_write(fifo_in, &value);
     }
 
+    /* Every slot is full, so one more write must fail. */
+    int success;
     uint32_t value = pattern(FIFO_CAPACITY);
-    if (try_write_handshake(&mm_fifo_in->fifo_in, &mm_fifo_in->fifo_in_valid,
-                            &value, sizeof(value)))
+    mm_handshake_try_write(&success, fifo_in, &value);
+    if (success)
         return 1;
 
     for (unsigned i = 0; i < FIFO_CAPACITY; ++i) {
@@ -23,7 +30,7 @@ int main(void)
             return i + 2;
     }
 
-    int success;
+    /* Every value came back, so one more read must fail. */
     mm_handshake_try_read(&success, &value, fifo_out);
     return success ? FIFO_CAPACITY + 2 : 0;
 }

@@ -5,6 +5,12 @@ part of the core to the textbook single-cycle datapath. WITH_TRAPS, on by
 default, enables machine-mode traps and CSRs, selects the upstream physical
 ISA test environment, and builds the C demo with an ECALL handler.
 -D WITH_TRAPS=0 builds the core without traps, where ECALL and EBREAK halt.
+
+The core's memory map holds the exit mailbox, LED control and board status
+registers, a population-count block between control and status registers,
+handshake registers around a FIFO loopback, and the UART console. The FIFO,
+the compute block and the console are their own MAINs on the CPU's clock,
+joined to the CPU's MAIN through global wires.
 """
 
 from pathlib import Path
@@ -119,9 +125,9 @@ console = add_console(mm, clks_per_bit=UART_CLKS_PER_BIT)
 mem_map = mm.freeze()
 # Four backing entries plus the FIFO's FWFT output register.
 fifo = make_stream_fifo(uint32_t, depth=4)
-fifo_fwd_t = fifo.fwd_t
-fifo_fb_t = fifo.fb_t
-fifo_stream_t = fifo.stream_if_t.stream_t
+# The stream interface types of the FIFO's words and the console's bytes.
+fifo_if = fifo.stream_if_t
+uart_if = console.stream_if_t
 
 if FIRMWARE:
     fw = firmware.load(path=FIRMWARE, layout=layout)
@@ -167,15 +173,15 @@ uart_txd: Output[uint1_t]
 uart_rxd: Input[uint1_t]
 
 
-# Compute and FIFO use the same clock as the CPU.
+# Between the CPU's memory map and the compute MAIN.
 compute_control: Wire[compute_ctrl_regs_t]
 compute_status: Wire[compute_status_regs_t]
-fifo_in_stream: Wire[fifo_stream_t]
+# Each handshake register's stream, and its ready in the other direction,
+# between the memory map and the FIFO and console MAINs.
+fifo_in_stream: Wire[fifo_if.stream_t]
 fifo_in_ready: Wire[uint1_t]
-fifo_out_stream: Wire[fifo_stream_t]
+fifo_out_stream: Wire[fifo_if.stream_t]
 fifo_out_ready: Wire[uint1_t]
-# UART stream halves through the separate console MAIN.
-uart_if = console.stream_if_t
 uart_tx_stream: Wire[uart_if.stream_t]
 uart_tx_ready: Wire[uint1_t]
 uart_rx_stream: Wire[uart_if.stream_t]
@@ -190,8 +196,8 @@ def compute_main():
 @MAIN(reset=rst, reset_registers="all")
 def fifo_main():
     ports = fifo(
-        in_stream_if=fifo_fwd_t(stream=fifo_in_stream),
-        out_stream_if=fifo_fb_t(ready=fifo_out_ready),
+        in_stream_if=fifo_if.fwd_t(stream=fifo_in_stream),
+        out_stream_if=fifo_if.fb_t(ready=fifo_out_ready),
     )
     fifo_in_ready = ports.in_stream_if.ready
     fifo_out_stream = ports.out_stream_if.stream
@@ -209,6 +215,7 @@ def console_main():
     uart_txd = ports.tx
 
 
+# The CPU and its memory map. The return value is the `passed` output.
 @MAIN(reset=rst, reset_registers="all")
 def passed() -> uint1_t:
     mem_map_rsp: Feedback[riscv_mem_map_mod_out_t]
@@ -223,8 +230,8 @@ def passed() -> uint1_t:
     inputs = mem_map.inputs_t(
         board=board,
         compute_status=compute_status,
-        fifo_in=fifo_fb_t(ready=fifo_in_ready),
-        fifo_out=fifo_fwd_t(stream=fifo_out_stream),
+        fifo_in=fifo_if.fb_t(ready=fifo_in_ready),
+        fifo_out=fifo_if.fwd_t(stream=fifo_out_stream),
         uart_tx=uart_if.fb_t(ready=uart_tx_ready),
         uart_rx=uart_if.fwd_t(stream=uart_rx_stream),
     )

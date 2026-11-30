@@ -863,9 +863,10 @@ layout checks come from `c_typedefs` and `check_c_layout`, next to `generate()` 
   arguments: `mm_handshake_write(hs_name, in_ptr)`, `mm_handshake_read(out_ptr,
   hs_name)` and `mm_handshake_try_read(success_ptr, out_ptr, hs_name)` from
   `include/risc-v/mem_map.h`, and `try_write_handshake()` and `try_read_handshake()`
-  from the pico-ice firmware's `mem_map.h`. They wait on (or test) `<name>_valid`, move
-  the data and flip the flag. The data is written before the flag is set and read before
-  it is cleared, and `volatile` keeps those accesses in order.
+  from the pico-ice firmware's `mem_map.h`, plus `mm_handshake_try_write(success_ptr,
+  hs_name, in_ptr)` to complete the macro set. They wait on (or test) `<name>_valid`,
+  move the data and flip the flag. The data is written before the flag is set and read
+  before it is cleared, and `volatile` keeps those accesses in order.
 
 The firmware helper takes the map builder (`mem_map=mm`), generates the
 header during import and compiles against it. The project export includes
@@ -953,7 +954,7 @@ and the checksum program, see [M2's fit measurements](#m2-machine-mode-traps-and
   rejects a misaligned struct with an error that names the field.
 - **Handshake registers:** in the loopback demo, the firmware writes as many values as
   the two registers and the FIFO's `capacity_beats` hold, checks that one more
-  `try_write_handshake()` fails, then reads every value back in order and checks that
+  `mm_handshake_try_write` fails, then reads every value back in order and checks that
   `mm_handshake_try_read` then fails. It passes in native simulation and GHDL, and
   `native_vs_vhdl_sim` compares it cycle by cycle.
 - **Blinky:** the blinky firmware drives the LED register in simulation.

@@ -291,7 +291,9 @@ Names are C identifiers, unique ignoring case. Device names used as port
 fields must also be valid public Python field names. The map checks window
 bounds, alignment and overlap. Inspect a frozen map with
 `mem_map.devices[name].base`, `.size`, `mem_map.inputs_t`, and
-`mem_map.outputs_t`.
+`mem_map.outputs_t`. The map gives the CPU's request only to the device
+whose window the access hits, and takes the response from that device. The
+other devices see the address with no byte enables.
 
 | Device | CPU access | Design port |
 |---|---|---|
@@ -300,8 +302,15 @@ bounds, alignment and overlap. Inspect a frozen map with
 | `handshake_mm_write=T` | Wait for valid to clear, write the data, then set valid | Drives the stream's `fwd_t`, receives its `fb_t`, and clears valid on acceptance |
 | `handshake_mm_read=T` | Wait for valid to set, read the data, then clear valid | Receives the stream's `fwd_t`, drives its `fb_t`, and captures the data when empty |
 
-Connect the FIFO's corresponding interface halves to the handshake devices.
-Each holds one transfer. The CPU's addressed byte lanes win when it writes
+A handshake device's `mem_map_outputs` field is the stream half it drives,
+and its `mem_map_inputs` field takes the half that comes back. For
+`handshake_mm_write`, the output is a `fwd_t` for a FIFO's `in_stream_if`
+argument, and the input is the `fb_t` the FIFO returns as `in_stream_if`.
+For `handshake_mm_read`, the output is an `fb_t` for the FIFO's
+`out_stream_if` argument, and the input is the `fwd_t` it returns. The
+example top passes them over wires to a separate FIFO `@MAIN`.
+
+Each handshake register holds one transfer. The CPU's addressed byte lanes win when it writes
 the valid flag in the same cycle the device updates it. The device's stream
 data and flow control come from its registers, so they can connect to a
 FIFO with combinational ready.
@@ -366,9 +375,10 @@ halves from different cycles.
 Handshake banks put data in a field named after the device, followed by a
 word-aligned `<name>_valid`. For example, the blocking helpers use
 `mm_handshake_write(fifo_in, &value)` and
-`mm_handshake_read(&value, fifo_out)`. Use
-`mm_handshake_try_read(&success, &value, fifo_out)` for a nonblocking read.
-The inline `try_write_handshake(data_reg, valid_reg, data_in, size)` and
+`mm_handshake_read(&value, fifo_out)`. The nonblocking
+`mm_handshake_try_write(&success, fifo_in, &value)` and
+`mm_handshake_try_read(&success, &value, fifo_out)` set `success` to 1 on a
+transfer and 0 otherwise. The inline `try_write_handshake(data_reg, valid_reg, data_in, size)` and
 `try_read_handshake(data_out, size, data_reg, valid_reg)` helpers return 1
 on a transfer. They use volatile accesses and write data before setting
 valid or read data before clearing it.

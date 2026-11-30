@@ -6,23 +6,29 @@ from pypeline import *
 
 @struct
 class riscv_mem_map_mod_in_t(NamedTuple):
-    addr: uint32_t
-    wr_data: uint32_t
-    wr_byte_ens: uint1_t[4]
-    rd_byte_ens: uint1_t[4]
+    """A device request. Every byte enable is 0 on an idle cycle."""
+
+    addr: uint32_t  # the accessed word's byte address, bits 1:0 zero
+    wr_data: uint32_t  # store data, shifted to its little-endian byte lanes
+    wr_byte_ens: uint1_t[4]  # the byte lanes a store writes
+    rd_byte_ens: uint1_t[4]  # the byte lanes a load reads
 
 
 @struct
 class riscv_mem_map_mod_out_t(NamedTuple):
-    addr_is_mapped: uint1_t
-    rd_data: uint32_t
+    """A device response, both fields 0 when the device ignores the request."""
+
+    addr_is_mapped: uint1_t  # the device claims the access
+    rd_data: uint32_t  # the whole word for a load, read in the same cycle
 
 
 @hw_func
 def address_in_range(addr: uint32_t, base: uint32_t, last: uint32_t) -> uint1_t:
+    """1 when base <= addr <= last. An inclusive last reaches 0xffffffff."""
     return (addr >= base) & (addr <= last)
 
 
 @hw_func
 def region_offset(addr: uint32_t, base: uint32_t) -> uint32_t:
+    """The byte offset of addr from a region's base."""
     return addr - base

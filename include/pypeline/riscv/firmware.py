@@ -18,6 +18,8 @@ from typing import NamedTuple
 GCC = "riscv32-unknown-elf-gcc"
 # Installation used when the cross compiler is absent from PATH.
 FALLBACK = Path("/opt/riscv/bin") / GCC
+# ELF e_machine value for RISC-V.
+EM_RISCV = 243
 
 
 def find_gcc(explicit=""):
@@ -77,13 +79,13 @@ def load_elf(data, windows, e_machine):
 
 
 class Firmware(NamedTuple):
-    imem_init: list
-    dmem_init: list
+    imem_init: list  # instruction RAM words, IMEM_SIZE / 4 of them
+    dmem_init: list  # data RAM words, DMEM_SIZE / 4 of them
 
 
 def _image(data, windows, symbol):
     # PT_LOAD virtual addresses determine word offsets in the two RAM images.
-    entry, words = load_elf(data=data, windows=windows, e_machine=243)
+    entry, words = load_elf(data=data, windows=windows, e_machine=EM_RISCV)
     reset_vector = windows[0][0]
     if entry != reset_vector:
         raise ValueError(
@@ -248,6 +250,8 @@ def build(
 
     defines supplies C preprocessor definitions for the scan and the build.
     with_traps enables Zicsr and defines WITH_TRAPS=1 for the sources.
+    mem_map adds its generated mem_map.h and its devices' C sources.
+    name is the project's directory under the output's software/ folder.
     """
     # Keep tool discovery and ELF inspection usable by the software-only
     # test runner. Only a design build registers HDL parameters and inputs.
@@ -285,8 +289,8 @@ def build(
         if mem_map.layout != layout:
             raise ValueError("firmware and memory map must use the same AddressMap")
         generated["mem_map.h"] = mem_map.c_header().encode("utf-8")
-        library_sources = mem_map._c_sources
-        includes.extend(mem_map._c_includes)
+        library_sources = list(mem_map.c_sources)
+        includes.extend(mem_map.c_includes)
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         for relative, data in generated.items():

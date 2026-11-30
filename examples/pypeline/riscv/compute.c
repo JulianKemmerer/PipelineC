@@ -1,3 +1,7 @@
+/* Write each operand to the compute control bank and read the population
+ * count from its status bank on the next instruction. main returns 0 on
+ * success, or the 1-based index of the first wrong result. */
+
 #include "mem_map.h"
 
 static unsigned reference_popcount(uint32_t operand)

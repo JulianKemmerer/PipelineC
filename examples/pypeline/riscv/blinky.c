@@ -1,3 +1,5 @@
+/* Toggle the four LEDs every blink_cycles CPU cycles, forever. */
+
 #include "mem_map.h"
 
 int main(void)

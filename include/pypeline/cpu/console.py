@@ -20,7 +20,15 @@ from uart.uart_mac import make_uart_rx_mac, make_uart_tx_mac
 
 
 def add_console(mm, *, clks_per_bit, tx_depth=16, rx_depth=16, line_chars=80):
-    """Add the two handshake registers and return their shared UART hardware."""
+    """Add the console's registers and C library to mm, and return its hardware.
+
+    The map gains `uart_tx` (handshake_mm_write) and `uart_rx`
+    (handshake_mm_read) byte registers and console.c. The returned
+    function connects their stream halves through TX and RX FIFOs of the
+    given depths to UART MACs at `clks_per_bit` clocks per bit. In native
+    simulation it also prints each line the CPU sends, up to `line_chars`
+    characters per line.
+    """
     if type(line_chars) is not int or line_chars < 1:
         raise ValueError("line_chars must be a positive integer")
     tx_mac = make_uart_tx_mac(clks_per_bit)
