@@ -13,35 +13,55 @@ needs cocotb. See the repository's [tool setup](../../../docs/README.md#set-up-y
 
 | Run | Command |
 |---|---|
-| C demo in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all --out_dir "$OUT/native"` |
-| C demo in GHDL | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --cocotb --ghdl --run all --out_dir "$OUT/ghdl"` |
-| C demo without traps (ECALL and EBREAK halt) | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D WITH_TRAPS=0 --out_dir "$OUT/no-traps"` |
+| Checksum demo in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all --out_dir "$OUT/native"` |
+| Checksum demo in GHDL | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --cocotb --ghdl --run all --out_dir "$OUT/ghdl"` |
+| Checksum demo on a core without traps (ECALL and EBREAK halt) | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D WITH_TRAPS=0 --out_dir "$OUT/no-traps"` |
+| ECALL through a C trap handler | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D DEMO=traps --out_dir "$OUT/traps"` |
 | LED blinky in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D DEMO=blinky -D BLINK_CYCLES=32 --out_dir "$OUT/blinky"` |
 | MMIO population count | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D DEMO=compute --out_dir "$OUT/compute"` |
 | FIFO loopback | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D DEMO=loopback --out_dir "$OUT/loopback"` |
 | UART hello in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D DEMO=hello --out_dir "$OUT/hello"` |
 | Build the UART echo design | `./src/pypelinec examples/pypeline/riscv/top.py --comb --no_synth -D DEMO=echo --out_dir "$OUT/echo"` |
 | Synthesize with sky130 timing | `./src/pypelinec examples/pypeline/riscv/top.py --comb --syn_tool device_models --out_dir "$OUT/synth"` |
-| Synthesize the C demo for Arty A7-35T | `./src/pypelinec examples/pypeline/riscv/top.py --comb --part xc7a35ticsg324-1l --syn_tool vivado --out_dir "$OUT/arty-demo"` |
+| Synthesize the checksum demo for Arty A7-35T | `./src/pypelinec examples/pypeline/riscv/top.py --comb --part xc7a35ticsg324-1l --syn_tool vivado --out_dir "$OUT/arty-demo"` |
 | Run one ISA test in the upstream `p` environment | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D ISA_TEST=rv32ui/add --out_dir "$OUT/isa"` |
 | Run an ISA test in the trap-free environment, without traps | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D WITH_TRAPS=0 -D ISA_TEST=rv32ui/add --out_dir "$OUT/isa-no-traps"` |
 | Run a machine-mode CSR test | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D ISA_TEST=rv32mi/csr --out_dir "$OUT/isa-csr"` |
 | Run an exported ELF | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D FIRMWARE="$OUT/firmware/fw.elf" --out_dir "$OUT/elf"` |
 
-The default C program computes and checks a checksum using a table, string and libgcc
-division. With traps, the default, it first takes an ECALL and checks that the
-handler ran once and returned with MRET. Success prints
-`TOHOST code=1 return_value=0`. For a per-instruction
-trace add `-D RISCV_TRACE=1`. For longer firmware set `-D MAX_CYCLES=...`.
+## Files
+
+- [`top.py`](top.py): the build parameters, the memory map, the firmware
+  selection, the core's `core_main` and the simulation checkers.
+- One file per device beside the core. Each holds its registers, pins,
+  hardware and `@MAIN`, and global wires that `core_main` connects to the
+  memory map:
+  - [`clock.py`](clock.py): the `rst` pin and the `cpu_clock` cycle counter;
+  - [`gpio.py`](gpio.py): the `leds`, `buttons` and `switches` pins;
+  - [`compute.py`](compute.py): a population count;
+  - [`fifo_loopback.py`](fifo_loopback.py): a FIFO between the `fifo_in` and
+    `fifo_out` handshake registers;
+  - [`console.py`](console.py): the UART console on `uart_txd` and `uart_rxd`.
+- [`software/`](software/): the C programs `DEMO` selects.
+
+## Programs
+
+The default C program, `checksum.c`, computes and checks a checksum using a
+table, string and libgcc division. `traps.c` takes an ECALL and checks that
+the handler ran once and returned with MRET; it needs the default
+`WITH_TRAPS=1`. Success prints `TOHOST code=1 return_value=0`. For a
+per-instruction trace add `-D RISCV_TRACE=1`. For longer firmware set
+`-D MAX_CYCLES=...`.
 
 Select one of `DEMO`, `ISA_TEST` and `FIRMWARE`. Blinky polls the cycle
-counter and toggles the four `leds` outputs. A native checker ends the run
-after four LED transitions, while the firmware itself loops continuously.
-The board status bank also exposes the four `buttons` and `switches` inputs.
-Compute stores to `mm_compute->operand` and reads `mm_compute_status->popcount`
-on the next instruction. Loopback fills the FIFO and its two handshake
-registers, checks that an extra write fails, and verifies the read order and
-the empty read. Compute and loopback report success through `TOHOST`.
+counter and toggles the four `leds` outputs every `BLINK_CYCLES` cycles. A
+native checker ends the run after four LED transitions, while the firmware
+itself loops continuously. The gpio status registers also expose the four
+`buttons` and `switches` inputs. Compute stores to `mm_compute->ctrl.operand`
+and reads `mm_compute->status.popcount` on the next instruction. Loopback
+fills the FIFO and its two handshake registers, checks that an extra write
+fails, and verifies the read order and the empty read. Compute and loopback
+report success through `TOHOST`.
 
 Hello prints a banner and a line with decimal and hexadecimal values before
 reporting success through `TOHOST`. Echo prints the banner and continuously

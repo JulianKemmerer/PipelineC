@@ -33,7 +33,7 @@ cycle diff) where a row says so, and the GCC toolchain described under
   - [Spikes](#spikes)
 - [M1: Single-cycle RV32I core, firmware build and ISA tests](#m1-single-cycle-rv32i-core-firmware-build-and-isa-tests)
   - [Core](#core)
-  - [Simulation-control device](#simulation-control-device)
+  - [Exit mailbox device](#exit-mailbox-device)
   - [Firmware build and RAM contents](#firmware-build-and-ram-contents)
   - [ISA tests](#isa-tests)
   - [M1 exit criteria](#m1-exit-criteria)
@@ -163,14 +163,16 @@ on `PATH`; the legacy Makefiles say `export PATH=$PATH:/opt/riscv/bin`.
    - `rd_byte_ens[4]`;
    - `rd_data`, combinational, and `addr_is_mapped`.
 
-   The request is `riscv_mem_map_mod_in_t` and the response
-   `riscv_mem_map_mod_out_t`, in `cpu/mem_map_port.py`. The core leaves the
+   The request is `mem_map_req_t` and the response `mem_map_rsp_t`, in
+   `cpu/mem_map_port.py`: the legacy `riscv_mem_map_mod_in_t` and
+   `riscv_mem_map_mod_out_t` without the `riscv_` prefix, since the port is
+   not specific to RISC-V. The core leaves the
    memory map out of its signature: the top calls the map beside the core and
    joins them with `Feedback`, so several cores can coexist without global wires
    between hierarchy levels. No building block of the CPU library depends on a global
    wire; the top level may use them to compose a SoC. A device's halt request reaches the core as a
    separate `device_halt` input, and a device's status, such as the
-   simulation-control exit code, is a design-side output of the device.
+   exit mailbox's exit code, is a design-side output of the device.
 
    Every memory and device sees this port. The legacy module's `valid` and `ready`
    signals belong to the multi-cycle cores, which are [deferred](#deferred).
@@ -194,7 +196,7 @@ address bits:
 |---|---|---|---|
 | IMEM | `0x0000_0000` | instruction fetch only | `.text` |
 | DMEM | `0x4000_0000` | address inside the configured DMEM range | `.rodata`, `.data`, `.bss`, stack |
-| MMIO | `0x8000_0000` | address inside the configured MMIO range | devices, starting with M1's simulation-control device |
+| MMIO | `0x8000_0000` | address inside the configured MMIO range | devices, starting with M1's exit mailbox |
 
 - An instance’s AddressMap sets the base and byte capacity of each region and the address of its mailbox. Any region order is valid. Gaps remain unmapped. Firmware uses the same layout for the linker and ELF loader.
 - `.rodata` lives in DMEM because, in a Harvard design, loads cannot read IMEM. GCC puts
@@ -234,14 +236,14 @@ add them:
 |---|---|---|
 | All single-cycle builds | Linker script, including `.tohost` placement, and optional `bootstrap.S` | The address map constants and `TOHOST` |
 | `WITH_TRAPS=1` | `-march=rv32i_zicsr -DWITH_TRAPS=1` | The core's trap and CSR option |
-| M3 | `mem_map.h`, with the handshake registers' polling helpers | The frozen memory map |
-| `DEMO=loopback` | `FIFO_CAPACITY` C definition | The FIFO's `capacity_beats` plus the two handshake registers |
-| M4 | The console's registers in `mem_map.h` and its C library in `libdevices.a` | `add_console` and the frozen memory map |
+| M3 | `mem_map.h`, with the handshake registers' polling helpers | The built memory map |
+| C demos | `BLINK_CYCLES` and `FIFO_CAPACITY` C definitions | The `BLINK_CYCLES` parameter, and the FIFO's `capacity_beats` plus the two handshake registers |
+| M4 | The console's registers in `mem_map.h` and its C library in `libdevices.a` | `add_console` and the built memory map |
 
 Four rules keep each run one command:
 
 - **One description, two consumers.** The firmware helper and the core factory share
-  the address layout and the `with_traps` option. The top connects the frozen
+  the address layout and the `with_traps` option. The top connects the built
   map to the core and gives the same map to the firmware helper.
   It derives the linker script, the header and `-march` from them, so the firmware and
   the hardware cannot disagree, and the top states each choice once.
@@ -250,15 +252,15 @@ Four rules keep each run one command:
 
   ```python
   mm = MemoryMap(layout=layout)
-  mm.add("sim", make_sim_ctrl_device(tohost=layout.tohost))
-  mm.add("leds", ctrl_regs_t=leds_ctrl_regs_t)
-  mem_map = mm.freeze()
-  fw = firmware.build(sources=("main.c",), layout=layout, mem_map=mm)
+  mm.add("tohost", make_tohost_device(tohost=layout.tohost))
+  mm.add("gpio", ctrl_regs_t=gpio_ctrl_regs_t, status_regs_t=gpio_status_regs_t)
+  mem_map = mm.build()
+  fw = firmware.build(sources=("checksum.c",), layout=layout, mem_map=mm)
   core = make_rv32i_single_cycle_core(layout=layout, imem_init=fw.imem_init, dmem_init=fw.dmem_init)
   ```
 
 - **Firmware inputs are fixed during import.** Parameters, Python constants, struct
-  types, the frozen map and the plugin list are all known before the RAMs exist. Results
+  types, the built map and the plugin list are all known before the RAMs exist. Results
   of elaboration, pipelining or synthesis are not, and no milestone's firmware uses
   them. A device whose result takes cycles gives the firmware a status bit to poll, not
   a cycle count, so the same ELF runs whatever pipeline depth a build picks. Such
@@ -287,8 +289,9 @@ Four rules keep each run one command:
     `cpu/console.h` and `cpu/console.c` expose the firmware console.
 - `include/pypeline/uart/uart_mac.py` provides reusable TX and RX MACs,
   alongside the other interface libraries.
-- `examples/pypeline/riscv/`: top-level designs and demo firmware; from M5, the board
-  wrappers and Makefiles; from M6, the board descriptions that replace them.
+- `examples/pypeline/riscv/`: the top level, one file per device beside the core, and
+  the demo firmware in `software/`; from M5, the board wrappers and Makefiles; from M6,
+  the board descriptions that replace them.
 - Tests: fixtures in `src/tests/pypeline_tests/inst/`, registered as
   [RISC-V CPU coverage](pypeline_TESTS.md#risc-v-cpu-coverage) describes.
   Firmware tests use a callable `Test.requires` check that shares gcc discovery
@@ -361,7 +364,7 @@ fixed. #404 is fixed before M5, and #402 before the table decoder in the [RISC-V
 | `examples/risc-v/risc-v.c`, `examples/pico-ice/ice_makefile_pipelinec/risc-v/single_cycle_risc-v_top.c` | Redesigned in M3 and M5 | Their memory-map modules write fields (`o.outputs`, `mem_map_outputs`) that the current headers do not declare, so they probably do not build. From the code; not built |
 | Firmware: the `Makefile`, `link.ld`, `bootstrap.S` and `bin2vhdl.py` in `examples/pico-ice/.../firmware/` and `examples/risc-v/gcc_test/` | Dropped | The firmware helper replaces them. The legacy build uses `-O3 -mstrict-align -lm` without `-nostdlib`. `bootstrap.S` sets `sp`, calls `main` and has nothing after the call. `.bss` sits inside `.data`, so objcopy writes its zeros, and `.data` has a load address in ROM that nothing uses |
 | Demo programs | The pico-ice `main.c` is ported | M1 ports the core demo. M4 ports its UART case swap to `echo.c` and provides console formatting in `hello.c`. The `gcc_test` demos (FFT, frame buffer, I2S, game of life) use StreamSoC devices and are not ported |
-| `examples/risc-v/cocotb/test_top.py` | Dropped | The simulation-control device's `sim_assert` and `sim_finish()` replace its checks. It reads `halt` and `main_return`, which the single-cycle core does not drive |
+| `examples/risc-v/cocotb/test_top.py` | Dropped | The exit mailbox device's `sim_assert` and `sim_finish()` replace its checks. It reads `halt` and `main_return`, which the single-cycle core does not drive |
 | `examples/stream_soc/cpu/` | Input to M3 | Its FSM core is deferred. Its single `mm_regs_t` and its `MM_ENTRIES` table of `REGS` and `SHARED_AXI` windows become M3's per-device builder, without the AXI windows. It compiles with `-fpack-struct=1`, which M3's natural alignment replaces |
 
 `include/risc-v/fsm_riscv_decl.h`, the multi-cycle FSM core of the pico-ice demo
@@ -415,7 +418,7 @@ The C idioms map to Pypeline like this:
 ## M1: Single-cycle RV32I core, firmware build and ISA tests
 
 The [library](../include/pypeline/riscv/pypeline_riscv_guide.md) ports the
-legacy single-cycle core, supplies its simulation-control device and builds the
+legacy single-cycle core, supplies its exit mailbox device and builds the
 firmware during import. The [example](../examples/pypeline/riscv/README.md)
 runs the C demo, a selected ISA test or a prebuilt ELF. The core works around:
 
@@ -434,8 +437,8 @@ runs the C demo, a selected ISA test or a prebuilt ELF. The core works around:
 - the IMEM and DMEM contents.
 
 The hardware function takes `mem_map_rsp` and `device_halt` and returns
-`mem_map_req` alongside the core status. The top connects the simulation-control
-device or frozen map beside the core.
+`mem_map_req` alongside the core status. The top connects the exit mailbox
+device or the built memory map beside the core.
 
 The core is one function per stage of the textbook datapath, plus the PC:
 
@@ -470,14 +473,14 @@ holds roughly what a pipelined core keeps in the register after that stage.
     ([Deferred](#deferred)).
 - **Halt:** the PC returns to the reset vector at the edge. A sticky halted bit disables subsequent register writes and RAM/MMIO transfers. The device continues clocking. A testbench can sample the stopping PC on the first halt cycle.
 - **Debug outputs:** the current `pc`, `illegal_instruction`, `mem_out_of_range` and
-  `halt`. The simulation-control device separately reports its latched `exit_code`.
+  `halt`. The exit mailbox device separately reports its latched `exit_code`.
   The tops use the default clock with an input reset and no clock goal.
   Per-instruction trace prints sit behind `param("RISCV_TRACE", False)` and print with
   `hex()`.
 
-### Simulation-control device
+### Exit mailbox device
 
-The device is a mailbox at the configurable `tohost` address (the MMIO base by default). It follows the `riscv-tests`
+`riscv.tohost.make_tohost_device` is a mailbox at the configurable `tohost` address (the MMIO base by default). It follows the `riscv-tests`
 convention: writing 1 means pass, and writing `(n << 1) | 1` means test `n` failed. The
 startup code writes `(main's return value << 1) | 1`, so a return of 0 passes. A write to
 `TOHOST + 4`, the upper half of the `p` environment's 64-bit `tohost`, is accepted and
@@ -490,7 +493,7 @@ On a write, the device:
 - calls `sim_finish()`.
 
 These are hardware statements, so the same pass/fail check works in native simulation and
-in GHDL. The device pulses `halt` on a low-word write and holds the full-word exit code. The board success pin tests that code for equality to 1.
+in GHDL, and they build no logic. The device pulses `halt` on a low-word write and holds the full-word exit code. The board success pin tests that code for equality to 1.
 
 ### Firmware build and RAM contents
 
@@ -499,7 +502,7 @@ Repeated calls with the same inputs produce identical IMEM and DMEM words. See
 [Code that runs during design import](pypeline_guide.md#code-that-runs-during-design-import).
 
 ```python
-fw = firmware.build(sources=("main.c",), layout=layout)  # compile, link, load
+fw = firmware.build(sources=("checksum.c",), layout=layout)  # compile, link, load
 core = make_rv32i_single_cycle_core(layout=layout, imem_init=fw.imem_init, dmem_init=fw.dmem_init)
 ```
 
@@ -611,7 +614,7 @@ median of 54.85 seconds and 3,318.0 summed test-seconds under concurrency.
   by cycle.
 - **Firmware reproducibility:** compiling the same inputs on a second import yields the
   same IMEM and DMEM words.
-- **Edited firmware:** after a build, editing `main.c` or a header it includes makes the
+- **Edited firmware:** after a build, editing `checksum.c` or a header it includes makes the
   next build of the same top build again, naming the file.
 - **Reset:** a generator MAIN pulses a reset Wire mid-run. The PC returns to the relocated IMEM base on
   the following cycle and the C demo completes after reboot.
@@ -662,9 +665,11 @@ default. The shared top's `WITH_TRAPS` parameter passes the same value to both.
 It defaults to 1, so the example builds the trap core unless `-D WITH_TRAPS=0`
 selects M1's.
 It selects the unmodified riscv-tests `p` environment for ISA tests and
-requires traps for rv32mi. The C demo uses `WITH_TRAPS` to install a machine
-handler, take one ECALL and check that the handler returns with MRET before
-running the checksum.
+requires traps for rv32mi. The traps demo, `software/traps.c`, installs a
+machine handler, takes one ECALL and checks that the handler returns with
+MRET. It needs `WITH_TRAPS`. The M2 to M4 measurements of the trap-enabled
+checksum (726 cycles) ran an earlier `main.c` that took this ECALL before the
+checksum.
 
 `riscv/traps.py` owns the SYSTEM decoder, the CSR registers and exception
 priority. The single-cycle body supplies the default WB register write, next
@@ -778,23 +783,27 @@ checked against GHDL by
 ### Memory map
 
 A builder collects devices and places them in the MMIO window. It checks alignment and
-overlaps, then freezes into address constants and a hardware function the top calls beside
+overlaps, then builds address constants and a hardware function the top calls beside
 the core.
 
 ```python
 mm = MemoryMap(layout=layout)
-mm.add("sim", make_sim_ctrl_device(tohost=layout.tohost))  # M1's TOHOST keeps its address
+mm.add("tohost", make_tohost_device(tohost=layout.tohost))  # M1's TOHOST keeps its address
 mm.add("leds", ctrl_regs_t=leds_ctrl_regs_t)        # the CPU writes, the design reads
 mm.add("board", status_regs_t=board_status_regs_t)  # the design drives, the CPU reads
+mm.add("compute", ctrl_regs_t=compute_ctrl_regs_t, status_regs_t=compute_status_regs_t)  # both
 mm.add("cmd", handshake_mm_write=cmd_t)            # CPU to design, into a FIFO's write side
 mm.add("result", handshake_mm_read=result_t)       # design to CPU, from a FIFO's read side
-mem_map = mm.freeze()
+mem_map = mm.build()
 ```
 
 - **Control registers** (the legacy `mm_ctrl_regs_t`): a struct that the CPU writes
   with byte enables and the design reads. It starts at `reset=T(...)` or zero.
 - **Status registers** (the legacy `mm_status_regs_t`): a struct that the design
   drives and the CPU reads.
+- **Both in one device:** `ctrl_regs_t=` with `status_regs_t=` puts the control
+  struct, then the status struct, in one window. C reaches them as
+  `mm_<name>->ctrl` and `mm_<name>->status`.
 - **Handshake registers** (the legacy `MM_STREAM`): the legacy valid/ready handshake,
   so a FIFO's write or read side connects to the CPU without glue logic. Each is a
   data field `<name>`, padded to whole words, then a `uint32_t` `<name>_valid`. Both
@@ -821,9 +830,9 @@ mem_map = mm.freeze()
 - **Per-device structs:** the legacy cores use one `mm_regs_t` holding every device's
   registers. Here each device has its own structs. The map then never selects a field by
   string, and each device can bring its own hardware.
-- **Ports present only as needed:** the frozen map's `mem_map_inputs` argument and
-  `mem_map_outputs` result field, and their structs `riscv_mem_map_inputs_t` and
-  `riscv_mem_map_outputs_t`, have one field per device with design inputs or outputs.
+- **Ports present only as needed:** the built map's `mem_map_inputs` argument and
+  `mem_map_outputs` result field, and their structs `mem_map_inputs_t` and
+  `mem_map_outputs_t`, have one field per device with design inputs or outputs.
   They are left out when no device has any, so the map never declares a struct with no
   fields.
 
@@ -874,10 +883,11 @@ the header alongside its source files and ELF under `software/firmware/`.
 
 ### Demos and native simulation
 
-- Blinky polls the board's cycle count and `BLINK_CYCLES` interval and toggles the LED
-  control register. The same ELF loops on the board. A native-only checker finishes
-  after observing four LED transitions.
-- Buttons, switches, the cycle counter and the blink interval use the board status bank.
+- Blinky polls the clock device's cycle count, waits `BLINK_CYCLES` cycles (a C
+  definition) and toggles the LED control register. The same ELF loops on the board.
+  A native-only checker finishes after observing four LED transitions.
+- The gpio device's status registers hold the buttons and switches, and its control
+  registers the LEDs. The clock device's status register holds the cycle counter.
 - A combinational compute block between control registers (the operands) and status
   registers (the result). This shows the first accelerator pattern: the firmware writes
   operands, and the next instruction reads the result.
@@ -886,7 +896,7 @@ the header alongside its source files and ELF under `software/firmware/`.
   firmware writes values and reads them back through the polling helpers.
 
 The shared example uses a 32-bit population count with the operand in the
-`compute` control bank and the result in the `compute_status` status bank.
+`compute` device's control registers and the result in its status registers.
 With a variable operand and registers on both sides, the standalone block's
 critical path is 5.017 ns (199.335 MHz) in a `--comb` build using the sky130
 `device_models` HVL TT 25 °C, 3.30 V, v4 model.
@@ -1002,8 +1012,8 @@ buffer is a character array that keeps its declared length.
   fixture. Both simulators run that stimulus and a second UART checks TX output.
   The hello fixture lets the mailbox halt the CPU and waits for the TX FIFO to
   drain through the pin before ending the test.
-- **Firmware demos:** [`hello.c`](../examples/pypeline/riscv/hello.c) prints the
-  banner and number line, then exits. [`echo.c`](../examples/pypeline/riscv/echo.c)
+- **Firmware demos:** [`hello.c`](../examples/pypeline/riscv/software/hello.c) prints the
+  banner and number line, then exits. [`echo.c`](../examples/pypeline/riscv/software/echo.c)
   prints the same banner and swaps the case of received ASCII letters.
 
 The idle-console timing comparison uses Python 3.8.10 and RISC-V GCC 12.1 on an

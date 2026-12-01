@@ -798,11 +798,12 @@ def get_tests() -> list:
                     requires=[riscv_gcc],
                 )
             )
-    # The checksum demo covers both trap configurations. The MMIO demos
-    # check compute and FIFO accesses, and blinky finishes in its native checker.
+    # The checksum demo runs without traps, and the traps demo takes an ECALL
+    # through its C handler. The MMIO demos check compute and FIFO accesses,
+    # and blinky finishes in its native checker.
     for name, extra_args in (
         ("example_riscv_top_sim", ["-D", "WITH_TRAPS=0"]),
-        ("example_riscv_top_with_traps_sim", ["-D", "WITH_TRAPS=1"]),
+        ("example_riscv_top_with_traps_sim", ["-D", "WITH_TRAPS=1", "-D", "DEMO=traps"]),
         ("example_riscv_top_compute_sim", ["-D", "DEMO=compute"]),
         ("example_riscv_top_loopback_sim", ["-D", "DEMO=loopback"]),
         (

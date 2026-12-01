@@ -3,9 +3,9 @@
 
 from pathlib import Path
 
-from cpu.console import add_console
+from cpu.console import add_console, make_console
 from cpu.mem_map import AddressMap, MemoryMap
-from cpu.mem_map_port import riscv_mem_map_mod_in_t, riscv_mem_map_mod_out_t
+from cpu.mem_map_port import mem_map_req_t, mem_map_rsp_t
 from pypeline import (
     MAIN,
     Feedback,
@@ -21,7 +21,7 @@ from pypeline import (
     uint32_t,
 )
 from riscv import firmware
-from riscv.sim_ctrl import sim_ctrl_out_t
+from riscv.tohost import tohost_out_t
 from riscv.single_cycle import make_rv32i_single_cycle_core
 from uart_text_design import make_text_check, make_text_source
 
@@ -36,9 +36,9 @@ DEADLINE = 4020
 
 
 @hw_func
-def mailbox(req: riscv_mem_map_mod_in_t) -> sim_ctrl_out_t:
+def mailbox(req: mem_map_req_t) -> tohost_out_t:
     exit_code: Reg[uint32_t]
-    rv: sim_ctrl_out_t
+    rv: tohost_out_t
     wr = array_to_uint_le(req.wr_byte_ens)
     rd = array_to_uint_le(req.rd_byte_ens)
     rv.rsp.addr_is_mapped = (
@@ -57,16 +57,17 @@ def mailbox(req: riscv_mem_map_mod_in_t) -> sim_ctrl_out_t:
 # Match the shared top's console handshakes and keep the mailbox alive to
 # observe exit while the TX FIFO finishes draining.
 mm = MemoryMap(layout=layout)
-mm.add("sim", mailbox, base=layout.tohost, size=8)
-console = add_console(mm, clks_per_bit=CLKS_PER_BIT)
-mem_map = mm.freeze()
-example = Path(__file__).resolve().parents[4] / "examples/pypeline/riscv"
-fw = firmware.build(sources=(example / (PROGRAM + ".c"),), layout=layout, mem_map=mm)
+mm.add("tohost", mailbox, base=layout.tohost, size=8)
+add_console(mm)
+mem_map = mm.build()
+console = make_console(clks_per_bit=CLKS_PER_BIT)
+software = Path(__file__).resolve().parents[4] / "examples/pypeline/riscv/software"
+fw = firmware.build(sources=(software / (PROGRAM + ".c"),), layout=layout, mem_map=mm)
 core = make_rv32i_single_cycle_core(
     layout=layout, imem_init=fw.imem_init, dmem_init=fw.dmem_init
 )
 
-# Mirror the text in examples/pypeline/riscv/hello.c and echo.c.
+# Mirror the text in examples/pypeline/riscv/software/hello.c and echo.c.
 banner = "Hello from Pypeline CPU!\n"
 if PROGRAM == "echo":
     stimulus = "AbzZ!?\n"
@@ -106,20 +107,20 @@ def console_main():
 
 @MAIN
 def riscv():
-    mem_map_rsp: Feedback[riscv_mem_map_mod_out_t]
+    mem_map_rsp: Feedback[mem_map_rsp_t]
     device_halt: Feedback[uint1_t]
     cpu = core(mem_map_rsp=mem_map_rsp, device_halt=device_halt)
-    inputs = mem_map.inputs_t(
+    mem_map_inputs = mem_map.inputs_t(
         uart_tx=uart_if.fb_t(ready=uart_tx_ready),
         uart_rx=uart_if.fwd_t(stream=uart_rx_stream),
     )
-    result = mem_map(req=cpu.mem_map_req, mem_map_inputs=inputs)
-    mem_map_rsp = result.rsp
-    device_halt = result.halt
-    outputs = result.mem_map_outputs
-    uart_tx_stream = outputs.uart_tx.stream
-    uart_rx_ready = outputs.uart_rx.ready
-    firmware_exit = outputs.sim.exit_code
+    mem_map_result = mem_map(req=cpu.mem_map_req, mem_map_inputs=mem_map_inputs)
+    mem_map_rsp = mem_map_result.rsp
+    device_halt = mem_map_result.halt
+    mem_map_outputs = mem_map_result.mem_map_outputs
+    uart_tx_stream = mem_map_outputs.uart_tx.stream
+    uart_rx_ready = mem_map_outputs.uart_rx.ready
+    firmware_exit = mem_map_outputs.tohost.exit_code
 
 
 # Native sim stops at sim_finish, so run the final checker after the CPU.

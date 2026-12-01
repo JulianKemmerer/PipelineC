@@ -4,9 +4,9 @@ from pathlib import Path
 
 from pypeline import *
 from cpu.mem_map import AddressMap, MemoryMap
-from cpu.mem_map_port import riscv_mem_map_mod_out_t
+from cpu.mem_map_port import mem_map_rsp_t
 from riscv import firmware
-from riscv.sim_ctrl import make_sim_ctrl_device
+from riscv.tohost import make_tohost_device
 from riscv.single_cycle import make_rv32i_single_cycle_core
 
 
@@ -38,11 +38,11 @@ reset = mmio_fields_t(5, 5, 5, 5, 5, [5, 5], mmio_nested_t(5, 5, 5))
 # Keep the exit mailbox beside the register map so assertions see its outputs
 # before the mailbox finishes simulation on the same cycle.
 layout = AddressMap(imem_size=4096)
-device = make_sim_ctrl_device(tohost=layout.tohost)
+device = make_tohost_device(tohost=layout.tohost)
 mm = MemoryMap(layout=layout)
 mm.add("ctrl", ctrl_regs_t=mmio_fields_t, base=layout.tohost + 8, reset=reset)
 mm.add("status", status_regs_t=mmio_fields_t)
-mem_map = mm.freeze()
+mem_map = mm.build()
 fw = firmware.build(
     sources=[Path(__file__).with_name("riscv_mmio_fields_design.c")],
     layout=layout,
@@ -58,7 +58,7 @@ def check() -> uint1_t:
     cycle: Reg[uint32_t]
     sim_assert(cycle < 4096, f"MMIO field test timed out at {cycle}")
     cycle += 1
-    mem_map_rsp: Feedback[riscv_mem_map_mod_out_t]
+    mem_map_rsp: Feedback[mem_map_rsp_t]
     device_halt: Feedback[uint1_t]
     cpu = core(mem_map_rsp=mem_map_rsp, device_halt=device_halt)
     status: mmio_fields_t = expected

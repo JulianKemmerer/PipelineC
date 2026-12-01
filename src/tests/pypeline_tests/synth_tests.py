@@ -85,7 +85,7 @@ SYNTH_TEST_FILES = [
     ("vga_test_pattern.py", EXAMPLES_PYPELINE_DIR, ["--comb"], VIVADO),
     ("float32_add_test.py", INST_DIR, ["--comb"], DM),
     ("float_ops_test.py", INST_DIR, ["--comb"], DM),
-    # The four register device kinds and their generated map.
+    # Every register device kind and the generated map.
     ("mem_map_synth_top.py", INST_DIR, ["--comb"], DM),
     # Serial pins and backpressured byte ports at a board-rate UART divisor.
     ("uart_synth_top.py", INST_DIR, ["--comb"], DM),
@@ -279,9 +279,10 @@ def get_tests() -> list:
             )
         )
     # End-to-end combinational sky130 timing, including both initialized memories.
+    # The trap build runs the traps demo, whose CSR accesses keep the trap unit.
     for name, extra_args in (
         ("example_riscv_top", ["-D", "WITH_TRAPS=0"]),
-        ("example_riscv_top_with_traps", ["-D", "WITH_TRAPS=1"]),
+        ("example_riscv_top_with_traps", ["-D", "WITH_TRAPS=1", "-D", "DEMO=traps"]),
     ):
         tests.append(
             _synth_test(

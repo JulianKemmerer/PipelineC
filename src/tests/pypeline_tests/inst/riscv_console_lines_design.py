@@ -6,8 +6,7 @@ short line ended by CR LF, a line one byte longer than the buffer, an empty
 line and a line that fills the buffer exactly.
 """
 
-from cpu.console import add_console
-from cpu.mem_map import MemoryMap
+from cpu.console import make_console
 from pypeline import MAIN, Reg, sim_finish, uint1_t, uint8_t
 from ram import make_ram
 
@@ -16,7 +15,7 @@ LINE_CHARS = 8
 # The bytes the console receives, one per accepted handshake.
 TEXT = b"AB\r\n123456789\n\nabcdefgh\n"
 text_rom = make_ram(uint8_t, len(TEXT), ports=("r",), read_latency=0, init=list(TEXT))
-console = add_console(MemoryMap(), clks_per_bit=2, line_chars=LINE_CHARS)
+console = make_console(clks_per_bit=2, line_chars=LINE_CHARS)
 uart_if = console.stream_if_t
 
 

@@ -44,13 +44,13 @@ flowchart LR
     n6["mem_stage"]
     n7["wb_stage"]
     subgraph inputs[" "]
-        n0["mem_map_rsp<br>input  riscv_mem_map_mod_out_t (33b)"]
+        n0["mem_map_rsp<br>input  mem_map_rsp_t (33b)"]
         n1["device_halt<br>input  uint1_t (1b)"]
     end
     style inputs fill:none,stroke:none
     subgraph outputs[" "]
         n8["mem_out_of_range<br>output  uint1_t (1b)"]
-        n9["mem_map_req<br>output  riscv_mem_map_mod_in_t (72b)"]
+        n9["mem_map_req<br>output  mem_map_req_t (72b)"]
         n10["pc<br>output  uint32_t (32b)"]
         n11["illegal_instruction<br>output  uint1_t (1b)"]
         n12["halt<br>output  uint1_t (1b)"]
@@ -96,14 +96,14 @@ flowchart LR
     n9["trap_unit"]
     subgraph inputs[" "]
         n0["device_halt<br>input  uint1_t (1b)"]
-        n1["mem_map_rsp<br>input  riscv_mem_map_mod_out_t (33b)"]
+        n1["mem_map_rsp<br>input  mem_map_rsp_t (33b)"]
     end
     style inputs fill:none,stroke:none
     subgraph outputs[" "]
         n10["pc<br>output  uint32_t (32b)"]
         n11["illegal_instruction<br>output  uint1_t (1b)"]
         n12["mem_out_of_range<br>output  uint1_t (1b)"]
-        n13["mem_map_req<br>output  riscv_mem_map_mod_in_t (72b)"]
+        n13["mem_map_req<br>output  mem_map_req_t (72b)"]
         n14["halt<br>output  uint1_t (1b)"]
     end
     style outputs fill:none,stroke:none
@@ -142,7 +142,7 @@ flowchart LR
 ```
 
 To refresh the core views, build the example with `--comb --no_synth`, open
-`diagram.html`, go to `passed` and then `core`, and use **copy as Mermaid**.
+`diagram.html`, go to `core_main` and then `core`, and use **copy as Mermaid**.
 Add `-D WITH_TRAPS=0` to export the view without traps.
 
 ## Address map and reset
@@ -165,9 +165,13 @@ the reset vector. On the example top, use `-D IMEM_BASE=...`, `DMEM_BASE`,
 setting `MMIO_SIZE`, allow space for all the example's register banks and
 for any gap left by a relocated `TOHOST`.
 
-RV32I leaves misaligned load/store behavior to the execution environment.
-This core supports naturally aligned accesses only. A byte may use any address,
-a halfword an even address, and a word an address divisible by four. For
+Byte and halfword loads and stores (LB, LH, LBU, LHU, SB and SH) are RV32I
+instructions, and C compiles every `char` and `uint8_t` access to them. The
+MEM stage implements them on byte lanes of the 32-bit word. RV32I leaves only
+misaligned accesses, such as a word at an address that is not a multiple of
+four, to the execution environment. This core supports naturally aligned
+accesses only. A byte may use any address, a halfword an even address, and a
+word an address divisible by four. For
 example, at DMEM base + 2, a halfword succeeds and a word fails. At base + 1
 even a halfword fails, though both bytes fit in one RAM word. An invalid data
 access asserts in simulation with traps off. With traps enabled, it enters
@@ -188,18 +192,20 @@ Reload the image to restore its initial values.
 
 ## Core and device port
 
-The core's fixed bus uses `riscv_mem_map_mod_in_t` for the request and
-`riscv_mem_map_mod_out_t` for the response, both in `cpu.mem_map_port`. The
+The core's fixed bus uses `mem_map_req_t` for the request and
+`mem_map_rsp_t` for the response, both in `cpu.mem_map_port`. The legacy
+PipelineC cores call them `riscv_mem_map_mod_in_t` and
+`riscv_mem_map_mod_out_t`. The
 top calls the core and its device once per clock and connects the response
 and halt request with `Feedback`.
 
 ```python
-from pypeline import MAIN, Feedback, uint1_t
+from pypeline import MAIN, Feedback, Output, uint1_t
 from cpu.mem_map import AddressMap
-from cpu.mem_map_port import riscv_mem_map_mod_out_t
+from cpu.mem_map_port import mem_map_rsp_t
 from riscv import firmware
-from riscv.sim_ctrl import make_sim_ctrl_device
 from riscv.single_cycle import make_rv32i_single_cycle_core
+from riscv.tohost import make_tohost_device
 
 # MMIO below both RAMs, with unmapped space between the regions.
 layout = AddressMap(
@@ -210,17 +216,18 @@ fw = firmware.build(sources=[source], layout=layout)
 core = make_rv32i_single_cycle_core(
     imem_init=fw.imem_init, dmem_init=fw.dmem_init, layout=layout,
 )
-device = make_sim_ctrl_device(tohost=layout.tohost)
+device = make_tohost_device(tohost=layout.tohost)
+passed: Output[uint1_t]
 
 @MAIN
-def passed() -> uint1_t:
-    mem_map_rsp: Feedback[riscv_mem_map_mod_out_t]
+def core_main():
+    mem_map_rsp: Feedback[mem_map_rsp_t]
     device_halt: Feedback[uint1_t]
     cpu = core(mem_map_rsp=mem_map_rsp, device_halt=device_halt)
-    result = device(req=cpu.mem_map_req)
-    mem_map_rsp = result.rsp
-    device_halt = result.halt
-    return result.outputs.exit_code == 1
+    tohost = device(req=cpu.mem_map_req)
+    mem_map_rsp = tohost.rsp
+    device_halt = tohost.halt
+    passed = tohost.outputs.exit_code == 1
 ```
 
 Separate call sites instantiate independent cores, including when they use
@@ -251,20 +258,26 @@ requested load lanes, and sign-extends LB and LH. Connect design-side outputs
 directly where they are used.
 
 C startup and the ISA tests report completion by writing the linked `tohost`
-symbol. This exit mailbox is a host-interface convention and can be used with
-or without a trap handler. There is no inbound `fromhost` channel.
-The simulation-control device accepts full-word stores to `TOHOST` at
-the configured mailbox address (default `0x80000000`). A store of 1 finishes successfully. An odd code
-`(n << 1) | 1` with nonzero `n` fails with the test number or C return
-value. An even code or a partial store also fails. In hardware the device requests halt on the low-word store and
-holds the raw exit code from a full-word write until reset. The example drives
-its success pin when that code equals 1. The upper word at `TOHOST + 4`
-accepts stores and both words read zero.
+symbol. This exit mailbox is the riscv-tests host-interface convention and can
+be used with or without a trap handler. There is no inbound `fromhost` channel.
+Some device must claim the mailbox, or the exit store is an access to unmapped
+memory. [`make_tohost_device`](tohost.py) accepts full-word stores to `TOHOST`
+at the configured mailbox address (default `0x80000000`). A store of 1 reports
+success. An odd code `(n << 1) | 1` with nonzero `n` reports the failing test
+number or C return value. In hardware the device requests halt on the low-word
+store and holds the raw exit code from a full-word write until reset. The
+example drives its `passed` pin when that code equals 1. The upper word at
+`TOHOST + 4` accepts stores and both words read zero.
+
+In simulation the device also prints the code at the exit store, fails the run
+for any code other than 1 or a partial store, and otherwise ends it there.
+These statements build no hardware. Without them a passing simulation would
+run on to its cycle limit.
 
 ## Memory map
 
 Build a `MemoryMap(layout=layout)` and add devices by name before calling
-`freeze()`. The frozen map is a hardware function with a `req` argument
+`build()`. The built map is a hardware function with a `req` argument
 and an optional `mem_map_inputs` struct. Each field of that struct is named
 for the device it drives. The result carries the bus `rsp`, the OR of the
 devices' halt requests, and `mem_map_outputs` when devices expose outputs.
@@ -275,21 +288,21 @@ above. Read design-side outputs directly from the map result.
 from cpu.mem_map import MemoryMap
 
 mm = MemoryMap(layout=layout)
-mm.add("sim", make_sim_ctrl_device(tohost=layout.tohost))
-mm.add("leds", ctrl_regs_t=leds_ctrl_regs_t, reset=leds_ctrl_regs_t(led=0, padding=[0, 0, 0]))
-mm.add("board", status_regs_t=board_status_regs_t)
+mm.add("tohost", make_tohost_device(tohost=layout.tohost))
+mm.add("clock", status_regs_t=clock_status_regs_t)
+mm.add("gpio", ctrl_regs_t=gpio_ctrl_regs_t, status_regs_t=gpio_status_regs_t)
 mm.add("fifo_in", handshake_mm_write=uint32_t)
 mm.add("fifo_out", handshake_mm_read=uint32_t)
-mem_map = mm.freeze()
+mem_map = mm.build()
 fw = firmware.build(sources=[source], layout=layout, mem_map=mm)
 ```
 
 The map places devices in the next aligned space in MMIO unless you provide
 a `base=` address. A custom device needs a `size=` in bytes, or it can
-provide `base` and `size` attributes as the simulation-control device does.
+provide `base` and `size` attributes as the tohost device does.
 Names are C identifiers, unique ignoring case. Device names used as port
 fields must also be valid public Python field names. The map checks window
-bounds, alignment and overlap. Inspect a frozen map with
+bounds, alignment and overlap. Inspect a built map with
 `mem_map.devices[name].base`, `.size`, `mem_map.inputs_t`, and
 `mem_map.outputs_t`. The map gives the CPU's request only to the device
 whose window the access hits, and takes the response from that device. The
@@ -299,6 +312,7 @@ other devices see the address with no byte enables.
 |---|---|---|
 | `ctrl_regs_t=T` | Byte-enabled reads and writes | Outputs the register value, initialized to `reset=T(...)` or zero |
 | `status_regs_t=T` | Combinational reads. Stores are accepted and ignored | Takes the current status in its inputs |
+| `ctrl_regs_t=T, status_regs_t=S` | One window: `T` as above, then `S` as above | Outputs the `T` value and takes the `S` value in its inputs |
 | `handshake_mm_write=T` | Wait for valid to clear, write the data, then set valid | Drives the stream's `fwd_t`, receives its `fb_t`, and clears valid on acceptance |
 | `handshake_mm_read=T` | Wait for valid to set, read the data, then clear valid | Receives the stream's `fwd_t`, drives its `fb_t`, and captures the data when empty |
 
@@ -308,34 +322,36 @@ and its `mem_map_inputs` field takes the half that comes back. For
 argument, and the input is the `fb_t` the FIFO returns as `in_stream_if`.
 For `handshake_mm_read`, the output is an `fb_t` for the FIFO's
 `out_stream_if` argument, and the input is the `fwd_t` it returns. The
-example top passes them over wires to a separate FIFO `@MAIN`.
+example passes them over wires to the FIFO `@MAIN` in its
+[`fifo_loopback.py`](../../../examples/pypeline/riscv/fifo_loopback.py).
 
 Each handshake register holds one transfer. The CPU's addressed byte lanes win when it writes
 the valid flag in the same cycle the device updates it. The device's stream
 data and flow control come from its registers, so they can connect to a
 FIFO with combinational ready.
 
-Before freezing the map, a device can register firmware sources with
+Before building the map, a device can register firmware sources with
 `mm.add_c_sources(sources, includes=())`. The map stores absolute paths and
 checks that each source file exists. Top-level firmware can list its own
 sources and use `mem_map=mm` to bring in the devices' sources and headers.
 
 ## Console
 
-Call [`add_console`](../cpu/console.py) as
-`add_console(mm, clks_per_bit=2, tx_depth=16, rx_depth=16, line_chars=80)`
-before freezing the memory map. It adds the `uart_tx` write handshake and
-the `uart_rx` read handshake for bytes, and registers the console's C
-library. The returned hardware function connects each handshake to a FIFO
-and a [UART MAC](../uart/uart_mac.py). Its `uart_tx_if` argument takes the TX
+Call [`add_console(mm)`](../cpu/console.py) before building the memory map.
+It adds the `uart_tx` write handshake and the `uart_rx` read handshake for
+bytes, and registers the console's C library. Build the hardware with
+`make_console(clks_per_bit=2, tx_depth=16, rx_depth=16, line_chars=80)`. The
+returned hardware function connects each handshake to a FIFO and a
+[UART MAC](../uart/uart_mac.py). Its `uart_tx_if` argument takes the TX
 forward stream and returns ready in the matching result field. Its
 `uart_rx_if` argument takes RX ready and returns the forward stream. The
 function also takes an `rx` pin and returns `tx` and `rx_overflow`.
 `tx_capacity_beats` and `rx_capacity_beats` give the FIFO capacities.
 Each handshake register can hold one additional byte.
 
-The example connects those stream halves over four wires to a separate
-`console_main` on the CPU's clock and reset. Its pins are `uart_txd` and
+The example's [`console.py`](../../../examples/pypeline/riscv/console.py)
+connects those stream halves over four wires to its `console_main` on the
+CPU's clock and reset. Its pins are `uart_txd` and
 `uart_rxd`. Set `-D UART_CLKS_PER_BIT=...` to choose the bit period. The
 default of 2 is the minimum for simulation. For a board clock, compute the
 divisor with `uart_clks_per_bit(clock_mhz, baud=115200)`. RX waits for a high
@@ -360,7 +376,9 @@ uppercase digits. Use this header in place of `stdio.h`.
 Pass `mem_map=mm` to `firmware.build` and include `mem_map.h` in C.
 The header gives the IMEM, DMEM and MMIO layout, `MM_<NAME>_ADDR` and
 `MM_<NAME>_END_ADDR` device boundaries, and `volatile` pointers such as
-`mm_leds`. The end address is exclusive.
+`mm_clock`. The end address is exclusive. A device with both register banks
+has one pointer whose `ctrl` and `status` members are the two banks, as in
+`mm_compute->ctrl.operand` and `mm_compute->status.popcount`.
 
 The C typedefs use natural RV32 ILP32 alignment. Each leaf takes one, two,
 four or eight bytes and begins at a multiple of its size. Each struct's size
@@ -437,9 +455,9 @@ the exceptions.
 
 ## Building firmware
 
-`firmware.build(*, sources, layout, includes=(), defines=(), bootstrap=True, with_traps=False, mem_map=None, name="firmware")` returns two lists of 32-bit words sized to the memory
+`firmware.build(sources, layout, includes=(), defines=(), bootstrap=True, with_traps=False, mem_map=None, name="firmware")` returns two lists of 32-bit words sized to the memory
 windows. Pass paths relative to the invoking directory or anchor a source to
-the design with `Path(__file__).with_name("main.c")`. Set `-D RISCV_GCC=...`
+the design, as the example does with `Path(__file__).parent / "software"`. Set `-D RISCV_GCC=...`
 or the `RISCV_GCC` environment variable to select gcc. Otherwise the helper
 searches PATH for `riscv32-unknown-elf-gcc`, then its conventional installation
 under `/opt/riscv/bin`.
@@ -521,7 +539,7 @@ runs to its exit store. The top asserts a `MAX_CYCLES` deadline.
 `-D RISCV_TRACE=1` prints, for each instruction, the PC and
 instruction word, the register write (`reg_write`, `rd` and the data), and
 the memory access (`mem_write`, the address, rs2's value and the unshifted
-byte mask). The core prints before the top calls the simulation-control device, so an
+byte mask). The core prints before the top calls the tohost device, so an
 exit store still appears in the trace. With traps enabled, a second line appears for trap
 entry, MRET and CSR writes. It includes the cause for trap entry, the final
 next PC, and the CSR address and write operand when a CSR write is enabled.

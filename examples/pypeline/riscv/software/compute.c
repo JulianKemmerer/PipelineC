@@ -1,6 +1,6 @@
-/* Write each operand to the compute control bank and read the population
- * count from its status bank on the next instruction. main returns 0 on
- * success, or the 1-based index of the first wrong result. */
+/* Write each operand to the compute device's control registers and read
+ * the population count from its status registers on the next instruction.
+ * main returns 0 on success, or the 1-based index of the first wrong result. */
 
 #include "mem_map.h"
 
@@ -22,8 +22,8 @@ int main(void)
     for (unsigned i = 0; i < sizeof(operands) / sizeof(operands[0]); ++i) {
         uint32_t operand = operands[i];
         unsigned expected = reference_popcount(operand);
-        mm_compute->operand = operand;
-        unsigned actual = mm_compute_status->popcount;
+        mm_compute->ctrl.operand = operand;
+        unsigned actual = mm_compute->status.popcount;
         if (actual != expected)
             return i + 1;
     }

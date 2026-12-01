@@ -240,13 +240,14 @@ Two reproducer-quality findings, from the tree at `df682629`:
 
 ## 10. Harness reliability, resource limits and evidence
 
-The firmware rebuild test on `69be5ff8` copies the RISC-V example's `top.py` into
-its scratch directory and writes a modified `main.c` there. An example-local
-Python import or additional firmware input therefore also needs to be present in
-that copy. Running the example in place does not exercise this fixture dependency.
+In the working tree based on `a04f8327`, the firmware rebuild test copies the
+whole RISC-V example directory (`top.py`, its device modules and `software/`)
+into its scratch directory and edits `software/checksum.c` there, so the
+example's local imports and programs come with the copy. Running the example in
+place does not exercise the copy.
 
 The RISC-V trace comparisons depend on call order at the bus join.
-`sim_ctrl_device` ends native simulation on the exit store, while GHDL
+`tohost_device` ends native simulation on the exit store, while GHDL
 completes the cycle. The core prints the instruction and CSR trace before
 the top invokes the device. Any additional tagged prints from the top must
 account for the exit cycle. The comparison harness checks both simulator

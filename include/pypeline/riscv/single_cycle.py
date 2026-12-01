@@ -39,9 +39,9 @@ from ram import make_ram
 from cpu.mem_map import AddressMap
 from cpu.mem_map_port import (
     address_in_range,
+    mem_map_req_t,
+    mem_map_rsp_t,
     region_offset,
-    riscv_mem_map_mod_in_t,
-    riscv_mem_map_mod_out_t,
 )
 from riscv.rv32i import (
     BYTE_MASK,
@@ -69,7 +69,7 @@ class riscv_out_t(NamedTuple):
     """Status of the instruction executing this cycle."""
 
     halt: uint1_t  # the device, or ECALL/EBREAK with traps off, stopped the core
-    mem_map_req: riscv_mem_map_mod_in_t  # the current memory-mapped bus request
+    mem_map_req: mem_map_req_t  # the current memory-mapped bus request
     pc: uint32_t
     illegal_instruction: uint1_t  # unsupported encoding or CSR access
     mem_out_of_range: uint1_t  # a misaligned or unmapped load or store
@@ -115,7 +115,7 @@ class mem_out_t(NamedTuple):
     read_data: uint32_t  # the loaded byte, halfword or word, extended to 32 bits
     mem_out_of_range: uint1_t
     misaligned: uint1_t
-    mem_map_req: riscv_mem_map_mod_in_t
+    mem_map_req: mem_map_req_t
 
 
 @struct
@@ -125,7 +125,7 @@ class wb_out_t(NamedTuple):
 
 
 def make_rv32i_single_cycle_core(
-    *, imem_init, dmem_init, layout=AddressMap(), with_traps=False
+    imem_init, dmem_init, layout=AddressMap(), with_traps=False
 ):
     """Return a core that takes a fixed MMIO response and device halt input.
 
@@ -133,15 +133,10 @@ def make_rv32i_single_cycle_core(
     `layout` gives each region's base and size in bytes.
     `with_traps` enables machine-mode exception handling and CSRs.
     """
+    # The first instruction runs from the IMEM base.
     reset_vector = layout.imem_base
     if with_traps:
         trap_unit = make_trap_unit(reset_vector=reset_vector)
-    data_base = layout.dmem_base
-    mmio_base = layout.mmio_base
-    # Inclusive last addresses also represent regions ending at 2**32.
-    imem_last = layout.imem_last
-    dmem_last = layout.dmem_last
-    mmio_last = layout.mmio_last
     # The instruction memory is a ROM; the register file has two read ports
     # and one write port; the data memory writes individual bytes. All three
     # read combinationally (read_latency=0) and write at the clock edge.
@@ -195,7 +190,7 @@ def make_rv32i_single_cycle_core(
     def if_stage(pc: uint32_t) -> if_out_t:
         """IF: read the instruction at the PC, and compute PC + 4."""
         offset: uint32_t = region_offset(addr=pc, base=reset_vector)
-        in_rom = address_in_range(addr=pc, base=reset_vector, last=imem_last)
+        in_rom = address_in_range(addr=pc, base=reset_vector, last=layout.imem_last)
         rom = imem(p0=imem.p0_in_t(addr=offset[imem_hi:2], valid=1))
         pc_plus4: uint32_t = pc + 4
         rv: if_out_t
@@ -285,7 +280,7 @@ def make_rv32i_single_cycle_core(
         write_data: uint32_t,
         decoded: decoded_t,
         running: uint1_t,
-        mem_map_rsp: riscv_mem_map_mod_out_t,
+        mem_map_rsp: mem_map_rsp_t,
     ) -> mem_out_t:
         """MEM: load or store through the data RAM, or through the device.
 
@@ -304,12 +299,16 @@ def make_rv32i_single_cycle_core(
         # Natural alignment: a word at a multiple of 4, a halfword at an even
         # address. mask[3] is set only for a word, mask[1] for a halfword or word.
         aligned = ~((mask[3] & (byte_offset != 0)) | (mask[1] & address[0]))
-        in_ram = address_in_range(addr=address, base=data_base, last=dmem_last)
-        in_mmio = address_in_range(addr=address, base=mmio_base, last=mmio_last)
+        in_ram = address_in_range(
+            addr=address, base=layout.dmem_base, last=layout.dmem_last
+        )
+        in_mmio = address_in_range(
+            addr=address, base=layout.mmio_base, last=layout.mmio_last
+        )
 
         # The data RAM. The read address can change freely; only an aligned
         # store inside the RAM, while the core runs, writes it.
-        ram_offset: uint32_t = region_offset(addr=address, base=data_base)
+        ram_offset: uint32_t = region_offset(addr=address, base=layout.dmem_base)
         index: dmem.addr_t = 0
         if full_index_range:
             index = ram_offset[dmem_hi:2]
@@ -337,7 +336,7 @@ def make_rv32i_single_cycle_core(
             if decoded.mem_read:
                 device_read = lanes
         rv: mem_out_t
-        rv.mem_map_req = riscv_mem_map_mod_in_t(
+        rv.mem_map_req = mem_map_req_t(
             addr=concat(address[31:2], uint2_t(0)),
             wr_data=lane_data,
             wr_byte_ens=uint_to_array_le(device_write, 1),
@@ -400,7 +399,7 @@ def make_rv32i_single_cycle_core(
 
     @hw_func
     def single_cycle_core(
-        mem_map_rsp: riscv_mem_map_mod_out_t, device_halt: uint1_t
+        mem_map_rsp: mem_map_rsp_t, device_halt: uint1_t
     ) -> riscv_out_t:
         # Values that later stages compute and earlier ones use, in the same
         # clock cycle: the next PC and halt request, and the register write.

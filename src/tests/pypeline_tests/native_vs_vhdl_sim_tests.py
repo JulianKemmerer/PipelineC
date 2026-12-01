@@ -556,11 +556,11 @@ def get_tests() -> list:
                 requires=[riscv_gcc, "ghdl"],
             )
         )
-    # Compare the checksum and MMIO demos through their exit stores. With
-    # traps, the checksum also exercises ECALL and MRET through the C handler.
+    # Compare the checksum, traps and MMIO demos through their exit stores.
+    # The traps demo exercises ECALL and MRET through the C handler.
     for name, extra_args in (
         ("example_riscv_top_comb", ["-D", "WITH_TRAPS=0"]),
-        ("example_riscv_top_with_traps_comb", ["-D", "WITH_TRAPS=1"]),
+        ("example_riscv_top_with_traps_comb", ["-D", "WITH_TRAPS=1", "-D", "DEMO=traps"]),
         ("example_riscv_top_compute_comb", ["-D", "DEMO=compute"]),
         ("example_riscv_top_loopback_comb", ["-D", "DEMO=loopback"]),
     ):

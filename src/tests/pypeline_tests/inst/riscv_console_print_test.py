@@ -64,7 +64,7 @@ def check_line_breaks(root):
 def check_shared_top_hello(root):
     top = ROOT / "examples/pypeline/riscv/top.py"
     lines = console_lines(top, root / "hello", "-D", "DEMO=hello")
-    # The text examples/pypeline/riscv/hello.c prints.
+    # The text examples/pypeline/riscv/software/hello.c prints.
     expected = ["Hello from Pypeline CPU!", "-2147483648 0 1234567890 DEADBEEF"]
     assert lines == expected, lines
 

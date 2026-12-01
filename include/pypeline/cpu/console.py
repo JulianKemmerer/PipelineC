@@ -1,5 +1,5 @@
 # pyright: reportInvalidTypeForm=none
-"""CPU console with byte FIFOs between the memory map and the UART pins."""
+"""CPU console: byte FIFOs and UART MACs between the memory map and the UART pins."""
 
 from pathlib import Path
 from typing import NamedTuple
@@ -19,29 +19,37 @@ from stream.stream_fifo import make_stream_fifo
 from uart.uart_mac import make_uart_rx_mac, make_uart_tx_mac
 
 
-def add_console(mm, *, clks_per_bit, tx_depth=16, rx_depth=16, line_chars=80):
-    """Add the console's registers and C library to mm, and return its hardware.
+def add_console(mm):
+    """Add the console's registers and C library to the memory map mm.
 
-    The map gains `uart_tx` (handshake_mm_write) and `uart_rx`
-    (handshake_mm_read) byte registers and console.c. The returned
-    function connects their stream halves through TX and RX FIFOs of the
-    given depths to UART MACs at `clks_per_bit` clocks per bit. In native
-    simulation it also prints each line the CPU sends, up to `line_chars`
-    characters per line.
+    The map gains the `uart_tx` (handshake_mm_write) and `uart_rx`
+    (handshake_mm_read) byte registers, and the firmware gains console.c.
+    Connect the registers' streams to the hardware from make_console.
     """
-    if type(line_chars) is not int or line_chars < 1:
-        raise ValueError("line_chars must be a positive integer")
-    tx_mac = make_uart_tx_mac(clks_per_bit)
-    rx_mac = make_uart_rx_mac(clks_per_bit)
-    tx_fifo = make_stream_fifo(uint8_t, depth=tx_depth)
-    rx_fifo = make_stream_fifo(uint8_t, depth=rx_depth)
-    stream_if_t = tx_fifo.stream_if_t
-    length_t = make_uint_t(line_chars.bit_length())
-
     mm.add("uart_tx", handshake_mm_write=uint8_t)
     mm.add("uart_rx", handshake_mm_read=uint8_t)
     directory = Path(__file__).parent
-    mm.add_c_sources((directory / "console.c",), includes=(directory,))
+    mm.add_c_sources(sources=(directory / "console.c",), includes=(directory,))
+
+
+def make_console(clks_per_bit, tx_depth=16, rx_depth=16, line_chars=80):
+    """Return the console hardware for add_console's two byte registers.
+
+    Its `uart_tx_if` argument takes the `uart_tx` register's stream and returns
+    ready, and its `uart_rx_if` argument takes ready and returns the stream for
+    the `uart_rx` register. TX and RX FIFOs of the given depths connect them to
+    UART MACs at `clks_per_bit` clocks per bit, on the `rx` and `tx` pins. In
+    native simulation it also prints each line the CPU sends, up to
+    `line_chars` characters per line.
+    """
+    if type(line_chars) is not int or line_chars < 1:
+        raise ValueError("line_chars must be a positive integer")
+    tx_mac = make_uart_tx_mac(clks_per_bit=clks_per_bit)
+    rx_mac = make_uart_rx_mac(clks_per_bit=clks_per_bit)
+    tx_fifo = make_stream_fifo(data_t=uint8_t, depth=tx_depth)
+    rx_fifo = make_stream_fifo(data_t=uint8_t, depth=rx_depth)
+    stream_if_t = tx_fifo.stream_if_t
+    length_t = make_uint_t(line_chars.bit_length())
 
     @struct
     class console_t(NamedTuple):

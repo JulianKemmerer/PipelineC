@@ -121,7 +121,7 @@ def decode_system(instr: uint32_t) -> system_decoded_t:
     return rv
 
 
-def make_trap_unit(*, reset_vector):
+def make_trap_unit(reset_vector):
     """Build the machine CSRs and the core's final PC and write-back muxes."""
 
     @hw_func

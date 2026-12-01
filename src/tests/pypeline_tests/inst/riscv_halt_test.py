@@ -4,19 +4,19 @@ from typing import NamedTuple
 
 from pypeline import *
 from cpu.mem_map import AddressMap
-from cpu.mem_map_port import riscv_mem_map_mod_in_t, riscv_mem_map_mod_out_t
+from cpu.mem_map_port import mem_map_req_t, mem_map_rsp_t
 from riscv.single_cycle import make_rv32i_single_cycle_core, riscv_out_t
 
 
 @struct
 class peripheral_out_t(NamedTuple):
-    rsp: riscv_mem_map_mod_out_t
+    rsp: mem_map_rsp_t
     halt: uint1_t
     outputs: uint32_t
 
 
 @hw_func
-def peripheral(req: riscv_mem_map_mod_in_t) -> peripheral_out_t:
+def peripheral(req: mem_map_req_t) -> peripheral_out_t:
     ticks: Reg[uint32_t]
     write = array_to_uint_le(req.wr_byte_ens)
     read = array_to_uint_le(req.rd_byte_ens)
@@ -34,11 +34,11 @@ def peripheral(req: riscv_mem_map_mod_in_t) -> peripheral_out_t:
 
 @struct
 class idle_device_out_t(NamedTuple):
-    rsp: riscv_mem_map_mod_out_t
+    rsp: mem_map_rsp_t
 
 
 @hw_func
-def idle_device(req: riscv_mem_map_mod_in_t) -> idle_device_out_t:
+def idle_device(req: mem_map_req_t) -> idle_device_out_t:
     rv: idle_device_out_t
     return rv
 
@@ -67,15 +67,15 @@ other = make_rv32i_single_cycle_core(
 @MAIN
 def check():
     cycle: Reg[uint32_t]
-    first_rsp: Feedback[riscv_mem_map_mod_out_t]
-    second_rsp: Feedback[riscv_mem_map_mod_out_t]
-    third_rsp: Feedback[riscv_mem_map_mod_out_t]
+    first_rsp: Feedback[mem_map_rsp_t]
+    second_rsp: Feedback[mem_map_rsp_t]
+    third_rsp: Feedback[mem_map_rsp_t]
     third_halt: Feedback[uint1_t]
     first = core(mem_map_rsp=first_rsp, device_halt=0)
     first_dev = idle_device(req=first.mem_map_req)
     first_rsp = first_dev.rsp
     second: riscv_out_t
-    second_rsp = riscv_mem_map_mod_out_t(addr_is_mapped=0, rd_data=0)
+    second_rsp = mem_map_rsp_t(addr_is_mapped=0, rd_data=0)
     if cycle >= 2:
         second = core(mem_map_rsp=second_rsp, device_halt=0)
         second_dev = idle_device(req=second.mem_map_req)

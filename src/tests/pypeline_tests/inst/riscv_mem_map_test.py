@@ -24,7 +24,7 @@ from pypeline import (
 )
 from pypeline_host import check_c_layout
 from riscv.firmware import find_gcc
-from riscv.sim_ctrl import make_sim_ctrl_device
+from riscv.tohost import make_tohost_device
 
 
 @struct
@@ -32,6 +32,11 @@ class nested_t(NamedTuple):
     low: uint8_t
     high: uint8_t
     half: uint16_t
+
+
+@struct
+class word_t(NamedTuple):
+    word: uint32_t
 
 
 @struct
@@ -48,35 +53,35 @@ class registers_t(NamedTuple):
 def test_placement_uses_device_window_and_c_alignment():
     layout = AddressMap(mmio_size=128, tohost=0x80000004)
     mm = MemoryMap(layout=layout)
-    mm.add("sim", make_sim_ctrl_device(tohost=layout.tohost))
+    mm.add("tohost", make_tohost_device(tohost=layout.tohost))
     mm.add("ctrl", ctrl_regs_t=registers_t)
     mm.add("rx", handshake_mm_read=uint32_t)
-    frozen = mm.freeze()
-    assert frozen is mm.freeze()
-    assert frozen.devices["sim"].base == layout.tohost
-    assert frozen.devices["sim"].size == 8
-    assert frozen.devices["ctrl"].base == 0x80000010
-    assert frozen.devices["ctrl"].size == 24
-    assert frozen.devices["rx"].base == 0x80000028
+    built = mm.build()
+    assert built is mm.build()
+    assert built.devices["tohost"].base == layout.tohost
+    assert built.devices["tohost"].size == 8
+    assert built.devices["ctrl"].base == 0x80000010
+    assert built.devices["ctrl"].size == 24
+    assert built.devices["rx"].base == 0x80000028
 
 
 def test_invalid_windows_are_named():
     mm = MemoryMap()
     mm.add("ctrl", ctrl_regs_t=registers_t, base=0x80000004)
     with TestCase().assertRaisesRegex(ValueError, "ctrl.*8-byte aligned"):
-        mm.freeze()
+        mm.build()
 
     mm = MemoryMap()
-    mm.add("sim", make_sim_ctrl_device())
+    mm.add("tohost", make_tohost_device())
     mm.add("ctrl", ctrl_regs_t=registers_t, base=0x80000000)
-    with TestCase().assertRaisesRegex(ValueError, "ctrl.*overlaps sim"):
-        mm.freeze()
+    with TestCase().assertRaisesRegex(ValueError, "ctrl.*overlaps tohost"):
+        mm.build()
 
     for base in (0x7FFFFFF8, 0xFFFFFFF8):
         mm = MemoryMap()
         mm.add("ctrl", ctrl_regs_t=registers_t, base=base)
         with TestCase().assertRaisesRegex(ValueError, "ctrl.*outside MMIO"):
-            mm.freeze()
+            mm.build()
 
 
 def test_device_names_are_c_identifiers_and_case_insensitive():
@@ -118,13 +123,13 @@ def test_missing_device_c_source_is_named():
             MemoryMap().add_c_sources((missing,))
 
 
-def test_frozen_map_cannot_add_device_c_sources():
+def test_built_map_cannot_add_device_c_sources():
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "device.c"
         source.touch()
         mm = MemoryMap()
-        mm.freeze()
-        with TestCase().assertRaisesRegex(ValueError, "frozen memory map"):
+        mm.build()
+        with TestCase().assertRaisesRegex(ValueError, "built memory map"):
             mm.add_c_sources((source,))
 
 
@@ -151,6 +156,22 @@ def test_c_header_checks_every_leaf_and_uses_uint8_for_nibble():
     assert "uint8_t nibble;" in header
     assert "offsetof(registers_t, array[1]) == 18" in header
     assert "offsetof(registers_t, nested.half) == 22" in header
+    proc = _gcc_header(header)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_ctrl_and_status_banks_share_one_window():
+    mm = MemoryMap()
+    mm.add("both", ctrl_regs_t=nested_t, status_regs_t=word_t)
+    with TestCase().assertRaisesRegex(ValueError, "other: choose one device"):
+        mm.add("other", ctrl_regs_t=nested_t, handshake_mm_read=uint32_t)
+    built = mm.build()
+    assert built.devices["both"].size == 8
+    assert built.inputs_t.__annotations__["both"] is word_t
+    assert built.outputs_t.__annotations__["both"] is nested_t
+    header = mm.c_header()
+    assert "static volatile both_regs_t* const mm_both" in header
+    assert "offsetof(both_regs_t, status.word) == 4" in header
     proc = _gcc_header(header)
     assert proc.returncode == 0, proc.stderr
 

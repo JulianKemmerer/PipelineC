@@ -1,5 +1,12 @@
 """Build RV32I firmware during design import and supply initialized RAM words.
 
+`build` compiles C or assembly with a bare-metal RISC-V GCC while the design
+file is imported, and `load` reads a prebuilt ELF. Both return a `Firmware`:
+the initial words of the core's instruction and data RAMs. `build` also writes
+the project it compiled (sources, generated headers, linker script and
+Makefile) into the build output's software/ folder, so the firmware can be
+rebuilt and disassembled outside Pypeline.
+
 The PipelineC firmware recipe credits MicroRV32's basic-c linker and Makefile:
 https://github.com/agra-uni-bremen/microrv32/tree/master/microrv32/sw/basic-c
 """
@@ -33,26 +40,33 @@ def find_gcc(explicit=""):
 
 def load_elf(data, windows, e_machine):
     """Return (entry address, lists of uint32 words) in the given window order."""
+    # The 52-byte ELF32 file header starts with the magic number, then class 1
+    # (32-bit) and data encoding 1 (little-endian).
     if len(data) < 52 or data[:6] != b"\x7fELF\x01\x01":
         raise ValueError("expected a 32-bit little-endian ELF")
-    # ELF32 stores the machine, entry and program-header offset in the file
-    # header. Only program headers describe the bytes loaded at runtime.
+    # At offset 18 the header holds e_machine, e_version, e_entry and e_phoff
+    # (where the program headers start); at offset 42, the size and number of
+    # program headers. Only program headers describe the bytes loaded at
+    # runtime; section headers are not read.
     machine, _, entry, phoff = struct.unpack_from("<HIII", buffer=data, offset=18)
     phentsize, phnum = struct.unpack_from("<HH", buffer=data, offset=42)
     if machine != e_machine:
         raise ValueError(f"ELF e_machine {machine}, expected {e_machine}")
     if phnum and (phentsize < 32 or phoff + phnum * phentsize > len(data)):
         raise ValueError("invalid ELF program header table")
+    # One zero-filled byte image per memory window.
     memories = []
     for base, size in windows:
         if size < 0 or size % 4:
             raise ValueError(f"window at {base:#x} needs a whole number of words")
         memories.append((base, bytearray(size)))
     for index in range(phnum):
+        # A program header's first six words: p_type, p_offset (file position),
+        # p_vaddr (load address), p_paddr, p_filesz and p_memsz.
         kind, offset, addr, _, filesz, memsz = struct.unpack_from(
             "<6I", buffer=data, offset=phoff + index * phentsize
         )
-        if kind != 1:
+        if kind != 1:  # only PT_LOAD segments are loaded
             continue
         segment = f"segment {index} at 0x{addr:08x}, {memsz} bytes"
         if filesz > memsz or (filesz and offset + filesz > len(data)):
@@ -73,6 +87,7 @@ def load_elf(data, windows, e_machine):
         else:
             if filesz:  # A disjoint NOLOAD segment such as .tohost has no image.
                 raise ValueError(f"{segment} lies outside the memory windows")
+    # The RAMs hold little-endian 32-bit words.
     return entry, [
         list(struct.unpack(f"<{len(mem) // 4}I", mem)) for _, mem in memories
     ]
@@ -85,6 +100,7 @@ class Firmware(NamedTuple):
 
 def _image(data, windows, symbol):
     # PT_LOAD virtual addresses determine word offsets in the two RAM images.
+    # The core starts at the IMEM base, so the ELF's entry point must be there.
     entry, words = load_elf(data=data, windows=windows, e_machine=EM_RISCV)
     reset_vector = windows[0][0]
     if entry != reset_vector:
@@ -94,8 +110,11 @@ def _image(data, windows, symbol):
     return Firmware(imem_init=words[0], dmem_init=words[1])
 
 
-def load(*, path, layout):
-    """Declare a prebuilt ELF and return its RAM images."""
+def load(path, layout):
+    """Return the RAM images of a prebuilt ELF.
+
+    The ELF is a build input: changing it makes the next build run again.
+    """
     from pypeline import depends_on
 
     return _image(
@@ -105,11 +124,13 @@ def load(*, path, layout):
     )
 
 
-def _linker_script(*, entry, layout):
+def _linker_script(entry, layout):
     # Explicit load segments keep ELF headers and page padding outside RAM,
     # including when a relocated window starts in the middle of a page.
-    # Loads use the data port, so even read-only C objects belong in DMEM.
-    # The upstream environment's mailbox has its own segment outside DMEM.
+    # Code goes in IMEM. Loads use the data port, so even read-only C objects
+    # (.rodata) belong in DMEM with .data. .bss is zeroed by the startup code
+    # rather than stored in the image. The upstream environment's mailbox has
+    # its own segment outside DMEM. The stack starts at the end of DMEM.
     return f"""OUTPUT_ARCH("riscv")
 ENTRY({entry})
 PHDRS
@@ -168,6 +189,9 @@ _bootstrap:
 
 
 def _makefile(gcc, commands):
+    # The exported project's Makefile: `all` runs the same compile, archive and
+    # link commands as the import-time build, and the dump-* targets
+    # disassemble or describe fw.elf with the toolchain's objdump and readelf.
     # Recipe arguments pass through both make's dollar expansion and the shell.
     def recipe(argv):
         return shlex.join(split_command=argv).replace("$", "$$")
@@ -184,6 +208,8 @@ def _makefile(gcc, commands):
     ]
     for tool, args in commands:
         if tool == "ar":
+            # Ask gcc for its archiver, run a relative answer from the project
+            # directory, and fail with a message if it does not exist.
             lookup = gcc_recipe + " -print-prog-name=ar"
             lines.extend(
                 [
@@ -214,6 +240,11 @@ def _makefile(gcc, commands):
 
 
 def _dependencies(gcc, flags, sources, directory):
+    # Ask gcc for each source's headers (-M prints a make rule for a dummy
+    # target named "input"), and return the sources and every header outside
+    # the temporary project directory. The build copies them, except the
+    # toolchain's own headers, into the project and declares them all as
+    # build inputs.
     inputs = set(sources)
     for source in sources:
         proc = subprocess.run(
@@ -236,7 +267,6 @@ def _dependencies(gcc, flags, sources, directory):
 
 
 def build(
-    *,
     sources,
     layout,
     includes=(),
@@ -246,18 +276,21 @@ def build(
     mem_map=None,
     name="firmware",
 ):
-    """Compile from a relocatable project tree and register its output files.
+    """Compile and link firmware for `layout`, and return its RAM images.
 
-    defines supplies C preprocessor definitions for the scan and the build.
-    with_traps enables Zicsr and defines WITH_TRAPS=1 for the sources.
-    mem_map adds its generated mem_map.h and its devices' C sources.
-    name is the project's directory under the output's software/ folder.
+    `sources` are C or assembly files. `includes` are header directories.
+    `defines` are C preprocessor definitions ("NAME" or "NAME=VALUE") for the
+    dependency scan and the build. `bootstrap` adds the C startup, which runs
+    main and stores its return value to `tohost`; ISA tests bring their own
+    `_start`. `with_traps` enables Zicsr and defines WITH_TRAPS=1 for the
+    sources. `mem_map` adds its generated mem_map.h and its devices' C
+    sources. `name` is the project's directory under the output's software/
+    folder.
     """
     # Keep tool discovery and ELF inspection usable by the software-only
     # test runner. Only a design build registers HDL parameters and inputs.
     from pypeline import depends_on, param, software_file
 
-    windows = layout.memory_windows()
     compiler = param(
         name="RISCV_GCC",
         default="",
@@ -281,9 +314,11 @@ def build(
         arch_flags = ["-march=rv32i_zicsr", "-DWITH_TRAPS=1"]
     cflags = arch_flags + ["-mabi=ilp32", "-O2"] + [f"-D{define}" for define in defines]
 
+    # Files written into the project rather than copied from sources.
     generated = {
         "link.ld": _linker_script(entry=entry, layout=layout).encode("utf-8"),
     }
+    # The memory map's device sources go into libdevices.a.
     library_sources = []
     if mem_map is not None:
         if mem_map.layout != layout:
@@ -292,6 +327,8 @@ def build(
         library_sources = list(mem_map.c_sources)
         includes.extend(mem_map.c_includes)
     with tempfile.TemporaryDirectory() as tmp:
+        # Scan from a temporary project holding the generated files, so a
+        # source's #include "mem_map.h" finds them.
         directory = Path(tmp)
         for relative, data in generated.items():
             (directory / relative).write_bytes(data)
@@ -302,6 +339,9 @@ def build(
             all_sources,
             directory,
         )
+        # Copy every source and header except the toolchain's own into src/,
+        # keeping their paths relative to their common ancestor directory, so
+        # the project builds anywhere with relative paths.
         toolchain = Path(gcc).resolve().parent.parent
         copied = set(all_sources) | {p for p in inputs if toolchain not in p.parents}
         ancestor = Path(os.path.commonpath([p.parent for p in copied] + includes))
@@ -316,6 +356,8 @@ def build(
         compile_flags = (
             cflags + ["-I."] + ["-I" + mirror(inc).as_posix() for inc in includes]
         )
+        # The commands below compile each translation unit to an object, archive
+        # the device objects, and link. The Makefile repeats the same commands.
         translation_units = [mirror(source).as_posix() for source in sources]
         if bootstrap:
             files["bootstrap.S"] = _BOOTSTRAP.encode("utf-8")
@@ -329,6 +371,7 @@ def build(
         ]
         executables = {"gcc": gcc}
         if library_sources:
+            # gcc names its own target archiver; check it exists before use.
             lookup = subprocess.run(
                 [gcc, "-print-prog-name=ar"],
                 cwd=directory,
@@ -359,6 +402,7 @@ def build(
                 + ["-lgcc", "-o", "fw.elf"],
             )
         )
+        # Write the whole project, then run its commands in it.
         files["Makefile"] = _makefile(gcc, commands).encode("utf-8")
         for relative, data in files.items():
             path = directory / relative
@@ -376,12 +420,16 @@ def build(
         if library_sources:
             files["libdevices.a"] = (directory / "libdevices.a").read_bytes()
         files["fw.elf"] = (directory / "fw.elf").read_bytes()
-        image = _image(data=files["fw.elf"], windows=windows, symbol=entry)
+        image = _image(
+            data=files["fw.elf"], windows=layout.memory_windows(), symbol=entry
+        )
 
+    # An edit to any source or header makes the next build compile again.
     for path in sorted(inputs):
         depends_on(path=path)
-    # Check the recipe first, since two projects by the same name will usually
-    # differ in inputs, configuration or toolchain.
+    # Export the project to the output's software/<name>/ folder. Check the
+    # recipe first, since two projects by the same name will usually differ in
+    # inputs, configuration or toolchain.
     for relative, data in sorted(files.items()):
         software_file(f"{name}/{relative}", data)
     return image

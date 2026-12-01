@@ -22,13 +22,17 @@ BUILD_ARGS = (
 
 def test_firmware_edits_invalidate_build(root):
     example = Path(__file__).resolve().parents[4] / "examples/pypeline/riscv"
-    design = Path(shutil.copy(example / "top.py", root))
-    source = root / "main.c"
-    header = root / "seed.h"
+    copy = Path(
+        shutil.copytree(
+            example, root / "example", ignore=shutil.ignore_patterns("__pycache__")
+        )
+    )
+    design = copy / "top.py"
+    source = copy / "software/checksum.c"
+    header = copy / "software/seed.h"
     header.write_text("#define SEED 12345\n")
     source.write_text(
-        '#include "seed.h"\n'
-        + (example / "main.c").read_text().replace("= 12345;", "= SEED;")
+        '#include "seed.h"\n' + source.read_text().replace("= 12345;", "= SEED;")
     )
     hw = root / "hardware"
     pypelinec(design, hw, *BUILD_ARGS)

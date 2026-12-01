@@ -1,7 +1,7 @@
 /* Fill the loopback through the fifo_in handshake register, then drain it
- * through fifo_out. FIFO_CAPACITY, defined by top.py, counts the FIFO's
- * entries and the two handshake registers. main returns 0 on success, or
- * the number of the check that failed. */
+ * through fifo_out. FIFO_CAPACITY, defined by top.py from fifo_loopback.py,
+ * counts the FIFO's entries and the two handshake registers. main returns 0
+ * on success, or the number of the check that failed. */
 
 #include "mem_map.h"
 
