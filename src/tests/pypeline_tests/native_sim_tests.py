@@ -360,6 +360,16 @@ def get_tests() -> list:
     )
     tests.append(
         Test(
+            # Reg state in @sim_output/@sim_input bodies: per call site, @hw_func
+            # instance and loop iteration, once per cycle, held when a call is
+            # skipped, and reset by the calling MAIN's policy.
+            name="sim_only_reg_state_test",
+            category="native_sim",
+            cmd=[PYPELINE_SIM, INST_DIR / "sim_only_reg_state_test.py", "--run", "20"],
+        )
+    )
+    tests.append(
+        Test(
             # dsp/fir_tb.py testbench-library end-to-end (@sim_input driver +
             # @sim_output checker); --run must exceed both tbs' deadlines.
             name="fir_sim_tb_test",
@@ -730,7 +740,8 @@ def get_tests() -> list:
     )
     # The native reset timeline under pypeline_sim.py: the cycle-0 pulse of a
     # reset pin, no pulse for a Python-driven one, a reset Wire from its
-    # logic, an unchanged reset-free timeline, and sim_call with resets off.
+    # logic, an unchanged reset-free timeline, sim_call with resets off, and
+    # the error for a Reg[T, RESET] in a simulation-only MAIN with no reset.
     tests.append(
         Test(
             name="reset_sim_timeline_test",

@@ -93,7 +93,7 @@ Within each group, bugs that affect both front ends come first, problems in the 
 | 13 | [#146][i146] | C | A `static` declared inside an `if` never updates | Yes, GHDL |
 | 14 | [#410][i410] | Both | A `sim_print` or `sim_assert` inside a called function is dropped from the VHDL when the call's result is unused, and printed once for two calls with the same inputs | Python yes, GHDL; C from the code |
 | 15 | [#353][i353] | Python | Two calls to one stateful function on one line share state in native simulation | Yes, GHDL |
-| 16 | [#355][i355] | Python | `@sim_input` ignores its arguments within a cycle | Yes |
+| 16 | [#355][i355] | Python | `@sim_input` ignores its arguments and call site within a cycle | Yes |
 | 17 | [#379][i379] | Python | Native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module | Yes, in process |
 | 18 | [#401][i401] | Python | Native simulation keeps the Python values of a struct built with `_replace()` or `_make()` | Yes |
 | 19 | [#356][i356] | Both | String literals containing `_` produce invalid VHDL | Yes, GHDL |
@@ -450,13 +450,15 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** in the issue.
 - **Workaround:** put each call on its own line.
 
-### 16. [#355][i355]: `@sim_input` ignores its arguments within a cycle
+### 16. [#355][i355]: `@sim_input` ignores its arguments and call site within a cycle
 
 - **Front ends:** Python, native simulation only (`@sim_input` does not exist in hardware).
-- **What happens:** a `@sim_input` function runs at most once per cycle through a cache keyed by the function alone, so `sample(0)` and `sample(1)` in one cycle both return `sample(0)`'s value.
-- **Where to look:** `sim_input` in `src/pypeline.py:1578-1584` (`key = id(wrapper)`).
-- **Reproduce:** in the issue.
-- **Workaround:** use a separate `@sim_input` function for each value.
+- **What happens:** a `@sim_input` function runs at most once per cycle through a cache keyed by the function alone, so every call in a cycle returns the first call's result:
+  - `sample(0)` and `sample(1)` in one cycle both return `sample(0)`'s value;
+  - a body with `Reg` state, called from two sites, advances only the registers of the site that ran first that cycle (each call site has its own registers, as a hardware call does). When the first site differs between cycles, each site's count skips: a `count()` called every cycle, after a call made only in odd cycles, returns 1, 1, 2, 2, 3.
+- **Where to look:** `sim_input` in `src/pypeline.py` (`key = id(wrapper)`). Keying the cache by the call's instance path (`_sim_current_inst_path()` plus the call's own frame), with its arguments, would make each call site its own once-per-cycle process. That changes the documented rule that every call of one `@sim_input` in a cycle shares one result.
+- **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t sim_input_cache_key_known_issue -j 1` (XFAIL while the bug is present; the log reports each form's mismatches).
+- **Workaround:** use a separate `@sim_input` function for each value, and call a stateful one from one place (normally a simulation-only `@MAIN`).
 
 ### 17. [#379][i379]: native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module
 

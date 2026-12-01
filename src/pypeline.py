@@ -2589,6 +2589,12 @@ def sim_output(fn):
     is called from in the design -- a top-level @MAIN body, or a nested
     non-MAIN helper -- not just one fixed location.
 
+    The body may also keep Reg[T] state, as a hardware function does: each call
+    site (and each enclosing instance or loop iteration) has its own registers,
+    which update once per cycle in the final pass, hold in a cycle the call is
+    skipped, and reset like registers of the MAIN that calls it. They exist only
+    in native simulation; elaboration skips the call.
+
     Known limitation: a @sim_output function that both references a wire
     directly AND uses `global x; x = ...` to mutate an unrelated plain Python
     module-level variable will only see that mutation in its own subsequent
@@ -2613,6 +2619,8 @@ def sim_output(fn):
             raise SimOnlyCallInElab(wrapper)
         if _sim_converging:
             return SimVal(0)
+        # Called directly: hw_fn reads its call site two frames out
+        # (_sim_type_wrap's _call_site_depth)
         return hw_fn(*args, **kwargs)
 
     wrapper._is_sim_output = True
@@ -2662,6 +2670,10 @@ def sim_input(fn):
     kwargs awareness) -- fine for zero-arg usage, but a @sim_input function
     called with different arguments within the same cycle returns the first
     call's cached result regardless of the later call's own arguments.
+    Likewise for Reg[T] state, which the body may keep as @sim_output's can:
+    the registers are those of the call site that ran the body, so a stateful
+    @sim_input called from several places advances only the state of whichever
+    call came first that cycle. Call a stateful one from one place.
 
     Under @MAIN it is a simulation-only @MAIN, a process of the simulator
     that runs once per cycle, when first reached (see MAIN)::
@@ -2683,6 +2695,8 @@ def sim_input(fn):
         key = id(wrapper)
         if key in _sim_input_cache:
             return _sim_input_cache[key]
+        # Called directly: hw_fn reads its call site two frames out
+        # (_sim_type_wrap's _call_site_depth)
         result = hw_fn(*args, **kwargs)
         _sim_input_cache[key] = result
         return result
@@ -9409,6 +9423,19 @@ def _sim_note_reset_mode(inst_path, reg_name, reset_mode):
         and inst_path[0][0] not in _sim_root_resets
     ):
         main = inst_path[0][0][len(_SIM_MAIN_FRAME_PREFIX) :]
+        if any(
+            f._pypeline_main.name == main and f._pypeline_main.sim_only is not None
+            for f in _main_registry
+        ):
+            # It names no clock or reset (_check_sim_only_main): it runs on the
+            # clock the hardware MAINs name (pypeline_sim._sim_reset_table)
+            raise RuntimeError(
+                f"Register '{reg_name}' is Reg[T, RESET], but the simulation-only "
+                f"@MAIN '{main}' has no reset. It resets with the primary reset "
+                f"of the one clock the design's hardware @MAINs name. Make that "
+                f"clock with make_clock(..., reset=rst) and name it in them "
+                f"(@MAIN(clk))."
+            )
         raise RuntimeError(
             f"Register '{reg_name}' is Reg[T, RESET], but @MAIN '{main}' has no "
             f"reset: its clock has no primary reset and it names none. Give one "
@@ -11937,6 +11964,12 @@ def _sim_type_wrap(fn):
     # below it (two wrapper() calls, or two make_stream_fifo instances whose
     # make_fifo models are called from one line). _sim_capture_call_loc is the
     # one call-site rule.
+    # Frames between the user's call and this wrapper: a @sim_input/@sim_output
+    # call reaches it through that decorator's own wrapper, which calls it
+    # directly, so the user's line is one frame further out. Reading the
+    # decorator's line instead would give every call of the function under one
+    # enclosing instance the same frame, so two call sites would share one Reg.
+    _call_site_depth = 2 if _sim_only_body else 1
     if SIM_RAW_INTS:
         # ── Raw-int mode: zero casting, zero SimVal creation ─────────────────
         # No arg/result casting. Values are plain Python ints throughout.
@@ -11952,7 +11985,10 @@ def _sim_type_wrap(fn):
                     )
                 return fn(*args, **kwargs)
             _sim_inst_stack.append(
-                (fn.__qualname__, _sim_capture_call_loc(_sys._getframe(1)))
+                (
+                    fn.__qualname__,
+                    _sim_capture_call_loc(_sys._getframe(_call_site_depth)),
+                )
             )
             try:
                 # See the matching comment in _run_body: scope key must be
@@ -12000,7 +12036,10 @@ def _sim_type_wrap(fn):
                     )
                 return fn(*args, **kwargs)
             _sim_inst_stack.append(
-                (fn.__qualname__, _sim_capture_call_loc(_sys._getframe(1)))
+                (
+                    fn.__qualname__,
+                    _sim_capture_call_loc(_sys._getframe(_call_site_depth)),
+                )
             )
             try:
                 new_args = list(args)

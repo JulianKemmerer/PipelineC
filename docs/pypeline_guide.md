@@ -2851,7 +2851,8 @@ Native simulation and the generated cocotb testbench drive a reset pin to 1 in c
 to 0 after it, so registers that reset start from their initial values. A reset pin that
 Python code drives (a `@sim_input`) gets no such pulse, and a reset `Wire` comes from its
 logic. `sim_call` runs with every reset inactive. Under a reset, `sim_print`,
-`sim_assert` and `@sim_output` keep running.
+`sim_assert` and `@sim_output` keep running, and the `Reg[T]` state of a `@sim_output` or
+`@sim_input` resets like a register of the `@MAIN` that calls it.
 
 ### ASIC targets
 
@@ -5503,6 +5504,27 @@ def check_out():
     print(int(out0))   # direct read, not passed in as an argument
 ```
 
+A `@sim_output` body can keep state in `Reg[T]` registers, as a hardware function does,
+such as a line buffer or a count:
+
+```python
+@sim_output
+def log_beat(data: uint32_t):
+    beats: Reg[uint32_t]          # this call's own count
+    print(f"beat {int(beats)}: {int(data)}")
+    beats += 1
+```
+
+These registers behave like registers of the function that makes the call:
+
+- each call site has its own, and so does each `@hw_func` instance or loop iteration that
+  makes the call;
+- they start from their initial values (`= value`), update once per cycle, and hold their
+  values in a cycle the call is skipped;
+- they reset like the registers of the `@MAIN` that makes the call
+  ([Which registers reset](#which-registers-reset-reset_registers));
+- they exist only in native simulation and build no hardware.
+
 ### `@sim_input` — driving simulation inputs
 
 `@sim_input` is the reverse of `@sim_output`: it runs once at the *start* of each cycle,
@@ -5539,10 +5561,13 @@ Storing it in a local (`x = in_return()`) or using it in an expression
 (`in_return() + 1`) is an error: the value only exists in simulation, so the hardware has
 nothing to build from it, while an `Input[T]` is a real top-level port.
 
-> ⚠ Calling one `@sim_input` function twice in a cycle with different arguments returns
-> the first call's value both times
-> ([#355](https://github.com/JulianKemmerer/PipelineC/issues/355)). Use a separate function
-> for each value.
+> ⚠ Every call of one `@sim_input` function in a cycle gets the first call's result. Two
+> calls with different arguments both return the first one's value, and a body with
+> `Reg[T]` state (which works as in [`@sim_output`](#sim_output--side-effects-once-per-cycle))
+> advances only the registers of the call that ran
+> ([#355](issues_inventory.md#16-355i355-sim_input-ignores-its-arguments-and-call-site-within-a-cycle)).
+> Use a separate function for each value, and call a stateful one from one place, normally
+> a simulation-only `@MAIN`.
 
 ### Simulation-only `@MAIN`s
 
@@ -5566,6 +5591,11 @@ simulated on [built hardware](README.md#simulating-a-testbench-on-built-hardware
 nothing built for it. It takes no arguments, returns nothing and names no clock or reset
 (a bare `@MAIN`, or `MAIN(fn, name=...)`); put the decorator under `@MAIN`, one kind per
 function.
+
+It runs on the clock the design's hardware `@MAIN`s name, and its `Reg[T]` registers
+reset as under the default `reset_registers="requested"`: only a `Reg[T, RESET]` resets,
+with that clock's primary reset (`make_clock(..., reset=rst)`). Without one, a
+`Reg[T, RESET]` there is an error.
 
 Keep stimulus and checks in separate `@MAIN`s: a `@sim_input` body runs before its cycle's
 wires settle, so a check there reads stale values. Native simulation runs a cycle's
@@ -5911,7 +5941,7 @@ notes give the workaround. The last column links the GitHub issue (a bug) or dis
 | Simulation | **Simulation of `vhdl()`** | Needs a model | `vhdl()`-based functions raise `NotImplementedError` in simulation unless a [`@sim_model`](#sim_model--python-simulation-models-for-hardware-functions) is attached (as `make_fifo`, `make_ram` and `make_stream_ram` do, covering `make_stream_fifo`/`make_stream_auto_pipeline` too) | — |
 | Simulation | **Two calls to one stateful function on the same source line** | Wrong in native simulation | Native simulation tells call sites apart by source line, so `acc(a) + acc(b)` shares one register there but has two in hardware. Put each call on its own line (see [`sim_call`](#sim_call--single-function-simulation)) | [#353](https://github.com/JulianKemmerer/PipelineC/issues/353) |
 | Simulation | **More than one clock** | Not supported | Native simulation and generated cocotb testbenches run one clock. Native simulation refuses a design whose `@MAIN`s name more than one clock, two rates or two named clocks of one rate, naming the clocks and the `@MAIN`s on each; bare `@MAIN`s name no clock and do not count (see [Simulation across clocks](#simulation-across-clocks)). Build with `--comb --no_synth` and drive `top` from a VHDL testbench of your own | [#354](https://github.com/JulianKemmerer/PipelineC/issues/354), [#342](https://github.com/JulianKemmerer/PipelineC/discussions/342) |
-| Simulation | **`@sim_input` called with different arguments in one cycle** | Wrong in native simulation | The once-per-cycle cache ignores arguments, so every call in a cycle returns the first call's value. Use one function per value | [#355](https://github.com/JulianKemmerer/PipelineC/issues/355) |
+| Simulation | **`@sim_input` called with different arguments, or a stateful one from several places, in one cycle** | Wrong in native simulation | The once-per-cycle cache ignores arguments and call sites, so every call in a cycle returns the first call's value, and only that call advances its `Reg[T]` state. Use one function per value, and call a stateful one from one place | [#355](https://github.com/JulianKemmerer/PipelineC/issues/355) |
 | Simulation | **A `@sim_input` result stored in a local, or used inside an expression** | Rejected | `x = stim()` and `stim() + 1` raise a clear error in native sim (at import) and in elaboration. Declare a module-level `Input[T]` and assign the call to it as its own statement (`in0 = stim()`); it becomes a real top-level port (see [`@sim_input`](#sim_input--driving-simulation-inputs)) | — |
 | Simulation | **`sim_print`/`sim_assert` in a function whose result is unused, or in two calls with the same inputs** | Wrong in VHDL simulation | The generated VHDL leaves out a call whose result nothing reads, with its prints and checks, and keeps one of two calls with the same inputs, so a failing check there can pass in GHDL. Use the result (printing it is enough) and give each call its own inputs | [#410](https://github.com/JulianKemmerer/PipelineC/issues/410) |
 | Simulation | **`sim_wave` signals in HDL simulation** | Not supported | `sim_wave` and the stream perf probes record in native simulation only. Elaboration deletes them, so GHDL's `--wave` dump has the generated VHDL's own signals instead | — |

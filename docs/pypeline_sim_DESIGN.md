@@ -172,7 +172,10 @@ def wrapper(*args, **kwargs):
             raise TypeError(f"{fn.__qualname__!r} has Reg[T]/Feedback[T] state and "
                             f"cannot be called outside sim_call()")
         return fn(*args, **kwargs)   # elaborator probe → fall through to raw fn
-    _sim_inst_stack.append((fn.__qualname__, _sim_capture_call_loc(sys._getframe(1))))
+    # _call_site_depth: 1, or 2 under @sim_input/@sim_output's own wrapper
+    _sim_inst_stack.append(
+        (fn.__qualname__, _sim_capture_call_loc(sys._getframe(_call_site_depth)))
+    )
     try:
         new_args = [_sim_cast_call_arg(param_type, a) for ...]   # strict and loose only
         return _run_body(new_args, kwargs)   # scoped registrations, model or body, result cast
@@ -1142,7 +1145,8 @@ Both are solved by **`_build_reg_sim_func`** + the **instance path stack** in `_
 `_sim_inst_stack` is a module-level list. Every `@hw_func`/`@MAIN` wrapper, stateless ones
 included, pushes `(func_qualname, (filename, lineno, col_offset, end_col_offset))` before
 calling and pops in `finally` ([The Wrapper](#the-wrapper-an-instance-frame-on-every-call)).
-The `call_loc` tuple is read from the **caller's** frame (`sys._getframe(1)`, through
+The `call_loc` tuple is read from the **caller's** frame (`sys._getframe(1)`, or the
+frame past a simulation-only decorator's wrapper as below, through
 `_sim_capture_call_loc`) so that two calls to the same function at different source lines
 produce different entries — as the hardware elaborator produces distinct instance names
 from `_loc_str`. So a stateful instance's path names every hardware call above it, and two
@@ -1154,7 +1158,13 @@ implementation is called from the same line of `SimVal._dispatch_binary`, so all
 stateful implementation share one state
 ([known issue](issues_inventory.md#40-414i414-an-operator-implementation-with-reg-state-crashes-elaboration-and-native-simulation-gives-all-its-uses-one-state)).
 Library hardware functions are unaffected: their calls come from their callers' own
-lines, and the frames above them tell their instances apart.
+lines, and the frames above them tell their instances apart. The `@sim_output` and
+`@sim_input` decorators put a wrapper of their own between the user's call and the
+`_sim_type_wrap` wrapper, so for those functions (`_pypeline_sim_only`) the wrapper reads
+its call site one frame further out, `sys._getframe(_call_site_depth)` with a depth of
+2, set at decoration time. Reading the decorator's line instead would give every call of
+the function under one enclosing instance the same frame, and two call sites in one body
+would share one `Reg`.
 
 Other code pushes frames of its own on the same stack: AUTO_PIPELINE
 (`AUTO_PIPELINE:<key>`, for its delay line), AUTO_FSM, the fixed-pipeline graph
@@ -1863,6 +1873,25 @@ code reading the true module attribute externally (e.g. an `atexit`-registered c
 function) won't observe the change. Functions that don't reference a wire directly (the
 common case) are unaffected — they always run unmodified, sharing the real live globals.
 
+**`Reg` state.** `_sim_type_wrap` builds the body through `_build_reg_sim_func`, as for
+any hardware function, so a `@sim_output` body may declare `Reg[T]` registers
+(`console.print_byte` in `include/pypeline/cpu/console.py` keeps its line buffer in them).
+The wrapper's `_sim_converging` check returns before it calls the `_sim_type_wrap`
+wrapper, so the body, with its register reads and writes, runs only in the final pass.
+The registers are keyed by the call's instance path like any others: the call's own frame,
+at the user's call site ([Instance Path Stack](#instance-path-stack)), below the frames of
+the `@hw_func` instances, loop iterations and MAIN root that make the call. Their writes go
+to the cycle's `_sim_reg_write_buffer` and commit at the edge
+([Register Commit Timing](#register-commit-timing)). The buffer alone keeps the state to
+one update per cycle, since every run of the body in a cycle reads the committed value;
+the convergence check is what keeps the body's other side effects (prints, Python state)
+to one per cycle. A call skipped in a cycle writes nothing, so its registers hold.
+`_sim_apply_resets` resets them under the MAIN of their root frame, so they follow the
+policy of the MAIN that makes the call. A simulation-only MAIN is its own root
+([Simulation-only `@MAIN`s](#simulation-only-mains)). The elaborator deletes the call
+([`PY_TO_LOGIC_DESIGN.md`](PY_TO_LOGIC_DESIGN.md#sim_output--sim_input-calls--elaborator-skip)),
+so these registers exist only in native simulation.
+
 ### `@sim_input` — Driving Simulation Inputs
 
 `@sim_input` is the temporal/directional mirror of `@sim_output`: instead of firing once at
@@ -1909,10 +1938,18 @@ The cache (`pypeline._sim_input_cache`) is reset once per cycle: at the top of
 `sim_call()` invocation for Layer 1, where each top-level call represents one clock cycle.
 `sim_reset()` also clears it.
 
-**Known limitation:** the cache key is the function identity only (no args/kwargs
-awareness) — a `@sim_input` function called with different arguments within the same cycle
-returns the first call's cached result regardless of the later call's own arguments
-([#355](https://github.com/JulianKemmerer/PipelineC/issues/355)).
+**`Reg` state** works as in [`@sim_output`](#sim_output--controlled-side-effects), with
+the same call-site frame and buffered writes, but the body runs at the cycle's first call,
+often in a convergence pass, and the cache answers the rest. So the registers that advance
+are those of the call site that ran the body. With one call site (normally a
+simulation-only MAIN) they behave as a hardware call's registers do.
+
+**Known limitation:** the cache key is the function identity only (no args/kwargs or
+call-site awareness) — a `@sim_input` function called with different arguments within the
+same cycle returns the first call's cached result regardless of the later call's own
+arguments, and a stateful one called from several sites advances each site's registers
+only in the cycles that site's call comes first
+([#355](issues_inventory.md#16-355i355-sim_input-ignores-its-arguments-and-call-site-within-a-cycle)).
 
 ### Simulation-only `@MAIN`s
 
@@ -1940,6 +1977,15 @@ decides what the call does:
 
 Because the final pass runs MAINs in registration order and `sim_finish()` ends the pass
 where it is called, the MAIN that finishes is registered after the checkers.
+
+Its reset comes from `pypeline_sim._sim_reset_table` as a bare hardware MAIN's does:
+`_resolve_main_reset` with no `MAIN(reset=)` and the `"requested"` policy, since
+`_check_sim_only_main` allows neither, on the run's one clock (the clock the hardware
+MAINs name). So the `Reg[T, RESET]` registers below its root frame reset with that clock's
+primary reset, and its plain ones never do. Without such a reset, `_sim_note_reset_mode`
+raises for a `Reg[T, RESET]` there. For a simulation-only MAIN (found in `_main_registry`
+by its root frame's name) the message asks for that clock's `make_clock(..., reset=)`, not
+the `MAIN(reset=)` it cannot take.
 
 What a simulation-only MAIN is left out of:
 

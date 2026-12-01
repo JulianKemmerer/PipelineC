@@ -22,6 +22,7 @@ import sys
 from common import (
     EXAMPLES_PYPELINE_DIR,
     INST_DIR,
+    PYPELINE_SIM,
     PYPELINE_SIM_DEBUG,
     PYPELINEC,
     SYN_TOOL_ARGS,
@@ -125,6 +126,18 @@ def get_tests() -> list:
             name="native_struct_replace_cast_known_issue",
             category="known_issues",
             cmd=[INST_DIR / "native_struct_replace_cast_test.py"],
+            expect_fail=True,
+        )
+    )
+    # A @sim_input's once-per-cycle cache is keyed by the function alone: its
+    # calls in one cycle all get the first call's result, whatever their
+    # arguments, and a body with Reg state advances only the registers of the
+    # call site that ran first. Both forms are reported in one run. Issue #355.
+    tests.append(
+        Test(
+            name="sim_input_cache_key_known_issue",
+            category="known_issues",
+            cmd=[PYPELINE_SIM, INST_DIR / "sim_input_cache_key_test.py", "--run", "20"],
             expect_fail=True,
         )
     )
