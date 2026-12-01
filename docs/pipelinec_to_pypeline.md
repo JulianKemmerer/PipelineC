@@ -633,6 +633,10 @@ name: Inst[name_mcp_func]
 # The same ports as 8c: name.stream_in_if and name.stream_out_if
 ```
 
+`DECL_VALID_READY_MCP_FUNC`, the same wrapper used as a local function rather than a
+global instance, is `make_stream_multi_cycle(func, ncycles)` called like any function. It
+takes `in_t` and `out_t` from `func`'s annotations instead of as arguments.
+
 See [pypeline_guide.md: Multi-Cycle Paths: `MULTI_CYCLE[...]`](pypeline_guide.md#multi-cycle-paths-multi_cycle).
 
 ### 8g. Stream wrapper for AUTO_FSM — `make_stream_auto_fsm`
@@ -809,6 +813,13 @@ if my_stream_in.valid & downstream_ready:
 See [pypeline_guide.md: Bidirectional Ports: `@interface`](pypeline_guide.md#bidirectional-ports-interface) and
 [AXI-Stream: `axis_t`](pypeline_guide.md#axi-stream-axis_t).
 
+### Serializers and structs on AXI-Stream
+
+| PipelineC | pypeline | Differences |
+|---|---|---|
+| `serializer_in_to_out`, `deserializer_in_to_out` | `make_serializer`, `make_deserializer` ([guide](pypeline_guide.md#byte-stream-serialization-make_serializer--make_deserializer)) | Any value size works: the last beat's `keep` gives the count (the C macros hung on a size the bus width doesn't divide). The deserializer takes a beat in the cycle it outputs a value; `registered_ready=True` gives the C version's registered `ready`, with its one-cycle bubble per value |
+| `axis_packet_to_type`, `axis_to_type`, `type_to_axis` | `make_axis_to_type`, `make_type_to_axis` ([guide](pypeline_guide.md#struct--axi-stream-make_axis_to_type--make_type_to_axis)) | `tkeep` is produced on transmit and used on receive (the C code sent all ones and ignored it on receive). A frame that ends mid-value is dropped and the stream resynchronized; `on_runt="ignore"` keeps the C behavior, which put every later value out of step |
+
 ---
 
 ## 11. Synthesis Pragmas
@@ -829,7 +840,7 @@ Most PipelineC `#pragma` annotations have a direct pypeline equivalent.
 | `CDC2(type, name, registered, in)` | two `Reg[T]` in the reading function, fed from an async wire | [Synchronizing in the reader](pypeline_guide.md#synchronizing-in-the-reader) |
 | `xil_cdc2_bit(x)` | a `vhdl()` function wrapping `xpm_cdc_single` | [Raw VHDL Passthrough](pypeline_guide.md#raw-vhdl-passthrough-vhdl) |
 | an asynchronous pin, `DECL_INPUT_REG` + `CDC2` | `pin: Input[T, ASYNC]`, synchronized by registers in the reader | [Pins with a stated clock](pypeline_guide.md#pins-with-a-stated-clock) |
-| `CLK_MHZ(w, 1.0)` on a global written by a clock-divider `MAIN` | `w: Wire[uint1_t] = make_clock(1.0)`, written by a `@MAIN` on another clock | [Clocks made by logic](pypeline_guide.md#clocks-made-by-logic) |
+| `CLK_MHZ(w, 1.0)` on a global written by a clock-divider `MAIN` ([internal_clocks.c](../examples/internal_clocks.c)) | `w: Wire[uint1_t] = make_clock(1.0)`, written by a `@MAIN` on another clock | [Clocks made by logic](pypeline_guide.md#clocks-made-by-logic) |
 | `GLOBAL_STREAM_FIFO` / `GLOBAL_FIFO` across clocks | `name: Fifo[T] = global_fifo(n)` or `global_async_fifo(n)` | [Clock-Crossing FIFOs](pypeline_guide.md#clock-crossing-fifos) |
 | libraries that cross clocks: the shared resource bus with host clocks, debug probes to the UART clock | one global FIFO per channel or probe | [Clock-Crossing FIFOs](pypeline_guide.md#clock-crossing-fifos) |
 | `IO_PAIR`, `ID_INST` | not needed: a global FIFO is one declaration, used by one function per end | [`Fifo[T]`](pypeline_guide.md#fifot--global-fifos) |

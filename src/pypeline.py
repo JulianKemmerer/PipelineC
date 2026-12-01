@@ -8261,7 +8261,7 @@ def type_from_bytes(t, data, endian: str = "little"):
 # What gets written into a build's `<out_dir>/software/pypeline_host_types.py` --
 # the standalone, stdlib-only module a host program copies to a machine that
 # has no Pypeline checkout (see src/pypeline_host.py for the generator, and
-# docs/pypeline_guide.md's "Host-Side Generated Types").
+# docs/pypeline_guide.md#host-type-export-declarations).
 #
 # Registration is automatic at the choke point EVERY hardware serialization
 # path already goes through: make_type_to_bytes / make_type_from_bytes. The

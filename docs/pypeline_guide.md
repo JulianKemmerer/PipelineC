@@ -1,11 +1,10 @@
 # Pypeline HDL Language Guide
 
-Pypeline is the Python front-end for PypelineC. This guide describes the
-Pypeline HDL source language: its syntax, types, APIs, hardware meaning, and
-source-level restrictions. Commands, build modes, synthesis backends, and
-generated files are documented in the [Tools & CLI](README.md#tools--cli) guide.
-
-For getting started information see the [README](README.md).
+This guide describes the Pypeline language: its syntax, types and libraries, and what each
+construct means in hardware. To install and run `pypelinec`, start with the
+[README](README.md); its [Tools & CLI](README.md#tools--cli) section covers commands,
+build modes, synthesis tools and output files. Coming from the PipelineC C front end?
+[pipelinec_to_pypeline.md](pipelinec_to_pypeline.md) translates its patterns.
 
 ## Table of Contents
 
@@ -87,35 +86,27 @@ For getting started information see the [README](README.md).
 
 ## What is Pypeline?
 
-Pypeline lets you describe digital hardware using Python syntax.
-A design file is a regular Python module.
-Module-level code (constants, type definitions, helper factories) runs as plain Python at
-compile time.
-Functions whose arguments and return value carry type annotations describe hardware
-circuits; the compiler translates their bodies into logic and emits VHDL via the
-PypelineC backend.
+Pypeline describes digital hardware in Python. A design file is a regular Python module:
+module-level code (constants, type definitions, helper factories) runs as plain Python
+when the design is loaded, and functions whose arguments and return value carry type
+annotations describe hardware circuits, which the compiler translates into VHDL.
 
-The mental model: **a hardware-annotated function is a circuit module**,
-not a subroutine.
-Its inputs and outputs are wires, its local variables are signals, and every line of its
-body describes combinational or sequential logic.
+**A hardware function is a circuit module, not a subroutine.** Its arguments and return
+value are ports, its local variables are wires, and every line of its body describes
+combinational or sequential logic. Pure (combinational) functions can be pipelined
+automatically: you write the dataflow, and the tool inserts registers where they are
+needed to meet the target clock frequency.
 
-Pure (combinational) functions can be automatically pipelined by PypelineC to meet timing —
-you write the dataflow, the tool inserts pipeline registers wherever needed to hit the
-target clock frequency.
-
-Pypeline is actively evolving; see [Limitations](#limitations--not-yet-supported) for known gaps before you dive in.
+Pypeline is actively evolving; see [Limitations](#limitations--not-yet-supported) for
+known gaps.
 
 ---
 
 ## Worked Example: VGA Test Pattern
 
-This is a complete, real design example. Each piece used here (registers,
-bit-slicing, structs, top-level entry points, global wires, simulation hooks, factory
-functions) is explained in its own section later in this guide; this walkthrough links to
-each of them at first use.
-
-See the full design that generates a colour test pattern on a VGA monitor at `examples/pypeline/vga_test_pattern.py`.
+A complete design that draws a colour test pattern on a VGA monitor:
+[examples/pypeline/vga_test_pattern.py](../examples/pypeline/vga_test_pattern.py). Each
+piece it uses is explained in its own section later; the walkthrough links to them.
 
 ### Imports
 
@@ -143,37 +134,28 @@ generates VGA sync signals and pixel coordinates.
 
 Module-level Python in a design (factory calls, `make_ram(init=...)`, `MAIN()`, `param()`,
 a helper that compiles firmware) runs on **every import** of the design, and one
-`pypelinec` run can import it several times. A build imports it again once it knows a
-pipeline's depth, so that hardware sized from `.latency` uses the built value. Native
-simulation imports it for its own run.
-
-**Import-time code must be repeatable.** Run again with the same inputs, it gives the
-same hardware and leaves nothing behind that breaks the next run of it. Running a
-compiler again is fine. These are not:
+`pypelinec` run imports it several times: a build imports it again once it knows a
+pipeline's depth, and native simulation imports it for its own run. So import-time code
+must be repeatable: given the same inputs, it builds the same hardware and leaves nothing
+behind that breaks the next import. Running a compiler again is fine. These are not:
 
 - appending to a file, or counting across imports;
-- writing to a fixed shared path, which a build of the same design in another
-  `--out_dir` may be writing at the same time (use a private temporary directory);
+- writing to a fixed shared path that a build in another `--out_dir` may be writing too
+  (use a private temporary directory);
 - results that depend on the time or on randomness;
 - changing state in modules that are not imported again (`pypeline`, the standard
   library, installed packages).
 
-Keep the files an import reads unchanged while a build runs: each import reads them
-again, and a later pass that sees other contents builds other hardware. For a file
-declared with `depends_on` (below) the build then prints a warning, and the next build
-builds again.
+Keep the files an import reads unchanged while a build runs: a later pass that reads
+other contents builds other hardware. There is no way to run import-time code once per
+build. Call a firmware helper on every import, right before passing its image to
+`make_ram(init=...)` (the same sources give the same image), and do anything that must
+happen exactly once in the script that launches `pypelinec`.
 
-**Known limitation:** Pypeline has no mechanism to run import-time code once per build
-or to carry its result from one import to the next. For firmware, call the build helper
-on every import, right before passing its image to `make_ram(init=...)`; given the same
-sources it returns the same image. For an action that must happen exactly once, run it
-in the script that launches `pypelinec` and have the design read its output.
-
-**Declare the files the import reads.** A build records the Python files it imported,
-and a repeat build of the same top is up to date only while they are unchanged
-([Output directories](README.md#output-directories---out_dir)). Any other file the
-import reads (a ROM image, the C sources and headers a firmware helper compiles, an
-ELF named by a parameter) counts only once the import declares it with `depends_on`:
+**Declare the files the import reads.** A repeat build of the same top is
+[up to date](README.md#output-directories---out_dir) only while the files it read are
+unchanged. The build tracks its Python files itself; declare any other file the import
+reads (a ROM image, the sources a firmware helper compiles) with `depends_on`:
 
 ```python
 from pathlib import Path
@@ -184,20 +166,15 @@ words = [int(w) for w in words_file.read_text().split()]
 rom = make_ram(uint8_t, 4, ports=("r",), read_latency=0, init=words)
 ```
 
-`depends_on(path)` returns `path`, so it can wrap the read: `depends_on(p).read_text()`
-for a `Path`, `open(depends_on(p))` for a string. Once a declared file changes, the next
-build of that top builds again, and a testbench simulated on the earlier build refuses
-to run. Declare the inputs, not what the import generates: a firmware helper declares
-the sources it passes to gcc, not the ELF it writes to a temporary directory. A file the
-import reads without declaring it is not checked: after editing one, build with
-`--rebuild`.
-
-The [RISC-V firmware helper](../include/pypeline/riscv/pypeline_riscv_guide.md#building-firmware)
-uses gcc's dependency list to declare the C and assembly sources, project headers and
-toolchain headers it reads during import.
-
-Use [simulation hooks](#initial--final--startend-of-run-hooks) for setup and checks that
-belong to a simulation.
+`depends_on(path)` returns `path`, so it can wrap the read: `depends_on(p).read_text()`,
+or `open(depends_on(p))`. Once a declared file changes, the next build of that top builds
+again, and a testbench simulated on the earlier build refuses to run. Declare inputs, not
+generated files: a firmware helper declares the sources it passes to gcc, not the ELF it
+writes (the
+[RISC-V firmware helper](../include/pypeline/riscv/pypeline_riscv_guide.md#building-firmware)
+does this). After editing a file the import reads without declaring it, build with
+`--rebuild`. For setup and checks that belong to a simulation, use
+[simulation hooks](#initial--final--startend-of-run-hooks).
 
 ### Combinational pixel function
 
@@ -249,13 +226,14 @@ def capture_pixel(sig, px):
     ...
 ```
 
-`@sim_output` marks this as simulation-only — see [Simulation](#simulation).
-The hardware compiler skips it entirely; complete-design native simulation calls it once
-per clock cycle after wire convergence.
+`@sim_output` marks a simulation-only function
+([`@sim_output`](#sim_output--side-effects-once-per-cycle)): the hardware compiler skips
+it, and simulation calls it once per clock cycle. One frame of 640×480 video is
+800 × 525 = 420,000 cycles, so this simulates one frame:
 
-One frame of 640×480 video at 25 MHz is 800 × 525 = 420,000 cycles. See
-[Tools & CLI](README.md#tools--cli) for commands that simulate this source or build it
-for the selected device.
+```
+pypelinec examples/pypeline/vga_test_pattern.py --sim --comb --run 420000
+```
 
 ### Reference: HDL concept → Pypeline syntax
 
@@ -272,9 +250,6 @@ For readers coming from a traditional HDL (or the PipelineC C front end):
 | State machine | `AUTO_FSM(...)`, or a hand-written `Reg[state_t]`-based FSM |
 
 ### Reference: Python construct → hardware meaning
-
-This is the positive-space complement to [Limitations](#limitations--not-yet-supported)
-(the negative space) — cross-reference the two rather than re-deriving restrictions here.
 
 | Python construct | Meaning | Restriction |
 |---|---|---|
@@ -351,119 +326,68 @@ From a user's perspective:
 
 ## Python vs Hardware Execution
 
-**Python executes the elaboration; hardware is what the annotated function describes.**
-That single sentence is the whole mental model — every rule in this section is just that
-idea worked out for a specific piece of syntax.
+**Python runs the elaboration; hardware is what the annotated function describes.**
+Every rule in this section follows from that:
 
-- **Module-level Python code runs once, at elaboration time.** Constants, type
-  definitions, factory calls — none of it is hardware; it's the plain Python that
-  *produces* hardware descriptions.
-- **A hardware-annotated function is a circuit module, not a subroutine.** Calling it
-  doesn't "run" it in the software sense — it instantiates hardware (see
-  [Calling Functions](#calling-functions)).
-- **`if`/`else` on a hardware value becomes a MUX**, not a branch. Both arms are
-  elaborated into real logic; a multiplexer picks between their results every cycle (see
-  [Control flow](#your-first-hardware-function)).
-- **`for`/`while` loops are unrolled at compile time.** The loop variable is a plain
-  Python value (an int, or any other compile-time-constant object — a tuple, a string,
-  whatever the loop iterates over); the compiler emits one copy of the loop body per
-  iteration (see [`for`/`while` → loop unrolling](#your-first-hardware-function)).
-- **Registers have cycle semantics, not variable semantics.** A `Reg[T]` read returns
-  the value latched at the *previous* clock edge; a write schedules the value latched at
-  the *next* one (see [Registers: `Reg[T]`](#registers-regt)).
-- **Each call site instantiates a distinct piece of hardware.** Two calls to the same
-  function are two separate circuits with independent state, not two invocations of
-  shared code (see [Each call site is a separate instance](#calling-functions)).
+- **Module-level code runs once, at elaboration time.** Constants, type definitions and
+  factory calls are not hardware; they are the Python that produces hardware.
+- **Calling a hardware function instantiates it.** Two calls are two separate circuits
+  with independent state ([Calling Functions](#calling-functions)).
+- **`if`/`else` on a hardware value becomes a MUX,** not a branch: both arms become
+  logic, and a multiplexer picks between their results every cycle
+  ([Control flow](#control-flow)).
+- **`for`/`while` loops unroll at elaboration time.** The loop variable is a plain Python
+  value, and the body is emitted once per iteration.
+- **Registers have cycle semantics.** A `Reg[T]` read returns the value latched at the
+  previous clock edge, and the value written by the end of the cycle is latched at the
+  next one ([Registers](#registers-regt)).
 
 ### What compile-time Python may do
 
-Because module-level code (and the Python surrounding a hardware function's elaboration)
-runs before any hardware exists, it can do things a hardware function's body cannot:
+Because module-level code runs before any hardware exists, it can do what a hardware
+function's body cannot:
 
-- **Build specialised hardware with factories** — an ordinary Python closure that
-  returns a hardware function, parameterised by type/width/count. See the
-  [size-parametric factory example](#size-parametric-example) in
-  [Parametric Hardware with Factory Functions](#parametric-hardware-with-factory-functions).
-- **Use `range(N)` as a compile-time loop bound** — `N` must be a plain Python integer
-  known at elaboration time, not a hardware signal.
-- **Generate types and functions on demand** — `make_uint_t(N)`, `make_fixed_t(I, F)`,
-  a factory-built `@struct`, and similar all run as ordinary Python producing a new type
-  or function object.
-- **Compute constants** — arithmetic on plain Python `int`/`float` values, list/dict
-  comprehensions building lookup tables, anything that resolves to a fixed value before
-  synthesis.
-- **Introspect types** — `T.typeof(field)`, `hw_arg_types(func)`, `hw_return_type(func)`
-  read a type's/function's structure at elaboration time to build code that adapts to it.
+- build specialized hardware with [factories](#parametric-hardware-with-factory-functions),
+  ordinary Python functions that return a hardware function or type;
+- generate types on demand: `make_uint_t(N)`, `make_fixed_t(I, F)`, a factory-built
+  `@struct`;
+- compute constants and lookup tables with any Python (comprehensions, math, numpy);
+- introspect types: `T.typeof(field)`, `hw_arg_types(func)`, `hw_return_type(func)`.
 
-None of this produces hardware by itself — it produces the *Python objects* (functions,
-types, constants) that, once called/used inside a hardware-annotated function, do.
+None of this is hardware by itself; it makes the functions, types and constants that
+become hardware when a hardware function uses them.
 
 ### Glossary
 
-**Software vocabulary, as used in this guide:**
-
-| Term | Meaning here |
+| Term | Meaning in this guide |
 |---|---|
-| Closure | A Python function that captures variables from an enclosing factory call — how parametric hardware is built |
-| Factory | A plain Python function that *returns* a hardware function or type, specialised by its arguments |
-| Decorator | `@hw_func`, `@MAIN`, `@struct`, etc. — Python syntax that tags a function/class for the elaborator |
+| Factory | A plain Python function (usually a closure) that returns a hardware function or type, specialized by its arguments |
+| Decorator | `@hw_func`, `@MAIN`, `@struct`, ...: Python syntax that tags a function or class for the compiler |
+| Register | A flip-flop: stores one value and updates on the clock edge (`Reg[T]`) |
+| Wire | A signal with no memory, recomputed every cycle (a local variable, or `Wire[T]`) |
+| MUX | A multiplexer: the hardware an `if` or ternary compiles to |
+| Port | An input or output of a hardware module: an argument, the return value, or `Input[T]`/`Output[T]` |
+| Elaboration time, compile time | When plain Python runs: module-level code, factories, loop unrolling |
+| Native simulation | Python simulation of the Pypeline source (`sim_call`, or `pypelinec --sim`) |
+| VHDL simulation | A simulator such as GHDL running the generated VHDL |
 
-**Hardware vocabulary, as used in this guide:**
-
-| Term | Meaning here |
-|---|---|
-| Register | A flip-flop: stores one value, updates on the clock edge (`Reg[T]`) |
-| Wire | A named signal path with no memory, recomputed every cycle (a local variable, or `Wire[T]`) |
-| MUX | A multiplexer — the hardware an `if`/ternary compiles to |
-| Port | An input/output of a hardware module (`Input[T]`/`Output[T]`, or a function argument/return value) |
-
-**The four execution worlds this codebase has** — a given line of code or a given
-"cycle" always belongs to exactly one of these, and mixing them up is the single most
-common source of confusion:
-
-| World | What's actually running |
-|---|---|
-| Elaboration time | Plain Python, at compile time — module-level code, factories, `for` loop unrolling |
-| Hardware cycle time | Real clock edges on real (or synthesized) silicon |
-| Native simulation time | Python simulation of Pypeline source through `sim_call` or the complete-design simulator |
-| VHDL simulation time | cocotb + GHDL simulating the actual generated VHDL |
-
-This guide uses "elaboration time" and "compile time" interchangeably for the first row —
-"elaboration time" when describing *when* code runs, "compile-time constant"/"compile-time
-loop bound" as the idiomatic adjective form for a value known at that point. Both name the
-same world.
-
-Native and VHDL simulation *should* always agree. Do not collapse these two into one
-"simulation" world when a passage is distinguishing them. The
-[`sim_print(..., debug=True)`](#sim_print-debugtrue--tagged-prints) source annotation
-marks observations that the cycle-diff tooling can compare.
-
-Later sections use inline **Compile time:** / **Hardware:** / **Simulation:** labels
-wherever a passage risks ambiguity about which of these worlds is being discussed.
+Native and VHDL simulation should always agree; this guide says where they can differ.
 
 ---
 
 ## Simulation
 
-Pypeline source can be simulated directly in Python. This section covers the language
-APIs for decorating and calling functions. The rest of the
-simulation feature set — `@sim_output`/`@sim_input`, `sim_print`/`sim_assert`/`sim_finish`,
-`@initial`/`@final` start/end hooks, `@sim_model`, debug-tagged output, and waveforms with
-`sim_wave` — is reference material covered in
-[Simulation Reference](#simulation-reference) in Part VI, once you've got the basics down.
-
-**Testbenches run on the built design.** Keep the hardware top, with its real input and
-output ports, in its own file, and import its modules from the testbench. Build the top,
-then simulate the testbench in the top's output directory
-(`pypelinec tb.py --sim --run all --out_dir <the top's>`): the testbench runs natively with
-the latencies that build chose, and builds nothing itself. Building a testbench top would
-time hardware that synthesis may have cut down around constant or `@sim_input` stimulus.
-See [Simulating a testbench on built hardware](README.md#simulating-a-testbench-on-built-hardware).
+Pypeline source can be simulated directly in Python: one function at a time with
+`sim_call`, or a complete design with `pypelinec --sim`
+([Simulation](README.md#simulation) in Tools & CLI). This section covers the basics;
+[Simulation Reference](#simulation-reference) covers testbench functions, console output,
+waveforms and simulation models.
 
 ### `@hw_func`
 
-Decorate hardware helper functions with `@hw_func`.
-This is required for register simulation and is harmless on combinational-only functions.
+Decorate hardware helper functions with `@hw_func`. Simulation needs it on a function
+with registers (`Reg[T]` or `Feedback[T]`), and it is harmless on a combinational one.
+`@MAIN` implies `@hw_func`.
 
 ```python
 from pypeline import hw_func, uint32_t, Reg
@@ -475,65 +399,41 @@ def accumulator(data: uint32_t) -> uint32_t:
     return acc
 ```
 
-`@MAIN` implies `@hw_func`; you do not need both.
-
 ### `sim_call` — single-function simulation
 
 ```python
-from pypeline import sim_call, sim_reset, uint32_t
+from pypeline import sim_call, sim_reset
 
-sim_reset()                          # reset to power-on state (non-zero inits restored too)
-
-r0 = sim_call(accumulator, 10)       # cycle 1: acc=0+10=10, returns 10
-r1 = sim_call(accumulator, 5)        # cycle 2: acc=10+5=15, returns 15
-assert r0 == 10
-assert r1 == 15
+sim_reset()                          # power-on state, non-zero initial values included
+r0 = sim_call(accumulator, 10)       # cycle 1: acc=0+10, returns 10
+r1 = sim_call(accumulator, 5)        # cycle 2: acc=10+5, returns 15
+assert (r0, r1) == (10, 15)
 ```
 
-Each call to `sim_call` advances the function by one clock cycle.
-Call `sim_reset()` at the start of each independent test.
+Each `sim_call` advances the function by one clock cycle; call `sim_reset()` at the start
+of each independent test. Each call site of a stateful function keeps its own registers,
+as in hardware ([Each call site is a separate instance](#each-call-site-is-a-separate-instance)).
+`sim_zero(T)` builds the typed zero an uninitialized `Reg[T]` starts with, for any scalar,
+struct or array type, and `sim_wire_reset()` clears only the global wires' values.
 
-`sim_zero(T)` constructs the same correctly typed recursive zero that an
-uninitialized `Reg[T]` receives. It works for scalars, structs, arrays, and their
-combinations, and is useful when a generic `@sim_model` needs an empty output value.
-`sim_wire_reset()` clears only simulated global-wire values and ownership claims while
-leaving register/model state intact; ordinary tests normally want the broader
-`sim_reset()`.
+> ⚠ Simulation tells call sites apart by source line: two calls to one stateful function
+> on one line, such as `accumulator(a) + accumulator(b)`, share one register in
+> simulation but are two in hardware
+> ([#353](https://github.com/JulianKemmerer/PipelineC/issues/353)). Put each call on its
+> own line.
 
-### Registers in simulation — multiple instances
+### Testbenches
 
-When the same function is called from two different call sites in a `@MAIN`, each site
-gets its own register state in simulation — matching hardware behaviour exactly.
+A design with several `@MAIN`s, or with global wires, is simulated as a whole: each
+cycle, the simulator evaluates the `@MAIN`s until the global wires settle, then commits
+the registers. A combinational loop that does not settle within 10,000 iterations is an
+error.
 
-```python
-sim_reset()
-
-@MAIN
-def dual_accum(a: uint32_t, b: uint32_t) -> uint32_t:
-    sum_a = accumulator(a)   # instance 1
-    sum_b = accumulator(b)   # instance 2 — independent register
-    return sum_a + sum_b
-
-r = sim_call(dual_accum, 10, 5)   # sum_a: 0+10=10, sum_b: 0+5=5 → 15
-r = sim_call(dual_accum, 10, 5)   # sum_a: 10+10=20, sum_b: 5+5=10 → 30
-```
-
-Simulation tells call sites apart by source line. Two calls to the same stateful function
-on one line, such as `accumulator(a) + accumulator(b)`, currently share one register in
-simulation, while hardware has two, so the results differ ([#353](https://github.com/JulianKemmerer/PipelineC/issues/353)). Put each call on its
-own line.
-
-### Complete designs with multiple `@MAIN` functions
-
-Designs that communicate through global `Wire[T]` signals require all `@MAIN`
-functions to advance together. Within each simulated cycle, the complete-design
-simulator repeatedly evaluates affected functions until the global wires converge,
-then performs one final side-effect pass and commits register values. A failure to
-converge within 10,000 delta iterations reports a combinational loop or unstable model.
-
-Use `sim_call` for a single function and the complete-design simulator for a hierarchy
-with global wires or multiple `@MAIN` functions. Simulator selection, accuracy modes,
-and invocation belong to [Simulation](README.md#simulation) under Tools & CLI.
+Keep the hardware top, with its real input and output ports, in its own file, and import
+it from a testbench. Build the top, then simulate the testbench in the top's output
+directory (`pypelinec tb.py --sim --run all --out_dir <the top's>`): the testbench runs
+on the latencies that build chose, without building anything itself
+([Simulating a testbench on built hardware](README.md#simulating-a-testbench-on-built-hardware)).
 
 ---
 
@@ -541,17 +441,17 @@ and invocation belong to [Simulation](README.md#simulation) under Tools & CLI.
 
 ### `@MAIN`
 
-`@MAIN` marks a function as a top-level entry point — a clock domain.
-The compiler generates one VHDL process per `@MAIN` function.
+`@MAIN` marks a function as a top-level entry point: the generated top level holds one
+instance of it, and it and everything it calls run on one clock.
 
 ```python
-from pypeline import MAIN, uint8_t
+from pypeline import MAIN, Reg, uint1_t, uint32_t
 
 @MAIN
-def blink() -> uint8_t:
+def blink() -> uint1_t:
     cnt: Reg[uint32_t]
     cnt = cnt + 1
-    return cnt[23]   # MSB of a 24-bit counter blinks an LED
+    return cnt[23]   # bit 23 of a counter blinks an LED
 ```
 
 Each argument of a `@MAIN` function becomes a top-level input port named
@@ -568,31 +468,20 @@ called from a `@MAIN` or made into [`@MAIN`s of their own](#simulation-only-main
 
 ### Frequency constraint
 
-Pass the target clock frequency in MHz to constrain the synthesis tool:
+Pass the target clock frequency in MHz:
 
 ```python
 @MAIN(100.0)
 def my_design(x: uint32_t) -> uint32_t:
     ...
 
-# keyword form also works:
-@MAIN(mhz=25.0)
+@MAIN(mhz=25.0)        # keyword form
 def vga_pixel_gen():
     ...
 ```
 
-A sweep changes only pipelines implicated by failing timing reports. Identical
-functions in separate MAINs can retain independent depths. Results in
-`sweep_history.json` distinguish measured MHz, goal lower bounds, and unknown
-MAINs, and name the retained synthesis observation. Timing before `.latency`
-re-elaboration is provisional until the resulting hardware is confirmed.
-
-Vivado resource overflow warns by default. Use `--stop_on_over_capacity` to
-stop at the first whole-design netlist that exceeds device capacity, preserving
-its reports. Either way, a build that ends on an over-capacity netlist fails
-(`DOES NOT FIT`), even if that netlist met timing. Synthesis timing alone is not routed timing or fit. Complete logs
-are reused only for matching HDL, constraints, tool and report recipe; an
-incomplete matching log requires explicit manual handling.
+The rate names the `@MAIN`'s clock (its port is `clk_100p0`) and is the goal a
+timing-driven build meets ([What the Tool Does](README.md#what-the-tool-does)).
 
 ### MAINs made in code: `MAIN(fn, name=...)`
 
@@ -680,8 +569,7 @@ names, default parts, and command-line selection rules.
 By default the clock of `@MAIN(mhz)` is a top-level port named after its rate, such as
 `clk_100p0`. To bring a clock in on a pin with a fixed name, for example to match a board
 constraints file, bind a clock from `make_clock` to a global `Input[uint1_t]`: the pin
-replaces the rate-derived port. This is the Pypeline equivalent of PipelineC's
-`DECL_INPUT` + `CLK_MHZ` pragma pair.
+replaces the rate-derived port.
 
 ```python
 from pypeline import MAIN, Input, uint1_t, make_clock
@@ -697,13 +585,9 @@ def solution(x: uint1_t) -> uint1_t:
 `make_clock(85.0)` is the unnamed 85 MHz clock, the one `@MAIN(85.0)` runs on. A clock bound
 to a pin must be the clock of some `@MAIN`, and a clock has one pin: two clocks of one rate
 on two pins need names, `make_clock(85.0, name=...)`. A clock bound to a `Wire[uint1_t]` is
-driven by logic instead ([Clocks made by logic](#clocks-made-by-logic)). A clock cannot be
-bound to an `Output[T]`: a clock net needs exactly one driver, which an `Output` doesn't
-model.
-
-Clocks with names, synthesis targets, board clocks, and moving data between clocks through
-async wires and global FIFOs are described in
-[Part IV — Multiple clock domains](#part-iv--multiple-clock-domains).
+driven by logic instead ([Clocks made by logic](#clocks-made-by-logic)); a clock cannot be
+bound to an `Output[T]`. Named clocks, board clocks and moving data between clocks are
+covered in [Part IV — Multiple clock domains](#part-iv--multiple-clock-domains).
 
 ---
 
@@ -784,10 +668,10 @@ def abs_val(x: int32_t) -> int32_t:
 out: uint8_t = a if condition else b    # equivalent to the if/else above
 ```
 
-> ⚠ **Both branches must be the same width**, and native simulation will not tell you
-> otherwise — a Python `int` literal has no width there, so a mixed-width ternary
-> simulates fine and is rejected only when the elaborator emits VHDL. Give a bare
-> constant a typed local first:
+> ⚠ **Both branches must have the same type.** A bare integer literal gets its minimum
+> width, and native simulation doesn't check widths here, so a mixed-width ternary
+> simulates fine and fails only when the VHDL is built. Give a bare constant a typed
+> local first:
 > ```python
 > zero32: uint32_t = 0
 > flag_bit: uint32_t = STATUS_ADC_CLIP     # infers uint1_t if left bare
@@ -839,11 +723,11 @@ The result type is always `uint1_t`.
 
 #### `for` / `while` → loop unrolling
 
-Loops are **fully unrolled at compile time**.
-The loop variable is a plain Python value (not a hardware signal) — an int is the common
-case, but anything Python can iterate works: a `tuple`/`list` (including one of tuples, with
-the target destructuring each element), `dict`, `str`, `enumerate(...)`, `zip(...)`, a
-generator expression. The compiler emits one copy of the body for each iteration.
+Loops are **fully unrolled at compile time**. The loop variable is a plain Python value,
+not a hardware signal: usually an int, but anything Python can iterate works (a tuple or
+list, also of tuples unpacked into the target, a `dict`, a `str`, `enumerate(...)`,
+`zip(...)`, a generator expression). The compiler emits one copy of the body per
+iteration.
 
 ```python
 def sum_array(arr: uint32_t[4]) -> uint32_t:
@@ -859,19 +743,18 @@ def sum_scaled(arr: uint32_t[3]) -> uint32_t:
     return total
 ```
 
-`while` loops work the same way: the condition must be evaluable at compile time
-(i.e. it must only reference plain Python values, not hardware signals).
+`while` loops work the same way: the condition may only use plain Python values, not
+hardware signals. The loop body can contain hardware expressions, but the loop control
+(the range, the condition, the loop variables) is always plain Python
+([#344](https://github.com/JulianKemmerer/PipelineC/discussions/344) discusses loops over
+several clock cycles).
 
-The loop body may contain hardware expressions (reads from inputs, assignments to wires),
-but the loop *control* itself (the range, the condition, the counter variable(s)) is always
-pure Python ([#344](https://github.com/JulianKemmerer/PipelineC/discussions/344) discusses loops that run over several clock cycles). One
-exception: don't iterate a `set`/`frozenset` — its order isn't guaranteed
-across runs (`sorted(...)` it first if you need one).
-
-A `while` loop may unroll at most 65,536 iterations; exceeding the limit is treated as
-a non-terminating elaboration loop. Loop targets may be names or nested tuple/list
-patterns, but starred targets such as `for first, *rest in items` are not supported
-([#345](https://github.com/JulianKemmerer/PipelineC/discussions/345)).
+- Don't iterate a `set` or `frozenset`: its order can change between runs. Iterate
+  `sorted(...)` of it instead.
+- A `while` loop unrolls at most 65,536 iterations; past that it counts as a loop that
+  never ends.
+- Starred loop targets such as `for first, *rest in items` are not supported
+  ([#345](https://github.com/JulianKemmerer/PipelineC/discussions/345)).
 
 ---
 
@@ -985,37 +868,21 @@ unchanged — no explicit clock-enable wiring is needed.
 
 ### Calling functions across files
 
-Large designs can be split across multiple `.py` files.
-Use a plain `import` at module level in the top file:
+Large designs can be split across multiple `.py` files, imported at module level:
 
-```python
-# top.py
-import file_a
-import file_b
-```
+- **Use `import file_a` and `file_a.func`.** `from file_a import func` and
+  `from file_a import *` also work for functions, types and constants, but not for global
+  wires: a `Wire[T]` has no Python value to import, so reach it as `file_a.w`.
+- **Hardware names use the module's name, not an alias.** After `import file_a as fa`,
+  `fa.func()` works in Python, but the generated names start with `file_a`.
+- **Imports are followed transitively.** If `file_a.py` imports `file_b.py`, `file_b` is
+  elaborated too, so each file imports only what it uses, as in plain Python. Module-level
+  imports are followed, including those inside a module-level `if` or `try` that ran; an
+  `import` inside a function body is not.
 
-**Use `import file_a` and qualified attribute access (`file_a.func`).**
-`from file_a import func` and `from file_a import *` also work for functions, types and
-constants, but not for global wires: a `Wire[T]` has no Python value to import, so reach
-it as `file_a.w`.
-
-**Import aliases use the actual module name for hardware, not the alias.**
-`import file_a as fa` lets you write `fa.func()` in Python, but the generated VHDL
-wire and function names are prefixed with `file_a`, not `fa`.
-Two aliases pointing at the same file both refer to the same hardware wires.
-
-**Recursive (transitive) imports are followed automatically.**
-If `file_a.py` itself imports `file_b.py`, `file_b` is discovered and elaborated
-too — you don't need to also import it from the top file. Module-level `import module_name`
-and `from module_name import ...` statements are followed at each hop, including those
-inside a module-level `if`/`try` block that ran. An `import` inside a function body
-is not followed. So each file only needs to import what it directly uses, the same
-way plain Python code is organized.
-
-**Choosing modules at elaboration time.**
-A module-level `if` (or `try`/`except`) can select which file becomes hardware. The
-choice is usually a [build parameter](#build-parameters-param-and--d), set with
-`pypelinec top.py -D SHARE_MAC=1`:
+**Choosing modules at elaboration time.** A module-level `if` (or `try`/`except`) can
+select which file becomes hardware, usually by a
+[build parameter](#build-parameters-param-and--d) (`pypelinec top.py -D SHARE_MAC=1`):
 
 ```python
 from pypeline import param
@@ -1030,38 +897,18 @@ def top(x: uint8_t) -> uint8_t:
     return mac.compute(x)
 ```
 
-Only the branch that ran becomes hardware. Its wires, functions and `@MAIN`s are
-included, and its names are prefixed with the chosen module's name (`mac_shared_...`),
-never the alias. The other module stays out even if something else already loaded it.
-Two rules:
+Only the branch that ran becomes hardware: its wires, functions and `@MAIN`s, named with
+the chosen module's name (`mac_shared_...`). The other module stays out even if something
+else loaded it.
 
-- **Import the module in the branch.** Hardware follows the module the branch
-  imported, through its binding. A conditional `from X import f` counts only if `f`
-  (and every other name it imports) is still bound to `X`'s object, so don't rebind it
-  later in the same file.
-- **A module that holds a `@MAIN` and other hardware must be imported at module
-  level.** If it is only imported inside a function (`def setup(): import mac_shared`),
-  Python still runs it, and native simulation would run its `@MAIN`, but the hardware
-  never sees that module's wires and functions. The hardware build stops with an error
-  naming that `@MAIN`. A `@MAIN` made from a factory in a module with no hardware of its
-  own needs no discovery, so it builds wherever it was made.
+- **Import the module in the branch.** A conditional `from X import f` counts only while
+  `f` is still bound to `X`'s object, so don't rebind it later in the file.
+- **Import a module that holds a `@MAIN` and other hardware at module level.** If it is
+  imported only inside a function (`def setup(): import mac_shared`), Python runs it but
+  the hardware never sees its wires and functions, and the build stops with an error
+  naming its `@MAIN`.
 
-Call hardware functions from imported files using attribute syntax:
-
-```python
-# top.py
-import my_lib
-
-@MAIN
-def top_level(x: uint32_t) -> uint32_t:
-    result = my_lib.accumulator(x)   # instantiates my_lib's accumulator
-    return result
-```
-
-Sub-files are always elaborated before the top file, so imported functions are always
-available when the top file calls them.
-
-Access or connect global wires declared in imported files using the same dotted notation:
+Call hardware functions and reach global wires of imported files with dotted names:
 
 ```python
 # top.py
@@ -1070,25 +917,15 @@ import file_b
 
 @MAIN
 def connector():
-    file_b.input_wire = file_a.output_wire   # write file_b's wire, read file_a's wire
-    file_a.input_wire = file_b.output_wire
+    file_b.input_wire = file_a.output_wire           # write file_b's wire, read file_a's
+    file_b.state.count = file_a.counters.total[0]    # fields and elements, at any depth
+    file_b.sum_wire = file_a.accumulator(file_b.x)   # an instance of file_a's accumulator
 ```
 
-The hardware wire names are automatically prefixed with the module name
-(`file_a_output_wire`, etc.) to avoid collisions.
-
-Nested field and array access on cross-module wires is also supported, to any depth:
-
-```python
-@MAIN
-def connector():
-    file_b.state.count = file_a.counters.total[0]
-```
-
-Module-level constants from sub-files work inside a hardware function body like any
-other Python name: as `my_lib.SHIFT_AMOUNT`, or bare after `from my_lib import
-SHIFT_AMOUNT`. A bare `SHIFT_AMOUNT` that this file never imported is an unknown name,
-as it would be in Python.
+Wire names in the hardware get the module's name as a prefix (`file_a_output_wire`).
+Module-level constants of imported files work in hardware functions like any Python
+name: `my_lib.SHIFT_AMOUNT`, or a bare `SHIFT_AMOUNT` after `from my_lib import
+SHIFT_AMOUNT`.
 
 ### Tuple and list unpacking
 
@@ -1128,9 +965,9 @@ assigned by the end of the cycle is what latches at the *next* one.
 ### Declaration
 
 Annotate a local variable with `Reg[T]` inside a hardware function to declare a register
-of type `T`.
-Its initial value is zero: its power-up value on an FPGA, and the value a
-[reset](#resets) gives it.
+of type `T`. Its initial value is zero: its power-up value on an FPGA, and the value a
+[reset](#resets) gives it. A function with registers needs
+[`@hw_func`](#hw_func) unless it is a `@MAIN`.
 
 ```python
 from pypeline import Reg, uint32_t, uint1_t, hw_func
@@ -1217,14 +1054,6 @@ def latch(load: uint1_t, data: uint8_t) -> uint8_t:
 
 When `load=0`, `stored` keeps its previous value.
 
-### `@hw_func`
-
-Any non-`@MAIN` function that contains `Reg[T]` (or `Feedback[T]`) must be decorated
-with `@hw_func`.
-This is required for simulation (see [Simulation](#simulation)) and is good practice
-for documenting that the function has hardware-typed behaviour.
-Plain combinational helpers do not need it.
-
 ---
 
 ## Feedback Wires: `Feedback[T]`
@@ -1245,8 +1074,7 @@ def feedback_nand(a: uint1_t, b: uint1_t) -> uint1_t:
     return result
 ```
 
-In the generated VHDL, all signals are concurrent — "source order" is irrelevant.
-The compiler resolves the combinational loop correctly.
+In the generated hardware all signals are concurrent, so source order doesn't matter.
 
 **`Feedback[T]` vs `Reg[T]`:**
 
@@ -1334,28 +1162,18 @@ packed: uint24_t = concat(r, g, b)         # three uint8_t values → uint24_t
 
 All size/count arguments must be compile-time constants.
 
-**`make_clz` — count leading zeros.** `include/pypeline/bits.py`'s `make_clz(value_t)`
-builds a width-specialized leading-zero counter, used by the fixed/float libraries and by
-`dsp/cordic.py` and `dsp/log2_db.py` to normalize an operand before a shift. It is a
-`log2(n)`-level **binary search**, not an `n`-deep chain of dependent muxes — worth knowing
-because the obvious mux-chain form is quietly enormous: at 39 bits it measured as an entire
-CORDIC's critical path on its own.
+`make_clz(value_t)` (from `bits`) builds a leading-zero counter for one width, as a
+`log2(n)`-level binary search: much shorter than the obvious chain of `n` muxes.
 
 ---
 
 ## Basic Types
 
-Pypeline has three categories of type: **built-in/predefined** (the integer types
-below, `char_t`), **Python-defined structural** (`@struct`, `@enum` — you write the
-shape, Pypeline derives the hardware), and **parameterized/factory-generated**
-(built by calling a `make_*` function, covered in
-[Parametric Hardware with Factory Functions](#parametric-hardware-with-factory-functions)
-and [Factory-Generated Types](#factory-generated-types) right after it — e.g.
-`float32_t`/`q4_12_t`). This section covers the first two categories.
+This section covers the built-in types (integers, `char_t`) and the types you declare
+with `@struct` and `@enum`. Types built by `make_*` factories, such as `float32_t` and
+fixed-point types, are in [Factory-Generated Types](#factory-generated-types).
 
 ### Integer types
-
-pypeline provides fixed-width integer types matching C hardware-description convention.
 
 | Type | Width | Range |
 |---|---|---|
@@ -1413,26 +1231,19 @@ def widen(x: uint16_t) -> uint32_t:
     return uint32_t(x)      # identical to: tmp: uint32_t = x; return tmp
 ```
 
-For two scalar `u/intN_t` types, a cast behaves **exactly like an annotated assignment**
-— same truncation on narrowing, same sign-extension/zero-extension on widening — because
-it lowers to the same mechanism, not a separate one. `y = type2_t(x)` and
-`y: type2_t = x` always agree; there is no scenario where they diverge. Casting between
-two integer types of the *same* width and signedness (or casting a value to its own
-type) costs nothing extra — it's the same wire, not a new one.
+Between integer types (and `char_t`), a cast behaves **exactly like an annotated
+assignment**: `y = int8_t(x)` and `y: int8_t = x` both truncate when narrowing and sign- or
+zero-extend when widening. A cast to the same width and signedness costs nothing.
 
-`char_t` is a scalar destination like the integer types: `char_t(x)` works the same way.
-Casting *to* an array type (`uint8_t[4](x)`) is rejected explicitly (an array's `[4]` looks
-like a bit width to the same machinery that computes one, so silently accepting it would
-risk masking to the wrong width). An `@enum` destination is not supported, because
-`state_t(2)` already has an unrelated meaning (`IntEnum` member lookup) that casting would
-silently shadow. Inside a hardware function, any `state_t(...)` call currently crashes
-with an internal `TypeError` instead of a clear error ([#362](https://github.com/JulianKemmerer/PipelineC/issues/362)); use the members (`state_t.RUN`)
-directly.
+A cast to an array type (`uint8_t[4](x)`) is an error. A cast to an `@enum` is not
+supported (`state_t(2)` is `IntEnum` member lookup): inside a hardware function any
+`state_t(...)` call currently crashes with an internal `TypeError`
+([#362](https://github.com/JulianKemmerer/PipelineC/issues/362)), so use the members
+(`state_t.RUN`).
 
-For a compound (struct, or `@interface` half) destination, a cast dispatches to a
-**registered conversion function** — an ordinary hardware function of the form
-`def f(x: src_t) -> dst_t`, real logic if the conversion needs it (e.g. float↔float,
-float↔int):
+A cast to a struct (or an `@interface` half) calls a **registered conversion function**,
+an ordinary hardware function `def f(x: src_t) -> dst_t` with whatever logic the
+conversion needs (float to float, float to int, ...):
 
 ```python
 from pypeline import cast
@@ -1444,29 +1255,19 @@ def f(x: src_t) -> dst_t:
 y = dst_t(some_src_t_value)   # dispatches to f
 ```
 
-`register_cast(src_t, dst_t, func)` is the imperative form, for a factory that already
-built the function (`include/pypeline/floating_point.py`'s `make_float_converter`/
-`make_float_to_int`/`make_int_to_float` all self-register this way). Casting to a struct
-with no registered conversion from the argument's type is an `ElaborationError`, except
-for a struct with exactly one field, which falls back to filling that field directly
-(the same thing `T(x)` meant before casting existed).
+`register_cast(src_t, dst_t, func)` registers a function a factory already built (the
+float conversions of `floating_point` register themselves this way), and
+`register_lazy_cast(src_t, dst_t, build)` defers calling `build()` until the conversion is
+first used. Casting to a struct with no registered conversion is an error, except for a
+struct with exactly one field, which the cast fills directly.
 
-`register_lazy_cast(src_t, dst_t, build)` has the same result as `register_cast`, but
-defers the zero-argument `build()` factory until that exact conversion is first used. Use
-it when constructing the conversion function is expensive or mutually recursive with
-other library setup.
-
-`include/pypeline/stream/stream.py`'s `make_stream_interface` registers casts both ways
-between a stream interface's two halves and their plain payload types, so the common
-"give one field a name nobody needs to read" pattern collapses:
+Stream interfaces register casts between their halves and the plain values, so these
+are the same:
 
 ```python
-axis_out_if = axis128_if_t.fb_t(some_ready_value)     # was fb_t(ready=some_ready_value)
-in_stream_if = axis128_if_t.fwd_t(some_stream_value)   # was fwd_t(stream=some_stream_value)
+axis_out_if = axis128_if_t.fb_t(some_ready_value)      # same as fb_t(ready=some_ready_value)
+in_stream_if = axis128_if_t.fwd_t(some_stream_value)   # same as fwd_t(stream=some_stream_value)
 ```
-
-The keyword form (`fb_t(ready=x)`, `fwd_t(stream=x)`) still works everywhere — casting is
-purely additive syntax, never a replacement requirement.
 
 ### Struct types
 
@@ -1508,11 +1309,6 @@ class state_t(IntEnum):
     DONE    = 2
 ```
 
-The internal type key is `state_t_IDLE_RUNNING_DONE`: sequential `0..n-1` values
-are omitted there, while sparse enums retain explicit values. The VHDL type also
-identifies its source module and member values; in `controller.py` this example is
-`state_t_from_controller_IDLE_0_RUNNING_1_DONE_2`.
-
 Members are accessed with dot notation and compare with `==`:
 
 ```python
@@ -1550,8 +1346,8 @@ class direction_t:         # @enum detects int members and converts
 
 #### `auto()` values (0-based)
 
-PipelineC C enums start at 0. Use `auto()` so you don't have to write values
-manually — pypeline guarantees the first member is 0, not Python's default of 1.
+With `auto()` you don't write the values. In a Pypeline enum the first `auto()` member
+is 0, not Python's default of 1.
 
 **Form 1 — plain class (no base class needed):**
 ```python
@@ -1622,9 +1418,7 @@ class packet_t(NamedTuple):
 
 ### Char arrays (strings)
 
-`char_t` is a predefined 8-bit scalar type, exactly like `uint8_t` but with its own
-C-type-string (`"char"`). Combine it with `[N]` array syntax to get a fixed-size string
-type:
+`char_t` is an 8-bit character type; `char_t[N]` is a fixed-size string:
 
 ```python
 from pypeline import char_t, strlen
@@ -1662,25 +1456,21 @@ def call_site() -> uint32_t:
     return log_event("startup")   # string literal passed directly as an argument
 ```
 
-`strlen(arr)` returns the array's **declared capacity**, not the length of whatever text
-happens to be stored in it — `strlen()` on the `name` field above always returns `16`,
-even when it holds `"sensor1"` (7 characters). This matches PipelineC's C-side `strlen()`
-exactly: it's a compile-time constant (the array size), not a runtime scan for a
-null terminator.
+`strlen(arr)` returns the array's **declared size**, a constant, not the length of the
+text in it: `strlen()` of the `name` field above is `16`, even when it holds `"sensor1"`.
 
-A single scalar `char_t` holds a character code, not a string. Write `ord("A")` (C's
-`'A'`), not `"A"`. A Python builtin with constant arguments (`ord`, `min`, `len` of a
-constant list, ...) folds to a constant at elaboration, the same value native sim
-computes. Assigning a `str` to a scalar raises an error that points to `ord(...)`:
+A single `char_t` holds a character code, not a string: write `ord("A")` (C's `'A'`), not
+`"A"`. A Python builtin with constant arguments (`ord`, `min`, `len` of a constant list,
+...) becomes a constant. Assigning a `str` to a single `char_t` is an error that points to
+`ord(...)`:
 
 ```python
 c: char_t = ord("A")   # 65
 c = "A"                # error: a Python str is not an integer -- use ord('A')
 ```
 
-In simulation, a `char_t[N]` value is a `CharArray` (a list of `SimVal`s that also behaves
-like the Python string it represents) — pass and compare plain Python `str` values
-directly, with no conversion helpers needed:
+In simulation, a `char_t[N]` value also behaves like the Python string it holds: pass
+and compare plain `str` values directly:
 
 ```python
 r = sim_call(greet)
@@ -1692,14 +1482,12 @@ assert p.name == "sensor1"
 r = sim_call(log_event, tag="customtag")
 ```
 
-String literals containing an underscore produce invalid VHDL ([#356](https://github.com/JulianKemmerer/PipelineC/issues/356)): the shared constant
-decoder cuts the literal at the first `_`, dropping its closing quote. The build and
-native simulation still succeed; GHDL and synthesis tools reject the generated file. The C
-front end has the same bug. Use a spelling without underscores or a numeric `char_t[N]`
-initializer.
+> ⚠ A string literal containing `_` produces invalid VHDL
+> ([#356](https://github.com/JulianKemmerer/PipelineC/issues/356)): the build and native
+> simulation succeed, but GHDL and synthesis tools reject the generated file. Spell it
+> without underscores, or initialize the `char_t[N]` with numbers.
 
-Char arrays support ordinary per-element arithmetic like any other array — each element
-is just an 8-bit value:
+Each element of a char array is an 8-bit value, with ordinary arithmetic:
 
 ```python
 @MAIN
@@ -1710,9 +1498,9 @@ def increment_chars(s: char_t[16]) -> char_t[16]:
     return out
 ```
 
-Known limitation: a `Reg[T]` whose leaf type is `char_t` cannot have an explicit
-initializer. This includes a scalar `Reg[char_t]` and `Reg[char_t[N]]` initialized from
-an integer, list, or string ([#357](https://github.com/JulianKemmerer/PipelineC/issues/357)). Zero-initialized char registers are supported.
+A `Reg[char_t]` or `Reg[char_t[N]]` cannot have an initializer yet
+([#357](https://github.com/JulianKemmerer/PipelineC/issues/357)); zero-initialized char
+registers work.
 
 ### Arrays
 
@@ -1747,18 +1535,12 @@ def swap(arr: uint32_t[4], i: uint2_t, j: uint2_t) -> uint32_t[4]:
     return arr
 ```
 
-Variable indexing (where `i` or `j` is a hardware signal) infers a multiplexer tree in
-hardware. This works the same way for reads and writes, including writes nested inside
-other control flow (`if arr[i] == 0: arr[j] = val`).
-Like any combinational logic, those mux trees can be auto-pipelined by PypelineC when a
-frequency constraint is set.
+A hardware index (`i` or `j` above) builds a multiplexer tree, for reads and for writes,
+also inside other control flow (`if arr[i] == 0: arr[j] = val`).
 
-Keep dynamic indices within the array's declared bounds. An out-of-range *constant* index is
-a compile-time error, but an out-of-range *hardware* index is not rejected -- hardware
-truncates it to the index's minimum bit width (modulo the next power of two at or above the
-array length), which can silently alias onto a real element instead of the intended one.
-Native simulation instead raises an `IndexError` for the same access, so an out-of-bounds
-dynamic index is one of the few cases where native sim and real hardware can disagree.
+Keep hardware indices within the array's bounds. An out-of-range constant index is a
+compile-time error, but an out-of-range hardware index silently selects another element
+in hardware (its high bits are dropped), while native simulation raises an `IndexError`.
 
 ### Compound initialisers
 
@@ -1779,12 +1561,8 @@ def make_point_dict(a: uint32_t, b: uint32_t) -> point_t:
     return p
 ```
 
-The NamedTuple form is preferred because it works in both hardware elaboration and
-simulation.
-
-Plain Python helper functions that return a `dict`, `list`, or NamedTuple instance
-at elaboration time can also serve as compound initialisers — the result must contain
-only compile-time integer values, not hardware wires:
+The constructor form is preferred. A plain Python function that returns such a value
+built from constants works as an initializer too:
 
 ```python
 def zero_point():          # ordinary Python function
@@ -1797,11 +1575,8 @@ def my_func(...) -> point_t:
 
 ### Struct/type ↔ bytes conversion
 
-`byte_length(t)`, `make_type_to_bytes(t, endian="little")`, and
-`make_type_from_bytes(t, endian="little")` give a generic, built-in way to pack any
-pypeline type — scalar, array, struct, or any nesting thereof — into a fixed
-`uint8_t[N]` array and back, instead of hand-writing per-type `concat()`/bit-slicing
-code:
+`make_type_to_bytes(t)` and `make_type_from_bytes(t)` pack any type (scalar, array,
+struct, or any nesting of them) into a `uint8_t[N]` array and back:
 
 ```python
 from pypeline import struct, uint8_t, uint16_t, uint32_t, byte_length, make_type_to_bytes, make_type_from_bytes
@@ -1820,24 +1595,12 @@ def pack(h: header_t) -> uint8_t[byte_length(header_t)]:
     return header_to_bytes(h)
 ```
 
-`byte_length(t)` is the companion "sizeof" — a plain Python function (no hardware
-elaboration involved) that returns the byte size of `t`, for sizing the destination
-array before calling `..._from_bytes` or after calling `..._to_bytes`.
-
-The layout is a **packed, unpadded struct**, not C's natural alignment: each leaf
-scalar field is rounded up to a whole number of bytes (`ceil(width / 8)` — so a
-`uint3_t` field still takes 1 byte), and fields/array elements are packed back-to-back
-in declaration order with no other padding. `endian` (`"little"` by default, or
-`"big"`) controls the byte order within each multi-byte field.
-
-The returned functions are tagged `@wires` (see [Just-Wires Synthesis Hint: `@wires`](#just-wires-synthesis-hint-wires))
-since they are pure bit rewiring with no real combinational delay.
-
-Works for any combination of arrays and structs, e.g.
-`make_type_to_bytes(uint32_t[3])` or `make_type_to_bytes(my_struct_t[3])`.
-
-`@enum` fields work too — an enum leaf occupies `ceil(enum_bit_width / 8)` bytes, the
-same rule as any other scalar:
+`byte_length(t)` is the byte size of `t` (a Python "sizeof"). The layout is packed in
+declaration order, without C's alignment padding: each scalar leaf takes whole bytes
+(`ceil(width / 8)`, so a `uint3_t` takes one), and `endian=` (`"little"` by default, or
+`"big"`) sets the byte order within each multi-byte leaf. The functions are pure wiring
+([`@wires`](#just-wires-synthesis-hint-wires)). An `@enum` leaf takes
+`ceil(enum_bit_width / 8)` bytes, like any scalar:
 
 ```python
 @enum
@@ -1852,14 +1615,14 @@ class record_t(NamedTuple):
 byte_length(record_t)   # 3
 ```
 
-An *array of* enums (`mode_t[4]`) is not expressible in pypeline at all — `@struct`
-installs `__class_getitem__` but `@enum` does not, so the subscript is an `IntEnum`
-member lookup. Put the enum in a struct and make an array of that.
+An array of enums (`mode_t[4]`) is not supported
+([#362](https://github.com/JulianKemmerer/PipelineC/issues/362)): put the enum in a
+struct and make an array of that.
 
 ### Software-side conversion: `type_to_bytes` / `T.to_bytes`
 
-The functions above generate *hardware*. Their plain-Python twins convert the same
-values in software, with no elaboration and no `sim_call`:
+The functions above build hardware. Their plain-Python twins convert the same values in
+software:
 
 ```python
 from pypeline import type_to_bytes, type_from_bytes, byte_length
@@ -1874,26 +1637,19 @@ raw = header_t.to_bytes(h)
 h2  = header_t.from_bytes(raw)
 ```
 
-This is what makes a pypeline design usable from ordinary software: if you have
-`readStream`/`writeStream` functions that deal in byte arrays, these give you the
-structs on the other side, with no hand-maintained `struct.pack` format string to keep
-in sync. Both take an optional `endian` argument, defaulting to `"little"`.
-
-The software and hardware layouts cannot drift, because they are one layout: both walk
-the same leaf enumeration over the type. `type_bytes_sw_test.py` asserts it directly,
-comparing `type_to_bytes(...)` against what `make_type_to_bytes(...)` actually produces
-in simulation, for every fixture type and both endians.
+Software that talks to the design in bytes gets the structs on its side with no
+hand-written `struct.pack` format to keep in sync: software and hardware share one
+layout. Both take the same optional `endian` argument.
 
 | `t` | `type_to_bytes` accepts | `type_from_bytes` returns |
 |---|---|---|
 | scalar | `int`, `bool`, `SimVal` | `SimVal` typed to `t` (signed leaves come back negative) |
-| `@enum` | an `IntEnum` member or an int | a `SimVal` of the enum's carrier uint — compare it against members directly (`rv.mode == mode_t.ON`), which is also what native sim holds |
-| array | `list`, `tuple`, `bytes`, `bytearray`, `CharArray` | `list` (a `CharArray` for `char_t[N]`, so `str(rv)` works) |
+| `@enum` | an `IntEnum` member or an int | an integer `SimVal`; compare it with members directly (`rv.mode == mode_t.ON`) |
+| array | `list`, `tuple`, `bytes`, `bytearray`, a `char_t[N]` value | `list` (for `char_t[N]`, one that `str()` converts to text) |
 | `@struct` | an instance of `t` | an instance of `t` |
 
-`type_from_bytes` builds its result exactly the way native simulation does, so the value
-it returns can be passed straight back into `sim_call()` as an argument. It raises
-`ValueError` if `len(data) != byte_length(t)`.
+`type_from_bytes` returns values as native simulation holds them, so its result can be
+passed straight to `sim_call()`. It raises `ValueError` if `len(data) != byte_length(t)`.
 
 
 ---
@@ -2086,13 +1842,8 @@ def top(x: uint32_t, y: uint8_t) -> uint32_t:
     return big + small
 ```
 
-Each specialised result (`add_u32`, `add_u8`) produces a separate VHDL entity with the
-correct bit widths.
-Calling the same specialisation multiple times reuses the same entity definition but
-creates separate instances.
-
-Each specialization keeps its own type identity. The generated-output naming and lookup
-conventions are documented under [Generated files and reports](README.md#generated-files-and-reports).
+Each specialization (`add_u32`, `add_u8`) becomes its own VHDL entity with the right bit
+widths; calling one specialization several times makes several instances of it.
 
 ### Generic structs
 
@@ -2127,8 +1878,8 @@ sum4_u32 = make_sum_array(uint32_t, 4)
 sum8_u8  = make_sum_array(uint8_t, 8)
 ```
 
-The factory body (`for i in range(N)`) is pure Python and runs at elaboration time.
-Only the inner function's body becomes hardware.
+The factory runs as plain Python; only the inner function's body becomes hardware, with
+its loop unrolled `N` times.
 
 ### Naming factory-produced hardware: `name=`
 
@@ -2157,83 +1908,44 @@ def make_pair_t(T, n):
 
 `@enum(name=...)` works the same way.
 
-**The name is a prefix.** The VHDL entity or type is named exactly what you wrote,
-`quarter_round_0_4_8_12`. Internally the function's key is
-`quarter_round_0_4_8_12_s<digest>`, where the digest covers the specialization (the
-key it would have had without a name).
+The VHDL entity or type is then named exactly what you wrote, `quarter_round_0_4_8_12`
+(pipelined variants add the usual `_<N>CLK_<hash>`). If two specializations end up with
+one name, or a name collides with another name, a `@MAIN` or a port, each gets an
+`_h<digest>` suffix, so they never merge. The automatic description stays in each
+entity's `-- Specialization:` comment and in `name_index.log`.
 
-- **Specializations stay distinct.** If two specializations end up with one name,
-  each VHDL name gets `_h<digest>` added, so they never merge.
-- **A collision is resolved, never an error.** The same `_h` suffix is added when a
-  name collides with another name, a `@MAIN` or a port.
-- **Pipelined entities are named the same way.** They still add the usual
-  `_<N>CLK_<hash>`.
-
-A name is used verbatim, so it must be a VHDL basic identifier:
+A name is used verbatim, so it must be a VHDL basic identifier, or the build stops:
 - a letter first, then letters, digits and single underscores, with no trailing `_`;
 - at most 64 characters;
 - not a VHDL reserved word;
 - not ending like a generated name (`_top`, `_NULL`, `_to_slv`, `_<n>CLK_<hex>`,
   `_s<hex>`, `_h<hex>`).
 
-A bad name is an error, never silently changed.
-
-`name=` is for what factories produce. A top-level function's Python name already is
-its hardware name, so `@hw_func(name=...)` on one is an error. A `@MAIN`'s name is
-different: `@MAIN(name=...)` and `MAIN(fn, name=...)` name the MAIN itself, which is
-used exactly as written, with no `_s<digest>` (see
-[MAINs made in code](#mains-made-in-code-mainfn-name)). The generated VHDL keeps the
-automatic description in each entity's
-`-- Specialization:` comment, and `name_index.log` lists every name with the key it
-replaced (see [Generated files and reports](README.md#generated-files-and-reports)).
-
-AUTO_PIPELINE and AUTO_MULTI_CYCLE tags take a `name=` of their own. It names a
-latency group rather than an entity; see
-[Naming a latency group](#naming-a-latency-group-name).
+`name=` is for what factories produce: a top-level function's Python name already is its
+hardware name, so `@hw_func(name=...)` on one is an error. `@MAIN(name=...)` names a
+`@MAIN` ([MAINs made in code](#mains-made-in-code-mainfn-name)), and an AUTO_PIPELINE or
+AUTO_MULTI_CYCLE tag's `name=` names a [latency group](#naming-a-latency-group-name).
 
 ### Introspecting a function's types: `hw_arg_types` / `hw_return_type`
 
-Sometimes a factory wraps a function *supplied by the caller* rather than one it builds
-itself, and needs that function's parameter/return types to build the rest of its
-hardware (a stream type around the payload type, a result struct sized to match, etc.):
-
-```python
-def make_stream_multi_cycle(func, latency):
-    """func must already be @hw_func-decorated, with one annotated parameter and an
-    annotated return type, e.g.:
-        @hw_func
-        def divider(i: my_struct_t) -> uint32_t: ..."""
-    ...
-```
-
-There's no factory call site to ask for these types — `func` is just an ordinary
-annotated Python function. `hw_arg_types(func)` and `hw_return_type(func)` recover them:
+A factory that wraps a function supplied by its caller, such as
+`make_stream_multi_cycle(func, latency)`, often needs that function's types to build the
+rest of its hardware (a stream of its payload type, a result struct to match).
+`hw_arg_types(func)` and `hw_return_type(func)` read them from its annotations:
 
 ```python
 from pypeline import hw_arg_types, hw_return_type, is_hw_func
 
-(in_type,) = hw_arg_types(func)   # tuple of parameter types, in declaration order
-out_type = hw_return_type(func)   # the declared return type
-assert is_hw_func(func)            # True for @hw_func and @MAIN wrappers
+(in_type,) = hw_arg_types(func)   # the parameter types, in declaration order
+out_type = hw_return_type(func)   # the declared return type (same as func.return_t)
+assert is_hw_func(func)           # True for @hw_func and @MAIN functions
 ```
 
-Both work whether `func` is undecorated or already `@hw_func`-decorated — but for
-factories that go on to *call* `func` from inside their own hardware function body
-(rather than just introspecting its annotations), `func` itself must already be
-`@hw_func`-decorated: `AUTO_PIPELINE`, `make_stream_multi_cycle`, and
-`make_stream_auto_pipeline` all enforce this and raise `TypeError`
-otherwise (see [Automatic (HLS-like) Implementation](#automatic-hls-like-implementation) /
-[Multi-Cycle Paths: `MULTI_CYCLE[...]`](#multi-cycle-paths-multi_cycle)). `@hw_func`
-decoration does not propagate into plain functions called from inside that body — a
-factory that calls an undecorated `func` won't simulate `Reg[T]`/`Feedback[T]` or bare
-struct/array locals correctly under `sim_call`, which is why the check exists.
-
-Use `func.return_t` for the complete return type of a `@hw_func` callable.
-`hw_arg_types` and `hw_return_type` also support undecorated annotated functions
-and remain useful when introspecting caller-supplied functions. Avoid reaching
-into `func.__annotations__` directly or inventing a factory-specific alias for
-the complete return type. See `include/pypeline/stream/stream_multi_cycle.py`
-for the full `make_stream_multi_cycle` example.
+They work on undecorated functions too, but a factory that calls `func` in its own
+hardware needs `func` to be `@hw_func` (so that its registers simulate):
+`AUTO_PIPELINE`, `make_stream_multi_cycle` and `make_stream_auto_pipeline` raise
+`TypeError` otherwise. Use these helpers or `.return_t` rather than reading
+`func.__annotations__` yourself.
 
 A port annotation may reach its type through any factory argument, even one the function
 body never mentions:
@@ -2246,21 +1958,21 @@ def make_consumer(src):
     return consumer
 ```
 
-Python evaluates a parameter or return annotation once, when the `def` runs, and both
-simulation and hardware elaboration use that resolved type.
+Python evaluates the annotations once, when the `def` runs, and simulation and hardware
+both use the resulting type.
 
 ---
 
 ## Factory-Generated Types
 
-These are examples of the third category from the [Basic Types](#basic-types) roadmap above: `float32_t` isn't a builtin — it's `make_float_t(8, 23)`; `float64_t` is `make_float_t(11, 52)`. Fixed-point types work the same way, built by `make_fixed_t`.
+Library factories build number types that are ordinary structs with operators:
+`float32_t` is `make_float_t(8, 23)`, and fixed-point types come from `make_fixed_t`.
 
 ### Floating-point types
 
-`from floating_point import float32_t, float64_t` (an import or two, from the
-`include/pypeline/floating_point.py` library) gets you IEEE 754-like struct types
-with `sign` (1 bit), `exp` (E bits), and `man` (M bits) fields, matching IEEE 754
-layout for standard sizes — with `+`, `-`, `*`, `/` already overloaded, ready to use:
+`from floating_point import float32_t, float64_t` gives IEEE 754-style struct types with
+`sign` (1 bit), `exp` and `man` fields, in IEEE 754 layout, with `+`, `-`, `*` and `/`
+ready to use:
 
 ```python
 from floating_point import float32_t, float64_t
@@ -2270,29 +1982,21 @@ def bias_one(x: float32_t) -> float32_t:
     return x + one                              # dispatches to the library's adder
 ```
 
-`float32_t.as_const(value)` converts a Python `float` to a `float32_t` instance at
-elaboration time; `float(x)` (on any value returned from a `float32_t`/`float64_t`
-computation) converts back to a Python `float`, for printing/debugging/comparing
-against a reference implementation.
+A bare Python float literal is not a hardware value
+([#345](https://github.com/JulianKemmerer/PipelineC/discussions/345)):
+`float32_t.as_const(value)` converts it to a constant, and `float(x)` converts a simulated
+value back to a Python `float`.
 
-A bare Python float literal is not a hardware value and cannot be used directly inside
-a hardware expression ([#345](https://github.com/JulianKemmerer/PipelineC/discussions/345)). Convert it at elaboration time with `float_t.as_const(...)`, as
-shown above, and capture the resulting constant.
-
-Need a non-standard precision, or just the building blocks? `make_float_t(E, M)`
-(also from `floating_point`) builds the struct type itself, and
-`register_float_ops(float_t)` builds and globally registers `+`/`-`/`*`/`/` for it
-— this is exactly how the library builds `float16_t`/`float32_t`/`float64_t`
-themselves. The individual factories (`make_float_adder`, `make_float_subtractor`,
-`make_float_multiplier`, `make_float_divider`) are available too if you want to
-register just one operator, or reuse an existing adder (`make_float_subtractor`'s
-`adder=` argument) instead of building a second copy.
+For another precision, `make_float_t(E, M)` builds the type and `register_float_ops(t)`
+registers `+`, `-`, `*` and `/` for it, as the library does for `float16_t`, `float32_t`
+and `float64_t`. To register just one operator, or to reuse an adder for subtraction
+(`make_float_subtractor`'s `adder=` argument), use `make_float_adder`,
+`make_float_subtractor`, `make_float_multiplier` and `make_float_divider`.
 
 #### Converting between float precisions, or to/from an int
 
-`make_float_converter(src_t, dst_t)` builds a widening or narrowing conversion
-function between any two `make_float_t` types, and self-registers it as a
-[cast](#casting) — so once built, `dst_t(some_src_t_value)` works directly:
+`make_float_converter(src_t, dst_t)` builds a conversion between two float types and
+registers it as a [cast](#casting), so `dst_t(value)` then works:
 
 ```python
 from floating_point import float32_t, float64_t, make_float_converter
@@ -2302,25 +2006,17 @@ float64_to_float32 = make_float_converter(float64_t, float32_t)
 y64: float64_t = float64_t(some_float32_value)   # same conversion, via the cast
 ```
 
-The library already builds these two for you (`from floating_point import
-float32_to_float64, float64_to_float32`). For converting to/from a plain integer
-type, `make_float_to_int(float_t, int_t)` (truncating, toward zero, like C's
-`(int)f`) and `make_int_to_float(int_t, float_t)` (value-preserving) do the same
-job — self-registering as casts the same way — and the library also ships
-`float64_to_int32`/`int32_to_float64` pre-built. None of these handle subnormals,
-`inf`/`NaN`, or overflow specially — they match the common-case-only rigor of the
-adder they're built alongside.
+The library provides those two (`from floating_point import float32_to_float64,
+float64_to_float32`). `make_float_to_int(float_t, int_t)` (truncating toward zero, like
+C's `(int)f`) and `make_int_to_float(int_t, float_t)` register casts the same way, and
+`float64_to_int32` / `int32_to_float64` come ready-made. None of these handle subnormals,
+`inf`/`NaN` or overflow specially.
 
 #### Converting to/from a raw bit pattern (e.g. `uint32_t`)
 
-A [cast](#casting) between two struct types is always a **value-preserving
-conversion** through a registered function, never an unchecked reinterpretation of
-the same bits — and no library conversion between `float32_t` and `uint32_t` is
-registered, since that pairing isn't a numeric conversion at all (a float's bit
-pattern is sign/exponent/mantissa, not the integer it names). To move a float
-value across a boundary declared as a plain unsigned integer — a top-level port, a
-stream payload, anything typed `uintN_t` — unpack/pack the struct fields by hand
-with bit-slicing and `concat()` instead:
+A cast converts the value, never reinterprets the bits, so there is no cast between
+`float32_t` and `uint32_t`. To carry a float through a port or payload typed `uintN_t`,
+pack and unpack its fields with bit slices and `concat()`:
 
 ```python
 from pypeline import concat
@@ -2340,21 +2036,13 @@ def float32_to_uint32(f: float32_t) -> uint32_t:
     return concat(f.sign, f.exp, f.man)   # first arg = MSB, matching IEEE 754 layout
 ```
 
-`T.typeof(field_name)` is available on any `@struct` type (not just floats) and
-returns the declared ctype of that field; `len(...)` on the result gives its bit
-width. Computing `E_LEN`/`M_LEN`/`S_BIT` this way — rather than hardcoding `8`/`23` —
-keeps the same unpack/pack code working unchanged for `float64_t = make_float_t(11,
-52)` or any other exponent/mantissa width.
-
-See `src/tests/pypeline_tests/inst/float32_add_test.py`'s `float_add_32_main` for a
-complete worked example: it receives two `uint32_t` ports, unpacks each into a
-`float32_t`, adds them, and repacks the `float32_t` result back into a `uint32_t`.
+`T.typeof(field)` gives the type of a struct's field, and `len()` of that its width, so
+the same code works for `float64_t` or any other float type.
 
 ### Fixed-point types
 
-`from fixed_point import make_fixed_t` (from `include/pypeline/fixed_point.py`) builds a
-struct type wrapping a single raw integer field — a fixed-point number is just an
-`intN_t`/`uintN_t` with an implied binary point `frac_bits` positions up from the LSB:
+`make_fixed_t` from `fixed_point` builds a struct wrapping one raw integer: an
+`intN_t`/`uintN_t` with an implied binary point `frac_bits` bits up from the LSB:
 
 ```python
 from fixed_point import make_fixed_t, register_fixed_ops
@@ -2367,63 +2055,39 @@ def bias_one(x: q4_12_t):
     return x + one                          # dispatches to the registered adder
 ```
 
-`q4_12_t.as_const(value)` converts a Python `float` to a `q4_12_t` instance at elaboration
-time (round-half-even, matching Python's own `round()`); `float(x)` (on any `q4_12_t` value)
-converts back to a Python `float` for printing/debugging/comparing against a reference
-implementation. `t.int_bits`/`t.frac_bits`/`t.signed` are plain attributes on any type
-returned by `make_fixed_t`, for introspection by generic code (e.g. a FIR filter library
-choosing accumulator widths).
+`q4_12_t.as_const(value)` converts a Python `float` to a constant (rounding half to
+even, like Python's `round()`), and `float(x)` converts a simulated value back. Every
+fixed-point type has `.int_bits`, `.frac_bits` and `.signed`, for generic code such as a
+filter choosing its accumulator width.
 
 #### `+`, `-`, `*` always grow — they never truncate
 
-Unlike native `intN_t`/`uintN_t` arithmetic (which you assign into an explicitly-sized
-local to narrow), `register_fixed_ops`/`make_fixed_adder`/`make_fixed_subtractor`/
-`make_fixed_multiplier` deliberately return a **wider** type than either operand, sized to
-hold the exact mathematical result with **zero bit truncation** — this is why `a + b` for
-two `q4_12_t` values does not itself produce a `q4_12_t` (it produces a 5-integer-bit
-result); bind it to its own type (or let Python infer it) rather than assuming the sum has
-the same type as its operands:
+The fixed-point operators return a type **wider** than their operands, wide enough for
+the exact result: `a + b` of two `q4_12_t` values is a Q5.12, not a `q4_12_t`. Bind the
+result to its own type, or let Python infer it:
 
 ```python
-from pypeline import hw_return_type
-
-sum_t = ops.add.return_t   # the actual (wider) result type: Q5.12
+sum_t = ops.add.return_t   # the result type of +: Q5.12 (ops.operand_t is q4_12_t)
 ```
 
-`hw_return_type` (see [Introspecting a function's types](#introspecting-a-functions-types-hw_arg_types--hw_return_type))
-reads the same declared return type as `.return_t`, so `sum_t` is the type
-returned by `ops.add`. The operation bundle's `.operand_t` remains `q4_12_t`.
+`+` and `-` need operands with the same `frac_bits` (otherwise building the operator
+raises `TypeError`; resize one operand first). `*` returns the exact product, with the
+sum of the operands' `frac_bits`. Mixing a signed and an unsigned operand grows the result
+one more bit, by the same rule as integer arithmetic (`int8_t + uint10_t` gives
+`int12_t`). Arithmetic never narrows; to get a smaller result, resize explicitly (next
+section).
 
-`+`/`-` require both operands to share the same `frac_bits` (mismatched `frac_bits` raises
-`TypeError` at the point you build the adder/subtractor — resize one operand first via
-`make_fixed_resize`, below); `*` has no such constraint and returns a full-precision, exact
-product (no rounding) with `frac_bits` equal to the sum of both operands' `frac_bits`.
-Growth accounts for **mismatched signedness** too: adding/multiplying a signed and an
-unsigned `fixed_t` grows the output 1 bit more than the naive `max(int_bits)+1` /
-`int_bits_a+int_bits_b` textbook formula would suggest, matching exactly the same
-sign-promotion rule Pypeline's native `intN_t`/`uintN_t` arithmetic already uses for any
-plain mismatched-signedness expression (`int8_t + uint10_t` promotes to `int12_t`, not
-`int11_t`) — this rule is literally the same shared code on both the native-simulation
-path and real hardware elaboration, so there's no risk of it behaving differently in
-`sim_call` versus synthesized hardware. **Narrowing is never an implicit side effect of
-arithmetic** — if you want a smaller result, resize explicitly (next section).
-
-Need the individual pieces instead of `register_fixed_ops`'s all-at-once self-pair
-registration? `make_fixed_adder(a_t, b_t)`/`make_fixed_subtractor(a_t, b_t)`/
-`make_fixed_multiplier(a_t, b_t)` build a single operator for any pair of `fixed_t` types
-(not just `a_t` with itself) — useful for e.g. an accumulator of one width absorbing
-products of another, without registering a global operator for every combination.
-`make_fixed_negate(a_t)` (requires `a_t.signed`) builds unary `-` at the same width as its
-input; like plain two's-complement negation elsewhere in this codebase, negating the
-most-negative representable value wraps back to itself rather than growing a bit.
+`make_fixed_adder(a_t, b_t)`, `make_fixed_subtractor(a_t, b_t)` and
+`make_fixed_multiplier(a_t, b_t)` build one operator for any pair of fixed-point types,
+for example an accumulator of one width adding products of another, without registering a
+global operator for every combination. `make_fixed_negate(a_t)` (for a signed `a_t`)
+builds unary `-` at the input's width: negating the most negative value wraps to itself.
 
 #### Resizing (rounding + saturation)
 
-`make_fixed_resize(src_t, dst_t, rounding="truncate", overflow="wrap")` is the explicit,
-opt-in narrowing/rounding operation — the only place bits are intentionally dropped. It
-changes `int_bits`/`frac_bits`/signedness between any two `fixed_t` types, vendor-FIR-IP
-"output precision control" style — e.g. rounding a wide accumulator down to a narrow
-output sample:
+`make_fixed_resize(src_t, dst_t, rounding="truncate", overflow="wrap")` is the only
+operation that drops bits on purpose. It converts between any two fixed-point types,
+for example rounding a wide accumulator down to a narrow output sample:
 
 ```python
 from fixed_point import make_fixed_t, make_fixed_resize
@@ -2433,24 +2097,18 @@ sample_t = make_fixed_t(4, 12)    # narrow output sample
 round_to_sample = make_fixed_resize(acc_t, sample_t, rounding="round_half_even", overflow="saturate")
 ```
 
-`rounding` (only meaningful when narrowing the fraction, i.e. `src_t.frac_bits >
-dst_t.frac_bits` — a no-op when widening or unchanged):
-- `"truncate"` — drop the low bits (an arithmetic right shift, i.e. floor, not
-  round-toward-zero — `-1.5` truncates to `-2`, not `-1`).
-- `"round_half_up"` — ties always round toward `+∞`.
-- `"round_half_even"` — banker's/convergent rounding: ties round to whichever neighbor is
-  even.
-- `"round_half_away"` — symmetric rounding: ties round away from zero.
+`rounding` applies when the fraction narrows:
+- `"truncate"`: drop the low bits, which rounds down (`-1.5` becomes `-2`);
+- `"round_half_up"`: ties round toward `+∞`;
+- `"round_half_even"`: ties round to the even neighbor;
+- `"round_half_away"`: ties round away from zero.
 
-`overflow` (applies regardless of whether the fraction narrowed): `"wrap"` (plain
-two's-complement truncation) or `"saturate"` (clamp to `dst_t`'s representable
-`[min, max]`, computed from `dst_t.int_bits`/`dst_t.signed`).
+`overflow` is `"wrap"` (two's-complement truncation) or `"saturate"` (clamp to the range
+of `dst_t`).
 
-`quantize_coeffs(taps, coeff_t, rounding="round_half_even")` is the plain-Python (no
-hardware) counterpart, for quantizing a list of floating-point filter taps into
-`coeff_t`'s raw integer representation ahead of time (e.g. baking FIR coefficients into
-`as_const`-initialized `Reg[T]`s) — each tap is quantized independently, with no
-symmetry-preservation logic.
+`quantize_coeffs(taps, coeff_t, rounding="round_half_even")` is the plain-Python
+counterpart: it quantizes a list of float filter taps to `coeff_t`'s raw integers ahead
+of time, each tap on its own.
 
 ---
 
@@ -2479,22 +2137,21 @@ An implementation is combinational: one with `Reg` state stops the build with an
 directly instead of through an operator
 ([known issue](issues_inventory.md#40-414i414-an-operator-implementation-with-reg-state-crashes-elaboration-and-native-simulation-gives-all-its-uses-one-state)).
 
-`lhs_t`/`rhs_t`/`operand_t` can also be a **type matcher** — `any_uint_t`, `any_int_t`,
-`any_integer_t`, `uint_upto(n)`, `int_upto(n)` — instead of one concrete type, letting a
-single registration cover every width. In that case `impl` must be a **factory**
-`func(lhs_t[, rhs_t]) -> hw_func`, called once per concrete type (pair) actually used and
-memoized afterward:
+`lhs_t`/`rhs_t`/`operand_t` can also be a **type matcher** (`any_uint_t`, `any_int_t`,
+`any_integer_t`, `uint_upto(n)`, `int_upto(n)`), so that one registration covers every
+width. Then `impl` is a **factory** `func(lhs_t[, rhs_t]) -> hw_func`, called once for
+each concrete type (pair) used:
 
 ```python
 from pypeline import register_operator, any_integer_t
+from operators.soft_add import make_soft_add_ripple
 
-register_operator("PLUS", any_integer_t, any_integer_t, make_soft_add)
+register_operator("PLUS", any_integer_t, any_integer_t, make_soft_add_ripple)
 ```
 
-A shipped library of such factories lives in `include/pypeline/operators/` — soft
-(bitwise-primitive) implementations for every integer operator that doesn't already have a
-built-in lowering, plus alternate flavors (ripple vs. carry-select add, shift-add vs.
-Karatsuba multiply, subtract vs. bitwise-magnitude compare):
+The `operators` library has such factories: soft (bitwise-gate) implementations of every
+integer operator, in several flavors (ripple or carry-select add, shift-add or Karatsuba
+multiply, subtract or bitwise compare):
 
 ```python
 from operators.soft import register_soft_ops
@@ -2505,10 +2162,9 @@ from operators.soft import register_soft_mult_karatsuba
 register_soft_mult_karatsuba()       # swap in a different flavor; last registration wins
 ```
 
-Karatsuba has two leaf modes. Its default base case is soft shift-and-add below 16 bits,
-which keeps the multiplier all-fabric and is meant for ASIC-style builds. On an FPGA,
-the leaves can instead be ordinary inferred `*`, so the vendor tool can map each one to a
-DSP block. You opt into this mode explicitly; no default changes:
+Karatsuba's default leaves are soft shift-and-add multipliers below 16 bits, all fabric
+logic, meant for ASIC-style builds. On an FPGA, the leaves can instead be ordinary
+inferred `*`, which the vendor tool maps to DSP blocks:
 
 ```python
 from operators.soft import register_mult_karatsuba_inferred_leaves
@@ -2520,32 +2176,18 @@ mul130 = make_mult_karatsuba_inferred_leaves(uint130_t, uint130_t)   # threshold
 register_operator("INFERRED_MULT", uint130_t, uint130_t, mul130)
 ```
 
-At threshold 34, a 130 × 130 product becomes nine 32–34-bit inferred leaves. A Karatsuba
-inside a DSP-block design of this shape (the FPGA-House-AG `mul_136_kar.vhd` ChaCha20-Poly1305
-multiplier) motivated this configuration. Measured DSP and LUT counts are in
-[`SYN_DESIGN.md`](SYN_DESIGN.md#karatsuba-with-inferred-leaves). The leaves are pinned to
-the built-in `*`, so no `*` registration, including the hybrid's own, can redispatch them.
-Pass any other multiplier factory as `make_soft_mult_karatsuba(l_t, r_t, threshold, leaf=...)`
-for a different leaf.
+At threshold 34, a 130 × 130 product becomes nine 32–34-bit inferred leaves (measured DSP
+and LUT counts: [`SYN_DESIGN.md`](SYN_DESIGN.md#karatsuba-with-inferred-leaves)). The leaves
+always use the built-in `*`; for another leaf, pass a multiplier factory as
+`make_soft_mult_karatsuba(l_t, r_t, threshold, leaf=...)`.
 
-Five operator families — int unary negate, int `>`/`>=`/`<`/`<=`, `/`, `%`, and
-variable-amount shift — are registered soft **by default** (before your design file is even
-imported), since they have no other inferred/raw-VHDL lowering. Register something more
-specific in your own design and it overrides the default, same as any other registration.
+Five operator families have soft implementations registered **by default**, because
+nothing else implements them: integer unary negate, integer `>`/`>=`/`<`/`<=`, `/`, `%`,
+and shifts by a variable amount. A registration in your design overrides them.
 
-The `floating_point` library (see [Factory-Generated Types: Floating-point types](#floating-point-types))
-already does this registration for you for its predefined types:
-
-```python
-from floating_point import float32_t   # +, -, *, / already registered
-
-@MAIN
-def fp_add(a: float32_t, b: float32_t) -> float32_t:
-    return a + b    # dispatches to the library's float32_add
-```
-
-Registering your own follows the same shape — `register_float_ops` (also in
-`floating_point`) is a convenience wrapper around exactly this pattern:
+The `floating_point` library registers its operators for you (`from floating_point import
+float32_t` makes `a + b` work), and `register_float_ops` registers them for a new float
+type. One operator by hand:
 
 ```python
 from floating_point import make_float_t, make_float_adder, register_operator
@@ -2562,30 +2204,24 @@ elaboration, use the `scope=` keyword:
 register_unary_operator("NEGATE", my_t, negate_my_t, scope=my_function)
 ```
 
-Registered operators dispatch both during hardware elaboration and during plain
-Python/native simulation (`a + b` on two registered struct instances works the
-same whether or not you're inside `sim_call`) — `@struct` types get `__add__` /
-`__sub__` / `__mul__` / `__truediv__` / `__neg__` that consult these same
-registries, raising a clear `TypeError` if nothing is registered for the pair
-rather than falling through to `NamedTuple`'s default tuple concatenation/repeat.
+Registered operators work in native simulation too: `a + b` on two registered struct
+values calls the implementation, and an operator with no registration raises
+`TypeError`.
 
-Matcher registrations (`any_integer_t` and friends) dispatch in sim too, but because
-one of them covers every integer op in every design at once, whether they *execute*
-is a policy. Set it in source with `set_sim_soft_ops(spec)` before simulating:
+Whether simulation runs the matcher registrations (`any_integer_t` and friends) is a
+choice, set with `set_sim_soft_ops(spec)` in the source or the `PYPELINE_SIM_SOFT_OPS`
+environment variable:
 
 | spelling | meaning |
 |---|---|
-| `None`, `all`, `1` | every registered op dispatches (**default**) |
-| `none`, `0` | matcher registrations do not dispatch; built-ins run |
-| `NEGATE,LT,LTE,GT,GTE` | only those op names |
+| `None`, `all`, `1` | every registered operator runs (**default**) |
+| `none`, `0` | matcher registrations don't run; Python's built-in arithmetic does |
+| `NEGATE,LT,LTE,GT,GTE` | only those operators run |
 
-Both paths compute the same value, so this trades simulation speed against *structural*
-fidelity — running the same unrolled per-bit logic the hardware will, which is what you
-want when the thing under test is the operator implementation itself. It is not free:
-on uint16 operands a dispatched `DIV` costs ~42 ms against ~1.5 µs for the built-in, and
-a compare ~1.4 ms against ~0.5 µs. Turn it down for sim-heavy runs that only care about
-values. Concrete-type registrations ignore the policy — naming an exact type pair is
-taken as asking for that implementation specifically.
+Both give the same values. Running the registered logic checks the operator
+implementation itself, but it is much slower (a 16-bit soft `/` takes about 42 ms per
+call, against 1.5 µs built in), so turn it off for long simulations that only need the
+values. Registrations for exact types always run.
 
 > **Unary `-` widens.** `-x` on an integer produces `int<width+1>_t`, signed, in both
 > layers: `-uint24_t(5)` is `int25_t -5`, and negating a signed minimum widens rather
@@ -2595,21 +2231,19 @@ taken as asking for that implementation specifically.
 
 ### Cheap and expensive ways to say the same thing
 
-Hardware-function bodies are elaborated, not executed, so an operator you write
-is an operator you get. Two things make an innocent-looking line expensive:
+An operator you write is an operator you get. Two things make an innocent-looking line
+expensive:
 
-- **A constant operand is still a port during leaf characterization.** Each
-  leaf is characterized standalone, with constants represented as ordinary inputs. So
-  `x * -1` is timed as a real NxM multiplier even where the vendor tool would
-  later fold it, and the auto-pipeliner plans its cuts against that number.
-- **A soft-registered operator is a whole submodule.** Under
-  `register_soft_ops()`, a stray `1 - bit` is not an inverter — `MINUS` resolves
-  to a ripple-borrow `soft_sub` instance.
+- **A constant operand still counts as an input when timing is measured.** `x * -1` is
+  timed as a full multiplier, even where the vendor tool would later simplify it, and
+  automatic pipelining plans around that delay.
+- **A soft-registered operator is a whole submodule.** Under `register_soft_ops()`, a
+  stray `1 - bit` is a ripple-borrow subtractor, not an inverter.
 
 | Instead of | Write | Why |
 |---|---|---|
 | `-x` as `x * -1` | `wide: out_t = x` / `not_wide: out_t = ~wide` / `result: out_t = not_wide + 1` | An inverter row plus an increment, not a multiplier. The widen must be its own statement *before* the `~`, or the inversion happens at `x`'s width and a trailing annotation cannot recover the sign. |
-| `1 - bit` (a `uint1_t`) | `bit ^ 1` | One bitwise leaf instead of a subtract. `^ 1` also keeps the one-bit intent explicit in less strictly typed simulation. |
+| `1 - bit` (a `uint1_t`) | `bit ^ 1` | One bitwise operation instead of a subtract. |
 | `k * x` for a Python-constant `k` | a Python `if` on `k`, or `operators/comb_opt.py`'s `make_constant_mult` | A branch on an elaboration-time constant costs nothing; only the taken arm is elaborated. |
 | `x / 2**n`, `x % 2**n` | `operators/comb_opt.py`'s `make_power_of_two` | A shift or a mask instead of a divider. |
 | widening by arithmetic | an annotated assignment (`wide: big_t = x`) | Pure wiring — zero-extend or sign-extend, no operator at all. |
@@ -2658,25 +2292,18 @@ Rules:
   [Splitting a compound wire](#splitting-a-compound-wire-across-multiple-writer-functions)).
 - Any number of functions may read it.
 - `Wire[T]` is **not** a register — it carries no value across clock cycles.
-- No `global` statement is needed. Inside the module that declares it, a wire's name
-  always *is* the wire: `w = ...` writes it and `w` reads it.
-- The name is therefore reserved in that module. You cannot also use it for a local:
-  a parameter, an annotated local (`w: uint8_t = ...`), a loop or comprehension
-  variable, and so on. The same goes for the name of an imported module that declares
-  wires. This is an error in both native sim (`GlobalWireNameError` at import) and
-  elaboration (`ElaborationError`). Rename the local.
-- Outside its declaring module, the bare name means nothing special. A helper function
-  in another file can have a local `w` without touching the wire; reach another
-  module's wire as `module.w`.
+- No `global` statement is needed: inside the module that declares it, `w = ...` writes
+  the wire and `w` reads it. So the name can't also be a local there (a parameter, an
+  annotated local, a loop variable, ...), and neither can the name of an imported module
+  that declares wires; that is an error. Other files can use the name freely and reach
+  the wire as `module.w`.
 - Unpacking assignment writes wires like any other assignment:
   `w, count = x, count + 1`.
 
 ### Reading and writing the same wire in its writer function
 
-A function may both read and write the same wire it drives — it behaves exactly like
-a normal local variable: writes and reads interleave in program order, and the value
-every *other* function sees that cycle is whatever this function's value is at the end
-of its body.
+A function that drives a wire can also read it, like a local variable: reads and writes
+follow program order, and every other function sees the value at the end of its body.
 
 ```python
 w: Wire[uint8_t]
@@ -2687,10 +2314,8 @@ def writer():
     w += 1   # read-after-write: normal local semantics — w is now 1
 ```
 
-Reading a leaf **before** this function has written it (even earlier in the very same
-statement list) returns **zero** — the implicit "driven with zeros" default every
-writer function starts with, the same default an undriven struct/array field gets
-(see below). It is not an elaboration error.
+Reading a field **before** the function writes it returns **zero**, as an undriven field
+does (see below):
 
 ```python
 point_out: Wire[point_t]   # point_t has fields .x, .y
@@ -2707,10 +2332,7 @@ another function writes read that function's live value (see
 
 ### Partially-driven compound wires read undriven fields as zero
 
-If a `Wire[T]`'s writer function only assigns some fields of a struct (or some
-elements of an array), the untouched fields/elements read as zero everywhere the wire
-is read — exactly as if the writer had first assigned the whole wire to a zero value,
-then overwritten the fields it actually drives.
+Fields (or array elements) that the writer never assigns read as zero everywhere:
 
 ```python
 point_out: Wire[point_t]   # point_t has fields .x, .y
@@ -2726,12 +2348,10 @@ def reader():
 
 ### Splitting a compound wire across multiple writer functions
 
-A `Wire[T]`/`Output[T]` of compound type (struct or array, nested arbitrarily) may be
-driven by **more than one** writer function, as long as the set of scalar leaves each
-writer drives is disjoint from every other writer's. Conceptually the wire behaves
-**as if flattened into one independent global wire per scalar leaf**: each leaf is
-driven by whichever function writes it, leaves nobody drives read as zero, and every
-reader (including the writers themselves) sees each leaf's live value.
+A struct or array `Wire[T]`/`Output[T]` may have **several** writer functions, each
+driving different fields. The wire behaves **like one independent wire per scalar
+field**: each is driven by the function that writes it, fields nobody drives read as
+zero, and every reader, the writers included, sees each field's current value.
 
 ```python
 main_ab_in:  Wire[uint1_t]   # input into main_a and into main_b
@@ -2750,32 +2370,19 @@ def a_b_connect():
     main_ab_in = main_ab_out.x ^ main_ab_out.y
 ```
 
-What a writer may claim:
-- **Any static path**, at any nesting depth: a top-level field (`w.x = ...`), a nested
-  leaf (`w.a.x = ...`), a whole subtree (`w.a = some_point`), or a constant-indexed
-  array element (`w.arr[2] = ...`, including indices from unrolled `for i in range(...)`
-  loops — constant indices stay precise, so one writer covering `arr[0..1]` leaves
-  `arr[2..3]` free for another).
-- Writes may be **conditional** (`if en: w.x = v`): on cycles the write doesn't
-  execute, that leaf reads zero — the clock-enable idiom.
-- The writer may sit **anywhere in the hierarchy** — a helper function called (even
-  several levels deep) from a `@MAIN`, not just a `@MAIN` body itself.
-- A writer may also **read** the wire: leaves it drives itself follow normal
-  local-variable semantics (read-before-write is zero, write-then-read is the new
-  value), and leaves ANOTHER function drives read that function's live value.
-
-Restrictions:
-- Two writers claiming overlapping territory — the same leaf, or one claiming a
-  subtree enclosing another's claim, or one whole-wire write plus any other writer —
-  is an `ElaborationError` naming both functions and paths.
-- Writes through a **variable** (non-constant) array index are not supported when the
-  wire has more than one writer function ([#350](https://github.com/JulianKemmerer/PipelineC/discussions/350)).
-- Each writer function must still have exactly one instance in the design hierarchy.
-- Leaves no writer claims read as zero, exactly like the single-writer partial-write
-  case above.
-- Each leaf is on its own writer's clock. Its readers must be on that clock too, unless
-  the wire is an async wire; see
-  [Which clock a global wire is on](#which-clock-a-global-wire-is-on).
+- A writer may claim any fixed path: a field (`w.x`), a nested field (`w.a.x`), a whole
+  sub-struct (`w.a`), or an array element at a constant index (`w.arr[2]`, also from an
+  unrolled loop).
+- A write may be conditional (`if en: w.x = v`): on cycles it doesn't happen, that field
+  reads zero.
+- A writer can be any function in the hierarchy, not only a `@MAIN` body, and it has
+  exactly one instance.
+- Two writers claiming overlapping parts (the same field, a field inside another's
+  sub-struct, or the whole wire) is an error naming both.
+- With several writers, writes through a hardware (variable) array index are not
+  supported ([#350](https://github.com/JulianKemmerer/PipelineC/discussions/350)).
+- Each field is on its writer's clock, and its readers must be on that clock too, unless
+  the wire is an async wire ([Which clock a global wire is on](#which-clock-a-global-wire-is-on)).
 
 ### `Input[T]` / `Output[T]` — top-level FPGA ports
 
@@ -2923,7 +2530,7 @@ def writeback():
 ```
 
 This replaces declaring a wire per input and output and writing a wiring `@MAIN` that calls
-the function (PipelineC's `GLOBAL_FUNC_INST` macros).
+the function.
 
 **Ports.** Each port of `f` is a field of the instance:
 
@@ -3097,7 +2704,6 @@ Rules:
 - Wider words are an array type: `Fifo[uint8_t[4]]`.
 - Unlike a `Wire[T]`, a `Fifo[T]` needs its initializer.
 - A function named `<name>_FIFO` would clash with the FIFO's `@MAIN` and is an error.
-- It replaces PipelineC's `GLOBAL_FIFO` and `GLOBAL_STREAM_FIFO` on one clock.
 
 **In pipelined code.** A function that both drives and reads one end, as a producer
 driving `.stream` and reading `.ready` does, never gets
@@ -3124,20 +2730,12 @@ global instance: it empties. A FIFO between two clocks is not reset. See
 
 ### Part II — Temporal behavior
 
-An ordinary call is same-cycle combinational (Part I). The sections below cover choices
-about time and resource use. First come resets, which put registers back to their initial
-values. Then comes `MULTI_CYCLE[...]`, a hand-written timing
-constraint that gives one slow register-to-register path `N` cycles to settle. Then come the
-**automatic** (HLS-like) constructs. `AUTO_PIPELINE` pipelines logic for throughput.
-`AUTO_MULTI_CYCLE` tunes a multi-cycle path's cycle count. `AUTO_COMB_AREA_OPT` reduces
-combinational resources without adding cycles; `AUTO_COMB_DELAY_OPT` trades area for
-shorter combinational delay. `AUTO_FSM` combines resource sharing
-with scheduling over multiple cycles.
-
-Each one has a valid/ready stream wrapper in Part III, so neighboring hardware doesn't need
-to know which one it's talking to: `make_stream_auto_pipeline`, `make_stream_multi_cycle` /
-`make_stream_auto_multi_cycle`, `make_stream_auto_comb_area_opt`,
-`make_stream_auto_comb_delay_opt`, and `make_stream_auto_fsm`.
+An ordinary call finishes in the same cycle. Part II covers time: resets, which put
+registers back to their initial values; `MULTI_CYCLE[...]`, which gives one slow
+register-to-register path `N` cycles to settle; and the **automatic** (HLS-like)
+constructs, which choose an implementation for you. Each automatic construct also has a
+valid/ready stream wrapper in Part III, so neighboring hardware doesn't depend on which
+one it talks to.
 
 ## Resets
 
@@ -3266,17 +2864,12 @@ is a build that names no part or tool.
 
 ## Multi-Cycle Paths: `MULTI_CYCLE[...]`
 
-Combinational logic normally has to finish settling within a single clock period — that's
-what the synthesiser's timing analysis assumes by default. Sometimes that's overly
-strict: a slow operation (integer division, a deep arithmetic chain) sits between two
-registers, and you know it's fine for it to take several clock periods to settle because
-the surrounding logic only samples the result every `N` cycles anyway (e.g. inside a small
-FSM that only advances every `N` cycles). `MULTI_CYCLE[...]` tells the synthesiser to
-relax its setup-timing check between two specific registers by `N` cycles instead of one.
-The compiler places no pipeline registers in the untagged logic between
-`.start` and `.end`, even when the same helper is pipelined elsewhere.
-An explicit AUTO_PIPELINE call inside that logic still authorizes pipelining;
-its latency is not included in the multi-cycle count.
+Combinational logic normally has one clock period to settle. When a slow operation (a
+division, a deep arithmetic chain) sits between two registers whose result the
+surrounding logic only samples every `N` cycles, `MULTI_CYCLE[N]` tells the synthesis
+tool to allow `N` cycles for that one register-to-register path. The compiler adds no
+pipeline registers to the logic between them (an explicit `AUTO_PIPELINE` call inside it
+is still pipelined, outside the `N` cycles).
 
 ```python
 from pypeline import Reg, MULTI_CYCLE
@@ -3292,69 +2885,27 @@ def my_fsm(i: my_struct_t) -> my_struct_t:
     return o
 ```
 
-`MULTI_CYCLE[ncycles]` produces a tag; `.start` and `.end` mark which of the two `Reg[T]`
-declarations is the source and which is the destination of the relaxed timing path —
-`.start` is where the path begins (the register whose output feeds the slow logic),
-`.end` is where it's captured (the register that's allowed to take longer to settle).
-Each tag must be used exactly twice: once as `.start`, once as `.end`, on two different
-`Reg[T]` declarations in the same function.
+`.start` marks the register whose output feeds the slow logic and `.end` the register
+that captures its result. Each tag is used exactly twice, on two `Reg[T]` declarations
+in the same function. The tag only relaxes the timing check: it changes nothing in
+simulation or in the registers' values.
 
-This is purely a synthesis timing constraint — it has no effect on simulation, and no
-effect on what value ends up in the registers, only on how much time the tool is allowed
-to assume is available for the logic between them to settle.
+**Requires Vivado.** Without a `PART()` target it does nothing, and with another
+synthesis tool the build stops with an error
+([#346](https://github.com/JulianKemmerer/PipelineC/discussions/346)). The tagged registers
+are kept out of DSP blocks so the constraint applies to them, which can cost a few fabric
+registers. An `MCP timing coverage error` means a reported path conflicts with its
+multi-cycle constraint ([details](AUTO_MULTI_CYCLE_DESIGN.md#2-constraints)).
 
-**Requires Vivado.** Like `PART()`, this only does something during real FPGA synthesis;
-without a `PART()` target it has no effect, and with another synthesis tool the build stops
-with an error (see [Limitations](#limitations--not-yet-supported); support for other tools
-is discussed in [#346](https://github.com/JulianKemmerer/PipelineC/discussions/346)). See
-[`stream_multi_cycle_test.py`](../src/tests/pypeline_tests/inst/stream_multi_cycle_test.py)
-and [`stream_auto_multi_cycle_test.py`](../src/tests/pypeline_tests/inst/stream_auto_multi_cycle_test.py)
-for complete examples including `PART(...)` targets.
-
-**Endpoint preservation.** Tagged launch/capture registers receive RTL
-`DONT_TOUCH` attributes so synthesis cannot silently pack those timing endpoints
-into DSP registers. The XDC reinforces preservation and emits setup `N` plus
-hold `N-1` on the launch-clock/capture-data pins. This leaves ordinary control
-paths single-cycle. Arithmetic can still use DSPs; separate AUTO_PIPELINE calls
-of the same helper keep their normal pipelining behavior. Preservation can use
-more fabric registers than unrestricted packing.
-
-An `MCP timing coverage error` identifies a reported path whose endpoints or
-requirement conflict with its MCP constraint. Repair preservation/coverage and
-regenerate affected synthesis artifacts; increasing an unrelated pipeline's
-latency will not repair the exception. See [constraints and diagnostics](AUTO_MULTI_CYCLE_DESIGN.md#2-constraints).
-
-**Automatically choosing `N`.** [`AUTO_MULTI_CYCLE(...)`](#auto_multi_cycle) is the
-timing-driven version of this tag. The chosen cycle count is exposed to source as
-`.latency`.
-
-### Wrapping a whole slow function
-
-The launch/capture pattern above is the right tool when a multi-cycle path sits between
-two registers you are already managing yourself inside a larger function. When the slow
-logic is instead a whole standalone function, `make_stream_multi_cycle` wraps it in exactly
-this FSM for you and presents the result as a valid/ready stream. Its ports are stream
-[interfaces](#bidirectional-ports-interface), so it is covered later alongside the
-other function-to-stream wrapper — see
-[`make_stream_multi_cycle`](#multi-cycle-stream-wrapper-make_stream_multi_cycle).
+[`AUTO_MULTI_CYCLE(...)`](#auto_multi_cycle) chooses `N` for you, and
+[`make_stream_multi_cycle`](#multi-cycle-stream-wrapper-make_stream_multi_cycle) wraps a
+whole slow function in this pattern behind a valid/ready stream.
 
 ---
 
 ## Automatic (HLS-like) Implementation
 
-Describe *what* to compute as an ordinary pure `@hw_func`; choose the
-implementation along two independent axes:
-
-| | 0 added cycles | N cycles |
-|---|---|---|
-| Parallel / unsharing | Original; [`AUTO_COMB_DELAY_OPT`](#auto_comb_area_opt--auto_comb_delay_opt-experimental) | [`AUTO_PIPELINE`](#auto_pipeline), [`AUTO_MULTI_CYCLE`](#auto_multi_cycle); optionally after AUTO_COMB_DELAY_OPT |
-| Sharing transformation | [`AUTO_COMB_AREA_OPT`](#auto_comb_area_opt--auto_comb_delay_opt-experimental) | [`AUTO_FSM`](#auto_fsm-experimental); AUTO_COMB_AREA_OPT followed by pipeline/MCP |
-
-Both pipelining and MCP divide computation **along the time axis**: pipelining
-inserts registers; MCP permits longer settling through timing constraints.
-Neither inherently shares the combinational resources. AUTO_COMB_AREA_OPT reduces resource
-use without adding cycles; FSMs divide computation in both time and space.
-The table describes the requested transformation, not ordinary synthesis CSE.
+Describe *what* to compute as an ordinary pure `@hw_func`, and let the tool choose how:
 
 | Feature | Trade-off | Core `.latency` | Stream wrapper |
 |---|---|---|---|
@@ -3364,16 +2915,10 @@ The table describes the requested transformation, not ordinary synthesis CSE.
 | `AUTO_COMB_DELAY_OPT` (Experimental) | Shorter estimated delay, potentially larger area | Always 0 | `make_stream_auto_comb_delay_opt` (two boundary cycles, II=1) |
 | `AUTO_FSM` (Experimental) | Share resources across states while meeting timing | Accepted input to result | `make_stream_auto_fsm` |
 
-AUTO_COMB_AREA_OPT ignores delay; AUTO_COMB_DELAY_OPT ignores area except to break delay ties. The temporal tools use the
-`@MAIN` clock goal; pipeline/MCP accept `latency=`, `start_latency=` and
-`max_latency=`, while FSM accepts `max_latency=`. Default FSM area search also
-considers AUTO_COMB_AREA_OPT's choices and delay-ranked AUTO_COMB_DELAY_OPT finalists, comparing complete FSM area.
-
-By default, the compiler measures logic needed for automatic pipelining and
-multi-cycle decisions, and estimates surrounding stateful functions. Opaque
-`vhdl()` text, such as a VHDL FIFO, starts with zero estimated delay; it is
-measured separately only if a failing path needs better timing data there.
-Whole-design synthesis checks timing and fit. No extra flag is needed.
+`AUTO_PIPELINE`, `AUTO_MULTI_CYCLE` and `AUTO_FSM` work toward the `@MAIN`'s clock goal.
+`AUTO_PIPELINE` and `AUTO_MULTI_CYCLE` take `latency=`, `start_latency=` and
+`max_latency=`, and `AUTO_FSM` takes `max_latency=`. The combinational optimizations add
+no cycles and can be combined with the others (`AUTO_PIPELINE(AUTO_COMB_AREA_OPT(f))`).
 
 Rules shared by the AUTO tags:
 
@@ -3388,55 +2933,23 @@ Rules shared by the AUTO tags:
   AUTO_COMB_AREA_OPT's latency is always zero and needs no latency feedback pass.
 - **Write handshakes that react to the chosen value**, not to a number you guessed. The tool is
   free to change its mind when the clock goal or the design changes.
-- **An object is implemented for the clock goals of the `@MAIN`s that use it**, never for
-  another `@MAIN`'s. To use one function in several clock domains, construct one object per
-  domain: a separate `AUTO_PIPELINE(...)` / `AUTO_FSM(...)` or factory call each, in a loop
-  or not. See
-  [AUTO objects in several clock domains](#auto-objects-in-several-clock-domains).
-
-These were previously spelled `AUTOPIPELINE`, `AUTOMCP` and `AUTOFSM`. Their stream wrappers
-were `make_stream_pipeline`, `make_stream_interface_mcp`, `make_stream_interface_automcp` and
-`make_stream_autofsm`.
+- **An object is implemented for the clock goals of the `@MAIN`s that use it.** To use
+  one function in several clock domains, construct one object per domain
+  ([AUTO objects in several clock domains](#auto-objects-in-several-clock-domains)).
 
 ### `AUTO_PIPELINE(...)`
 
-By default, a function called from inside a register or feedback context must complete
-**combinationally, in the same cycle** as its caller — the synthesiser is not free to
-split its logic across multiple clock cycles. That's normally what you want for a small
-state machine. But sometimes you want to call a large, otherwise-combinational pipeline
-stage (a multiplier, a divider, a deep arithmetic chain) from inside such a context, and
-you're fine with it taking several cycles internally — its result simply appears a fixed
-number of cycles later. This rule is per call site: pipelining one call does
-not add latency to untagged calls of the same function inside FSM or MCP
-logic. An untagged function containing a deeper AUTO_PIPELINE call keeps its
-own logic combinational; only that tagged call may gain latency.
+A pure `@MAIN` is pipelined as a whole. A function called from stateful code (a function
+with registers or feedback) must instead finish **in the same cycle** as its caller.
+To call a large combinational function (a multiplier, a divider, a deep arithmetic chain)
+from stateful code and let it take several cycles, call it through an `AUTO_PIPELINE`
+tag: the tool may insert pipeline registers inside calls made through the tag, and the
+result arrives `.latency` cycles later. This is per call site: untagged calls of the same
+function stay combinational.
 
-`AUTO_PIPELINE(func)` produces a callable tag object (the same all-caps factory style as
-`MULTI_CYCLE[...]`) that tells the synthesiser it's allowed to insert pipeline registers
-inside calls made through it, overriding the normal "must stay combinational here" rule —
-and, unlike a plain pragma, it exposes the **discovered stage count** back to your
-Python as `.latency`:
-
-The function does not need to be pre-divided into helpers that each happen to fit one
-clock. Primitive operations and their dependency wiring remain visible even when the
-body is one flat sequence. Legal cuts include operation boundaries and supported
-bit-internal splits for wide arithmetic, comparisons, and muxes. A `vhdl()`
-body is opaque: it can be pipelined only at boundaries declared by its fixed-latency
-contract. Helper boundaries are optional structure and a placement tie-break, not a
-prerequisite for auto-pipelining.
-
-The current built-in leaf split contract is:
-
-| Operation kind | Interior behavior when pipelined |
-|---|---|
-| `+`, `-`, comparisons, accumulator | Bit work can be divided across stages |
-| Built-in muxes | Packed output bits can be divided across stages, including compound values |
-| Bitwise operations, `~`, unary `-`, multiply | The operation remains whole; registers may be placed at its boundaries (at most two useful slices) |
-| Casts, constant shifts, constant references, pure bit rewiring | Zero-delay/atomic; no interior slice |
-| User `vhdl()` | Opaque; only its declared fixed latency and surrounding boundaries are visible |
-
-Division, remainder, and variable shifts use their registered soft implementations, so
-their internal source hierarchy may expose additional legal operation boundaries.
+The function need not be split into helpers that each fit one clock: registers can go
+between any two operations, and inside wide additions, comparisons and muxes. A `vhdl()`
+body is opaque and is only cut where its [fixed latency](#fixed-user-pipelines) says.
 
 ```python
 MY_AP = AUTO_PIPELINE(some_func)           # tool picks how many registers
@@ -3448,16 +2961,11 @@ def my_pipeline(i: my_struct_t) -> my_struct_t:
 MY_AP.latency    # int: the number of registers (clocks of latency) built
 ```
 
-An inserted register **slice** is not the same count as a combinational pipeline
-**stage**: zero slices is one stage, and `N` serial slices separate `N + 1` stages.
-The `latency` arguments below and `.latency` are the core's clock delay in inserted
-register slices, not the number of combinational regions. So `latency=2` separates
-three combinational regions and reports two clocks of core latency. Any explicit
-input/output registers around the call add their own cycles.
-
-`func` must already be `@hw_func`-decorated. In simulation, `MY_AP(x)` runs `func(x)`.
-It is delayed by `.latency` cycles when that is nonzero (see below), so while
-`.latency` is 0, `sim_call` behaves exactly as it would without the tag.
+`.latency` and the `latency` arguments below count inserted registers (clocks of
+latency), not combinational stages: `latency=2` separates three stages. Registers you add
+around the call count separately. `func` must be a `@hw_func`. In simulation, `MY_AP(x)`
+runs `func(x)` delayed by `.latency` cycles, so with `.latency` 0 it behaves as an untagged
+call.
 
 #### Controlling the latency: `latency=`, `start_latency=`, `max_latency=`
 
@@ -3471,166 +2979,99 @@ AUTO_PIPELINE(some_func, max_latency=5)                   # a hard limit
 AUTO_PIPELINE(some_func, start_latency=2, max_latency=5)  # guess and limit together
 ```
 
-- **`latency=N` sets a fixed latency.** The call site always gets exactly `N`
-  registers. `.latency` reads `N` from the moment the object is constructed, and
-  native simulation delays the call by `N` cycles.
-  Use it when surrounding logic depends on an exact latency. If `N` registers cannot
-  meet the clock goal, implementation fails rather than violating the fixed source
-  contract. `latency=` can't be combined with the other two arguments.
-- **`start_latency=S` is a starting guess.** Timing-driven implementation starts with
-  `S` registers, may add more when timing fails, and may remove unnecessary registers
-  after timing is met. Past the first iteration the search is the same as for an
-  AUTO_PIPELINE without a hint, including the measured mini-sweep of a repeated helper inside
-  it, or of the tagged function itself, so a hint can save iterations but never changes
-  where the search can go. Its bootstrap elaboration reads `.latency == S`; plain source
-  simulation and non-automatic elaboration read 0 until an implemented latency is
-  supplied.
-- **`max_latency=M` is a limit.** Automatic implementation never builds more than `M`
-  registers at the call site. If that limit prevents the clock goal, implementation
-  fails rather than exceeding the source constraint.
+- **`latency=N` is fixed:** exactly `N` registers, always. `.latency` reads `N` from the
+  start, and native simulation delays the call by `N` cycles. If `N` registers can't meet
+  the clock goal, the build fails. It can't be combined with the other two.
+- **`start_latency=S` is a starting guess:** the build starts with `S` registers, adds
+  more if timing fails, and may remove unneeded ones once timing is met. A good guess
+  saves synthesis runs but never changes the result the search can reach. Plain
+  simulation reads `.latency` as 0.
+- **`max_latency=M` is a limit:** never more than `M` registers. If that can't meet the
+  clock goal, the build fails.
 
-The rules for these arguments:
-- Values are ints of at least 0, and `start_latency` can't exceed `max_latency`.
-- On a function declared `@pipeline_latency(k)`, the values must agree with `k`.
-- A constrained call site's function can't itself contain another AUTO_PIPELINE call
-  site.
-- The old `depth=` argument is now `latency=`.
-- Library wrappers built around one internal AUTO_PIPELINE accept the same three
-  keyword arguments and pass them to that core:
-  - [`make_stream_auto_pipeline`](#pipelined-stream-wrappers-make_stream_auto_pipeline),
-    which also passes on `name=`;
-  - the DSP factories (`make_fir`, `make_fir_decim`, `make_fir_interp`,
-    `make_dc_block`, `make_moving_avg`, `make_magnitude`).
-
-With a clock goal, a function that can be pipelined and contains no further
-AUTO_PIPELINE calls gets its register positions planned from its own logic.
-Surrounding stateful control logic does not set those positions. A starting hint
-changes the first register count while keeping that same placement behavior.
+Values are integers of at least 0, `start_latency` can't exceed `max_latency`, and on a
+[`@pipeline_latency(k)`](#fixed-user-pipelines) function they must agree with `k`. A
+function called through a constrained tag can't contain another AUTO_PIPELINE call. The
+library wrappers built around one AUTO_PIPELINE take the same arguments:
+[`make_stream_auto_pipeline`](#pipelined-stream-wrappers-make_stream_auto_pipeline) (also
+`name=`) and the DSP factories (`make_fir`, `make_fir_decim`, `make_fir_interp`,
+`make_dc_block`, `make_moving_avg`, `make_magnitude`).
 
 #### Naming a latency group: `name=`
 
-Each AUTO_PIPELINE has a key that identifies its *latency group*: every call site in the
-group is planned to one register count, the one `.latency` reports. By default the key
-is the wrapped function's own identity, plus `_latency_N` / `_start_latency_S` /
-`_max_latency_M` for a constraint. `name=` replaces it with a name of your choosing:
+All call sites of one *latency group* get one register count, the one `.latency`
+reports. By default the group is the wrapped function (with its latency arguments), and
+`name=` names a group of your own:
 
 ```python
 body_encrypt = AUTO_PIPELINE(poly1305_body, name="poly1305_body_encrypt")
 body_decrypt = AUTO_PIPELINE(poly1305_body, name="poly1305_body_decrypt")
 ```
 
-- **Two names on one function are two groups.** Each gets its own latency, even when
-  the two need different depths. Without names, two unconstrained tags on one function
-  would be one group, and differing depths would be an error.
-- **The key is the name.** A `latency=` or `max_latency=` constraint adds its usual
-  suffix (`poly1305_body_encrypt_max_latency_6`). `start_latency=` is not part of a
-  named key, so changing a starting guess renames nothing.
-- **Reports and hints use the name.** It appears in sweep reports
-  (`AUTO_PIPELINE poly1305_body_encrypt: 3 clks`), in latency hints and the
-  [latency memory](#starting-latencies-the-latency-memory-and---latency_hints), and in
-  `name_index.log`. It never changes the call's VHDL instance label or the emitted
-  hierarchy, so the sweep attributes timing paths exactly as for an unnamed tag. The
-  wrapped function's own entity keeps its own name.
-- **A name is one group.** Tags that share a name must wrap the same function with the
-  same `latency=` / `start_latency=` / `max_latency=`. A conflict is an error that names
-  both construction sites. Identical tags are fine: they are one group, like two unnamed
-  tags on one function.
+- **Two names on one function are two groups,** each with its own latency. (Two unnamed
+  tags on one function are one group.)
+- **The name is the group's key** in sweep reports
+  (`AUTO_PIPELINE poly1305_body_encrypt: 3 clks`), latency hints, the
+  [latency memory](#starting-latencies-the-latency-memory-and---latency_hints) and
+  `name_index.log`; a `latency=` or `max_latency=` adds a suffix
+  (`poly1305_body_encrypt_max_latency_6`). It doesn't rename any VHDL.
+- **Tags that share a name** must wrap the same function with the same latency
+  arguments; a conflict is an error naming both.
 
-Name a tag when you want a stable handle for it: a latency hint you commit, a report you
-parse, or a second, independent group over a function. Unnamed tags work everywhere
-else.
+Name a tag for a stable handle (a hints file you keep, a report you parse) or for a
+second, independent group over one function.
 
 #### Starting latencies: the latency memory and `--latency_hints`
 
 A synthesizing build remembers what it verified, so later builds need fewer synthesis
-runs. It remembers it in pieces, so a later build can reuse every piece that still
-matches even after you edit part of the design or change a clock goal:
+runs: each tag's depth or cycle count, and each `@MAIN`'s whole implementation. Pieces
+are kept in `<out_dir>/latency_memory.json` (and, with `--syn_cache DIR`, in the shared
+store, so a 60 MHz build can start an 85 MHz one), once every `@MAIN` using them met
+timing.
 
-- **AUTO_PIPELINE depths and AUTO_MULTI_CYCLE counts**, per tag;
-- **mini-sweep locks**: how a depth was reached, for example "`poly1305_body` locked at
-  8 stages by a mini-sweep", not just the number 8;
-- **whole `@MAIN` implementations**: every register placement the build kept.
+A later build reuses a piece only for unchanged hardware (same part, tool and
+function VHDL):
+- **at the same clock goal**, it restores the depths, and an unchanged design is rebuilt
+  with a single confirming synthesis run;
+- **at a higher goal**, results from the nearest lower goal are a floor to start from;
+- **at a lower goal**, results from higher goals are not used, since they would build
+  more registers than needed.
 
-**What is recorded.**
-- Every synthesizing build writes `<out_dir>/latency_profile.json`: what it built for
-  each tag and whether the `@MAIN`s using it met timing.
-- A piece is remembered in `<out_dir>/latency_memory.json` when every `@MAIN` using it
-  met timing. A `@MAIN` that misses keeps its earlier pieces, and the others still
-  record theirs.
-- An AUTO_PIPELINE region whose own measured delay could not meet the clock at the
-  depth it was built is not remembered, even though its `@MAIN` met timing, and neither
-  is a whole `@MAIN` containing it. Synthesis never timed such a region, usually because
-  a testbench's constant stimulus let it remove the logic; the build warns about it.
-- With `--syn_cache DIR`, pieces also go into the store. The store isn't tied to an
-  output directory, so a 60 MHz build directory can start an 85 MHz one.
+Stale pieces cost time, never correctness: synthesis confirms everything reused, and
+deleting `latency_memory.json` or the store is always safe. (A region that met timing
+only because a testbench's constant stimulus let synthesis remove its logic is not
+remembered, and the build warns about it.) How pieces are matched:
+[SWEEP_DESIGN.md](SWEEP_DESIGN.md#5-latency-memory).
 
-**What a later build reuses.** A piece is reused only for unchanged hardware: the same
-part and tool, and the same pre-pipelining VHDL for its function and everything that
-function calls. Then:
-- **At the same clock goal**, depths, counts and locks are restored. When every `@MAIN`
-  is unchanged, the whole implementation is replayed with one confirmation synthesis,
-  usually a store hit, and the pin-and-confirm re-elaboration is skipped.
-- **At a higher goal**, results from the highest lower goal are the starting point. A
-  depth or count starts there and never goes below it; a lock starts its mini-sweep at
-  the old depth, without waiting for the sweep to blame that function again.
-- **At a lower goal**, results from higher goals are never used: they would build more
-  registers than the lower goal needs. Leaf delays and synthesis-store hits don't
-  depend on the goal, so those are still reused.
-
-**Stale pieces cost time, never correctness.** A piece whose hardware changed is
-ignored and the build says so, before any synthesis. Everything reused is confirmed by
-synthesis, and a build with no usable memory runs the normal sweep. Deleting
-`latency_memory.json` or the store is always safe. Two kinds of builds don't replay
-whole `@MAIN`s but still reuse the other pieces: designs whose RAM plan search or
-AUTO_FSM passes re-elaborate them, and `--coarse` builds. A fixed `latency=` is never
-seeded.
-
-`--latency_hints FILE` supplies starting latencies from a file you keep, for builds
-with no memory yet (a fresh clone, a new machine). The file is a
-`latency_profile.json` copied from an earlier build, or a hand-written one:
+`--latency_hints FILE` supplies starting latencies from a file you keep, for builds with
+no memory yet (a fresh clone, a new machine): a `latency_profile.json` (written by every
+synthesizing build) copied from an earlier build, or a hand-written one:
 
 ```json
 {"AUTO_PIPELINE": {"chacha20": 17, "poly1305_body_encrypt": 3},
  "AUTO_MULTI_CYCLE": {"poly1305_prologue_shared": 6}}
 ```
 
-- **Keys are tag keys.** A named tag's key is its name, which is what makes a committed
-  hints file readable and robust to refactoring.
-- **A hint is a start, exactly like `start_latency=`.** A hinted tag needs no
-  `start_latency=` of its own.
-- **Precedence.** The flag is repeatable, and a later file wins. A piece remembered at
-  this clock goal wins over a hint. A piece remembered at a lower goal is only a floor
-  here: a deeper hint starts above it, a shallower one starts at the floor. Hints win
-  over `start_latency=`.
-- **What the build reports.** One line per starting latency it used, naming its source
-  and recorded goal; locks also show their depth. One note names every hint no tag
-  took: a renamed or removed tag, or one that isn't part of this configuration (one
-  file can cover several).
-- **Turning the memory off.** `--no_latency_memory` neither reads nor writes remembered
-  pieces; the profile is still written and hints still apply.
-
-How pieces are identified and matched is in
-[SWEEP_DESIGN.md](SWEEP_DESIGN.md#5-latency-memory).
+- Keys are tag keys; a [named](#naming-a-latency-group-name) tag's key is its name, which
+  keeps a hints file readable as code changes.
+- A hint is a start, like `start_latency=` (and wins over it). A result remembered at the
+  same clock goal wins over a hint. `--latency_hints` can repeat; a later file wins.
+- The build prints each starting latency it used and where it came from, and names any
+  hint no tag took.
+- `--no_latency_memory` neither reads nor writes remembered results; hints still apply.
 
 #### `.latency`: reading back the discovered pipeline depth
 
-`.latency` is an ordinary Python `int` you can use for elaboration-time sizing. It is
-most useful for sizing FIFOs and counters that sit next to the free-running pipeline;
-this is exactly how `make_stream_auto_pipeline` sizes its output FIFO automatically (see
-[Pipelined Stream Wrappers: `make_stream_auto_pipeline`](#pipelined-stream-wrappers-make_stream_auto_pipeline)).
-A fixed `latency=N` always reads `N`. Otherwise `.latency` reads 0 when no completed
-timing-driven implementation has supplied a value, except that an active automatic
-implementation bootstraps `start_latency=S` at S. During implementation the source is
-re-elaborated until the value consumed by surrounding Python equals the actual inserted
-register count. Native simulation supplied with that implemented configuration emulates
-the same N-cycle delay. The commands and build modes that do or do not perform this
-feedback are listed under [Automatic implementation and sweeps](README.md#automatic-implementation-and-sweeps).
-
-**Construction timing matters**: construct `AUTO_PIPELINE(...)` once, eagerly, as plain
-Python — typically at a factory function's own top level — and capture the object by
-closure into whatever `@hw_func` body calls it. That's what makes `.latency` readable
-by the surrounding Python. Constructing it inline inside a `@hw_func` body still
-pipelines correctly, but nothing outside that body can read its `.latency`.
+`.latency` is an ordinary Python `int` for sizing the FIFOs and counters next to the
+pipeline, the way `make_stream_auto_pipeline` sizes its output FIFO. A fixed `latency=N`
+always reads `N`. Otherwise `.latency` reads 0 (or `start_latency=` during a
+timing-driven build) until the build has chosen a depth; the build then elaborates the
+source again until every value read matches the hardware, and native simulation of the
+built design delays the call by the same amount. Which build modes do this:
+[Automatic implementation and sweeps](README.md#automatic-implementation-and-sweeps).
+Construct the tag outside the `@hw_func` that calls it (see the rules
+[above](#automatic-hls-like-implementation)): a tag constructed inside a body still
+pipelines, but nothing else can read its `.latency`.
 
 #### Passing a bottom-up value to the rest of the design
 
@@ -3644,8 +3085,7 @@ core = make_stream_auto_pipeline(round_func)
 fifo = make_stream_fifo(data_t, 4 * core.max_in_flight + 8)
 ```
 
-The library documents the bottom-up values its factories expose. These attributes are
-regenerated by every re-elaboration pass:
+The library factories expose these bottom-up values, updated by every elaboration pass:
 
 | Factory | Attribute | Value |
 |---|---|---|
@@ -3689,52 +3129,33 @@ Bottom-up values read during pass 2 elaboration (read -> built):
   => converged: every read matches what was built
 ```
 
-A read inside a library factory names the library line and the design line that called
-the factory. A read inside a hardware body, such as the multi-cycle wrapper comparing
-its counter against `.latency`, names that body's line. The same records are written
-to `sweep_history.json` as
-`latency_passes`. A `start_latency=` that matches what gets built avoids the extra
-pass entirely.
+A read inside a library factory names both the library line and the design line that
+called the factory. `sweep_history.json` records the same as `latency_passes`. A
+`start_latency=` that matches what gets built saves the extra pass.
 
 #### Example
 
-This mirrors the shape of `examples/autopipelined_submodules.c`: a free-running
-combinational pipeline stage, instantiated from inside a function that also has a
-register (so without `AUTO_PIPELINE`, the call would have to be a single-cycle
-combinational instance):
+A slow combinational function called from a function with a register, which without
+`AUTO_PIPELINE` would have to finish in one cycle:
 
 ```python
 @hw_func
 def pipeline_stage(x: uint32_t) -> uint32_t:
-    return x / ~x   # some deep/slow, multi-cycle-worthy combinational logic
+    return x / ~x   # deep, slow combinational logic
 
 PIPELINE_STAGE_AP = AUTO_PIPELINE(pipeline_stage)
 
 @hw_func
 def wrapper(pipeline_in: uint32_t) -> uint32_t:
-    # `phase` is just some placeholder state — a stand-in for any small FSM
-    # running alongside the pipeline. It is what makes this a register/feedback
-    # context, so that without AUTO_PIPELINE the `pipeline_stage` call would be
-    # forced to complete combinationally within this same cycle.
-    phase: Reg[uint2_t]
+    phase: Reg[uint2_t]       # some state alongside the pipeline (a small FSM, say)
     phase = phase + 1
-
-    # AUTO_PIPELINE overrides that: the synthesiser may slice pipeline_stage's
-    # logic across multiple cycles.
-    return PIPELINE_STAGE_AP(pipeline_in)
+    return PIPELINE_STAGE_AP(pipeline_in)   # may take several cycles
 ```
-
-`Reg[T]` and bare struct/array locals (like `rv` above) only simulate correctly under
-`sim_call` when their own function carries `@hw_func` (or `@MAIN`) — see
-[Registers: `Reg[T]`](#registers-regt) / [Parametric Hardware with Factory Functions](#parametric-hardware-with-factory-functions).
-
-See `src/tests/pypeline_tests/inst/auto_pipeline_test.py` for the full example.
 
 #### Boundary registers around an AUTO_PIPELINE'd call
 
-To register the pipeline's inputs/outputs at its boundary rather than leaving them
-combinational, wrap the call with plain unconditional `Reg[T]`s (the same pattern
-`make_stream_auto_pipeline` uses internally):
+To register the pipeline's inputs and outputs, wrap the call with unconditional
+`Reg[T]`s, as `make_stream_auto_pipeline` does:
 
 ```python
 @hw_func
@@ -3747,16 +3168,15 @@ def pipeline_stage_registered(x: uint32_t) -> uint32_t:
     return rv
 ```
 
-Note `.latency` reports the AUTO_PIPELINE'd core's own depth only — boundary registers
-you add around the call are yours to count (e.g. total latency here is
-`1 + PIPELINE_STAGE_AP.latency + 1`).
+`.latency` counts only the core's registers; the total here is
+`1 + PIPELINE_STAGE_AP.latency + 1`.
 
 #### AUTO_PIPELINE_RAM
 
-`make_auto_pipeline_ram` provides synchronous block RAM whose input/output registers
-and depth banks can be selected automatically. `make_stream_auto_pipeline_ram` adds
-independent valid/ready request and response interfaces with enough response buffering
-to tolerate downstream backpressure.
+`make_auto_pipeline_ram` builds a block RAM whose input/output registers and banking the
+build chooses to meet the clock goal. `make_stream_auto_pipeline_ram` adds valid/ready
+request and response streams, with enough response buffering for downstream
+backpressure.
 
 ```python
 from pypeline import hw_func, uint1_t, uint32_t
@@ -3824,39 +3244,23 @@ def access_stream_ram(write_req: write_req_fwd_t, write_response_ready: uint1_t,
     )
 ```
 
-The port request/response fields, initialization values, byte-write-enable types, and
-clock-enable behavior match [`make_ram`](#rams-make_ram--make_stream_ram). Each factory
-instance owns independent storage. `latency`, `start_latency`, and `max_latency` count
-the **total** request-to-response latency, including the mandatory one-cycle synchronous
-memory read, so every supplied value must be an integer of at least one. A fixed
-`latency` cannot be combined with the other two. Fixed latency is exact in simulation
-and hardware. Without a selected automatic plan or fixed value, the RAM uses its
-one-cycle synchronous baseline; `start_latency` is the automatic-plan bootstrap guess
-and may later be trimmed, while `max_latency` is a hard ceiling. There is no reset or
-flush port.
+Ports, initial contents, byte write enables and clock enables work as in
+[`make_ram`](#rams-make_ram--make_stream_ram). `latency`, `start_latency` and
+`max_latency` count the **total** request-to-response latency, including the one-cycle
+memory read, so each is at least 1. Without a fixed `latency` or a chosen plan, the RAM
+uses that one-cycle baseline. There is no reset or flush port.
 
-The returned RAM function exposes:
+The returned function has `.latency` (shared by all ports), `.plan` (the chosen layout),
+`.read_after_write_gap`, and the same `.pN_in_t`, `.pN_out_t`, `.addr_t` and other
+attributes as `make_ram`. A read of an address waits `.read_after_write_gap` enabled
+clocks after the write to it (or, with streams, for the write's response) to see the new
+value. What a read returns while the same address is being written, and the order of
+overlapping simultaneous writes, are unspecified; simulation assertions flag both.
 
-- `.latency`: total response latency shared by all ports.
-- `.plan`: the selected input/output register and bank-tree layout.
-- `.read_after_write_gap`: enabled-clock separation required between an accepted write
-  and a dependent read of the same address.
-- The same `.pN_in_t`, `.pN_out_t`, `.in_ts`, `.out_ts`, `.addr_t`, `.we_t`, and
-  configuration attributes as the manual RAM factory.
-
-Waiting `.read_after_write_gap` enabled clocks, or waiting for the corresponding stream
-write response, guarantees that a dependent read observes the write. Disabled clocks do
-not count. Same-address read/write collision data, ordering between overlapping
-simultaneous writes, and `rd_data` returned by an `"rw"` write are unspecified. Disjoint
-byte writes are not overlapping. Invalid requests never write memory.
-Native and generated-HDL simulation assertions diagnose an early dependent read and
-simultaneous writes to overlapping bits; do not rely on either unspecified result.
-
-Non-power-of-two memories retain the manual RAM convention: native simulation wraps an
-address modulo `size`, while an out-of-range hardware address has undefined behavior.
-One writer with any number of readers is supported by read-memory replication. Two
-writable ports are supported when they fit the two physical RAM ports; more than two
-writers, or extra independent readers alongside two writers, are rejected.
+One write port with any number of read ports works (the memory is replicated per reader),
+as do two writable ports that fit the RAM's two physical ports; more writers are
+rejected. As with `make_ram`, an address past the end of a non-power-of-two memory wraps
+in simulation and is undefined in hardware.
 
 An unsplit RAM can place registers before and/or after its synchronous read:
 
@@ -3882,29 +3286,19 @@ request->[I]<           \--[R]-------> [BRAM 1] -->[O]--/     [M]-->response
 [O] per-bank output register  [M] registered response selection
 ```
 
-The stream wrapper reserves one response FIFO and credit counter per port. It admits a
-request only after reserving response space; once admitted, a request advances through
-the RAM exactly once even if the consumer stalls. Credits return when responses are
-consumed. It exposes the core `.latency` and `.min_response_latency == .latency + 2`.
-After filling, it can sustain one accepted request per enabled clock (II=1) while the
-consumer remains ready.
+The stream version admits a request only when there is room for its response, so a
+stalled consumer never loses one. It accepts one request per clock while the consumer
+is ready, and its `.min_response_latency` is `.latency + 2`.
 
-Automatic RAM plan selection supports Vivado and the ECP5 open-source synthesis
-flow. The resolved target determines BRAM depth/width geometry before plans are
-finalized, including fixed-latency builds. Two-writer memories use shared storage
-with a separate clocked process per port; GHDL simulation requires `-frelaxed`
-(supplied automatically by `--cocotb --ghdl`). ROMs and single-writer memories
-retain signal-based storage. Backend availability and RAM-plan reports are documented under [Automatic
-implementation and sweeps](README.md#automatic-implementation-and-sweeps).
+Automatic RAM plans are chosen with Vivado and the ECP5 open-source flow
+([reports](README.md#automatic-implementation-and-sweeps)).
 
 <a id="auto_multi_cycle"></a>
 
 ### `AUTO_MULTI_CYCLE(...)`
 
-Picking `N` by hand means guessing how slow the logic really is. Too small, and the build
-fails timing; too large, and throughput is wasted. `AUTO_MULTI_CYCLE(...)` is the tool-tuned
-version of `MULTI_CYCLE[N]`, in the same spirit as `AUTO_PIPELINE(...)`: timing-driven
-implementation chooses the cycle count.
+`AUTO_MULTI_CYCLE(...)` is `MULTI_CYCLE[N]` with the build choosing `N`: too small fails
+timing, too large wastes throughput.
 
 ```python
 from pypeline import Reg, AUTO_MULTI_CYCLE, uint8_t
@@ -3925,36 +3319,20 @@ def my_fsm(i: my_struct_t) -> my_struct_t:
     ...
 ```
 
-- **`.latency` is the cycle count.** Before timing-driven implementation it reads
-  `latency=`, else `start_latency=`, else 1. Native simulation uses the same source-visible
-  value it is supplied.
-- **Automatic selection only raises it.** The count never drops below
-  `start_latency=` (or 1) and never exceeds `max_latency=`. A cap that prevents the
-  clock goal is a hard failure. A starting count from the
-  [latency memory or a hints file](#starting-latencies-the-latency-memory-and---latency_hints)
-  is provisional: it may also be confirmed down to what the build measures.
-- **`name=` gives the tag a stable key.** Without one, the key is the source line that
-  constructs the tag, plus a construction ordinal. A
-  [`make_stream_auto_multi_cycle`](#tool-chosen-cycle-count-make_stream_auto_multi_cycle)
-  tag's key is instead the function it wraps, like an AUTO_PIPELINE's. With a name, the key
-  is the name, so hints, the latency memory and reports find it however the code around
-  it changes.
-- **A key is one group with one count.** Tags sharing a name, or stream wrappers of one
-  function with the same constraints, are one group, the way two calls of one factory
-  give one hardware definition with separate state. Tags sharing a name must have the
-  same `latency=` / `start_latency=` / `max_latency=` (and wrap the same function); a
-  conflict is an error that names both construction sites. Give tags different names for
-  independent counts. See [Naming a latency group](#naming-a-latency-group-name).
-- **The source is re-elaborated with the final count.** Like `AUTO_PIPELINE.latency`, this
-  keeps every counter, buffer, and handshake derived from `.latency` consistent with the
-  implemented constraint.
-- **Your logic must read `.latency`.** An `AUTO_MULTI_CYCLE` whose `.latency` nothing reads can't
-  follow the sweep, so a synthesizing build refuses it. For a hand-timed path, use
+- **`.latency` is the cycle count.** Until the build chooses one it reads `latency=`, else
+  `start_latency=`, else 1. The build raises it as needed, never past `max_latency=` (a cap
+  that prevents meeting the clock goal is a build failure), and elaborates the source
+  again with the final count, so everything derived from `.latency` matches.
+- **Your logic must read `.latency`:** a synthesizing build refuses an
+  `AUTO_MULTI_CYCLE` whose count nothing reads. For a hand-timed path, use
   `MULTI_CYCLE[N]` or `AUTO_MULTI_CYCLE(latency=N)`.
-- **Construct it once, outside any `@hw_func` body**, and capture it by closure, e.g. at
-  a factory's top level. Constructing it inside a body is an error.
-- **Vivado only**, like `MULTI_CYCLE[...]`; see [Synthesis backends and target
-  selection](README.md#synthesis-backends-and-target-selection).
+- **`name=` gives the tag a stable key** for hints, the latency memory and reports, as for
+  [AUTO_PIPELINE](#naming-a-latency-group-name); without one, the key is the source line
+  that constructs it. Tags sharing a name share one count (and must have the same latency
+  arguments).
+- **Construct it once, outside any `@hw_func` body,** and capture it by closure;
+  constructing it inside a body is an error.
+- **Vivado only,** like `MULTI_CYCLE[...]`.
 
 For the common case of one slow function behind a valid/ready handshake, use
 [`make_stream_auto_multi_cycle`](#multi-cycle-stream-wrapper-make_stream_multi_cycle),
@@ -3964,10 +3342,9 @@ which does all of this for you.
 
 ### `AUTO_COMB_AREA_OPT(...)` / `AUTO_COMB_DELAY_OPT(...)` (Experimental)
 
-`AUTO_COMB_AREA_OPT(func)` returns a combinational callable with the same input and
-output types and bit-exact behavior. It searches for lower resource use without
-a delay constraint: operand selection and longer logic chains are allowed, but
-registers and extra cycles are not.
+`AUTO_COMB_AREA_OPT(func)` returns a combinational function with the same types and
+bit-exact behavior that uses less logic, possibly with a longer delay, but never adds
+registers or cycles.
 
 ```python
 from pypeline import AUTO_COMB_AREA_OPT, AUTO_PIPELINE, hw_func, uint1_t, uint8_t, uint16_t
@@ -3983,39 +3360,22 @@ AREA_OPT = AUTO_COMB_AREA_OPT(selected_product)  # may mux operands into one mul
 AP = AUTO_PIPELINE(AREA_OPT)                      # pipeline the reduced combinational graph
 ```
 
-Construct the tag once at module/factory level. `.func` is the original function
-and `.latency` is always zero. Multiple arguments are supported; stream wrappers
-require a single argument, so bundle their inputs into a struct.
+Construct the tag once at module or factory level; `.func` is the original function and
+`.latency` is always 0. It tries sharing units between alternatives (as above), common
+subexpressions, simpler constant arithmetic, narrower widths and the soft operator
+implementations, and keeps the original unless a candidate has a lower estimated area
+(an estimate, not a guaranteed minimum). The function must be pure: no registers, no
+temporal calls, no raw VHDL.
 
-Beyond output-mux-to-input-mux sharing, the search considers typed common
-expressions across helpers, mux/Boolean factoring, unsigned modular arithmetic
-factoring, constant multiply/divide/remainder implementations, demanded/known-bit
-narrowing, and soft-operator decomposition. Every consumer and intermediate cast
-must retain its meaning. Sharing cannot turn two simultaneously needed results
-into one serial use of a unit without storage.
-
-**Experimental and bounded.** The original is retained unless a candidate has
-strictly lower estimated area. This is not a global-minimum or mapped-area
-guarantee. The search is bounded to 4,096 graph nodes, 96 candidates, eight rounds,
-a beam width of four, and 8,192 Boolean-proof nodes. Stateful
-functions, temporal calls and raw VHDL fail the purity check; unsupported decoded
-operations and scoped operator implementations conservatively retain the original.
-Floating-point reassociation and unsafe signed arithmetic transformations are
-not performed.
-
-Plain native simulation calls the original function without running the optimizer.
-To meet timing after sharing, use `AUTO_PIPELINE(AREA_OPT)`, put `AREA_OPT(...)` between MCP
-registers, or pass it to the existing pipeline/MCP stream factory. For an
-area-reduced core with registered valid/ready ports and II=1, see
+Native simulation runs the original function. To meet timing after sharing, pipeline
+the result (`AUTO_PIPELINE(AREA_OPT)`), give it multiple cycles, or use the stream
+wrapper
 [`make_stream_auto_comb_area_opt`](#combinational-optimization-stream-wrappers-make_stream_auto_comb_area_opt--make_stream_auto_comb_delay_opt-experimental).
-Default `AUTO_FSM(original_func)` already considers the shared optimization
-choices; explicitly wrapping it in AUTO_COMB_AREA_OPT is not required.
+`AUTO_FSM` already considers these optimizations by itself.
 
-`AUTO_COMB_DELAY_OPT(func)` chooses the opposite trade-off: reduce estimated
-combinational critical-path delay, allowing area growth without an area budget.
-It has the same signature and zero-cycle contract. The original stays unless
-an emitted candidate has strictly lower estimated delay; area breaks ties
-between improving candidates. It does not stop at the clock goal.
+`AUTO_COMB_DELAY_OPT(func)` makes the opposite trade: a shorter estimated delay, at any
+area cost. The original stays unless a candidate is faster, and area breaks ties; it
+doesn't stop at the clock goal.
 
 ```python
 from pypeline import AUTO_COMB_DELAY_OPT
@@ -4024,25 +3384,12 @@ DELAY_OPT = AUTO_COMB_DELAY_OPT(my_comb_func)
 AP = AUTO_PIPELINE(DELAY_OPT)  # pipeline the selected combinational implementation
 ```
 
-Choices include correlated mux speculation (compute both results before selecting),
-unsigned/Boolean distributive expansion, balanced reductions, carry-save sums,
-carry-select adders, prefix comparators and alternative multipliers. Shared
-constant/width optimizations and helper decomposition are available too.
-Unsafe speculation of division, variable shifts or arbitrary calls, signed/float
-reassociation and pure fanout-only cloning are excluded.
-
-Selection uses dependency-path estimates and cached timing, with **no extra
-candidate synthesis jobs**. Search work is bounded;
-there is no global-optimum or post-route-speed guarantee. Native calls still
-forward to the original. `AUTO_COMB_DELAY_OPT(AUTO_COMB_AREA_OPT(f))` applies inside
-out; the wrappers do not cancel. Repeating either same wrapper is idempotent.
-
-For registered valid/ready ports use
-`from stream.stream_auto_comb_delay_opt import make_stream_auto_comb_delay_opt`.
-Its contract matches the area wrapper below (latency 2, II=1), with `.comb_opt`
-exposing the underlying tag. Pipeline, MCP and FSM factories also accept AUTO_COMB_DELAY_OPT.
-Default AUTO_FSM compares new candidates by total scheduled area, not by delay
-alone. AUTO_PIPELINE does not implicitly invoke AUTO_COMB_DELAY_OPT.
+It tries computing both sides of a mux before selecting, balanced reductions, carry-save
+sums, carry-select adders, prefix comparators and other multipliers, using timing
+estimates, with no extra synthesis runs. Native simulation runs the original.
+`AUTO_COMB_DELAY_OPT(AUTO_COMB_AREA_OPT(f))` applies both, inside out. The stream
+wrapper is `make_stream_auto_comb_delay_opt`, and the pipeline, multi-cycle and FSM
+factories accept either tag. `AUTO_PIPELINE` doesn't apply this optimization by itself.
 
 <a id="auto_fsm-experimental"></a>
 
@@ -4053,12 +3400,10 @@ alone. AUTO_PIPELINE does not implicitly invoke AUTO_COMB_DELAY_OPT.
 > real valid/ready port use
 > [`make_stream_auto_fsm`](#stream-wrapper-for-auto_fsm-make_stream_auto_fsm-experimental).
 
-`AUTO_PIPELINE` spends area to get throughput: one full copy of your function's
-hardware, sliced into stages, accepting a new input every cycle. `AUTO_FSM` spends
-time to get area: shared units reused across several cycles. Its default search
-also considers the combinational rewrites available to `AUTO_COMB_AREA_OPT`, choosing
-by full scheduled area (including muxes, registers and control), not simply by
-the smallest combinational graph.
+`AUTO_PIPELINE` spends area to get throughput: a full copy of your function's hardware,
+sliced into stages, taking a new input every cycle. `AUTO_FSM` spends time to get area:
+a few units reused over several cycles. It chooses by the area of the whole schedule
+(muxes, registers and control included), also considering `AUTO_COMB_AREA_OPT`'s rewrites.
 
 ```python
 @hw_func
@@ -4081,42 +3426,29 @@ def top() -> state_t:
 UPDATE.latency                            # fixed in→out cycle count; 0 until known
 ```
 
-Twelve identical adds in `next_state` — whether written as a Python loop that
-elaborates unrolled, or as twelve separate lines — can become one adder reused in
-twelve different states. The implementation schedules operations against the clock
-goal and chooses which compatible operations share a unit.
-It can also share pipelined arithmetic and balance selections controlled by
-distinct constant indices. These choices are automatic: you still set only the
-clock goal and, optionally, a latency cap.
-
-This is the right tool when a computation has a lot of *slack* — something that
-runs once per video frame, or once per packet, while a million cycles go by.
-Parallel combinational logic for such a thing is hardware sitting idle almost
-all of the time.
+Twelve identical adds in `next_state`, written as a loop or as twelve lines, can become
+one adder used in twelve states. The tool schedules the operations against the clock
+goal and chooses which ones share a unit; you set only the clock goal and, optionally, a
+latency cap. This suits computations with a lot of *slack*, such as something done once
+per video frame or per packet, whose parallel logic would sit idle most of the time.
 
 **The contract**
 
-- `func` must be `@hw_func`, **pure** (no `Reg`/`Feedback`/global wires anywhere
-  in its call subtree), and take exactly **one** annotated argument with an
-  annotated return type. Bundle several inputs into an `@struct` — the same rule
-  `make_stream_auto_pipeline` and `make_stream_multi_cycle` follow.
-- The argument is a `{data, valid}` struct: use `MY_FSM.in_stream_t`, or any
-  structurally identical type (`make_stream_t(in_t)` works).
-- An input is accepted **only while the FSM is idle**. A `valid` pulse asserted
-  while it is busy is IGNORED — there is no `ready` signal in this version.
-  Space requests at least `.latency` cycles apart; that is what `.latency` is
-  for. For a real valid/ready stream port that does this bookkeeping for you
-  — including holding a result across a stalled consumer instead of dropping
-  it — see [Stream Wrapper for AUTO_FSM: `make_stream_auto_fsm` (Experimental)](#stream-wrapper-for-auto_fsm-make_stream_auto_fsm-experimental).
-- The result arrives with a one-cycle `valid` pulse exactly `.latency` cycles
-  after the accepted input. `.data` holds the last result in between. Initiation
-  interval == `.latency`.
-- Construct `AUTO_FSM(...)` once, eagerly, at module or factory level and capture
-  it by closure — same rule and same reason as `AUTO_PIPELINE`.
-- Its function may be sized from an `AUTO_PIPELINE` `.latency`, for example compute
-  lanes = depth + 2 from a factory. When the build changes that depth, it schedules
-  the resized function before confirming timing.
-- Hardware array indices are supported, including reads of struct and array elements.
+- `func` must be a **pure** `@hw_func` (no `Reg`, `Feedback` or global wires anywhere
+  below it) with exactly **one** annotated argument and an annotated return type; bundle
+  several inputs into an `@struct`.
+- The argument is a `{data, valid}` struct: `MY_FSM.in_stream_t`, or any type of the same
+  shape (`make_stream_t(in_t)`).
+- An input is accepted **only while the FSM is idle**; a `valid` pulse while it is busy is
+  ignored, since there is no `ready`. Space requests at least `.latency` cycles apart, or
+  use the stream wrapper
+  [`make_stream_auto_fsm`](#stream-wrapper-for-auto_fsm-make_stream_auto_fsm-experimental),
+  which does that bookkeeping and holds results for a stalled consumer.
+- The result arrives with a one-cycle `valid` pulse exactly `.latency` cycles after the
+  accepted input, and `.data` holds the last result in between.
+- Construct `AUTO_FSM(...)` once, at module or factory level, like `AUTO_PIPELINE`.
+- The function may be sized from an `AUTO_PIPELINE`'s `.latency` (lanes = depth + 2, say);
+  the build reschedules it when that depth changes.
 
 **Write the caller to react to `valid`, not to count cycles.** Before an implemented
 schedule is supplied, `.latency` is 0 and the call is a combinational passthrough.
@@ -4135,99 +3467,62 @@ if resp.valid:
     busy = 0
 ```
 
-An operation must have an implementation that can meet the clock. The tool can
-try a pipelined unit or decompose supported arithmetic. An opaque operation with
-neither option must meet the clock on its own; adding states cannot speed it up.
+Each operation needs an implementation that meets the clock: the tool can use a
+pipelined unit or split supported arithmetic into pieces, but an opaque operation that
+is too slow on its own can't be helped by adding states.
 
-**Capping the latency.** `AUTO_FSM(func, max_latency=N)` says the result must
-arrive within N cycles. Sharing everything onto one unit of each kind can force
-too many states, so meeting a cap may require additional copies of the units
-causing the delay:
+**Capping the latency.** `AUTO_FSM(func, max_latency=N)` requires the result within N
+cycles, which may take extra copies of the units that cause the delay:
 
 ```python
 UPDATE = AUTO_FSM(next_state, max_latency=8)
 ```
 
-It is a hard constraint. The tool compares additional unit copies, pipelined
-arithmetic and different sharing choices. If the considered implementations
-cannot fit N, the build fails and reports the latency found by scheduling.
+The cap is a hard constraint: if nothing the tool tries fits N cycles, the build fails
+and reports the latency it found. The search prefers the smallest schedule within the
+cap, so it often uses most of it. For an FSM serving one request at a time, latency is
+throughput, so the build log shows the trade it saw: an `area vs states` line lists the
+estimated area at each state count it visited (`45 states 28715, 50 states 26100, 64
+states 23388`), to pick a cap from without synthesizing.
 
-The area search prefers the smallest schedule within the cap, so it often uses
-most of the cap. For an FSM that serves one request at a time, latency is
-throughput, so the build log reports the trade it saw: an `area vs states` line
-lists estimated area at each state count, for example
-`45 states 28715, 50 states 26100, 64 states 23388`. Picking a cap from it
-needs no synthesis. The list holds only the points the search visited, so it is
-not exhaustive.
+Sharing is not free: every shared unit needs a multiplexer choosing its operands in each
+state, and more states need more registers in between. Sharing an expensive unit (a
+multiplier, a wide adder) pays off; for a cheap one the mux can cost more than a second
+copy, and the search doesn't share it. The search can also split operations into smaller
+pieces that different operations then share. The result is never bigger, by its
+estimate, than sharing everything.
 
-Sharing is not free: every shared unit needs a multiplexer picking its operands
-per state, and more states means more registers holding values in between. For
-an expensive unit — a multiplier, a wide adder — sharing wins easily. For a
-cheap one, the multiplexer can cost more than a second copy of the unit would,
-and the search will decline to share it. It also goes the other way, breaking an
-operation down into smaller pieces when several different operations turn out to
-be built from the same ones and can then share those instead. If soft-operator
-implementations are available (`include/pypeline/operators/`) it can follow that
-all the way down to logic gates — and will normally decide, correctly, that
-gates are far too small a thing to share.
+**A low clock goal gives the search the most room.** A high goal forces operations that
+don't fit one state to be split, whether or not that saves area; with a low goal,
+splitting is a choice made for area. For the smallest design, ask for a low clock.
+(Unsigned integer operators can be split; signed multiplies and floating-point operations
+stay whole.)
 
-The search never returns something its model calls bigger than plain
-share-everything. It may spend unused timing margin, but never beyond the
-per-state clock budget.
+`register_output=False` drops the default result register: the result and its valid
+pulse come straight from the last state, one cycle sooner, but `.data` no longer holds
+between pulses. The shortest schedule is two cycles with the output register, one
+without, and a smaller `max_latency` is an error.
 
-**How much the search can do depends on your clock goal**, and not in the
-direction people expect. A high goal FORCES decomposition — an operation that
-cannot fit one state is split whether or not that saves area — but leaves the
-pieces shared. A LOW goal is what gives the search room to decompose *by
-choice*: with a budget big enough for the whole operation, keeping it atomic is
-the starting point and opening it up is a decision made on area grounds. So if
-you want the smallest design and do not care about speed, ask for a low clock
-and let the search work; asking for a high one takes the choice away from it.
-Built-in unsigned integer operators can often be decomposed through their soft
-implementations; signed multiplication and floating-point operations remain atomic.
-
-The mux cost is based on **distinct values per port**, not simply the number of
-operations using the unit. If twenty states all feed the same coefficient or
-the same allocated register into one port, that port is a wire; if they use two
-values, it is a 2-row mux. State-to-row selectors are shared between ports with
-the same mapping. Under sky130, non-overlapping same-type values from different
-units may also share a register when the real FF saving exceeds the writeback
-mux cost and the mux still fits the clock budget.
-
-`AUTO_FSM(func, max_latency=N, register_output=False)` omits the default result
-register bank. The result and one-cycle valid pulse are then driven directly from the
-final execution state, so `.latency` equals the execution-state count. The default
-`register_output=True` keeps `.data` stable between valid pulses. Most source should use
-the default; `make_stream_auto_fsm` selects `False` because its own backpressure holding
-register already supplies that boundary. The minimum scheduled latency is two cycles
-with the default registered output and one cycle with `register_output=False`;
-`max_latency` smaller than the corresponding minimum is rejected at construction.
-
-Working examples: `examples/pypeline/auto_fsm_donut_update.py` (per-frame
-rotation math) and `examples/pypeline/float_sine_auto_fsm.py` (a float64
-polynomial onto one multiplier). Build controls and reports are documented under
+Examples: [auto_fsm_donut_update.py](../examples/pypeline/auto_fsm_donut_update.py)
+(per-frame rotation math) and [float_sine_auto_fsm.py](../examples/pypeline/float_sine_auto_fsm.py)
+(a float64 polynomial on one multiplier). Build options and reports:
 [Automatic implementation and sweeps](README.md#automatic-implementation-and-sweeps).
 
 ---
 
 ### Part III — Ports and streams
 
-The next six sections build a single layered stack, each one on top of the last:
-`kept_data_bus_t` (a lane of data plus a per-lane "keep" bit) underlies
-`ndarray_fragment_t` (a partially-filled N-dimensional chunk), which underlies
-`stream_t` (the generic `{data, valid}` payload type), which underlies `@interface`
-(a full bidirectional valid/ready port pairing), which AXI-Stream specializes into an
-industry-standard bus, with FIFOs and the two stream wrappers as the connective tissue
-between them. As `include/pypeline/axi/axis.py`'s own docstring puts it, AXI-Stream
-"composes the three layers above into a single factory."
+The first sections of Part III build up one layered stack: `kept_data_bus_t` (lanes of
+data with a "keep" bit each), inside `ndarray_fragment_t` (adding end-of-row/frame/...
+flags), inside `stream_t` (adding `valid`), paired with a reverse `ready` by
+`@interface`. AXI-Stream is that stack with byte lanes. The rest of Part III covers the
+stream building blocks: FIFOs, RAMs, skid buffers and the stream wrappers.
 
 ## Keep-Tagged Lanes: `kept_data_bus_t`
 
-A common streaming pattern is N parallel lanes of data, each with its own "is this lane
-actually valid this transfer" bit — AXI-Stream's `tdata`/`tkeep` is the best-known example,
-but the same shape shows up any time you transport a partially-filled chunk of a larger
-array one beat at a time. `kept_data_bus_t`, from `include/pypeline/kept_data_bus.py`,
-captures exactly that shape, generic over both the lane count and the element type:
+N parallel lanes of data, each with its own "this lane holds data" bit, as in
+AXI-Stream's `tdata`/`tkeep`: `kept_data_bus_t` (from `kept_data_bus`) has that shape, for
+any lane count and element type:
 
 ```python
 from pypeline import uint8_t
@@ -4246,23 +3541,16 @@ def make_lane(b: bus4_t, i: int) -> uint8_t:
 | `.data` | `data_t[n]` | the N lanes of payload |
 | `.keep` | `uint1_t[n]` | per-lane "this lane is valid" flag |
 
-`data_t` doesn't have to be a byte — it can be any pypeline type, including a struct. The
-result is only literally AXI-Stream-shaped when `data_t` is `uint8_t`; with another element
-type it's the same per-lane keep-masking generalized to a stream of structs (see
-[AXI-Stream](#axi-stream-axis_t)).
-
-This layer has no `valid` bit and no end-of-transfer flag (`eod`/`tlast`) of its
-own — those are added by the layers above it.
+`data_t` can be any type, a struct included; with `uint8_t` it is AXI-Stream's shape. This
+layer has no `valid` bit and no end-of-transfer flag; the layers above add those.
 
 ---
 
 ## N-Dimensional Stream Fragments: `ndarray_fragment_t`
 
-AXI-Stream's `tlast` marks the end of one dimension — the end of a packet. Many real
-streams have more than one nested boundary: a video stream has an end-of-line *and* an
-end-of-frame, for instance. `ndarray_fragment_t`, from `include/pypeline/ndarray.py`,
-generalizes a single `tlast` bit into one end-of-dimension flag per dimension of whatever
-N-dimensional array the stream is serializing:
+AXI-Stream's `tlast` marks the end of one dimension, a packet. A video stream has two
+nested boundaries, end of line and end of frame. `ndarray_fragment_t` (from `ndarray`)
+has one end-of-dimension flag per dimension of the array the stream carries:
 
 ```python
 from pixel import pixel_t   # whatever your pixel struct is
@@ -4288,25 +3576,18 @@ def track_position(frag: video_frag_t, x: uint16_t, y: uint16_t) -> ...:
 | `.frag` | `frag_t` | the payload for this one transfer |
 | `.eod` | `uint1_t[ndims]` | per-dimension "end of dimension k" flags; `eod[0]` is the innermost dimension (AXIS `tlast`'s direct equivalent) |
 
-The field is named `.frag` rather than `.data` specifically so that nesting
-`ndarray_fragment_t` inside [`kept_data_bus_t`](#keep-tagged-lanes-kept_data_bus_t)
-(which already has a `.data` array field) and inside
-[`stream_t`](#streams-stream_t) (which already has a `.data` payload field)
-doesn't produce an ambiguous `.data.data.data` chain.
-
-`frag_t` can be anything — a single struct (one whole element per transfer, as above) or a
-[`kept_data_bus_t`](#keep-tagged-lanes-kept_data_bus_t) (multiple byte/element lanes per
-transfer, the AXI-Stream case — see [AXI-Stream: `axis_t`](#axi-stream-axis_t)).
+`frag_t` can be any type: one whole element per transfer, as above, or a
+[`kept_data_bus_t`](#keep-tagged-lanes-kept_data_bus_t) of several lanes, as in
+[AXI-Stream](#axi-stream-axis_t).
 
 ---
 
 ## Streams: `stream_t`
 
-A stream carries a payload forward, one beat per clock, tagged with a **valid** bit that says
-whether this cycle's payload is really there. `stream_t`, from
-`include/pypeline/stream/stream.py`, is exactly that pair — data flowing **forward only**, with
-nothing travelling back. The `stream` package exports it and `make_stream_interface`
-(`from stream import ...`); the stream blocks are its modules (`stream.stream_fifo`, ...):
+A stream carries a payload forward, one beat per clock, with a **valid** bit saying
+whether this cycle's payload is really there. `stream_t` is exactly that pair, flowing
+**forward only**. `from stream import make_stream_t, make_stream_interface` gets the types,
+and the stream blocks are modules of the same package (`stream.stream_fifo`, ...):
 
 ```text
    upstream                                   downstream
@@ -4338,18 +3619,12 @@ the struct `{data: uint32_t, valid: uint1_t}`:
 | `.data` | `data_t` | the payload |
 | `.valid` | `uint1_t` | whether `.data` is valid this cycle |
 
-`data_t` is typically an [`ndarray_fragment_t`](#n-dimensional-stream-fragments-ndarray_fragment_t)
-(giving end-of-dimension flags) or a [`kept_data_bus_t`](#keep-tagged-lanes-kept_data_bus_t)
-(giving per-lane keep flags), but it can be any type — `make_stream_t(uint32_t)` above is a
-plain stream of integers with no `eod`/`keep` layer at all.
-
-Use `stream_t` on its own wherever data only flows forward: a free-running pipeline stage, or a
-value built and passed along whose consumer can always accept it. When a consumer must instead
-be able to say "not this cycle" — apply **backpressure** — the payload needs a companion signal
-travelling the *opposite* way. A signal flowing the other direction does not belong in the same
-struct as the data, so the next section introduces the general way pypeline bundles
-opposite-direction signals into one port — the **`@interface`** — out of which the valid/ready
-stream falls as the feedforward `stream_t` plus a reverse `ready`.
+`data_t` can be any type, such as an
+[`ndarray_fragment_t`](#n-dimensional-stream-fragments-ndarray_fragment_t) or a plain
+integer. Use `stream_t` alone where data only flows forward, to a consumer that can
+always accept it. A consumer that must be able to say "not this cycle" (apply
+**backpressure**) needs a `ready` signal going the other way: the valid/ready stream of
+the next section, an [`@interface`](#bidirectional-ports-interface).
 
 **See also:** [Bidirectional Ports: `@interface`](#bidirectional-ports-interface) ·
 [Keep-Tagged Lanes: `kept_data_bus_t`](#keep-tagged-lanes-kept_data_bus_t) ·
@@ -4360,12 +3635,11 @@ stream falls as the feedforward `stream_t` plus a reverse `ready`.
 
 ## Bidirectional Ports: `@interface`
 
-Real interfaces are rarely one-directional. A valid/ready stream sends `data`/`valid`
-downstream but takes `ready` back; a credit-based bus sends a payload and receives credits; a
-request/acknowledge pair goes both ways. An **`@interface`** bundles the signals of one port
-that travel together, *regardless of direction*: plain fields are **feedforward** (out along the
-port), and fields wrapped in `Feedback[T]` are **reverse** (back along it). Nothing about the
-mechanism is stream-specific — the reverse channel can be any number of fields of any type:
+Real ports are rarely one-directional. A valid/ready stream sends `data` and `valid`
+downstream and takes `ready` back; a credit-based bus sends a payload and receives
+credits. An **`@interface`** bundles the signals of one port in both directions: plain
+fields travel **forward** along the port, and `Feedback[T]` fields travel **back**. There
+can be any number of reverse fields, of any type:
 
 ```python
 from interface import interface
@@ -4374,7 +3648,7 @@ from interface import interface
 class bus_if_t(NamedTuple):
     payload: uint32_t
     go:      uint1_t
-    credit:  Feedback[uint4_t]   # reverse — any width, not just a ready bit
+    credit:  Feedback[uint4_t]   # reverse: any width, not just a ready bit
     halt:    Feedback[uint1_t]
 ```
 
@@ -4386,191 +3660,108 @@ class bus_if_t(NamedTuple):
 
 ### The two halves
 
-An interface is not itself a hardware type — a hardware function never takes a whole `bus_if_t` as
-a port. Instead, `@interface` attaches two (or three) ordinary `@struct`s directly onto the class:
+A hardware function never takes a whole interface as one port. `@interface` makes two
+ordinary structs, one per direction:
 
 ```python
-bus_if_t.fwd_t     # feedforward half: {payload, go}
-bus_if_t.fb_t      # reverse half:     {credit, halt}
-bus_if_t.stream_t  # the plain {data, valid} half nested at .fwd_t.stream,
-                   # only for stream-shaped interfaces (None otherwise -- see below)
+bus_if_t.fwd_t     # forward half: {payload, go}
+bus_if_t.fb_t      # reverse half: {credit, halt}, with the Feedback fields' inner types
+bus_if_t.stream_t  # stream-shaped interfaces only: the plain {data, valid} (else None)
 ```
 
-- `.fwd_t` gathers the plain fields into the **feedforward** struct.
-- `.fb_t` gathers the `Feedback[T]` fields — *unwrapped* to their inner type (`Feedback[uint4_t]`
-  → `uint4_t`) — into the **reverse** struct.
+Messages and generated VHDL name the halves `bus_if_fwd_t` and `bus_if_fb_t`. Write
+`bus_if_t.fwd_t` at each use instead of binding it to a shorter name: an alias looks like
+a plain struct, to readers and to the compiler, and loses the pairing.
 
-Each half is named after its interface without the interface's own `_t`: `bus_if_t.fwd_t` is
-the struct `bus_if_fwd_t` and `bus_if_t.fb_t` is `bus_if_fb_t`. Compiler messages and the
-generated VHDL record names start with these names (`bus_if_fwd_t_...`).
-
-There is no separate `make_interface_type`/`make_interface_feedback_type` to call, and no local
-alias to invent either: always write `bus_if_t.fwd_t` (etc.) directly at each use site rather than
-binding it to a shorter name first. A bound alias (`bus_t = bus_if_t.fwd_t`) throws away exactly
-the information `.fwd_t`/`.fb_t` exist to preserve — both a reader and elaboration of a
-factory closure can no longer distinguish a paired port half from a standalone struct.
-This is also why the interface-holding variable
-itself gets a distinct suffix, so the two kinds of name are never visually interchangeable:
-
-- **`_if_t`**: the `@interface` class itself (`bus_if_t`), a type like any other `_t` name —
-  always accessed directly (`bus_if_t.fwd_t`), never re-aliased.
-- **`_if`**: an argument/field name holding an *instance* of one port half (see the naming
-  convention below). The two differ the way a type and a value do: `bus_if_t` is the
-  interface, `x_if` is one port of it.
-
-### Port types vs ordinary signal types
-
-Two related but separate questions come up constantly with interfaces: *what kind of value
-is this* (plain value, stream, or interface half), and *what kind of place is this value
-stored* (local, register, feedback, global wire). Neither tree implies the other — any
-storage kind on the right can hold any value kind on the left, except `.fwd_t`/`.fb_t`
-([Where `.fwd_t`/`.fb_t` may appear — and where it may not](#where-fwd_tfb_t-may-appear--and-where-it-may-not)):
-
-```text
-value kind:                          storage kind:
-
-ordinary value (T)                   T
-    |                                 ├── local variable
-    ├── stream_t                      ├── Reg[T]
-    |     {data, valid}               ├── Feedback[T]
-    |                                 ├── Wire[T]
-    └── interface (@interface)        ├── Input[T]
-          ├── .fwd_t  (forward half)  └── Output[T]
-          └── .fb_t   (reverse half)
-```
-
-`.stream_t` is a plain value like any other — it can sit in a local, a `Reg[T]`, a global
-`Wire[T]`, anywhere.
+**Naming convention.** An interface type ends in `_if_t` (`bus_if_t`), and a port, the
+argument or field holding one of its halves, ends in `_if` (`x_if`, `stream_in_if`). A
+lint warns about a paired port whose name doesn't end in `_if`.
 
 ### Ports: two halves under one name
 
-Because the two halves travel opposite ways, a module carries a port as **both** halves — one as
-an argument, one as a return field — paired only by sharing the **same name**. There is no
-required naming convention (no `ready_for_`/`_ready`/`_rdy` affix); the port name is whatever you
-choose. Direction follows from which side holds the feedforward half:
+A module carries a port as **both** halves under the **same name**: one as an argument,
+the other as a field of its return struct. Which side holds the forward half gives the
+direction:
 
-- an **input** port takes the feedforward half as an argument and returns the reverse half;
-- an **output** port does the opposite.
-
-**Convention (enforced by a lint): suffix the port variable with `_if`.** A lint warns if a
-paired port name doesn't end in `_if`. This is not a hard error, but every port name
-in this codebase follows it. Because one name legitimately means two
-different types depending on which side you're reading (an argument of the feedforward type, a
-return field of the reverse type — or vice versa for an output port), a bare port name like
-`axis_in` or `poly_key_out` reads as if it were two different same-named signals instead of one
-bidirectional port. Suffixing the *variable* with `_if` (`axis_in_if`, `key_if`, `to_pipeline_if`)
-marks it as one port, while the `@interface` *type* itself ends in `_if_t`, so a port and its
-interface read like a value and its type. When a module has two same-shaped ports going opposite
-ways, name them accordingly: `data_in_if`/`data_out_if`, `axis_in_if`/`axis_out_if`.
+- an **input** port takes the forward half as an argument and returns the reverse half;
+- an **output** port takes the reverse half and returns the forward half.
 
 ```python
 @struct
 class x_to_y_t(NamedTuple):
-    x_if: bus_if_t.fb_t   # input port x_if: its reverse half (credit/halt) travels out
-    y_if: bus_if_t.fwd_t  # output port y_if: its feedforward half (payload/go) travels out
+    x_if: bus_if_t.fb_t   # input port x_if: its reverse half goes back out
+    y_if: bus_if_t.fwd_t  # output port y_if: its forward half goes out
 
 @hw_func
 def x_to_y(x_if: bus_if_t.fwd_t, y_if: bus_if_t.fb_t) -> x_to_y_t:
     o: x_to_y_t
-    o.y_if = x_if    # feedforward: pass x_if's payload/go out on y_if
-    o.x_if = y_if    # feedback:    pass y_if's credit/halt back on x_if
+    o.y_if = x_if    # forward: pass payload/go on
+    o.x_if = y_if    # reverse: pass credit/halt back
     return o
 ```
 
+Declaring only one half of a port is an `InterfacePortError` when the function is
+decorated, since a lone half would be wired wrong without notice. A port with no reverse
+direction at all is a plain [valid-only stream](#streams-stream_t) (`make_stream_t`,
+`make_axis_t`), not the `.fwd_t` of an interface with its `.fb_t` left out.
+
 ### The stream interface: valid/ready handshaking
 
-A valid/ready stream is the most common interface, and the one the whole streaming library is
-built on. Its forward field **nests** a plain `make_stream_t(data_t)` rather than re-declaring
-`data`/`valid` itself, so the with-ready interface's forward half and a standalone valid-only
-stream are never two independently-shaped twins requiring a field-by-field conversion — the
-with-ready side's data+valid *is* a `make_stream_t(data_t)` value, reached through `.stream`:
+The valid/ready stream is the interface the streaming library is built on.
+`make_stream_interface(T)` is this interface, whose forward half nests a plain
+`make_stream_t(T)`:
 
 ```python
 from stream import make_stream_interface, make_stream_t
 
-# make_stream_interface(uint32_t) is literally this interface:
+# make_stream_interface(uint32_t) is:
 @interface
 class uint32_stream_if_t(NamedTuple):
-    stream: make_stream_t(uint32_t)   # nested plain {data, valid} struct
-    ready:  Feedback[uint1_t]         # the one reverse field
+    stream: make_stream_t(uint32_t)   # the plain {data, valid}
+    ready:  Feedback[uint1_t]         # the reverse field
 ```
 
-so its halves are, always accessed directly off `uint32_stream_if_t` (never re-aliased):
+So `uint32_stream_if_t.fwd_t` is `{stream: {data, valid}}`, `.fb_t` is `{ready}`, and
+`.stream_t` is `make_stream_t(uint32_t)`. Moving between a plain stream value and a port
+half is one `.stream` access:
 
 ```python
-uint32_stream_if_t = make_stream_interface(uint32_t)
-uint32_stream_if_t.fwd_t     # {stream: {data, valid}}
-uint32_stream_if_t.fb_t      # {ready}
-uint32_stream_if_t.stream_t  # the plain {data, valid} nested at .fwd_t.stream
+plain: uint32_stream_if_t.stream_t = uint32_stream_if_t.stream_t(data=5, valid=1)
+port_val = uint32_stream_if_t.fwd_t(stream=plain)   # wrap into a port half
+plain_again = port_val.stream                        # and unwrap
 ```
 
-A standalone `make_stream_t(uint32_t)` ([Streams: `stream_t`](#streams-stream_t)) is a plain `{data, valid}` struct with no `@interface`
-involved at all — it never needed one to define itself. `uint32_stream_if_t.stream_t` is exactly
-that type (replacing the older `<fwd_t>.typeof("stream")` idiom — the shortcut belongs on the
-interface, not on a forward-half value), so crossing between "a valid-only value" and "the
-data+valid half of a real backpressured port" is a single `.stream` field access/assignment, never
-a per-field copy:
-
-```python
-plain: make_stream_t(uint32_t) = uint32_stream_if_t.stream_t(data=5, valid=1)
-port_val: uint32_stream_if_t.fwd_t = uint32_stream_if_t.fwd_t(stream=plain)  # wrap into a port value
-plain_again = port_val.stream                                                # unwrap back out
-```
-
-A module gives a stream port the same two-halves-one-name treatment as any interface — an
-**input** stream returns its `ready`, an **output** stream takes one. Field access on a real port
-goes through `.stream`; `.ready` is unaffected (the reverse half was never nested):
+A module with an input stream returns its `ready`, and one with an output stream takes
+one:
 
 ```python
 @struct
 class relay_t(NamedTuple):
-    stream_in_if:  uint32_stream_if_t.fb_t   # input port: ready travels back out
-    stream_out_if: uint32_stream_if_t.fwd_t  # output port: data+valid travel out
+    stream_in_if:  uint32_stream_if_t.fb_t   # input port: ready goes back out
+    stream_out_if: uint32_stream_if_t.fwd_t  # output port: data and valid go out
 
 @hw_func
 def relay(
     stream_in_if: uint32_stream_if_t.fwd_t, stream_out_if: uint32_stream_if_t.fb_t
 ) -> relay_t:
     o: relay_t
-    o.stream_out_if = stream_in_if               # forward the data+valid downstream
-    o.stream_in_if.ready = stream_out_if.ready   # forward the backpressure upstream
+    o.stream_out_if = stream_in_if               # data and valid downstream
+    o.stream_in_if.ready = stream_out_if.ready   # backpressure upstream
     return o
-
-@hw_func
-def show_fields(stream_in_if: uint32_stream_if_t.fwd_t) -> uint1_t:
-    return stream_in_if.stream.valid   # .stream. reaches the nested data+valid
 ```
 
-**Naming convention.** Two distinct suffixes, never interchangeable:
-
-| Suffix | Is | Accessed as | Example |
-|---|---|---|---|
-| `_if_t` | the whole interface, both directions | `some_if_t.fwd_t`/`.fb_t`/`.stream_t`, always direct | `uint32_stream_if_t` |
-| `_if` | an argument/field holding *one instance* of a port half | the value itself, typed `some_if_t.fwd_t`/`.fb_t` | `stream_in_if`, `stream_out_if` |
-
-`.fwd_t`, `.fb_t`, and `.stream_t` are attributes on the `_if_t` — there is no third kind of
-bound-alias name (`uint32_stream_t`, `uint32_stream_fb_t`, ...) to introduce; write the attribute
-access out at each use site instead, even where it repeats.
-
-A genuinely valid-only stream (no `@interface`, no reverse half at all) is built directly with
-`make_stream_t(T)`/`axi.make_axis_t(...)` — see [Streams: `stream_t`](#streams-stream_t) — not by taking the `.fwd_t` half of a
-with-ready interface and ignoring its `.fb_t`; the latter still declares a real reverse half that
-the def-site check (`InterfacePortError`) will demand a caller pair.
-
-The reverse channel is not limited to a one-bit `ready`: `make_stream_interface(data_t,
-feedback_t=...)` widens it to a credit count or a struct of flags, just as `bus_if_t` above
-carries `credit`/`halt`. Every streaming building block that follows —
-[AXI-Stream](#axi-stream-axis_t), [FIFOs](#fifos-make_stream_fifo),
-[pipelined wrappers](#pipelined-stream-wrappers-make_stream_auto_pipeline), and the
-[DSP blocks](#dsp-filters--signal-conditioning) — declares its ports as these two interface halves.
+The reverse channel can be wider than a ready bit: `make_stream_interface(data_t,
+feedback_t=...)` carries a credit count or a struct of flags. Every streaming block in the
+library ([AXI-Stream](#axi-stream-axis_t), [FIFOs](#fifos-make_stream_fifo), the
+[stream wrappers](#pipelined-stream-wrappers-make_stream_auto_pipeline), the
+[DSP blocks](#dsp-filters--signal-conditioning)) declares its ports as these halves.
 
 ### Interface functions: write feedforward, get the reverse wired
 
-Wiring handshake modules together normally means hand-threading the reverse signal back
-through a `Feedback[T]` while the forward data flows on. A function whose annotations use a
-whole `@interface` is an **interface function**: you write only the feedforward connections
-and the reverse direction is generated. No decorator is needed — a whole interface is not a
-valid hardware type, so annotating with one is unambiguous.
+Wiring handshaking modules together normally means threading each reverse signal back
+by hand through a `Feedback[T]`. A function annotated with whole `@interface` types is
+an **interface function**: you write only the forward connections, and the reverse
+wiring is generated:
 
 ```python
 from interface_func import make_hw_func_from_interface_func
@@ -4583,9 +3774,8 @@ def two_in_series(stream_in: chan) -> chan:
 two_series = make_hw_func_from_interface_func(two_in_series)
 ```
 
-Instantiation stays explicit, so the boundary where real hardware enters a design is always
-visible. The generated callable has a `.return_t` result struct, identical in shape to what a
-hand-written module declares — which is why the two compose freely in either direction.
+`two_series` is an ordinary module, with a `.return_t` result struct like a hand-written
+one, so the two kinds compose freely:
 
 ```text
 hand-written module          two_series (interface func)
@@ -4596,92 +3786,70 @@ hand-written module          two_series (interface func)
 +----------------+           +--------------------------+
 ```
 
-**The wiring rule, in full:** calls are emitted in source order, and an edge gets a
-`Feedback[T]` whenever the value's source is emitted *after* the destination that consumes
-it. This is direction-agnostic. It inserts a feedback on a reverse edge (ordinary
-backpressure) and equally on a *feedforward* edge — which is what lets an FSM consume a value
-produced by a pipeline called after it:
+- **The wiring rule:** calls are emitted in source order, and a value used before the
+  call that produces it is carried by a generated `Feedback[T]`. That covers the reverse
+  signals, and also forward values fed back, such as an FSM using the result of a
+  pipeline called after it:
 
-```python
-def merge(axis_in: chan) -> chan:
-    f = fsm(axis_in, p.stream_out)   # consumes a value produced by a later call
-    p = pipe(f.to_pipe)
-    return f.axis_out
-```
+  ```python
+  def merge(axis_in: chan) -> chan:
+      f = fsm(axis_in, p.stream_out)   # uses a value produced by a later call
+      p = pipe(f.to_pipe)
+      return f.axis_out
+  ```
 
-That loop is the shape of an FSM+datapath merge (see wireguard's `chacha20_instance`), and it
-generates both feedbacks — one carrying the feedforward value backward, one the reverse value.
-
-**Plain values pass through.** Non-interface args and return fields (config, keys, flags) are
-ordinary feedforward wires: they appear verbatim with no reverse companion. Statements that
-touch no interface value are copied through as-is, so plain computation between calls is fine —
-including reading a *non-interface* field off a call result (a status flag, a count). Unlike an
-interface, a plain value may fan out freely.
-
-**Multiple ports.** Return an `@interface` bundle whose fields are interfaces to expose more
-than one output port; a bare interface return becomes a single port named `out_port`. Bundles
-may mix interface fields and plain fields; every field must be assigned in the return.
-
-**Limitations.** An interface function body is straight-line wiring only. `if`/`for`/`while`
-and conditional expressions are rejected — steer interfaces with an explicit mux/demux module
-instead. Each interface is point-to-point: fan-out of one interface is rejected (use an explicit
-duplicator — see array ports below), as is a dangling output or passing an input straight
-through to an output. Modules whose reverse signal is *computed* from state (a FIFO's ready
-from occupancy, an FSM's from state) are written by hand as ordinary `@hw_func`s — the sugar
-wires such modules together, it does not replace them.
+- **Plain values pass through:** non-interface arguments and fields (configuration, keys,
+  flags) are ordinary wires and may fan out, and statements that touch no interface are
+  kept as written.
+- **Several output ports:** return an `@interface` bundle whose fields are interfaces
+  (plain fields may be mixed in, and every field must be assigned). A bare interface
+  return is one port named `out_port`.
+- **Limitations:** the body is straight-line wiring. `if`, `for`, `while` and conditional
+  expressions are rejected, so steer with a mux or demux module. Each interface is
+  point-to-point: no fan-out (use an [array port](#array-ports-fan-out)), no unconnected
+  output, no input passed straight to an output. Modules whose reverse signal is computed
+  from state (a FIFO's ready, an FSM's) are written by hand as ordinary `@hw_func`s.
 
 ### Crossing between the two styles
 
-Designs mix the two: hand-written modules for anything stateful, generated wiring between them.
-Both directions of that boundary are ordinary, and neither reinvents a naming convention.
+Designs mix both styles: hand-written modules for anything stateful, generated wiring
+between them.
 
-**Manual → implied: a hand-written `@hw_func` (or a `@MAIN`) instantiates an interface function.**
-No name matching is involved at all — the generated callable has an ordinary `.return_t` result struct,
-so you call it like any module: reverse halves go in as arguments, and come back out as named
-return fields. The shape follows from the interface function's own signature:
+**A hand-written function calling an interface function** calls it like any module. The
+forward halves of its inputs and the reverse halves of its outputs go in as arguments,
+and the other halves come back as return fields, each named after its port:
 
 | | contents | order |
 |---|---|---|
-| **args** | plain params verbatim; interface params as their feedforward half; then one feedback-half arg per **output** port | declaration order, then return-bundle order |
-| **return fields** | feedforward half per **output** port; then plain return-bundle fields; then feedback half per **input** port | bundle order, then param order |
+| **arguments** | plain parameters; each interface parameter as its forward half; then the reverse half of each **output** port | declaration order, then return-bundle order |
+| **return fields** | the forward half of each **output** port; then plain return fields; then the reverse half of each **input** port | bundle order, then parameter order |
 
-Every port keeps the name you gave it, and a half is omitted when that direction is empty.
-Reverse halves are whole structs — construct them inline, directly in the call arguments, at
-the exact point they cross into the real port (see
-[Where `.fwd_t`/`.fb_t` may appear](#where-fwd_tfb_t-may-appear--and-where-it-may-not)):
+A half is left out when that direction has no fields. Build each half inline, in the
+call ([where halves may appear](#where-fwd_tfb_t-may-appear--and-where-it-may-not)):
 
 ```python
 @MAIN(80.0)
 def encrypt_dataflow():
     r = encrypt_dataflow_core(
-        axis_in_if=axis128_if_t.fwd_t(stream=ports.axis_in),  # forward half, inline
+        axis_in_if=axis128_if_t.fwd_t(stream=ports.axis_in),        # forward half, inline
         key=ports.key, nonce=ports.nonce, aad=ports.aad, aad_len=ports.aad_len,
         axis_out_if=axis128_if_t.fb_t(ready=ports.axis_out_ready),  # reverse half, inline
     )
-    ports.axis_in_ready = r.axis_in_if.ready      # implied feedback -> explicit
-    ports.axis_out = r.axis_out_if.stream         # ports.axis_out is a plain Wire[.stream_t]
+    ports.axis_in_ready = r.axis_in_if.ready
+    ports.axis_out = r.axis_out_if.stream         # ports.axis_out is a Wire[.stream_t]
 ```
 
-**Implied → manual: an interface function instantiates a hand-written module.** Here names *do*
-matter, in one narrow structural sense: **the two halves of a port share the port's name**, one
-on the argument side and one on the return side. The name itself is yours (by convention,
-suffixed `_if`); there is no `_ready` or `ready_for_` affix anywhere in the mechanism. Direction
-comes from whichever side holds the feedforward half. Declaring only one half is a hard error
-*when such a module is instantiated by an interface function*, naming the port and the missing
-side, since an undetected single half would mis-wire silently. `@hw_func` also raises `InterfacePortError` at
-decoration time whenever a signature declares one half of a port without the other, so the
-mistake surfaces even for a module no interface function has composed yet. The one legitimate
-lone half is an intentional [valid-only stream](#streams-stream_t) (data + valid,
-no backpressure) — build it with `make_stream_t`/`axi.make_axis_t` (genuinely no reverse half,
-so the check never applies), not by taking the `.fwd_t` of a with-ready interface and ignoring
-its `.fb_t`:
+**An interface function calling a hand-written module** pairs each port's two halves by
+name, so the module only declares its ports
+[as above](#ports-two-halves-under-one-name), and its body keeps using `.ready`
+explicitly:
 
 ```python
 @struct
 class gate_t(NamedTuple):
-    stream_in_if: chan_if_t.fb_t      # input port's reverse half travels out
-    stream_out_if: chan_if_t.fwd_t    # output port's feedforward half travels out
-    passed: uint8_t                   # plain status, no reverse companion
+    stream_in_if: chan_if_t.fb_t      # input port's reverse half
+    stream_out_if: chan_if_t.fwd_t    # output port's forward half
+    passed: uint8_t                   # plain status, no reverse direction
 
 @hw_func
 def gate(
@@ -4694,44 +3862,25 @@ def gate(
     ...
 ```
 
-That is the *only* change a stateful module needs to become callable from an interface function —
-its body keeps using `.ready` explicitly. `src/tests/pypeline_tests/inst/interface_boundary_test.py`
-exercises both crossings against a hand-written twin, plain signals included.
-
 ### Where `.fwd_t`/`.fb_t` may appear — and where it may not
 
-> **Not supported:** Nothing except a hw_func signature arg/return-struct field, or an
-> inline constructor-call *expression* at the exact point a value crosses into a real
-> port, may ever hold an `@interface`'s `.fwd_t`/`.fb_t` type.
+> **Not supported:** a `.fwd_t` or `.fb_t` type may appear only as a `@hw_func` argument
+> or a field of its return struct, or as a constructor call written where the value
+> enters a real port.
 
-That means not a plain local variable (even one built up over several statements, or
-assigned via a bare `x = some_if_t.fwd_t(...)` with no type annotation at all), not
-`Feedback[T]`, not `Reg[T]`, and not a
-global `Wire[T]`/`Input[T]`/`Output[T]`. None of these are themselves a port — a local
-is scratch space, `Feedback[T]` is a same-cycle forward reference to a value that meets
-a port *elsewhere*, `Reg[T]` is internal state, and a global `Wire`/`Input`/`Output` is
-plain wiring between `@MAIN`s or a flattened top-level chip signal — so none of them
-ever need (or should imply) the `.fwd_t`/`.fb_t` pairing signal. Use `.stream_t` (or a
-bare `uint1_t` for a lone ready/valid signal) everywhere one of these needs to carry the
-value, and construct `.fwd_t`/`.fb_t` inline only at the point it meets a real port:
+So not as a local variable (annotated or not), a `Feedback[T]`, a `Reg[T]`, a global
+`Wire[T]`/`Input[T]`/`Output[T]`, or the return value of a plain Python function: each of
+these is an `ElaborationError`. Carry the value as a `.stream_t` (or a `uint1_t` for a
+lone ready or valid) and wrap it at the port:
 
 ```python
-# Wrong -- ElaborationError: a local variable cannot be declared with .fwd_t/.fb_t
+# Wrong -- ElaborationError
 dwidth_conv_data_in: axis128_if_t.fwd_t = axis128_null()
-...
-in_to_block = axis128_to_axis512(narrow_in_if=dwidth_conv_data_in, wide_out_if=...)
-
-# Also wrong -- same error, just without the type annotation
-dwidth_conv_data_in = axis128_if_t.fwd_t(stream=axis128_stream_null())
-
-# Also wrong -- Feedback[T] and global Wire[T] are restricted the same way
 block_in_ready: Feedback[axis512_if_t.fb_t]
-encrypt_pipeline_in: Wire[chacha20_loop_body_stream_if_t.fwd_t]
 
-# Right -- build up the plain .stream_t/uint1_t locally, wrap only at the call site
+# Right -- plain .stream_t / uint1_t locally, wrapped at the call
 dwidth_conv_data_in: axis128_if_t.stream_t = axis128_stream_null()
 block_in_ready: Feedback[uint1_t]
-encrypt_pipeline_in: Wire[chacha20_loop_body_stream_if_t.stream_t]
 ...
 in_to_block = axis128_to_axis512(
     narrow_in_if=axis128_if_t.fwd_t(stream=dwidth_conv_data_in),
@@ -4739,15 +3888,12 @@ in_to_block = axis128_to_axis512(
 )
 ```
 
-**A global stream+ready pair doesn't need to be two separate Wires at all** —
-`Wire[SomeInterface]` (the bare `@interface` class, not `.fwd_t`/`.fb_t`/`.stream_t`) is
-sugar for one compound Wire holding both halves, with `.stream` and `.ready`
-independently driven/read from different functions exactly like any other flattened
-multi-writer struct Wire:
+A global stream with its ready needn't be two wires: `Wire[SomeInterface]` (the bare
+interface, not a half) is one compound wire holding both halves, whose `.stream` and
+`.ready` different functions drive, like any
+[split wire](#splitting-a-compound-wire-across-multiple-writer-functions):
 
 ```python
-# Also fine, and usually clearer than two separate Wires -- one compound Wire
-# instead of an independently-named stream Wire + ready Wire for the same port
 encrypt_pipeline_in_if: Wire[chacha20_loop_body_stream_if_t]
 
 @hw_func
@@ -4757,106 +3903,42 @@ def drive_in():
 @hw_func
 def drive_ready():
     encrypt_pipeline_in_if.ready = ...    # written by another
-
-...
-x = encrypt_pipeline_in_if.stream.data    # read by a third
-```
-
-`Wire[SomeInterface.fwd_t]`/`Wire[SomeInterface.fb_t]` remain banned exactly as above —
-only the bare interface class gets this sugar.
-
-An `some_if_t.fwd_t(...)`/`some_if_t.fb_t(...)` constructor call is also valid directly as a call
-argument (not just as a whole assignment's right-hand side) — no local variable is
-needed at all when there's nothing to build up over multiple statements:
-
-```python
-r = gated(chan_if_t.fwd_t(data=in_data, valid=in_valid), limit, chan_if_t.fb_t(ready=downstream_ready))
-```
-
-**A plain (non-hw_func) Python function may not return a `.fwd_t`/`.fb_t` value either**
-— that just hides the same construction behind a call boundary instead of at a real port
-crossing, indistinguishable from any of the banned patterns above once the caller uses
-the result:
-
-```python
-# Wrong -- ElaborationError: a plain function cannot return .fwd_t/.fb_t
-def axis128_null():
-    return axis128_if_t.fwd_t(stream=axis128_stream_null())
-
-# Right -- return the plain stream_t; wrap inline at each call site that needs it
-def axis128_stream_null():
-    return axis128_if_t.stream_t(data=axis128_frag_null(), valid=0)
-...
-o.axis_out_if.stream = axis128_stream_null()  # port field already fwd_t-typed
 ```
 
 ### Array ports: fan-out
 
-An interface is point-to-point, so forking a stream needs a module that owns the fork. Its output
-is an **array port**: `axis_out_if: axis_if_t.fwd_t[n]` on the return side paired with `axis_out_if: axis_if_t.fb_t[n]`
-on the argument side. Each element is an independent interface with its own backpressure, so
-handing `bcast.axis_out_if[i]` to each sink is the whole wiring — the reverse array is assembled and
-fed back for you. `make_axis_broadcast_interlock` ([AXI-Stream: `axis_t`](#axi-stream-axis_t)) is the ready-made one:
+An interface is point-to-point, so forking a stream takes a module with an **array
+port**: `axis_out_if: axis_if_t.fwd_t[n]` in its return struct, paired with
+`axis_out_if: axis_if_t.fb_t[n]` as an argument. Each element is an independent port
+with its own backpressure. `make_axis_broadcast_interlock` ([AXI-Stream](#axi-stream-axis_t))
+is a ready-made one; in an interface function, hand each element to a sink:
 
 ```python
 def fork_wiring(axis_in_if: axis_if_t) -> fork_ports:
-    d = bcast(axis_in_if)                    # no sink_ready array to build by hand
+    d = bcast(axis_in_if)
     f = hold_fast(d.axis_out_if[0])
     s = hold_slow(d.axis_out_if[1])
     return fork_ports(fast_if=f.axis_out_if, slow_if=s.axis_out_if)
 ```
 
-Array ports are an output-side feature; an array *input* port is rejected with a clear error.
+Array ports are for outputs; an array input port is an error.
 
 ### Common patterns
 
-Short answers to the interface questions that come up most often — each is a direct
-application of the rules above, collected here as a quick reference:
-
-**Store a stream value in a register.** Use `.stream_t`, never `.fwd_t`:
-```python
-buf: Reg[chan_if_t.stream_t]
-```
-
-**Delay a ready (reverse) signal by a cycle.** A bare `uint1_t` register — `.fb_t`'s
-unwrapped field type, not `.fb_t` itself:
-```python
-ready_d1: Reg[uint1_t]
-ready_d1 = downstream_if.ready
-```
-
-**Route an interface through a local variable.** Build up the plain `.stream_t`/`uint1_t`
-locally, and wrap into `.fwd_t`/`.fb_t` only at the call site that needs it:
-```python
-data_in: chan_if_t.stream_t = chan_stream_null()
-...
-r = gated(chan_if_t.fwd_t(stream=data_in), limit)
-```
-
-**Fan out one interface to several sinks.** Use an array port (see
-[Array ports: fan-out](#array-ports-fan-out) above) — never hand the same interface to
-two different call sites directly, which would be two independent point-to-point ports
-silently sharing one name.
-
-**Convert between a port half and a plain stream.** `.stream_t` is the standalone type;
-`.fwd_t.stream` is the same shape nested inside a port half. Moving between them is a
-single field access/assignment, never a per-field copy:
-```python
-o.axis_out_if.stream = my_stream_value      # plain -> port half
-my_stream_value = axis_in_if.stream         # port half -> plain
-```
-
-**See also:** [Streams: `stream_t`](#streams-stream_t) ·
-[AXI-Stream: `axis_t`](#axi-stream-axis_t) ·
-[Registers: `Reg[T]`](#registers-regt) ·
-[Feedback Wires: `Feedback[T]`](#feedback-wires-feedbackt)
+- **A stream value in a register:** `buf: Reg[chan_if_t.stream_t]`, never `.fwd_t`.
+- **A ready delayed by a cycle:** a `uint1_t` register, `ready_d1 = downstream_if.ready`.
+- **An interface through a local variable:** build the `.stream_t`/`uint1_t` locally and
+  wrap it at the call: `gated(chan_if_t.fwd_t(stream=data_in), limit)`.
+- **One stream to several sinks:** an [array port](#array-ports-fan-out), never the same
+  interface handed to two calls.
+- **Plain stream to port half and back:** `o.axis_out_if.stream = value`,
+  `value = axis_in_if.stream`.
 
 ---
 
 ## AXI-Stream: `axis_t`
 
-`include/pypeline/axi/axis.py` composes the three layers above into a single factory for
-the common case — a complete AXI-Stream-equivalent type:
+`axi.axis` composes the layers above into AXI-Stream types:
 
 ```python
 from pypeline import uint8_t, sim_call
@@ -4877,10 +3959,8 @@ fragment_t = make_ndarray_fragment_t(bus_t, ndims)
 return make_stream_t(fragment_t)
 ```
 
-i.e. a genuinely one-directional, plain `{data, valid}` struct — no `@interface`, no reverse half,
-ever ([Streams: `stream_t`](#streams-stream_t)). A module that needs backpressure takes both halves of the *with-ready* interface as
-ports instead, built from `make_axis_interface(n, elem_t=uint8_t, ndims=1)` — the same three
-layers, stopping at the interface:
+a plain `{data, valid}` struct with no reverse direction. A module that needs backpressure
+uses the halves of `make_axis_interface(n, elem_t=uint8_t, ndims=1)` instead:
 
 ```python
 from axi.axis import make_axis_interface
@@ -4891,47 +3971,33 @@ axis32_if_t.fb_t      # {ready}
 axis32_if_t.stream_t  # the plain {data, valid} nested at .fwd_t.stream
 ```
 
-`axis32_if_t.fwd_t` here is *not* the same type as the standalone `make_axis_t(4)` above: one is a
-real with-ready port (`.stream.data`/`.stream.valid`, must pair with `axis32_if_t.fb_t`), the other
-is a plain valid-only value (`.data`/`.valid` directly, never paired) — see the naming table in [Bidirectional Ports: `@interface`](#bidirectional-ports-interface).
+`axis32_if_t.fwd_t` is a port half (`.stream.data`, `.stream.valid`, paired with
+`axis32_if_t.fb_t`), while `make_axis_t(4)` is a plain value (`.data`, `.valid`). The AXIS
+blocks (`make_axis_broadcast_interlock(axis_if_t, n)`, `make_dwidth_widen`,
+`make_dwidth_narrow`) declare their ports with these halves. For an `axis32_t` value `x`:
 
-`make_axis_broadcast_interlock(axis_if_t, n)`, `make_dwidth_widen` and `make_dwidth_narrow` all
-declare their ports this way — see [Crossing between the two
-styles](#crossing-between-the-two-styles).
+| AXI-Stream signal | Pypeline |
+|---|---|
+| `tdata[i]` | `x.data.frag.data[i]` |
+| `tkeep[i]` | `x.data.frag.keep[i]` |
+| `tlast` | `x.data.eod[0]` |
+| `tvalid` | `x.valid` |
 
-> ⚠ **`tlast` is only meaningful under `tvalid`, and a broadcast leg can break that at a
-> top-level port.** `make_axis_broadcast_interlock` copies the source beat to every leg and
-> then zeroes `valid` on a leg whose sibling is not ready yet — so a stalled leg can present
-> `eod = 1` with `valid = 0`. That is legal *inside* the library, since AXI leaves `tlast`
-> don't-care while `tvalid` is low, but a top-level master must not emit it. Qualify it with
-> that leg's own valid at the pin:
+Another `elem_t` gives the same shape with lanes of that type, and `ndims > 1` adds
+nested end-of-dimension flags, as in
+[`ndarray_fragment_t`](#n-dimensional-stream-fragments-ndarray_fragment_t).
+
+> ⚠ **`tlast` means something only while `tvalid` is high.** A leg of
+> `make_axis_broadcast_interlock` that waits for its sibling can show `eod = 1` with
+> `valid = 0`. Inside a design that is harmless, but at a top-level AXI-Stream port, gate
+> `tlast` with the leg's valid:
 > ```python
 > leg0_valid: uint1_t = b.axis_out_if[0].stream.valid & out_en
 > m_axis_tlast  = b.axis_out_if[0].stream.data.eod[0] & leg0_valid   # not eod alone
 > m_axis_tvalid = leg0_valid
 > ```
-> The same defect is recorded against the old C library as `axis.h:539`. A testbench that
-> checks this on every port rather than trusting the producer is what catches it.
 
-so for an `axis32_t` value `x`:
-
-| Old AXIS field | pypeline equivalent |
-|---|---|
-| `tdata[i]` | `x.data.frag.data[i]` |
-| `tkeep[i]` | `x.data.frag.keep[i]` |
-| `tlast` | `x.data.eod[0]` |
-| `valid` | `x.valid` |
-
-`elem_t` only needs to be `uint8_t` (the default) for this to be literally AXI-Stream —
-with any other `elem_t`, `make_axis_t` produces the same `tdata`/`tkeep`-shaped struct
-generalized to a stream of per-lane elements instead of bytes. `ndims` only needs to be `1`
-(the default, a single `tlast`-equivalent flag) — pass a larger value for streams with
-nested end-of-dimension boundaries, the same way
-[`ndarray_fragment_t`](#n-dimensional-stream-fragments-ndarray_fragment_t) does on its
-own.
-
-Two small helpers cover the `tkeep`↔lane-count conversions that AXIS-handling logic
-typically needs:
+Two helpers convert between `tkeep` and lane counts:
 
 ```python
 bus4_t = make_kept_data_bus_t(uint8_t, 4)
@@ -4942,23 +4008,14 @@ assert sim_call(count_to_keep_4, 3) == [1, 1, 1, 0]
 assert sim_call(keep_count_4, bus4_t(data=[0, 0, 0, 0], keep=[1, 1, 1, 0])) == 3
 ```
 
-`make_keep_count(bus_t, n)` returns a hardware function summing `.keep` over `n` lanes
-(a popcount). `make_count_to_keep(n)` returns the inverse: given a lane count, produces a
-thermometer-coded `.keep[n]` array with lanes `[0, count)` asserted. Both fully unroll
-their internal `for i in range(n)` loop at elaboration time (see
-[for/while → loop unrolling](#your-first-hardware-function)), so there's no need for
-the per-width duplication older, non-generic AXIS implementations require.
-
-See `src/tests/pypeline_tests/inst/axis_test.py` for a complete source example.
+`make_keep_count(bus_t, n)` counts the set `keep` bits of `n` lanes, and
+`make_count_to_keep(n)` turns a count into a `keep` array with lanes `[0, count)` set.
 
 ### Testbench byte-stream generator/checker
 
-Every hand-written axis testbench ends up rebuilding the same shape: a fixed-width byte
-buffer + "bytes remaining" counter, `keep[i] = remaining > i` per lane, `eod` set on the
-last beat, and — once a transfer actually fires (`stream.valid & <reverse ready>`) —
-shifting the buffer down by the lane width (generating) or appending the kept lanes into
-an accumulating buffer (checking). `make_axis_byte_source`/`make_axis_byte_sink` factor
-that out into reusable, synthesizable `@hw_func`s:
+`make_axis_byte_source` and `make_axis_byte_sink` are synthesizable testbench blocks that
+send a byte buffer as an AXI-Stream frame (setting `keep` and the end-of-frame flag) and
+collect a received frame back into a buffer:
 
 ```python
 from axi.axis import make_axis_interface, make_axis_byte_source, make_axis_byte_sink
@@ -4974,37 +4031,18 @@ byte_sink = make_axis_byte_sink(axis128_if_t, 16, MAX_FRAME_BYTES)
 #   pulse per completed frame, ready for a single sim_assert/compare
 ```
 
-Neither factory generates or checks backpressure — both drive their own
-`ready`/consume-every-beat behavior unconditionally, the same as every hand-written
-testbench in this codebase. A caller wanting stalls drives the interface's reverse half
-itself.
+Neither stalls the stream: the source sends whenever the sink is ready, and the sink is
+always ready. To test backpressure, drive the interface's reverse half yourself.
+`make_axis_byte_source(..., use_keep_mask=True)` adds a `load_keep_mask` input to set
+`keep` per byte, for a frame made of sub-messages that must each start on a new beat.
 
-`make_axis_byte_source(..., use_keep_mask=True)` adds a `load_keep_mask` input
-overriding the default `keep[i] = remaining > i` derivation with an explicit per-byte
-mask — needed whenever a frame is really *multiple concatenated sub-messages* with a
-hard beat boundary between them (e.g. a protocol where a fixed-size trailer must always
-start on a fresh beat, so a non-block-aligned leading segment needs its last beat padded
-with not-kept bytes rather than letting the trailer merge into the leftover lanes).
-`AxisSimSource.send(frame, keep_mask=...)` is the same idea for native sim.
-
-For native testbenches driven via `@sim_input`/`@sim_output` (run as
-[simulation-only `@MAIN`s](#simulation-only-mains) when the testbench has no hardware of
-its own), `include/pypeline/axi/axis_sim.py`'s `AxisSimSource`/`AxisSimSink` cover the same ground in
-plain Python — API-inspired by cocotb's `cocotbext-axi` (queue-backed `send()`/`recv()`, a
-`set_pause_generator()` backpressure hook) but not that library itself: Pypeline's native
-sim is a synchronous, non-async, delta-cycle-converging function-call model, incompatible
-with cocotbext-axi's `async def`/cocotb-scheduler-based classes.
-
-> **Backpressure is asymmetric, and this is a real coverage gap to be aware of.**
-> `AxisSimSource` has `set_pause_generator()`, so a *producer* can stall however you like.
-> `AxisSimSink` has no equivalent — it presents `ready = 1` to its caller and records every
-> valid beat it is shown, so **stalling a consumer is the testbench's own job**, driven by
-> hand onto the DUT's `tready`. Every testbench in this repo does that with a fixed period
-> (`0 if (n % 5) == 0 else 1` and friends, on mutually prime periods so the stalls drift
-> against each other), which exercises backpressure but is not the same as a randomized
-> ready pattern — **no design here has been tested against randomized output flow control.**
-> `dsp/fir_tb.py`/`dsp/dsp_tb.py`'s `ready_pattern="random"` is the exception, and it only
-> covers the single-stream blocks those testbench libraries drive.
+For native testbenches written with `@sim_input`/`@sim_output` (often as
+[simulation-only `@MAIN`s](#simulation-only-mains)), `axi.axis_sim`'s `AxisSimSource` and
+`AxisSimSink` do the same in plain Python, with an API like cocotb's `cocotbext-axi`:
+queue-backed `send()`/`recv()`, `send(frame, keep_mask=...)`, and a
+`set_pause_generator()` that stalls the source. `AxisSimSink` is always ready, so to stall
+a consumer, drive the design's `tready` yourself, ideally with a random pattern (the DSP
+testbench helpers' `ready_pattern="random"` does this).
 
 ```python
 from axi.axis_sim import AxisSimSource, AxisSimSink
@@ -5025,14 +4063,11 @@ def check_out():
         ...
 ```
 
-`axis_sim.py` also has `Scoreboard` — not AXIS-specific, just factored out because every
-testbench in this codebase reinvented the same "dict of expected packets + a manually-
-incremented index" bookkeeping around its own checker. `expect(value, **meta)` queues an
-expected value plus arbitrary caller metadata (packet index, a tamper flag, whatever);
-`check(got)` pops the oldest expectation and compares, returning
-`{"passed": bool, "expected": ..., "got": ..., **meta}`. `AxisSimSink` takes one directly
-(`AxisSimSink(axis_if_t, n, scoreboard=sb)`), so `check_nowait()` combines "pop a
-completed frame" and "check it" in one call:
+`axis_sim` also has a `Scoreboard` for any testbench: `expect(value, **meta)` queues an
+expected value with your own metadata (a packet index, say), and `check(got)` compares
+against the oldest one, returning `{"passed": bool, "expected": ..., "got": ..., **meta}`.
+Given one (`AxisSimSink(axis_if_t, n, scoreboard=sb)`), the sink's `check_nowait()`
+receives and checks a frame in one call:
 
 ```python
 from axi.axis_sim import AxisSimSource, AxisSimSink, Scoreboard
@@ -5057,10 +4092,6 @@ def check_out():
         sim_print(f"ERROR: mismatch, packet {result['idx']}")
 ```
 
-See `src/tests/pypeline_tests/inst/axis_byte_stream_test.py` for a complete worked
-example of both, including a partial-final-beat (non-multiple-of-lane-width) frame length
-and `set_pause_generator`.
-
 **See also:** [Bidirectional Ports: `@interface`](#bidirectional-ports-interface) ·
 [Keep-Tagged Lanes: `kept_data_bus_t`](#keep-tagged-lanes-kept_data_bus_t) ·
 [FIFOs: `make_stream_fifo`](#fifos-make_stream_fifo)
@@ -5069,10 +4100,8 @@ and `set_pause_generator`.
 
 ## Byte-Stream Serialization: `make_serializer` / `make_deserializer`
 
-`include/pypeline/stream/serializer.py` and `stream/deserializer.py` move a value across
-a narrower (or wider) bus, one keep-tagged beat at a time, with valid/ready handshaking
-on both sides. They are the pypeline replacements for old PipelineC's
-`serializer_in_to_out`/`deserializer_in_to_out`.
+`make_serializer` and `make_deserializer` move a value across a narrower bus, one
+keep-tagged beat at a time, and back, with valid/ready handshaking on both sides.
 
 ```python
 from stream.serializer import make_serializer
@@ -5090,10 +4119,9 @@ def top(stream_in_if: ser.in_if_t.fwd_t, stream_out_if: ser.out_fb_t) -> ser.ret
     return ser(stream_in_if, stream_out_if)
 ```
 
-**Padding lives in `keep`, never in the data.** A value whose length is not a multiple of
-the bus width simply ends in a partial beat whose `keep` gives the real count — so 13
-elements on a 4-lane bus is three full beats plus one carrying a single element. (The old
-C macros deadlocked outright on any non-divisible size, silently and with no diagnostic.)
+**Padding lives in `keep`, never in the data:** a value whose length is not a multiple of
+the bus width ends in a partial beat whose `keep` gives the real count, so 13 elements on
+a 4-lane bus are three full beats and one with a single element.
 
 | Option | Values | Meaning |
 |---|---|---|
@@ -5102,19 +4130,11 @@ C macros deadlocked outright on any non-divisible size, silently and with no dia
 | `on_eod` *(deserializer)* | `"discard"` (default), `"zero_pad"`, `"ignore"` | What a partial value does when the stream ends: drop and resync (pulsing `.runt`), emit it zero-filled (also pulsing `.runt`), or carry the residue forward |
 | `registered_ready` *(deserializer)* | `False` (default) | Break the combinational `ready` path, at the cost of one bubble cycle per value |
 
-Both modules are **bubble-free** by default: an output drains and an input beat is
-accepted in the same cycle. That is worth knowing because the old deserializer was not —
-its `ready` was gated on the output register being empty, costing a cycle per value,
-which *halves* throughput whenever a value is one beat wide. `registered_ready=True`
-restores the old behaviour if a design needs that combinational path broken.
-
-Note that `registered_ready` is a **deserializer-only** knob. On the serializer
-(`make_type_to_axis`) the downstream `ready` is combinational on purpose and there is no
-option to break it — and that path is deeper than it looks, since it feeds the variable
-index of the buffer write. If a design needs it cut (logic that must force `ready` to
-drain the serializer, say), put a `mode="full"`
-[skid buffer](#skid-buffers-make_skid_buffer) downstream and drive the OR onto the
-slice's registered ready instead.
+Both are **bubble-free**: an output drains and a new input beat is accepted in the same
+cycle. `registered_ready=True` (deserializer only) breaks the combinational `ready` path
+at the cost of a cycle per value. The serializer's `ready` path is combinational, and
+deeper than it looks (it feeds a variable-index buffer write); to cut it, put a
+`mode="full"` [skid buffer](#skid-buffers-make_skid_buffer) after it.
 
 **See also:** [Streams: `stream_t`](#streams-stream_t) ·
 [Struct ↔ AXI-Stream](#struct--axi-stream-make_axis_to_type--make_type_to_axis) ·
@@ -5124,11 +4144,8 @@ slice's registered ready instead.
 
 ## Struct ↔ AXI-Stream: `make_axis_to_type` / `make_type_to_axis`
 
-`include/pypeline/axi/type_axis.py` puts a `@struct` on an AXI-Stream and takes it off
-again — the pypeline replacement for old PipelineC's `axis_packet_to_type`,
-`axis_to_type` and `type_to_axis`. Under the hood it is
-`stream/type_byte_stream.py` (the byte-layout functions plus a serializer) with framing
-policy on top.
+`axi.type_axis` puts a `@struct` on an AXI-Stream and takes it off again, in the
+[byte layout](#structtype--bytes-conversion) of `make_type_to_bytes`:
 
 ```python
 from axi.type_axis import make_axis_to_type, make_type_to_axis
@@ -5148,10 +4165,8 @@ build and parse frames with nothing but
 ### Framing modes
 
 `frame="one_per_packet"` (default) gives each value its own frame, with `tlast` on its
-final beat and a **length limiter** that drops anything a frame carries beyond
-`byte_length(t)`. That limiter is not optional decoration: Ethernet pads frames to a
-60-byte minimum, so without it a struct smaller than the minimum frame leaves trailing
-pad bytes in the deserializer and desyncs every value after it.
+last beat, and drops any bytes a received frame carries past `byte_length(t)` (such as
+Ethernet's padding of short frames to 60 bytes).
 
 `frame="many_per_packet"` packs values back-to-back inside one frame, with `tlast` only
 at the end. End a frame either by driving `stream_in_if.stream.data.eod[0]` on the last
@@ -5160,18 +4175,15 @@ boundaries may straddle beats freely; `byte_length(t)` need not divide the bus w
 
 ### Short frames
 
-`on_runt` controls what happens when a frame ends mid-value — `"discard"` (default,
-resync and pulse `.runt`), `"zero_pad"` (emit it zero-filled, also pulsing `.runt`), or
-`"ignore"`. The old code did none of these: one runt frame permanently desynced the
-value boundary for every frame after it, silently. `"ignore"` exists only to reproduce
-that behaviour for comparison.
+`on_runt` sets what happens when a frame ends mid-value: `"discard"` (default: drop it,
+resynchronize and pulse `.runt`), `"zero_pad"` (emit it zero-filled, also pulsing `.runt`)
+or `"ignore"` (carry the partial value on, which desynchronizes later values).
 
 ### `tkeep`
 
-Consumed on receive and produced on transmit, in both directions, as a contiguous
-prefix (Xilinx-style: full keep on every beat but the last). A 7-byte struct on a 4-byte
-bus transmits as two beats, the second with `keep == [1, 1, 1, 0]`. The old code
-hardcoded `tkeep` all-ones on transmit and ignored it entirely on receive.
+`tkeep` is used on receive and produced on transmit as a contiguous prefix (all ones on
+every beat but the last): a 7-byte struct on a 4-byte bus is two beats, the second with
+`keep == [1, 1, 1, 0]`.
 
 **See also:** [AXI-Stream: `axis_t`](#axi-stream-axis_t) ·
 [Byte-Stream Serialization](#byte-stream-serialization-make_serializer--make_deserializer) ·
@@ -5182,23 +4194,13 @@ hardcoded `tkeep` all-ones on transmit and ignored it entirely on receive.
 
 ## Host Type Export Declarations
 
-The sections above put a struct on a wire. Something on the other end has to parse it —
-usually a program on a host machine, written in plain Python, with no Pypeline checkout.
-[`type_to_bytes`](#software-side-conversion-type_to_bytes--tto_bytes) covers that only
-while Pypeline is importable, which on a target board it generally is not.
-
-Pypeline source records the types and constants that a host needs. Types used by
-`make_type_to_bytes` or `make_type_from_bytes` register themselves automatically because
-the AXI and byte-stream converters all pass through those factories.
-
-Any type the hardware serializes registers itself, because
-`make_type_to_bytes` / `make_type_from_bytes` is the choke point that
-[`make_type_to_axis`](#struct--axi-stream-make_axis_to_type--make_type_to_axis),
-`make_axis_to_type`, `make_type_to_byte_stream` and `make_byte_stream_to_type` all go
-through. A design that already streams its structs needs no change at all.
-
-`host_export` covers the rest — types the design never streams, and the named constants a
-host would otherwise transcribe by hand:
+A program on the other end of the wire, often plain Python on a host or board without
+Pypeline installed, has to parse the structs the design sends.
+[`type_to_bytes`](#software-side-conversion-type_to_bytes--tto_bytes) needs Pypeline, so
+each build instead writes a standalone module with the types the host needs. Every type
+the hardware serializes (through `make_type_to_bytes`, `make_type_from_bytes` or the
+stream and AXI converters built on them) is included automatically. `host_export` adds
+types the design never streams, and named constants:
 
 ```python
 from pypeline import host_export
@@ -5209,36 +4211,24 @@ host_export(some_t,                       # a type never put on a wire
             RECORD_T=valid_pdw_t)         # a friendlier alias for a type
 ```
 
-The exported representation uses the same leaf order, widths, signedness, and total byte
-size as the hardware conversion functions, so no separate packing schema is required.
-Builds and native simulations that import a design write the host module
-under `<out_dir>/software/`. A design can also register text or binary
-files there with `software_file(path, data)` at import time. Use paths
-relative to the software directory. Repeated registrations of the same
-path must provide identical bytes. The directory reflects the current
-design, with unchanged files retaining their timestamps.
-
-How to generate and consume the standalone host module is documented under
-[Generated files and reports](README.md#generated-files-and-reports).
+The exported types use the hardware's byte layout. Builds and native simulations write the
+module as `<out_dir>/software/pypeline_host_types.py`
+([Generated files and reports](README.md#generated-files-and-reports)). A design can add
+its own text or binary files there with `software_file(path, data)` at import time, with
+`path` relative to that directory (registering one path twice needs identical bytes).
 
 **See also:**
 [Struct/type ↔ bytes conversion](#structtype--bytes-conversion) ·
-[Struct ↔ AXI-Stream](#struct--axi-stream-make_axis_to_type--make_type_to_axis) ·
-`src/pypeline_host.py`
+[Struct ↔ AXI-Stream](#struct--axi-stream-make_axis_to_type--make_type_to_axis)
 
 ---
 
 ## FIFOs: `make_stream_fifo`
 
-`include/pypeline/stream/stream_fifo.py`'s `make_stream_fifo` wraps a single-clock-domain FIFO
-in pypeline's standard valid/ready
-[stream interface](#the-stream-interface-validready-handshaking), so you
-don't have to unpack/repack `.data`/`.valid` by hand. (It's a thin layer over
-`include/pypeline/fifo.py`'s lower-level `make_fifo` — most users should just use
-`make_stream_fifo` directly and never need to touch `make_fifo` itself.)
-
-To put a FIFO between two functions anywhere in the design, declare a global FIFO
-instead: [`Fifo[T]`](#fifot--global-fifos), on one clock or across two.
+`make_stream_fifo` is a single-clock FIFO with valid/ready
+[stream](#the-stream-interface-validready-handshaking) ports. To put a FIFO between two
+functions anywhere in the design, declare a [global FIFO](#fifot--global-fifos) instead,
+on one clock or across two.
 
 ```python
 from pypeline import uint32_t, MAIN
@@ -5261,44 +4251,25 @@ halves of the same [interface](#bidirectional-ports-interface):
 | `stream_fifo.return_t.out_stream_if` | `fwd_t` | the FIFO's output: `.stream.data`/`.stream.valid` |
 | `stream_fifo.return_t.in_stream_if` | `fb_t` | backpressure for `in_stream_if` — `.ready` high while the FIFO has room |
 
-The interface and both halves hang off the returned function as `.stream_if_t` / `.fwd_t` /
-`.fb_t`, with `.depth` and `.capacity_beats` for sizing, so callers don't rebuild them. Because the ports are interfaces, an
-[interface function](#interface-functions-write-feedforward-get-the-reverse-wired) can drop a
-FIFO into a chain with `f = stream_fifo(upstream.out_stream)` and no ready wiring at all.
+The returned function also carries the interface and its halves (`.stream_if_t`, `.fwd_t`,
+`.fb_t`) and its sizes (`.depth`, `.capacity_beats`). In an
+[interface function](#interface-functions-write-feedforward-get-the-reverse-wired),
+`f = stream_fifo(upstream.out_stream)` adds a FIFO with no ready wiring at all. `depth`
+must be at least 2 (it is rounded up to a power of two), and `mode` is `"fwft"`
+(first-word-fall-through), the only one available.
 
-`make_fifo` itself is deliberately **not** migrated: its `data_in`/`data_in_valid`/
-`data_in_ready` signals are literally the wrapped VHDL entity's ports, and `make_stream_fifo`
-is its interface face.
+The FIFO is raw VHDL with a Python model attached, so it works in native simulation with
+the same data, handshake, capacity and cycle timing at its ports as the hardware.
 
-`depth` must be `>= 2`. `mode` only accepts `"fwft"` (first-word-fall-through) for now — the
-only underlying FIFO implementation currently available.
+**There is no flush, occupancy count or rollback**, only push and pop (for any of those,
+build on [`make_ram`](#rams-make_ram--make_stream_ram)):
 
-**Simulates via a functional model.** Even though the FIFO is a raw VHDL entity under the
-hood, `make_fifo` attaches a `collections.deque`-based FWFT [`@sim_model`](#sim_model--python-simulation-models-for-hardware-functions)
-to it, so `stream_fifo_func` works under both single-function and complete-design native
-simulation — same data,
-same valid/ready handshake, and the same rounded-up-to-a-power-of-two capacity as real
-hardware, just not cycle-accurate internally. The model is first-word-fall-through,
-rounds capacity up to a power of two, accepts a push only while ready, presents the
-oldest word while valid, and pops it when the consumer asserts ready.
-
-**There is no flush, no occupancy count and no rollback.** `make_fifo` is a black-box
-wrapper over `src/vhdl/pipelinec_fifo_fwft.vhd` that exposes push and pop and nothing
-else — no write-pointer rewind, no "how full is it", no clear input. A buffer that needs
-any of those is built on [`make_ram`](#rams-make_ram--make_stream_ram) instead. With
-`make_fifo` itself, two consequences are worth designing around:
-
-* **A reset empties a FIFO** under a `@MAIN` with `reset_registers="all"` and a reset
-  (see [Resets](#resets)): in one cycle, whatever its depth. Under the default
-  `"requested"` policy a FIFO is not reset, and the only way to empty it is to clock its
-  contents out.
-* **"Drop this packet" is built from two FIFOs plus a counter, not from a rewind.** A
-  store-and-forward design that needs to discard a partially-written packet keeps the
-  payload in one FIFO and one descriptor per completed packet in a second, then pops a
-  descriptor and moves exactly that many beats — downstream if accepted, into the bit
-  bucket if not. Observably identical to a rollback, at the cost of spending read
-  bandwidth to discard. `examples/pypeline/dsp/pdw/pulse_extract.py`'s `packet_store`
-  is a worked example.
+* **A reset empties a FIFO** in one cycle under a `@MAIN` with `reset_registers="all"`
+  ([Resets](#resets)). Otherwise the only way to empty it is to read its contents out.
+* **To drop a packet**, keep the payload in one FIFO and one descriptor per completed
+  packet in a second, then pop a descriptor and read exactly that many beats, passing them
+  on or discarding them. `packet_store` in
+  [pulse_extract.py](../examples/pypeline/dsp/pdw/pulse_extract.py) does this.
 
 **See also:** [Streams: `stream_t`](#streams-stream_t) ·
 [Skid Buffers: `make_skid_buffer`](#skid-buffers-make_skid_buffer) ·
@@ -5309,12 +4280,10 @@ any of those is built on [`make_ram`](#rams-make_ram--make_stream_ram) instead. 
 
 ## RAMs: `make_ram` / `make_stream_ram`
 
-`include/pypeline/ram.py`'s `make_ram` builds a RAM or ROM of any element type. It can have
-any mix of read+write, read-only and write-only ports, a combinational or block-RAM read,
-and extra input and output register stages. `include/pypeline/stream/stream_ram.py`'s
-`make_stream_ram` puts the same memory behind valid/ready streams. Together they replace
-old PipelineC's `include/ram.h` macros and its built-in `_RAM_SP_RF_N`/`_RAM_DP_RF_N`
-functions.
+`make_ram` (from `ram`) builds a RAM or ROM of any element type, with any mix of
+read-write, read-only and write-only ports, a combinational or block-RAM read, and extra
+input and output registers. `make_stream_ram` (from `stream.stream_ram`) puts the same
+memory behind valid/ready streams.
 
 ```python
 from pypeline import uint32_t, MAIN
@@ -5349,8 +4318,8 @@ entry of `ports` (`p0`, `p1`, ...) and returns `ram_out_t`, which has one field 
 | `"w"` | `addr`, `wr_data`, `wr_en`, `valid` | `addr`, `wr_data`, `wr_en`, `valid` |
 | `"r"` | `addr`, `valid` | `addr`, `valid`, `rd_data` |
 
-Every `ram.h` shape is a port list: `("rw",)` is a single-port RAM, `("w", "r")` a simple
-dual-port RAM, `("rw", "rw")` a true dual-port RAM, `("r", "r", "w")` a register file.
+`("rw",)` is a single-port RAM, `("w", "r")` a simple dual-port RAM, `("rw", "rw")` a true
+dual-port RAM, and `("r", "r", "w")` a register file.
 
 - `addr` is `ram.addr_t`, a `uintN_t` just wide enough for `size`.
 - A write happens when `wr_en & valid`.
@@ -5395,8 +4364,7 @@ holds it. There is no per-port read enable. For a port that must stall on its ow
 - **Out-of-range addresses.** If `size` is not a power of two, an `addr` value can exceed
   `size - 1`. Simulation wraps it modulo `size`. Hardware behaviour is undefined.
 - **Byte write enables.** `byte_write_enables=True` makes `wr_en` a `uint1_t[N // 8]` for a
-  `uintN_t`/`intN_t` `elem_t` whose N is a multiple of 8. Bit `j` writes byte `j`, like
-  `DECL_4BYTE_RAM_SP_RF_1`.
+  `uintN_t`/`intN_t` `elem_t` whose N is a multiple of 8. Bit `j` writes byte `j`.
 - **Reset.** Under a `@MAIN` with `reset_registers="all"` (see [Resets](#resets)) a reset
   cancels every request in flight and the write at the reset edge, and clears the read
   registers. The memory keeps its contents.
@@ -5455,8 +4423,7 @@ Each port `i` gets a request stream `p{i}_req_if` and a response stream `p{i}_re
 | request | `sram.p{i}_req_t` | `addr`, plus `wr_data` and `wr_en` for writable ports |
 | response | `sram.p{i}_resp_t` | the request's fields, plus `rd_data` for readable ports |
 
-Backpressure uses **ready as a clock enable**, the scheme of the old
-`DECL_STREAM_RAM_DP_W_R_1`, not a skid FIFO:
+Backpressure uses **ready as a clock enable**, not a skid FIFO:
 
 - A port's whole pipeline advances when its response is taken or its last stage is empty:
   `req_ready = resp_ready | ~last_valid`.
@@ -5477,19 +4444,13 @@ a FIFO it is a stateful block. `sram.latency` is its latency when nothing stalls
 
 ### Simulation
 
-`make_ram` and `make_stream_ram` share one cycle-exact Python simulation model, so they work
-under `sim_call()` and complete-design native simulation. The model shares its memory
-across evaluations, so a large RAM does not copy its contents every simulated cycle.
-
-Because `make_ram` is a fixed pipeline, two things follow for simulation:
-
-- A design that reaches a RAM with `latency > 0` from an untagged function loads the compiler
-  at simulation start, to align its callers (see [Fixed User Pipelines](#fixed-user-pipelines)).
-- An `AUTO_PIPELINE(f, latency=N)` region that reaches such a RAM must be simulated with
-  a complete-design configuration that knows the fixed pipeline boundaries.
-
-Tests: `src/tests/pypeline_tests/inst/ram_test.py`, `stream_ram_test.py`,
-`self_check_ram_test.py`, `ram_sim_model_test.py`.
+`make_ram` and `make_stream_ram` have a cycle-exact Python model, so they work under
+`sim_call()` and complete-design native simulation, and a large RAM simulates without
+copying its contents every cycle. Because `make_ram` is a
+[fixed pipeline](#fixed-user-pipelines), a design that reaches a RAM with `latency > 0`
+from untagged code takes a moment at simulation start to align its callers, and an
+`AUTO_PIPELINE(f, latency=N)` region that reaches one must be simulated as a complete
+design.
 
 **See also:** [FIFOs: `make_stream_fifo`](#fifos-make_stream_fifo) ·
 [Skid Buffers: `make_skid_buffer`](#skid-buffers-make_skid_buffer) ·
@@ -5500,14 +4461,11 @@ Tests: `src/tests/pypeline_tests/inst/ram_test.py`, `stream_ram_test.py`,
 
 ## Skid Buffers: `make_skid_buffer`
 
-`include/pypeline/stream/skid_buffer.py`'s `make_skid_buffer` is a **register slice** for a
-valid/ready stream: it breaks combinational paths through a stream port without dropping a
-whole [FIFO](#fifos-make_stream_fifo) into the design. It's the pypeline answer to old
-PipelineC's `SKID_BUF` macro (`include/stream/stream.h`).
-
-Reach for it when timing fails on a long `ready` path (a consumer whose `ready` fans back
-through several blocks), or on a long data path between two modules that each met timing
-alone. A FIFO would also work, but costs a BRAM/LUTRAM and several cycles of latency for a
+`make_skid_buffer` (from `stream.skid_buffer`) is a **register slice** for a valid/ready
+stream: it breaks the combinational paths through a stream port. Use it when timing fails
+on a long `ready` path (a consumer whose `ready` fans back through several blocks), or on
+a data path between two modules that each met timing alone. A
+[FIFO](#fifos-make_stream_fifo) would also work, but costs memory and several cycles for a
 problem that needs one or two registers.
 
 ```python
@@ -5523,17 +4481,14 @@ def buffered(
     return skid(stream_in_if, stream_out_if)
 ```
 
-`make_skid_buffer(data_t_or_if_t, mode="full")` returns `skid_buffer`, with its complete return type at `skid_buffer.return_t`, with
-one input port `stream_in_if` and one output port `stream_out_if` declared as the two halves
-of the same [interface](#bidirectional-ports-interface). The first argument is either a plain
-payload type (the interface is built for you) **or** an already-built `@interface` — pass the
-interface when you already have one, since interface ports are matched by Python identity, not
-just by name.
+`make_skid_buffer(data_t_or_if_t, mode="full")` returns a function with an input port
+`stream_in_if` and an output port `stream_out_if`. Its first argument is a payload type,
+or an `@interface` you already built: pass the interface if you have one, since ports are
+matched by the interface object itself, not just its shape.
 
 ### Choosing a mode
 
-`mode` names which combinational paths get cut, using the same vocabulary as Xilinx's AXI
-Register Slice `REG_CONFIG`:
+`mode` names which paths get cut, as in Xilinx's AXI Register Slice:
 
 | `mode` | Slots | Latency | Throughput | Cuts |
 |---|---|---|---|---|
@@ -5542,32 +4497,20 @@ Register Slice `REG_CONFIG`:
 | `"reverse"` | 1 | 0 | 100% steady, 1 bubble to recover from a stall | `ready` only |
 | `"bypass"` | 0 | 0 | 100% | nothing (pure wires) |
 
-Full throughput with *both* directions cut needs two slots, and that is the whole reason a skid
-buffer is not just a register: one slot presents a beat downstream while the other catches the
-beat already accepted upstream when the consumer stalls. The one-slot modes each leave one path
-combinational — with a single slot, `ready` can only be a pure function of registers if the
-buffer refuses input while draining, which costs the recovery bubble.
+Cutting both directions at full throughput takes two slots: one presents a beat
+downstream while the other catches the beat already accepted when the consumer stalls.
+`"bypass"` lets a design parameterize the slice away without an `if` at each call. The
+returned function has `.n_slots`, `.latency`, `.mode`, `.data_t` and the interface
+(`.stream_if_t`, `.fwd_t`, `.fb_t`).
 
-`"bypass"` exists so a design can parameterize the slice away entirely (a sweep over
-`mode`, or a slice that a particular instantiation doesn't need) without an `if` at every
-call site.
-
-`n_slots` and `latency` hang off the returned function, alongside `.stream_if_t` / `.fwd_t` /
-`.fb_t` / `.data_t` / `.mode`, so a caller sizing a surrounding pipeline never re-derives them.
-
-**`"full"` is also what makes a downstream `ready` safe to override.** Logic that drains
-a block whose only exit is `ready` (a serializer, say) writes `ready | drain`. Doing that
-straight onto a top-level pin puts a LUT in the path feeding that block's own ready logic,
-which can be far deeper than it looks: a serializer's ready feeds the variable index of
-its buffer write. Putting a `mode="full"` slice in between moves the OR onto the slice's
-registered output ready instead, and costs one cycle. A [reset](#resets) needs no such
-drain: it empties the blocks it resets.
+A `"full"` slice also makes it safe to force a downstream `ready` (say `ready | drain`, to
+empty a serializer): the OR then feeds the slice's registered ready instead of the
+block's own ready logic, for one cycle of latency.
 
 ### On AXI-Stream
 
-Because [`make_axis_interface`](#axi-stream-axis_t) composes down to a stream interface, an
-AXIS stream needs no separate implementation — `axi/axis.py`'s `make_axis_skid_buffer` is a
-one-line face over this module that takes the interface you already built:
+An AXI-Stream is a stream interface, so `make_axis_skid_buffer` (from `axi.axis`) is the
+same slice for the interface you already built:
 
 ```python
 from axi.axis import make_axis_interface, make_axis_skid_buffer
@@ -5576,23 +4519,13 @@ axis_if_t = make_axis_interface(4)
 axis_skid = make_axis_skid_buffer(axis_if_t, mode="reverse")
 ```
 
-`tdata`/`tkeep`/`tlast` are carried through opaquely: whole beats are stored and replayed, never
-inspected or re-derived, so a Xilinx-style-compliant stream in is byte-identically the same
-compliant stream out a cycle or more later.
-
-Several interface widths can coexist in one design. Passing each original interface
-preserves the identity used by [interface functions](#interface-functions-write-feedforward-get-the-reverse-wired)
-for port pairing, and the generated specialization names retain the payload widths.
+Whole beats (`tdata`, `tkeep`, `tlast`) are stored and replayed unchanged.
 
 ### What it is not
 
-`axi/axis.py`'s `dwidth_widen`/`dwidth_narrow` are also two-register, full-throughput elastic
-buffers, but they clear their registers *before* deriving `ready`, so the downstream `ready`
-still reaches the upstream `ready` combinationally. They buffer; they do not slice. `"full"`
-here deliberately derives both outputs from registers only, before any clear or write — that
-ordering is the entire difference, and
-`src/tests/pypeline_tests/inst/skid_buffer_test.py` tests it directly by probing whether
-each output actually moves when the opposite side's input changes.
+The AXIS width converters (`make_dwidth_widen`, `make_dwidth_narrow`) also hold two beats
+at full throughput, but their downstream `ready` still reaches their upstream `ready`
+combinationally: they buffer, but do not cut the `ready` path as a `"full"` slice does.
 
 **See also:** [Streams: `stream_t`](#streams-stream_t) ·
 [FIFOs: `make_stream_fifo`](#fifos-make_stream_fifo) ·
@@ -5609,17 +4542,11 @@ in_if -->|Reg|--> [ AUTO_PIPELINE'd func ] -->|Reg|--> [ output FIFO ] --> out_i
                         L-stage pipeline)                        sized from .latency)
 ```
 
-`include/pypeline/stream/stream_auto_pipeline.py`'s `make_stream_auto_pipeline` wraps a single
-combinational hardware function in a free-running, fully-pipelined
-[stream interface](#the-stream-interface-validready-handshaking): an
-[AUTO_PIPELINE'd](#auto_pipeline) instance (with registered
-input/output) feeding a [`make_fifo`](#fifos-make_stream_fifo)-backed output FIFO.
-The FIFO and in-flight counter are **sized automatically** from the AUTO_PIPELINE
-instance's `.latency` — the tool-discovered pipeline depth — so there is no
-`MAX_IN_FLIGHT` parameter to guess and hand-tune against synthesis results. It's the
-pypeline equivalent of PipelineC's `GLOBAL_VALID_READY_PIPELINE_INST` macro — minus the
-global wires, since this is one locally-instantiated function rather than two `MAIN`s
-joined by `Wire[T]`s.
+`make_stream_auto_pipeline` (from `stream.stream_auto_pipeline`) puts a combinational
+function behind valid/ready [stream](#the-stream-interface-validready-handshaking) ports:
+an [AUTO_PIPELINE'd](#auto_pipeline) instance with registered input and output, feeding an
+output FIFO. The FIFO and the count of words in flight are **sized automatically** from
+the pipeline's `.latency`, so there is no in-flight limit to guess.
 
 ```python
 from pypeline import hw_func, uint8_t, MAIN
@@ -5666,64 +4593,28 @@ L comes from the core's `.latency`. Native simulation and `--comb` builds use L=
 unless `latency=N` fixes it. A synthesizing build re-elaborates with the implemented
 `.latency`, which resizes the FIFO and the in-flight limit to the real pipeline depth.
 
-**Core latency constraints.** The keyword-only `latency=`, `start_latency=` and
-`max_latency=` are passed unchanged to the wrapper's single internal
-[`AUTO_PIPELINE`](#auto_pipeline). They count core registers only, not the two boundary
-registers. The returned stream function has no `.latency` of its own, because a
-valid/ready handshake is not a fixed latency.
-- **`start_latency=S`** is a starting guess for a synthesizing build, which saves sweep
-  iterations when the core's depth is already known (e.g. from a previous build).
-  - The bootstrap elaboration sizes the FIFO from S.
-  - The sweep's first iteration builds S core registers. It grows from there if timing
-    fails (by the same search as an untagged core), and its post-met trim may still go
-    below S.
-  - When the build lands exactly on S, the pin-and-confirm re-elaboration is skipped.
-- **`max_latency=M`** caps the core.
-- **`latency=N`** fixes the core at N registers in every build and in native simulation.
+**Latency arguments.** `latency=`, `start_latency=` and `max_latency=` go to the core's
+[`AUTO_PIPELINE`](#auto_pipeline) and count core registers only, not the two boundary
+registers. (The stream function has no `.latency` of its own: a handshake has no fixed
+latency.) `start_latency=S` makes a synthesizing build start from `S` core registers and
+size the FIFO for them; a build usually starts from the depth earlier builds verified
+anyway (the [latency memory](#starting-latencies-the-latency-memory-and---latency_hints)).
+`max_latency=M` caps the core, and `latency=N` fixes it, in native simulation too; without
+`latency=`, plain native simulation and `--comb`/`--no_synth` builds run the core with no
+registers.
 
-Native simulation and `--comb`/`--no_synth`/`--yosys_json` builds ignore `start_latency`
-and `max_latency`, so the core stays a zero-latency passthrough there:
-
-```python
-# Seed the sweep from a previously confirmed core depth of 4
-chacha_pipeline = make_stream_auto_pipeline(chacha_loop_body, start_latency=4)
-```
-
-A synthesizing build also starts the core from the depth earlier builds of the same
-output directory verified (the
-[latency memory](#starting-latencies-the-latency-memory-and---latency_hints)), so a
-`start_latency=` copied from a previous build is rarely needed.
-
-**Naming the core.** `name=` names the core's AUTO_PIPELINE latency group (see
-[Naming a latency group](#naming-a-latency-group-name)):
+**`name=`** names the core's [latency group](#naming-a-latency-group-name), so hints and
+reports find it under that name, and two wrappers of one function with different names
+get separately sized cores:
 
 ```python
 chacha_pipeline = make_stream_auto_pipeline(chacha_loop_body, name="chacha20")
 ```
 
-Hints and reports then find the core as `chacha20`, and the wrapper's generated names
-include `name_chacha20`. Two wrappers over one `func` with different names get
-independently sized cores.
-
-`in_type`/`out_type` are inferred from `func`'s own annotations via `hw_arg_types`/
-`hw_return_type`, the same way
-[`make_stream_multi_cycle`](#multi-cycle-stream-wrapper-make_stream_multi_cycle) does (see
-[Parametric Hardware with Factory Functions](#parametric-hardware-with-factory-functions)). **`func` must already be
-`@hw_func`-decorated** — `make_stream_auto_pipeline` calls `is_hw_func(func)` and raises
-`TypeError` immediately if it isn't, since `func` is called from inside an internal
-AUTO_PIPELINE'd wrapper and needs its own decoration for any `Reg[T]`/bare struct-array
-locals in its body to simulate correctly (see [Automatic (HLS-like) Implementation](#automatic-hls-like-implementation)).
-
-**Simulates end-to-end.** Since `make_fifo`'s internal FIFO now carries a
-[`@sim_model`](#sim_model--python-simulation-models-for-hardware-functions), the whole
-pipeline — AUTO_PIPELINE retiming plus the output FIFO — simulates through the Pypeline
-simulation APIs, including realistic backpressure when the consumer stalls. See
-`src/tests/pypeline_tests/inst/stream_auto_pipeline_test.py`, and
-`stream_ii1_throughput_test.py` next to it for the one-word-per-cycle checks.
-
+`func` must be a `@hw_func` with one argument; the stream types come from its
+annotations. The whole wrapper simulates natively, backpressure included.
 [examples/pypeline/stream_pipeline.py](../examples/pypeline/stream_pipeline.py) connects
-one to a producer and a consumer `@MAIN` through [global `Wire[T]`s](#global-signals), the
-pattern PipelineC's `GLOBAL_VALID_READY_PIPELINE_INST` macro provided.
+one to a producer and a consumer `@MAIN` through [global `Wire[T]`s](#global-signals).
 
 **See also:** [Automatic (HLS-like) Implementation](#automatic-hls-like-implementation) ·
 [FIFOs: `make_stream_fifo`](#fifos-make_stream_fifo) ·
@@ -5734,14 +4625,12 @@ pattern PipelineC's `GLOBAL_VALID_READY_PIPELINE_INST` macro provided.
 
 ## Multi-Cycle Stream Wrapper: `make_stream_multi_cycle`
 
-[`make_stream_auto_pipeline`](#pipelined-stream-wrappers-make_stream_auto_pipeline) above trades
-area for throughput: a free-running pipeline that accepts a new word every cycle.
-`make_stream_multi_cycle`, from `include/pypeline/stream/stream_multi_cycle.py`, is the other
-function-to-stream wrapper. It takes a single slow combinational function and gives it a
-[`MULTI_CYCLE[...]`](#multi-cycle-paths-multi_cycle) launch/capture FSM, presenting the
-result as a valid/ready [stream interface](#the-stream-interface-validready-handshaking) — one
-result every `latency + 1` cycles rather than one per cycle. It is the pypeline equivalent of
-PipelineC's `DECL_VALID_READY_MCP_FUNC` macro:
+Where [`make_stream_auto_pipeline`](#pipelined-stream-wrappers-make_stream_auto_pipeline)
+spends area to take a word every cycle, `make_stream_multi_cycle` (from
+`stream.stream_multi_cycle`) gives one slow combinational function a
+[`MULTI_CYCLE[...]`](#multi-cycle-paths-multi_cycle) launch/capture FSM behind valid/ready
+[stream](#the-stream-interface-validready-handshaking) ports: one result every
+`latency + 1` cycles.
 
 ```python
 from pypeline import hw_func, MAIN
@@ -5758,10 +4647,8 @@ def top(stream_in_if: divider_mcp.in_fwd_t, stream_out_if: divider_mcp.out_fb_t)
     return divider_mcp(stream_in_if, stream_out_if)
 ```
 
-`make_stream_multi_cycle(func, latency)` infers `in_type`/`out_type` from `func`'s own
-parameter/return type annotations (unlike the C macro, which takes them as separate
-arguments) and returns `func_mcp`, with its complete return type at `func_mcp.return_t`. Its ports are the two halves of a stream
-`@interface`, exactly like `make_stream_auto_pipeline`'s:
+`make_stream_multi_cycle(func, latency)` takes the stream types from `func`'s annotations
+and returns `func_mcp`, with the same ports as `make_stream_auto_pipeline`'s:
 
 | | Type | Meaning |
 |---|---|---|
@@ -5769,14 +4656,10 @@ arguments) and returns `func_mcp`, with its complete return type at `func_mcp.re
 | `func_mcp.return_t.stream_out_if.stream` | `stream_t(out_type)` | `func`'s result, valid `latency + 1` cycles after launch |
 | `func_mcp.return_t.stream_in_if.ready` | `uint1_t` | high while the FSM is idle and ready to accept a new `stream_in` |
 
-Internally it is the same `MULTI_CYCLE[latency]` / `Reg[T, MC.start]` / `Reg[T, MC.end]`
-pattern from [Multi-Cycle Paths: `MULTI_CYCLE[...]`](#multi-cycle-paths-multi_cycle), with `launch`/`capture` registers and a
-`cycles_since_launch` counter driving the handshake. Like `MULTI_CYCLE[...]` itself, the
-relaxed timing only matters during real FPGA synthesis (requires `PART()` + Vivado; see
-[#346](https://github.com/JulianKemmerer/PipelineC/discussions/346) for other tools);
-simulation always sees `func`'s result settle the same cycle it is computed. See
-`src/tests/pypeline_tests/inst/stream_multi_cycle_test.py` (translated from
-`examples/mcp/mcp_divider.c`) for the full example.
+Inside, a counter waits `latency` cycles between the launch and capture registers. As
+with `MULTI_CYCLE[...]`, the relaxed timing needs Vivado
+([#346](https://github.com/JulianKemmerer/PipelineC/discussions/346)), and simulation
+sees `func`'s result in the cycle it is computed.
 
 ### Tool-chosen cycle count: `make_stream_auto_multi_cycle`
 
@@ -5796,15 +4679,10 @@ divider_mcp = make_stream_auto_multi_cycle(divider, name="divider")    # a stabl
 divider_mcp.mcp.latency    # the cycle count (results are valid latency + 1 cycles after launch)
 ```
 
-The ports and `func_mcp.return_t` are identical to `make_stream_multi_cycle`'s. The handshake
-is written in terms of `func_mcp.mcp.latency`, so it always waits exactly as many cycles
-as the path is constrained for. A correct `start_latency=` can already match the final
-value; otherwise source re-elaboration updates the handshake automatically.
-
-Calls over one function with the same constraints share a key: one cycle count and one
-hardware definition, each instance with its own state. A factory can therefore build its
-wrapper once per caller, with no caching or `name=` needed. Give the calls different
-`name=`s for counts of their own, for example one per clock domain.
+The ports are the same as `make_stream_multi_cycle`'s, and the handshake always waits the
+chosen count. Wrappers of one function with the same arguments share one count and one
+hardware definition (each instance with its own state); give them different `name=`s for
+separate counts, for example one per clock domain.
 
 ---
 
@@ -5822,41 +4700,23 @@ def top(stream_in_if: opt.in_fwd_t, stream_out_if: opt.out_fb_t) -> opt.return_t
     return opt(stream_in_if, stream_out_if)
 ```
 
-`my_comb_func` must be a pure `@hw_func` with one annotated input and an annotated
-return type. The factory returns `stream_function`, with its complete return type at `stream_function.return_t`. Results have
-`stream_in_if.ready` and `stream_out_if.stream.{data,valid}` fields. The function
-exposes `.in_if_t`, `.out_if_t`, their `.in_fwd_t`/`.in_fb_t`/`.out_fwd_t`/
-`.out_fb_t` halves, and the underlying tag as `.comb_opt`.
-
-Both the input and output data/valid are elastic registers. Unstalled latency
-is **two cycles**, reported by `opt.latency`; initiation interval is **one**.
-Backpressure holds output data/valid stable and propagates through small
-combinational occupancy logic. The large core is absent from the input-to-output
-combinational port path. No FIFO or user-managed counter is required.
-
-This wrapper does not pipeline the optimized computation internally. If it cannot
-meet the target clock, pass `AUTO_COMB_AREA_OPT(my_comb_func)` to
-`make_stream_auto_pipeline` or `make_stream_auto_multi_cycle` instead.
-
-The delay-oriented sibling is `make_stream_auto_comb_delay_opt` from
-`stream.stream_auto_comb_delay_opt`. It uses the same two-bank elastic shell,
-accepts a pure function or AUTO_COMB_DELAY_OPT tag, and exposes it as `.comb_opt`. All interface, latency,
-II and stall behavior above is identical; only the combinational optimization
-objective differs.
+`my_comb_func` must be a pure `@hw_func` with one annotated argument and an annotated
+return type. The result has the same ports as the other stream wrappers, and `.comb_opt`
+is the underlying tag. Input and output are registered: the latency is **two cycles**
+(`opt.latency`), and it takes a word every cycle while the consumer is ready. The
+computation itself is not pipelined; if it can't meet the clock, pass
+`AUTO_COMB_AREA_OPT(my_comb_func)` to `make_stream_auto_pipeline` or
+`make_stream_auto_multi_cycle` instead. `make_stream_auto_comb_delay_opt` (from
+`stream.stream_auto_comb_delay_opt`) is the same wrapper around `AUTO_COMB_DELAY_OPT`.
 
 ---
 
 ## Stream Wrapper for AUTO_FSM: `make_stream_auto_fsm` (Experimental)
 
-[`AUTO_FSM(func)`](#auto_fsm-experimental) has no backpressure of
-its own: an input is accepted only while the FSM is idle, a `valid` pulse asserted while it's
-busy is ignored, and the result itself is only a **one-cycle `valid` pulse** — every raw
-AUTO_FSM call site (`self_check_auto_fsm_test.py`, the donut/sine examples) hand-rolls a `busy`
-register and manually spaces requests at least `.latency` cycles apart.
-`make_stream_auto_fsm`, from `include/pypeline/stream/stream_auto_fsm.py`, does that bookkeeping
-once and presents a real valid/ready [stream interface](#the-stream-interface-validready-handshaking)
-instead — the AUTO_FSM sibling of `make_stream_auto_pipeline` (AUTO_PIPELINE) and
-`make_stream_multi_cycle` (`MULTI_CYCLE[...]`) above:
+A raw [`AUTO_FSM`](#auto_fsm-experimental) has no backpressure: it ignores inputs while
+busy, and its result is a one-cycle `valid` pulse. `make_stream_auto_fsm` (from
+`stream.stream_auto_fsm`) does the bookkeeping and gives it valid/ready
+[stream](#the-stream-interface-validready-handshaking) ports:
 
 ```python
 from pypeline import hw_func, MAIN
@@ -5873,14 +4733,9 @@ def top(stream_in_if: blob_fsm.in_fwd_t, stream_out_if: blob_fsm.out_fb_t) -> bl
     return blob_fsm(stream_in_if, stream_out_if)
 ```
 
-`make_stream_auto_fsm(func, max_latency=None)` infers `in_type`/`out_type` from `func`'s own
-parameter/return type annotations, constructs an
-`AUTO_FSM(func, max_latency=max_latency, register_output=False)` instance
-internally, and returns `func_auto_fsm`, with its complete return type at `func_auto_fsm.return_t`. Disabling the raw
-result bank avoids duplicating the wrapper's own backpressure holding register.
-Its ports are the two
-halves of a stream `@interface`, exactly like `make_stream_auto_pipeline`'s and
-`make_stream_multi_cycle`'s:
+`make_stream_auto_fsm(func, max_latency=None)` takes the stream types from `func`'s
+annotations and returns `func_auto_fsm`, with the same ports as the other stream
+wrappers:
 
 | | Type | Meaning |
 |---|---|---|
@@ -5890,27 +4745,11 @@ halves of a stream `@interface`, exactly like `make_stream_auto_pipeline`'s and
 | `func_auto_fsm.fsm` | `AUTO_FSM` | the underlying tag object — `func_auto_fsm.fsm.latency` reads the raw FSM's cycle count |
 | `func_auto_fsm.latency` | `int` | the wrapper's own latency, `fsm.latency + 1` |
 
-**Internally, exactly one registered output.** A holding register latches the
-FSM's combinational final-state pulse and a `busy` register tracks whether the
-FSM itself is occupied; raw AUTO_FSM's own optional result bank is disabled, so
-the same payload is not registered twice. `stream_in_if.ready` is asserted only
-when both are free. This means the wrapper's latency and initiation interval are both
-`FSM.latency + 1` — one cycle more than the raw AUTO_FSM contract, spent latching the pulse — but
-in exchange a stalled consumer (`stream_out_if.ready` low) never loses a result: it stays valid,
-with stable data, until taken. Back-to-back requests still pack tightly: when the consumer is
-always ready, the slot frees combinationally within the same cycle the result appears, so a new
-input can be accepted that same cycle.
-
-**The handshake body never reads `.latency`.** Unlike the raw AUTO_FSM call site's manual
-spacing (which reads `.latency` to know how far apart to place requests), `make_stream_auto_fsm`'s
-generated hardware is identical whether `fsm.latency` is 0 or a real scheduled value — only
-the register-transfer *timing* differs, not the source structure. This avoids making the
-wrapper's hardware identity depend on a schedule that is not known during initial elaboration.
-
-**Simulates end-to-end**, in the same sense `make_stream_auto_pipeline` does: plain native sim never
-installs a schedule, so `fsm.latency` stays 0 and the wrapper degrades to a correct
-1-cycle-latency, 1-cycle-II stream. When native simulation is supplied an implemented
-schedule, it uses that schedule's actual latency instead.
+A register holds each result until the consumer takes it, so a stalled consumer never
+loses one. Latency and initiation interval are both `fsm.latency + 1`; with a consumer
+that is always ready, a new input is accepted in the cycle the result appears. In plain
+native simulation the FSM has no schedule (`fsm.latency` is 0), so the wrapper is a
+correct one-cycle stream; simulation of a built design uses the built schedule.
 
 ## Stream Performance Measurement: Probes & Bottlenecks
 
@@ -6023,9 +4862,9 @@ lanes = [MAIN(make_lane(i), clock=rx_clk, name=f"lane{i}") for i in range(4)]
 - The name becomes part of the clock's name, and of its port unless a pin is bound to it:
   `clk_25p0_eth_rx`.
 - `syn_mhz=` asks for margin above the real rate. Tools that only synthesize aim at
-  `syn_mhz`, and tools that place and route aim at `mhz` (PipelineC's `MAIN_SYN_MHZ`).
-  A clock has one `syn_mhz`, however many `@MAIN`s use it: `filt` above aims at 147 MHz
-  too, and two different `syn_mhz` for one clock are an error.
+  `syn_mhz`, and tools that place and route aim at `mhz`. A clock has one `syn_mhz`,
+  however many `@MAIN`s use it: `filt` above aims at 147 MHz too, and two different
+  `syn_mhz` for one clock are an error.
 - `@MAIN(100.0)` and `@MAIN(mhz=100.0)` are shorthand for the unnamed clock of that rate.
   Name the clock once: a rate or a clock, not both.
 - [`@MAIN`s made in code](#mains-made-in-code-mainfn-name) take `clock=` the same way: `MAIN(fn, clock=clk, name=...)`.
@@ -6034,8 +4873,6 @@ lanes = [MAIN(make_lane(i), clock=rx_clk, name=f"lane{i}") for i in range(4)]
 - A clock is an ordinary Python value. It can be imported from another module or built
   from a [build parameter](#build-parameters-param-and--d):
   `make_clock(param("ETH_MHZ", 125.0))`.
-- One clock object replaces PipelineC's `MAIN_MHZ`, `MAIN_GROUP`, `MAIN_SYN_MHZ`,
-  `CLK_MHZ` and `CLK_MHZ_GROUP` pragmas.
 
 ### Clock pins and board clocks
 
@@ -6073,7 +4910,7 @@ def top(): ...
 ### Clocks made by logic
 
 A clock can be driven by logic. Bind it to a `Wire[uint1_t]` and write that wire from a
-`@MAIN` on another clock (PipelineC's [internal_clocks.c](../examples/internal_clocks.c)):
+`@MAIN` on another clock:
 
 ```python
 slow_clk = make_clock(1.0)
@@ -6214,7 +5051,7 @@ cam_ready: Wire[uint1_t, ASYNC]                # read on clocks other than its w
 ```
 
 The paths from the writer to readers on other clocks are untimed, like every path between
-two clocks. This is PipelineC's `#pragma ASYNC_WIRE` on a shared global.
+two clocks.
 
 - Every leaf still has one writer, and
   [the writer's clock](#which-clock-a-global-wire-is-on) is still the leaf's clock. `ASYNC`
@@ -6226,7 +5063,7 @@ two clocks. This is PipelineC's `#pragma ASYNC_WIRE` on a shared global.
 ### Synchronizing in the reader
 
 A reader that needs a stable value synchronizes it itself, with ordinary registers on its
-own clock (PipelineC's `CDC2`):
+own clock:
 
 ```python
 cam_ready: Wire[uint1_t, ASYNC]
@@ -6273,9 +5110,8 @@ def csr():
     ...
 ```
 
-For a vendor synchronizer cell, wrap it in a one-clock
-[`vhdl()`](#raw-vhdl-passthrough-vhdl) function. For example, wrap `xpm_cdc_single`, as
-PipelineC's `xil_cdc2_bit` does.
+For a vendor synchronizer cell, such as Xilinx's `xpm_cdc_single`, wrap it in a
+one-clock [`vhdl()`](#raw-vhdl-passthrough-vhdl) function.
 
 ### What an async wire does not guarantee
 
@@ -6302,10 +5138,10 @@ RMII_RXD: Input[uint2_t, rmii_clk]             # synchronous to the RMII clock
 BTN: Input[uint4_t, ASYNC]                     # synchronous to no clock
 ```
 
-`Input[T, clk]` puts the pin on that clock. Functions on `clk` read it directly, a read
-on any other clock is an error, and a bare `@MAIN` that reads it runs on `clk`. `Input[T, ASYNC]` is an async wire whose writer is
-the pin. Any clock may read it, and the reader synchronizes it (PipelineC's
-`DECL_INPUT_REG` plus `CDC2`).
+`Input[T, clk]` puts the pin on that clock: functions on `clk` read it directly, a read on
+any other clock is an error, and a bare `@MAIN` that reads it runs on `clk`.
+`Input[T, ASYNC]` is an async wire whose writer is the pin: any clock may read it, and
+the reader synchronizes it.
 
 ### Async wires in pipelined code
 
@@ -6353,11 +5189,11 @@ The initializer says which clocks the ends may be on:
 | `global_async_fifo(n)` | an error: declared to cross clocks | an async FIFO |
 | a single-clock module such as `make_stream_fifo(T, n)` | that module | an error: a single-clock module cannot cross |
 
-`global_sync_fifo` and `global_async_fifo` state what the design expects. A change that
-moves a `@MAIN` to another clock, or two `@MAIN`s onto one, is then caught at the
-declaration. `global_fifo` is for code that works either way, such as a FIFO between a UART
-and whatever clock its user runs on, like PipelineC's `GLOBAL_FIFO`. On one clock,
-`global_fifo` and `global_sync_fifo` both build the library FIFO.
+`global_sync_fifo` and `global_async_fifo` state what the design expects, so a change that
+moves a `@MAIN` to another clock, or two `@MAIN`s onto one, is caught at the declaration.
+`global_fifo` is for code that works either way, such as a FIFO between a UART and
+whatever clock its user runs on. On one clock, `global_fifo` and `global_sync_fifo` both
+build the library FIFO.
 
 Across clocks the compiler builds the FIFO as two `@MAIN`s, `rx_FIFO_wr` on the write clock
 and `rx_FIFO_rd` on the read clock, around one two-clock FIFO instance, `rx_FIFO`, at the top
@@ -6367,7 +5203,7 @@ name may not contain `_READ` or `_WRITE`.
 ### The async FIFO hardware: `impl=`
 
 An async FIFO is one entity with two clocks, which a Pypeline function, with its one clock,
-cannot describe. The FIFO comes from the back end, as in PipelineC:
+cannot describe. The FIFO comes from the synthesis tool's flow:
 
 | Synthesis tool | Async FIFO |
 |---|---|
@@ -6455,20 +5291,15 @@ several clocks, natively or with a generated VHDL testbench, is listed under
 
 ### Part V — Escape hatches
 
-When Pypeline's normal abstraction isn't enough, these hatches let you drop to a
-lower level without leaving the language: `vhdl()` for literal VHDL text,
-`@pipeline_latency` for an existing user pipeline, and `@wires` for telling the
-synthesiser a function is pure bit-rewiring with no real logic delay.
-(`kept_data_bus_t`/`ndarray_fragment_t` from Part III are not escape hatches — they're
-ordinary structured types.)
+When the normal abstraction isn't enough: `vhdl()` for literal VHDL text,
+`@pipeline_latency` for a pipeline you wrote yourself, and `@wires` for a function that
+is only bit rewiring.
 
 ## Raw VHDL Passthrough: `vhdl()`
 
-Sometimes you need an escape hatch — a primitive your target FPGA vendor provides, a
-trick that's awkward to express in pypeline, or an existing VHDL block you want to drop
-in unchanged. `vhdl(text)` replaces a function's entire body with literal VHDL text,
-spliced directly into the generated entity's architecture. It's the pypeline equivalent
-of C's `__vhdl__("...")`.
+For a vendor primitive, something awkward to express in Pypeline, or an existing VHDL
+block, `vhdl(text)` replaces a function's whole body with VHDL text, inserted into the
+generated entity's architecture.
 
 ```python
 from pypeline import vhdl, uint64_t
@@ -6481,27 +5312,17 @@ def main(x: uint64_t, y: uint64_t) -> uint64_t:
     """)
 ```
 
-> **Required:** `vhdl(...)` must be the **only statement** in the function body (an
-> optional leading docstring is fine). The function's signature is still used to
-> generate the entity's ports exactly as normal — `x` and `y` become `in` ports, the
-> return value becomes the `return_output` `out` port — but nothing inside the body is
-> elaborated; the text is inserted as-is into the architecture, which already supplies
-> `architecture arch of <name> is ... end arch;` around it. Your text should *not*
-> include its own `end;` — only the declarative part (optional), `begin`, and the
-> statements.
+> **Required:** `vhdl(...)` must be the **only statement** in the body (a docstring may
+> come first). The signature still makes the entity's ports (`x` and `y` are `in` ports,
+> the return value the `return_output` `out` port), and the text goes inside the
+> generated `architecture arch of <name> is ... end arch;`: write only the optional
+> declarations, `begin` and the statements, with no `end`.
 
-Inside the text, reference ports by their literal VHDL signal names: the function's
-parameter names, `return_output` for the return value, and `CLOCK_ENABLE`/`clk` if your
-logic needs them. (Parameter names with leading/trailing/double underscores, or that
-collide with a VHDL reserved word, get sanitised into a different port name — keep
-parameter names simple to avoid surprises.)
-
-The argument to `vhdl(...)` can be **any compile-time-computed Python string** — an
-f-string, concatenation, or a call to a plain Python helper function — as long as it only
-references plain Python/elaboration-time values. It cannot reference hardware wire
-values (there's no way to "interpolate" a signal's runtime value into VHDL text; if you
-need to refer to a port, write its VHDL name literally in the string, as in the example
-above).
+In the text, name ports as VHDL sees them: the parameter names, `return_output`, and
+`clk`/`CLOCK_ENABLE` if needed. (A parameter name with leading, trailing or double
+underscores, or one that is a VHDL reserved word, is renamed, so keep them simple.) The
+text can be any Python string computed at elaboration time (an f-string, a helper's
+result), but not from hardware values:
 
 ```python
 def make_adder_vhdl(width):
@@ -6515,11 +5336,10 @@ def sized_add(x: uint32_t, y: uint32_t) -> uint32_t:
     vhdl(make_adder_vhdl(32))
 ```
 
-**No timing information.** The compiler has no idea what's inside a `vhdl(...)` block,
-so it's always treated as an opaque, zero-cycle-delay black box — same as C's
-`__vhdl__`. If your raw VHDL needs registers, manage them yourself within the text. If
-those registers form a fixed pipeline, declare it with
-[`@pipeline_latency(N)`](#fixed-user-pipelines) so callers align around it.
+**No timing information.** The compiler can't see inside the text, so it treats it as an
+opaque block with no cycles of latency. Write any registers yourself in the text; if they
+form a fixed pipeline, declare it with [`@pipeline_latency(N)`](#fixed-user-pipelines) so
+callers line up with it.
 
 **Resets.** `vhdl(text, reset="sync")` lets the text use `RESET`, a `std_logic` that is
 1 while a [reset](#resets) is active, synchronous to `clk`:
@@ -6540,27 +5360,23 @@ return_output <= r;
 """, reset="sync")
 ```
 
-Under a `@MAIN` with `reset_registers="all"` and a reset, `RESET` is that reset;
-elsewhere it is a constant `'0'`. Text without `reset=` keeps its state through a reset,
-and a note says so. A `vhdl()` function cannot have an argument named `reset`, which VHDL
-would read as the same name. A sim model of a `vhdl()` function without `reset=` keeps its
-state too; one with it is recreated, or has its `on_reset()` method called.
+Under a `@MAIN` with `reset_registers="all"` and a reset, `RESET` is that reset; elsewhere
+it is a constant `'0'`. Text without `reset=` keeps its state through a reset (a note
+says so), and so does its simulation model; with `reset=`, the model is recreated, or
+has its `on_reset()` method called. A `vhdl()` function can't have an argument named
+`reset` (VHDL ignores case).
 
-**Simulating raw VHDL requires a model.** There is no general way to simulate arbitrary
-user-supplied VHDL text in Python, so calling a `vhdl(...)`-bodied function in simulation
-— directly or via `sim_call()` — raises `NotImplementedError`
-unless you attach a Python simulation model to it with `@sim_model(target)` (see
-[`@sim_model`](#sim_model--python-simulation-models-for-hardware-functions)): either a
-synthesizable `@hw_func` written in pypeline, or an arbitrary Python class with
-`__init__`-held state and a `__call__` matching the function's signature.
+**Simulating raw VHDL needs a model.** Native simulation can't run VHDL text, so calling
+a `vhdl()` function there raises `NotImplementedError` unless a
+[`@sim_model`](#sim_model--python-simulation-models-for-hardware-functions) is attached:
+a Pypeline `@hw_func` with the same behavior, or a Python class.
 
 ---
 
 ## Fixed User Pipelines
 
-Use `@pipeline_latency(N)` when you have already implemented a function with an
-unchangeable latency of N clocks. It is equivalent to PipelineC's
-`#pragma FUNC_LATENCY function N` and implies `@hw_func`:
+`@pipeline_latency(N)` declares that a function you wrote has a fixed latency of N
+clocks. It implies `@hw_func`:
 
 ```python
 from pypeline import Reg, hw_func, pipeline_latency, sim_call, sim_reset, uint16_t
@@ -6582,45 +5398,29 @@ assert sim_call(aligned_add, 8) == 6
 assert sim_call(aligned_add, 17) == 16
 ```
 
-The register in `delay_one` supplies the clock of latency. The compiler treats the
-function as a fixed building block and aligns the caller's other operands with
-it. Larger callers may receive additional automatic pipeline stages; the tagged
-function's implementation stays fixed. Use the declaration for a pipeline whose
-data and valid signals obey the stated latency under the normal clock-enable
-semantics. It does not describe a variable-latency transaction or add handshaking.
+The register in `delay_one` supplies the clock of latency, and callers' other values are
+delayed to line up with it, in hardware and in native simulation (which fills the delay
+with zeros at the start). The function itself is never changed, though a larger caller
+may still be pipelined around it. It describes a fixed pipeline, not a variable-latency
+transaction with a handshake.
 
-N must be a nonnegative integer; zero is supported. The declaration is trusted:
-it does not insert registers or check that the body implements N cycles.
-It works on factory-produced functions and stacks with `@MAIN` in either order.
-An AUTO_PIPELINE request inside the tagged implementation is an error. AUTO_PIPELINE
-latency arguments on the tagged function itself must agree with N (`latency=N`,
-`start_latency=N`, `max_latency` of at least N).
+N is an integer of at least 0. The declaration is trusted: the compiler neither adds
+registers nor checks that the body has N cycles. It works on factory-made functions and
+stacks with `@MAIN` in either order. An `AUTO_PIPELINE` inside the function is an error,
+and `AUTO_PIPELINE` arguments on the function itself must agree with N.
 
-The body may also be a [`vhdl()`](#raw-vhdl-passthrough-vhdl) passthrough. The text then
-supplies the registers, and an attached `@sim_model` must produce the same N-cycle delay,
-because native simulation never adds one.
-[`make_ram`](#rams-make_ram--make_stream_ram) is built this way.
-
-AUTO_PIPELINE asks the tool to implement pipelining. `pipeline_latency` describes
-pipelining supplied by the user. MULTI_CYCLE constrains setup timing between
-registers and does not declare a function's pipeline latency.
-
-Native simulation aligns callers around fixed user pipelines using the declared
-latency. During warm-up, pipeline registers contain typed zeros; register state inside
-each stage still advances with the stage's enabled input. Ordinary registers and AUTO
-tags do not turn an undeclared raw-VHDL pipeline into a fixed user pipeline.
+The body may be a [`vhdl()`](#raw-vhdl-passthrough-vhdl) passthrough whose text has the
+registers, as [`make_ram`](#rams-make_ram--make_stream_ram) does; its `@sim_model` must
+then produce the same N-cycle delay, since native simulation doesn't add one.
 
 ## Just-Wires Synthesis Hint: `@wires`
 
-Some functions don't synthesise to any real logic — they just rearrange bits: packing a
-struct into a byte array, splitting an integer into its individual bits and wiring them
-out to separate ports, casting one same-width type to another. There's no gate delay to
-estimate for logic like that. A function with no registers whose body uses no operators
-at all (only casts, bit slices, concatenation, constant shifts or constants) is
-recognized as wires automatically. `@wires` states it explicitly for any function —
-equivalent to PipelineC's `#pragma FUNC_WIRES <func_name>` — so the synthesiser never
-spends time measuring or estimating a path delay through it, and elaboration checks
-the claim.
+Some functions only rearrange bits: packing a struct into bytes, splitting an integer
+into bits, casting between types of one width. There is no delay to measure in them. A
+function with no registers and no operators (only casts, bit slices, concatenation,
+constant shifts and constants) is recognized as wires automatically; `@wires` says so
+explicitly, so the tool never measures or estimates a delay through it, and elaboration
+checks the claim.
 
 ```python
 from pypeline import wires, struct, uint8_t
@@ -6636,17 +5436,9 @@ def pair_to_bytes(p: pair_t) -> uint8_t[2]:
     return [p.a, p.b]
 ```
 
-**`@wires` implies `@hw_func`** — you don't need to add `@hw_func` separately. That means
-a `@wires` function can be called directly with `sim_call()` (or from inside another
-`@hw_func`/`@MAIN` body) just like any other hardware helper:
-
-```python
-assert sim_call(pair_to_bytes, pair_t(a=1, b=2)) == [1, 2]
-```
-
-It also stacks with `@MAIN` in either order, for the case where an entire top-level entry
-point is just wires — mirroring `include/leds/leds_port.c`, which independently tags its
-`leds_module` function with both `#pragma MAIN` and `#pragma FUNC_WIRES`:
+`@wires` implies `@hw_func`, so `sim_call(pair_to_bytes, pair_t(a=1, b=2))` returns
+`[1, 2]`, and it stacks with `@MAIN` in either order, for a top-level function that is
+only wiring:
 
 ```python
 @MAIN
@@ -6654,10 +5446,8 @@ point is just wires — mirroring `include/leds/leds_port.c`, which independentl
 def leds_module(): ...
 ```
 
-**It is a synthesis-time hint** — it has no effect on simulation behaviour (the function
-still runs as ordinary Python/hardware logic). Because the compiler then never times a
-`@wires` function, elaboration checks that it really is just wires: nothing anywhere in
-its hierarchy may hold a register (`Reg`) or compute anything (arithmetic, comparisons,
+It changes nothing in simulation. Since such a function is never timed, nothing in its
+hierarchy may hold a register (`Reg`) or compute anything (arithmetic, comparisons,
 `if`/ternary muxes, variable array indexing, inversion). These are fine:
 
 - struct/array rewiring, constant indexing, bit slices, concatenation, constant shifts;
@@ -6668,25 +5458,15 @@ its hierarchy may hold a register (`Reg`) or compute anything (arithmetic, compa
   them, like the condition of `if done: sim_finish()`. That logic is generated like any
   other, and a synthesis tool may keep it.
 
-Anything else is an `ElaborationError` that names the register or operator and its source
-line. A `vhdl()` body can't be inspected, so a `@wires` function written in raw VHDL is
-trusted as-is, registers included. Calling an *untagged* `vhdl()` function from `@wires`
-is an error.
+Anything else is an `ElaborationError` naming the register or operator and its line. A
+`@wires` function written in raw VHDL is trusted as-is, since its text can't be checked,
+but calling an *untagged* `vhdl()` function from `@wires` is an error.
 
 **A function that wraps real hardware is not `@wires`**, even if its own body looks like
-wiring — a synthesizable testbench `@MAIN` that drives a design with counters and checks
-its output, for example. Leave it untagged and it is timed like any other function. No
-separate "wrapper" tag is needed: every operator is already its own submodule, so a
-function's delay is always derived from what it instantiates.
-
-**`@wires` does not mark a testbench.** Python that only runs in native simulation is a
-[simulation-only `@MAIN`](#simulation-only-mains): `@MAIN` over `@sim_input` or
-`@sim_output`. `@wires` is for a `@MAIN` that is built into the simulated HDL and only
-wires, such as one that reads wires to end the simulation (`if done: sim_finish()`).
-
-See `src/tests/pypeline_tests/inst/func_wires_test.py` for the full example.
-
-See `src/tests/pypeline_tests/inst/vhdl_text_test.py` for a complete example.
+wiring (a synthesizable testbench `@MAIN` that drives a design with counters, say): leave
+it untagged, and it is timed from what it instantiates. Nor does `@wires` mark a
+testbench: Python that only runs in native simulation is a
+[simulation-only `@MAIN`](#simulation-only-mains).
 
 ---
 
@@ -6694,16 +5474,14 @@ See `src/tests/pypeline_tests/inst/vhdl_text_test.py` for a complete example.
 
 ## Simulation Reference
 
-The rest of the simulation feature set, beyond the [Simulation](#simulation) basics in
-Part I: side-effect hooks, console output and simulation control, start/end-of-run hooks,
-the native-vs-VHDL debug probes, waveforms, and Python simulation models for hand-written
-VHDL.
+Beyond the [Simulation](#simulation) basics: testbench functions, console output and
+simulation control, start and end-of-run hooks, waveforms, and Python models for
+hardware functions.
 
 ### `@sim_output` — side effects once per cycle
 
-Functions decorated with `@sim_output` are called normally in simulation's final pass
-but are skipped during intermediate convergence iterations.
-Use this for `print`, plotting, file writes, etc.
+A `@sim_output` function runs once per simulated cycle, after the cycle's values have
+settled. Use it for `print`, plots, file writes and checks.
 
 ```python
 from pypeline import sim_output
@@ -6713,12 +5491,9 @@ def display_result(data):
     print(f"output: {data}")
 ```
 
-`@sim_output` calls inside `@MAIN` bodies are **invisible to the hardware compiler** —
-they produce no gates or wires in the synthesised design. This holds no matter where in
-the design the call happens — a top-level `@MAIN` body or a nested non-MAIN helper.
-
-A `@sim_output` function's body can also read a `Wire[T]`/`Input[T]`/`Output[T]` directly
-by bare name, instead of only receiving values as passed-in arguments:
+A `@sim_output` call anywhere in hardware code is **invisible to the hardware compiler**:
+it builds no logic. Its body can also read global `Wire[T]`/`Input[T]`/`Output[T]` values
+directly by name:
 
 ```python
 out0: Wire[uint32_t]
@@ -6730,9 +5505,8 @@ def check_out():
 
 ### `@sim_input` — driving simulation inputs
 
-`@sim_input` is the reverse of `@sim_output`: it runs once near the *start* of each
-simulated clock cycle (before everything else needs a stable value) instead of the end,
-and is used to drive `Input[T]` wires rather than observe outputs. Two forms:
+`@sim_input` is the reverse of `@sim_output`: it runs once at the *start* of each cycle,
+to drive `Input[T]` wires. Two forms:
 
 ```python
 from pypeline import sim_input
@@ -6755,24 +5529,20 @@ def tb_inputs():
     in1 = in_return()
 ```
 
-Like `@sim_output`, `@sim_input` calls are invisible to the hardware compiler no matter
-where they appear. The real body runs at most once per simulated cycle — a per-cycle
-result cache, not a fixed call location, is what guarantees this — so a non-idempotent
-driving value (a counter, a random sample, a queue pop) advances exactly once per cycle
-even though a `@MAIN` body actually runs at least twice per cycle internally.
+`@sim_input` calls are also invisible to the hardware compiler. The body runs at most
+once per cycle, so a value that changes on each call (a counter, a random sample, a queue
+pop) advances exactly once per cycle.
 
-A return-value call must be the whole right-hand side, and its target a module-level
-`Wire[T]`/`Input[T]`/`Output[T]` (or a field/element of one, also `module.wire.field`).
-Storing it in a local (`x = in_return()`) or using it inside an expression
-(`in_return() + 1`) is an error, in native sim at import and in elaboration (see
-[Limitations](#limitations--not-yet-supported)). The value only exists in simulation, so
-hardware has nothing to build from it. An `Input[T]` becomes
-a real top-level port instead, which is what lets the same top elaborate (a pipelined
-`--sim` run elaborates it first). Elaboration also never runs a `@sim_input` body.
+A return-value call must be the whole right-hand side of an assignment to a module-level
+`Wire[T]`/`Input[T]`/`Output[T]` (or a field or element of one, also `module.wire.field`).
+Storing it in a local (`x = in_return()`) or using it in an expression
+(`in_return() + 1`) is an error: the value only exists in simulation, so the hardware has
+nothing to build from it, while an `Input[T]` is a real top-level port.
 
-That cache is keyed by the function alone, not by its arguments. Calling one `@sim_input`
-function twice in a cycle with different arguments currently returns the first call's
-value both times ([#355](https://github.com/JulianKemmerer/PipelineC/issues/355)). Use a separate function for each value.
+> ⚠ Calling one `@sim_input` function twice in a cycle with different arguments returns
+> the first call's value both times
+> ([#355](https://github.com/JulianKemmerer/PipelineC/issues/355)). Use a separate function
+> for each value.
 
 ### Simulation-only `@MAIN`s
 
@@ -6791,31 +5561,27 @@ def check():            # in every cycle's final pass, on the converged wires
     assert int(out0) == expected()
 ```
 
-Elaboration never sees it, so its body may use any Python and a build has no entity,
-clock or timing for it. A testbench simulated on [built hardware](README.md#simulating-a-testbench-on-built-hardware)
-needs no built latency for it either, while a hardware `@MAIN` the build could have
-pipelined but never held is refused there.
+The hardware build never sees it, so its body may use any Python, and a testbench
+simulated on [built hardware](README.md#simulating-a-testbench-on-built-hardware) needs
+nothing built for it. It takes no arguments, returns nothing and names no clock or reset
+(a bare `@MAIN`, or `MAIN(fn, name=...)`); put the decorator under `@MAIN`, one kind per
+function.
 
-A simulation-only `@MAIN` takes no arguments, returns nothing and names no clock or reset
-(write a bare `@MAIN`; `MAIN(fn, name=...)` takes such a function too). Put the decorator
-under `@MAIN`, and use one kind per function.
+Keep stimulus and checks in separate `@MAIN`s: a `@sim_input` body runs before its cycle's
+wires settle, so a check there reads stale values. Native simulation runs a cycle's
+`@MAIN`s in the order they were declared, and `sim_finish()` ends the cycle where it is
+called, so declare the `@MAIN` that finishes after those whose last-cycle checks matter.
 
-Put stimulus and checks in separate `@MAIN`s. An `@sim_input` body runs when first reached,
-before its cycle's wires have converged, so a check there reads stale values. An
-`@sim_output` body runs only after convergence. Native simulation runs the `@MAIN`s of a
-cycle in registration order, and a `sim_finish()` ends the cycle where it is called, so
-register the `@MAIN` that finishes after the ones whose last-cycle checks matter.
-
-A build leaves simulation-only `@MAIN`s out. A `Wire[T]` that only they read gets no
-port, so synthesis removes the hardware that computes it, and one that only they drive
-stops elaboration. Declare such a value `Output[T]` or `Input[T]` to give it a top-level
-port ([#416](issues_inventory.md#59-416i416-a-wire-that-only-a-simulation-only-main-reads-or-drives-gets-no-top-level-port)).
+> ⚠ A `Wire[T]` that only simulation-only `@MAIN`s read gets no port, so synthesis removes
+> the hardware that computes it, and one that only they drive stops the build. Declare
+> such a value `Output[T]` or `Input[T]` to make it a top-level port
+> ([#416](issues_inventory.md#59-416i416-a-wire-that-only-a-simulation-only-main-reads-or-drives-gets-no-top-level-port)).
 
 ### `sim_print` — printf-style console output
 
-`sim_print(...)` looks like `@sim_output` (fires once per cycle, in the final pass) but is
-**not** invisible to the hardware compiler — it also elaborates to a real VHDL console
-`write(output, ...)` statement, PipelineC's equivalent of C's `printf(...)`.
+`sim_print(...)` prints once per cycle, after the cycle's values settle. Unlike
+`@sim_output`, it is also part of the generated VHDL, as a console `write`, so it prints
+in VHDL simulation too.
 
 ```python
 from pypeline import sim_print
@@ -6824,14 +5590,12 @@ n: Reg[uint8_t]
 sim_print(f"n={n} hex={hex(n)}")
 ```
 
-Write it like ordinary Python `print()`-style code: an f-string (or a plain string with no
-interpolation), one argument, no separate `%`-style format-string-plus-args form. A trailing
-newline is appended automatically, like real `print()`. Bare `{expr}` interpolation works for
-plain integers of any width (decimal, sign-aware) and for `char_t[N]` arrays (`%s`); `hex(expr)`
-gives hex: the value's bits as zero-padded uppercase digits, so an `int8_t` of -1 prints `FF`.
-Format specs such as `{n:x}` are a compile error, because Python formats them differently from
-the hardware; write `hex(n)`. A single `char_t` still needs `chr(expr)` — a bare `{ch}` is
-ambiguous between a number and a character, so it's a compile error instead of a silent mismatch:
+Pass one f-string (or a plain string); a newline is added, as by `print()`. `{expr}` prints
+an integer of any width in decimal, with its sign, or a `char_t[N]` as text. `hex(expr)`
+prints the value's bits as zero-padded uppercase hex digits (an `int8_t` of -1 prints
+`FF`). Format specs such as `{n:x}` are an error, since VHDL can't match Python's
+formatting; write `hex(n)`. A single `char_t` needs `chr(expr)`, since a bare `{ch}` could
+mean a number or a character:
 
 ```python
 from pypeline import char_t, strlen
@@ -6840,13 +5604,12 @@ def print_name(name: char_t[16]):
     sim_print(f"name={name} len={strlen(name)}")
 ```
 
-In native simulation and GHDL, a `char_t[N]` prints its characters up to the
-first NUL, or all `N` characters when there is no NUL, following C's `%s`.
+A `char_t[N]` prints up to its first NUL, or all `N` characters if there is none, like
+C's `%s`.
 
 ### `sim_assert` / `sim_finish` — simulation control
 
-Two more `sim_print`-style builtins for controlling simulation itself. Like `sim_print`,
-they are represented in generated simulation VHDL rather than skipped by elaboration:
+Like `sim_print`, these work in native simulation and in the generated VHDL:
 
 ```python
 from pypeline import sim_assert, sim_finish
@@ -6859,31 +5622,24 @@ if n >= 3:
     sim_finish()
 ```
 
-`sim_assert(cond, msg=None)` checks `cond` every cycle it executes while enabled — a failing
-condition raises `AssertionError` in native Python simulation and elaborates to a VHDL `assert
-... report ... severity failure;` that halts a real GHDL simulation at the end of the failing
-cycle. `msg` follows the same f-string interpolation rules as `sim_print`'s argument, and prints
-the values of the failing cycle.
+`sim_assert(cond, msg=None)` checks `cond` in every cycle it runs (while its call is
+enabled). A failure raises `AssertionError` in native simulation, and stops a VHDL
+simulation at the end of the failing cycle. `msg` is formatted like `sim_print`'s
+argument, with the failing cycle's values. `sim_finish()` stops the simulation.
 
-`sim_finish()` takes no arguments and signals "stop simulating now": it raises a
-`SimFinish` exception in native simulation and elaborates to VHDL's
-`std.env.finish;`, halting a VHDL simulation.
-
-The prints of a cycle that fails a `sim_assert` or calls `sim_finish()` appear in both
-simulations. Native simulation stops at the call, though: a print it would run after it in that
-cycle, later in the same function or in a `@MAIN` registered after it, appears only in VHDL
-simulation, and a `sim_assert` it would run after a `sim_finish()` call fails only the VHDL
-simulation. VHDL simulation ends one step of the simulator's time resolution (1 fs in GHDL)
-after the finishing clock edge, so GHDL reports a time such as `simulation finished
-@10001001fs`.
+The prints of the last cycle appear in both simulations, with one difference: native
+simulation stops right at the failing `sim_assert` or the `sim_finish()` call, so a print
+or check after it in that cycle (later in the function, or in a `@MAIN` declared later)
+happens only in VHDL simulation. GHDL reports the finish time one femtosecond after the
+last clock edge (`simulation finished @10001001fs`).
 
 ### `@initial` / `@final` — start/end-of-run hooks
 
-`@initial` and `@final` mark plain Python functions the tools run **once** at the start or
-end of a simulation. They replace the "first cycle?" flags and "all done?" checks a
-testbench would otherwise hand-roll inside its per-cycle `@sim_input`/`@sim_output`
-functions. They never run in a hardware build: hardware values such as RAM contents are
-prepared by [code that runs during design import](#code-that-runs-during-design-import).
+`@initial` and `@final` mark plain Python functions that run **once**, at the start and at
+the end of a simulation, instead of "first cycle?" flags and "all done?" checks in the
+per-cycle testbench functions. They never run in a hardware build (prepare hardware
+values such as RAM contents in
+[code that runs during design import](#code-that-runs-during-design-import)).
 
 ```python
 from pypeline import final, initial, sim_finish, sim_output, sim_print
@@ -6907,51 +5663,35 @@ def finish_checks():                     # once, after the last cycle, however i
     sim_print("my_tb: all packets PASSED")
 ```
 
-Bare `@initial` and `@final` have the same meaning as the explicit `sim=True` forms.
-Requesting `syn=True` raises an error. A script that calls `pypelinec` can run a
-post-build action after checking its exit status.
+Bare `@initial` and `@final` mean the same as the `sim=True` forms (`syn=True` is an
+error; to act after a build, check `pypelinec`'s exit status in the calling script).
 
-**When they run:**
+- **`@initial`** runs once, after the design is loaded and reset, before the first cycle,
+  with every simulator (native, or just before cocotb + GHDL, Verilator or CXXRTL starts).
+- **`@final`** runs once after the last cycle, **however the simulation ended**:
+  `sim_finish()`, `--run N` reaching N, or an error (a failed assert, the `--run all`
+  safety cap). The original error is still the one reported, so `@final` is the place for
+  "did the run actually finish?": a run cut short fails there instead of exiting 0 with
+  its end-of-run checks never reached. With an external simulator it runs after the
+  simulator exits.
 
-- **`@initial`** — once, after the design is loaded and reset, before the first clock
-  cycle (so before any `@sim_input`). This holds for every simulator: native (`--comb` or
-  pipelined) and cocotb+GHDL/Verilator/CXXRTL, where it runs just before the simulator is
-  launched.
-- **`@final`** — once, after the last cycle's `@sim_output` calls, **however the
-  simulation ended**: `sim_finish()`, `--run N` reaching N, or an error (a failed assert,
-  the `--run all` safety cap). After an error, the original error is still the one reported
-  (a `@final` hook's own error is printed but does not replace it), so a `@final` check is
-  the natural place for "did the run actually finish?" — a run cut short fails there
-  instead of exiting 0 with the end-of-run checks never reached. For an external
-  simulator it runs after the simulator exits.
+A design may have any number of hooks, run in no particular order. Rules:
 
-A design may have any number of hooks; they run in no particular order. A `--sim` build
-that is not `--comb` runs them around its simulation, not around its build.
-
-**Rules:**
-
-- A hook is host Python, never hardware: its body is not elaborated (it can open files,
-  use numpy, run a script), it takes no arguments, and calling one from hardware code is
-  a compile error.
-- In an external simulator (cocotb+GHDL, ...) hooks run in the `pypelinec` process, not
-  inside the simulation, so they cannot read the design's `Reg`/`Wire` values — only Python
-  state your `@sim_input`/`@sim_output` functions keep (which also only exist in native sim).
-  Hardware-side end-of-run checks still belong in `sim_assert`s.
-- Calling `sim_finish()` inside a hook is an error — it only means something inside a
-  simulated cycle.
-- Share state with `@sim_input`/`@sim_output` functions through a mutable object mutated
-  in place (a dict, a list, a scoreboard), not by rebinding a module-level name: those
-  functions run against a detached copy of the module's globals.
-- A `--sim` build imports the design several times. Its `@final` hooks run from the same
-  import as its `@initial` hooks (the simulation's), so state the two share survives.
+- A hook is plain Python, never hardware: it can open files or use numpy, takes no
+  arguments, and calling one from hardware code is an error, as is calling `sim_finish()`
+  in one.
+- With an external simulator, hooks run in the `pypelinec` process, outside the
+  simulation, so they can't read the design's registers or wires; check those with
+  `sim_assert`.
+- Share state with `@sim_input`/`@sim_output` functions through an object mutated in place
+  (a dict, a list, a scoreboard), not by rebinding a module-level name: those functions
+  see a separate copy of the module's globals.
 
 ### `sim_print(..., debug=True)` — tagged prints
 
-`sim_print(s, debug=True)` behaves identically to plain `sim_print(s)`, except the printed
-message is prefixed with a `[SIM DEBUG PRINT: <abs path>:<N>]` tag identifying the call site.
-`debug` must be a compile-time-constant `True`/`False` literal. The tag uses an absolute path
-(not just a filename), formatted as `path:line` — most terminals and editors recognize that
-shape and let you click straight to the call site:
+`sim_print(s, debug=True)` prints like `sim_print(s)`, prefixed with a
+`[SIM DEBUG PRINT: <path>:<line>]` tag naming the call site, which most terminals and
+editors make clickable. `debug` must be a literal `True` or `False`:
 
 ```python
 from pypeline import sim_print, hex
@@ -6961,43 +5701,23 @@ sim_print(f"n={n} hex={hex(n)}", debug=True)
 # prints: [SIM DEBUG PRINT: /home/me/proj/my_design.py:42]: n=3 hex=03
 ```
 
-Use `debug=True` for prints that should be compared cycle-by-cycle between native and
-VHDL simulation. Plain `sim_print(...)` (`debug=False`, the default) is not a comparison
-probe. For a pipelined comparison, valid-gate every probe, place it in stateful code
-outside the pipelined combinational region. Native delay lines warm up with typed zeros
-while VHDL pipeline registers may be unknown; those two source rules avoid false cycle
-mismatches.
-
-`hex(...)`/`chr(...)`/plain `{expr}` interpolation rules are unaffected by `debug`; using
-`from pypeline import hex` (not Python's builtin) matters here more than usual, since only
-Pypeline's `hex()` is guaranteed to render identically in both native and VHDL sim (see its
-docstring in `pypeline.py`).
-
-Any hardware function that pairs a hand-written [`@sim_model`](#sim_model--python-simulation-models-for-hardware-functions)
-with raw `vhdl(...)` text (rather than letting the elaborator derive both from one
-description) is exactly where native sim and real VHDL can silently diverge in cycle
-timing — the two implementations are maintained independently, and nothing checks they
-agree. `debug=True` marks the probes used to find and localize that
-class of bug: add debug prints at successive points along a suspect data path (bisecting
-the hierarchy, narrowest first at the two ends of a call, then walking inward) and re-run;
-the first cycle where native and VHDL disagree pinpoints the boundary responsible.
-See [Native-vs-VHDL cycle diff](README.md#pypeline_sim_debugpy--native-vs-vhdl-cycle-diff-tool)
-for tool invocation and output files.
+Tagged prints are the probes the
+[native-vs-VHDL cycle diff tool](README.md#pypeline_sim_debugpy--native-vs-vhdl-cycle-diff-tool)
+compares between native and VHDL simulation. Use `from pypeline import hex`, not Python's
+builtin, so both print the same text. The likeliest place for the two to differ is a
+raw `vhdl()` function with a hand-written
+[`@sim_model`](#sim_model--python-simulation-models-for-hardware-functions), since nothing
+checks that the two agree: add tagged prints along the suspect path, at the two ends of a
+call first and then inward, and the first cycle where the runs disagree points at the
+responsible boundary.
 
 ### Waveforms
 
-`pypelinec ... --sim --wave run.vcd` records the simulation's waveform (`.fst` works too);
-[Waveforms](README.md#waveforms) under Tools & CLI has the flags and GHDL's waveforms. A
-native simulation's waveform holds the clock, every `Input` and `Output`, each `@MAIN`'s
-return port (`<main>_return_output`), the
-[stream perf probes](../include/pypeline/stream/pypeline_stream_perf_guide.md#waveforms) and
-the global `Wire`s that `--wave_signals` selects, under the top-level entity's name
-(`top`) and with their hardware names. An `@struct` is a scope of its fields, an array one
-signal per element (`lanes[0]`, `lanes[1]`, ...) and an `@enum` its member's name.
-
-`sim_wave` shows any value as a signal. Write it as a statement, like a `@sim_output`
-call: it records once per cycle, with the cycle's converged values, and elaboration
-deletes it, arguments included.
+`pypelinec ... --sim --wave run.vcd` records the simulation's waveform
+([Waveforms](README.md#waveforms) in Tools & CLI has the options and what each simulator
+records). `sim_wave` adds any value as a signal of a native simulation's waveform. Write
+it as a statement: it records the cycle's settled value once per cycle, and builds no
+hardware.
 
 ```python
 from pypeline import sim_wave
@@ -7012,23 +5732,18 @@ def counter():
     sim_wave("dbg.next", count + 1)  # top/counter/dbg/next: "." and "/" make scopes
 ```
 
-- A name is below the scope of the `@MAIN` being run, unless it starts with `/`. With one
+- A name is under the scope of the `@MAIN` being run, unless it starts with `/`. With one
   argument, the signal is named after the argument's source text.
-- The value is a Pypeline value (its type gives the width), a `bool`, a non-negative
-  `int` (as wide as its widest value), a `str`, or a list of these. A signal keeps the
-  type of its first value: a plain `int` takes that type's width, and a value of any
-  other type raises.
-- Two calls with one name in a cycle show the last value, with a NOTE.
-- Inside a pipelined pure `@MAIN` or an `AUTO_PIPELINE` core it raises, like
-  `sim_print(debug=True)`: native simulation computes those at stage 0, not at the cycle
-  the hardware does. Show the pipeline's outputs from stateful code instead.
-- Without `--wave` it does nothing, and HDL simulators never see it.
+- The value is a Pypeline value, a `bool`, a non-negative `int`, a `str`, or a list of
+  these. A signal keeps the type of its first value.
+- Inside a pipelined pure `@MAIN` or an `AUTO_PIPELINE` core it raises an error, since
+  native simulation computes those values at the wrong cycle; show the pipeline's outputs
+  from stateful code instead.
+- Without `--wave` it does nothing.
 
-`axis_wave(prefix, axis_if)` (`from axi.axis import axis_wave`) shows an AXI-Stream
-interface value as the flat signals a top-level port wrapper gives it: `<prefix>_tdata`
-and `<prefix>_tkeep` with lane 0 in the low bits, `<prefix>_tlast`, `<prefix>_tvalid` and
-`<prefix>_tready`. A testbench that drives a design's structured interface wires can so
-show the ports the hardware top has:
+`axis_wave(prefix, axis_if)` (from `axi.axis`) shows an AXI-Stream interface value as the
+flat port signals `<prefix>_tdata`, `<prefix>_tkeep` (lane 0 in the low bits),
+`<prefix>_tlast`, `<prefix>_tvalid` and `<prefix>_tready`:
 
 ```python
 import axis_ports  # declares axis_in_if: Wire[axis_if_t]
@@ -7040,15 +5755,10 @@ def port_waves():
 
 ### `@sim_model` — Python simulation models for hardware functions
 
-`sim_model(target)` attaches a Python model to any `@hw_func`/`@MAIN` function: whenever
-`target` is called in simulation, the model runs instead of the function's own body.
-Hardware elaboration is completely unaffected — models are invisible to the compiler.
-This is how raw-VHDL functions become simulable (see
-[Raw VHDL Passthrough: `vhdl()`](#raw-vhdl-passthrough-vhdl)), and it can equally swap a slow bit-accurate
-function for a fast high-level model.
-
-The model can take **either** of two forms — attach exactly one per target (a second
-`@sim_model(target)` raises `ValueError`):
+`sim_model(target)` attaches a Python model to a `@hw_func` or `@MAIN`: native simulation
+runs the model instead of the function's body, and the hardware is unaffected. This is
+how [raw VHDL functions](#raw-vhdl-passthrough-vhdl) simulate, and it can also replace a
+slow bit-accurate function with a fast model. A target has one model, of either form:
 
 **Form 1 — a synthesizable `@hw_func` delegate** with the same signature:
 
@@ -7067,9 +5777,8 @@ def accum_model(din: uint32_t) -> uint32_t:
     return total
 ```
 
-**Form 2 — an arbitrary Python class** (sim-only, never synthesizable): `__init__` holds
-any state you like — numpy arrays, deques, open files — and `__call__` takes the target's
-arguments and returns its output:
+**Form 2 — a Python class:** `__init__` sets up any state (numpy arrays, deques, files),
+and `__call__` takes the target's arguments and returns its output:
 
 ```python
 import numpy as np
@@ -7083,27 +5792,19 @@ class AccumModel:
         return int(self.samples.sum())
 ```
 
-One class instance is created lazily **per hardware instance** — per call site, the same
-keying as `Reg[T]` state — so two call sites of `accum` accumulate independently.
-`sim_reset()` discards the instances (fresh power-on state), and model outputs are cast
-to the target's declared return type at the boundary like any other hw_func result.
+Each call site gets its own instance, like `Reg[T]` state, so two call sites of `accum`
+accumulate separately; `sim_reset()` starts them afresh. Outputs are cast to the target's
+return type.
 
-State timing is Reg-like: each evaluation runs on a `copy.deepcopy` of the instance
-committed at the last clock edge, and the mutated copy commits at the edge. Outputs are
-therefore a pure function of (cycle-start state, current inputs), so under
-complete-design simulation can safely re-evaluate a model during wire convergence — even with
-a combinational input→output path through it — and its state still advances exactly once
-per cycle. Because `__call__` may run several times per cycle during convergence, keep
-model bodies side-effect-free (or gate side effects the way `@sim_output` does). For
-heavy state you can opt out of the deepcopy with `@sim_model(accum, copy_state=False)`:
-the instance is then created once and mutated in place — faster, but only sound when
-inputs are already final the first time the model runs each cycle (e.g. plain
-single-call `sim_call()` use).
+State behaves like a register: each call works on a copy of the state from the last
+clock edge, and the changed copy is kept at the next edge. So a call can safely run
+several times in one cycle while the design's wires settle, and its state still advances
+once per cycle; keep `__call__` free of side effects for the same reason. For large state,
+`@sim_model(accum, copy_state=False)` skips the copy and changes the instance in place,
+which is correct only when the model's inputs are final the first time it runs in a
+cycle (as in single-function `sim_call()` use).
 
 ---
-
-The DSP library reference and the categorized list of known limitations close out the
-guide.
 
 ## DSP: Filters & Signal Conditioning
 
@@ -7150,13 +5851,10 @@ their spelling.
 
 ## Limitations / Not Yet Supported
 
-The table below lists known limitations, unsupported features and known bugs, grouped by
-category so unrelated kinds of restriction don't read as equivalent — a language
-restriction you must design around is a different kind of fact than "this hasn't been
-built yet," and both differ from a bug. A status that names a failure, such as *Invalid
-VHDL* or *Wrong in native simulation*, marks a known bug; its notes give the workaround.
-The last column links the GitHub issue (a bug) or discussion (a feature idea) that
-tracks the row.
+Known limitations, unsupported features and known bugs, by category. A status that names
+a failure, such as *Invalid VHDL* or *Wrong in native simulation*, is a known bug, and its
+notes give the workaround. The last column links the GitHub issue (a bug) or discussion
+(a feature idea) that tracks the row.
 
 | Category | Feature | Status | Notes | Tracked in |
 |---|---|---|---|---|
@@ -7165,13 +5863,13 @@ tracks the row.
 | Language | **Hardware signals as loop conditions** | Not supported | `for`/`while` loop bounds must be compile-time Python integers (fully unrollable) | [#344](https://github.com/JulianKemmerer/PipelineC/discussions/344) |
 | Language | **More than 65,536 `while` iterations** | Not supported | The elaborator stops at the safety limit rather than hanging on a non-terminating loop | — |
 | Language | **Starred unpack targets** | Not supported | Nested unpacking is supported for compile-time values; hardware-valued unpacking must be flat and use a literal tuple/list RHS | [#345](https://github.com/JulianKemmerer/PipelineC/discussions/345) |
-| Language | **Iterating a `set`/`frozenset` in a `for` loop** | Not supported | Iteration order is `PYTHONHASHSEED`-dependent, not a deterministic function of the design source; `sorted(...)` it first — tuple/list/dict/str/`enumerate`/`zip`/generator iteration, and a nested-tuple loop target (`for kind, a, b in ops:`), are all fine | — |
+| Language | **Iterating a `set`/`frozenset` in a `for` loop** | Not supported | Its order can change from run to run; iterate `sorted(...)` of it. Other iterables are fine | — |
 | Language | **Bit index from a hardware signal (`x[i]`)** | Not supported | Bit positions must be compile-time constants. A hardware index currently crashes the elaborator with `ValueError: substring not found` instead of a clear error. Split the value into bits first, `bits: uint1_t[32] = uint_to_array_le(x, 1)`, then index `bits[i]` (see [Built-in bit helpers](#built-in-bit-helpers)) | [#362](https://github.com/JulianKemmerer/PipelineC/issues/362), [#323](https://github.com/JulianKemmerer/PipelineC/discussions/323) |
-| Language | **A local first assigned inside a runtime `if`** | Build error | A name assigned in the arms of a runtime `if`, or introduced by an unannotated ternary, is unknown after it (`Unknown name`), even when every arm assigns it. Native simulation accepts it. Declare the local before the `if` (see [Control flow](#if--else--hardware-mux)) | [#411](https://github.com/JulianKemmerer/PipelineC/issues/411)) |
+| Language | **A local first assigned inside a runtime `if`** | Build error | A name assigned in the arms of a runtime `if`, or introduced by an unannotated ternary, is unknown after it (`Unknown name`), even when every arm assigns it. Native simulation accepts it. Declare the local before the `if` (see [Control flow](#if--else--hardware-mux)) | [#411](https://github.com/JulianKemmerer/PipelineC/issues/411) |
 | Language | **Casting to an `@enum` or an array type** | Not supported | Scalar int/uint and `char_t` casting, and compound (struct/`@interface`-half) casting via `@cast`/`register_cast`, are supported (see [Casting](#casting)). An array destination is rejected with a clear error. Any `state_t(...)` call inside a hardware function currently crashes with an internal `TypeError`; use the members (`state_t.RUN`) directly | [#362](https://github.com/JulianKemmerer/PipelineC/issues/362) |
 | Language | **Assigning or returning an array of a different length** | Invalid VHDL | A `uint2_t[4]` value assigned to a `uint2_t[16]` local, or returned from a function declared `-> uint2_t[16]`, is accepted. Native simulation passes the 4-element value through, and GHDL rejects the generated VHDL. Keep array lengths equal | [#359](https://github.com/JulianKemmerer/PipelineC/issues/359) |
-| Language | **Arrays of `@enum` (`some_enum_t[N]`)** | Not supported | `@struct` installs `__class_getitem__`, `@enum` does not, so the subscript is an `IntEnum` member lookup and raises `KeyError`. Wrap the enum in a `@struct` and make an array of that — an enum inside a struct inside an array is fine | [#362](https://github.com/JulianKemmerer/PipelineC/issues/362) |
-| Language | **`@enum` member names that are VHDL reserved words or port names** | Invalid VHDL | Member names are emitted verbatim into the generated VHDL enumeration type and are *not* sanitized (unlike locals and struct fields, which `_sanitize_vhdl_name` mangles), so a member called `ON`, `OPEN`, `OUT`, `BUS`, `RELEASE`, `REGISTER`, `RANGE`, `NEXT`, `REM` or `SIGNAL` produces uncompilable VHDL. VHDL names also ignore case, so in a function with a parameter `read_data` (or the implicit `return_output`), a member `READ_DATA` is hidden by the port. Rename the member or the parameter. Native simulation cannot see this — only a `synth_*`-category or GHDL run can, which is why every enum-bearing design wants one | [#358](issues_inventory.md#29-358i358-enum-member-names-clash-with-other-vhdl-names) |
+| Language | **Arrays of `@enum` (`some_enum_t[N]`)** | Not supported | The subscript is `IntEnum` member lookup and raises `KeyError`. Wrap the enum in a `@struct` and make an array of that | [#362](https://github.com/JulianKemmerer/PipelineC/issues/362) |
+| Language | **`@enum` member names that are VHDL reserved words or port names** | Invalid VHDL | Member names are written into the VHDL unchanged (unlike locals and struct fields, which are renamed), so a member called `ON`, `OPEN`, `OUT`, `BUS`, `RELEASE`, `REGISTER`, `RANGE`, `NEXT`, `REM` or `SIGNAL` produces invalid VHDL. VHDL also ignores case, so in a function with a parameter `read_data` (or the implicit `return_output`), a member `READ_DATA` is hidden by the port. Rename the member or the parameter. Native simulation can't see this; a GHDL simulation or a synthesis run of the design can | [#358](issues_inventory.md#29-358i358-enum-member-names-clash-with-other-vhdl-names) |
 | Language | **Underscores in string literals** | Invalid VHDL | The literal is cut at the first `_` and loses its closing quote. The build and native simulation succeed; GHDL and synthesis tools reject the file. Use a string without `_`, or initialize the `char_t[N]` data numerically | [#356](https://github.com/JulianKemmerer/PipelineC/issues/356) |
 | Language | **An initializer on a `Reg[T]` whose element type is `char_t`** | Not supported | Rejected with a clear error; a zero-initialized char register works (see [Char arrays](#char-arrays-strings)) | [#357](https://github.com/JulianKemmerer/PipelineC/issues/357) |
 | Language | **A string literal inside a struct constructor or a list of rows** | Build error | `rec = record_t(name="ab")` or `grid = ["ab", "cd"]`, also as an annotated initializer or in a `return`, stops elaboration with `Unsupported constant value`; native simulation runs it. The constructor works as a call argument. Declare the value, then assign the literal to each field or row (see [Char arrays](#char-arrays-strings)) | [#362](issues_inventory.md#37-362i362-unsupported-python-constructs-crash-with-internal-errors) |
@@ -7211,21 +5909,17 @@ tracks the row.
 | Source model | **Multi-cycle paths with a synthesis tool other than Vivado** | Not supported | Constraints for `MULTI_CYCLE[...]`, `AUTO_MULTI_CYCLE` and `make_stream_multi_cycle` are written only for Vivado. Other tools stop with "Multi cycle paths have only been tested with Vivado!" | [#346](https://github.com/JulianKemmerer/PipelineC/discussions/346) |
 | Source model | **`AUTO_PIPELINE(...).latency` before implementation** | Usually reads `0` | `latency=N` reads N immediately; an active automatic implementation bootstraps `start_latency=S` at S. The selected value becomes visible when source is re-elaborated with the implemented plan | — |
 | Simulation | **Simulation of `vhdl()`** | Needs a model | `vhdl()`-based functions raise `NotImplementedError` in simulation unless a [`@sim_model`](#sim_model--python-simulation-models-for-hardware-functions) is attached (as `make_fifo`, `make_ram` and `make_stream_ram` do, covering `make_stream_fifo`/`make_stream_auto_pipeline` too) | — |
-| Simulation | **Two calls to one stateful function on the same source line** | Wrong in native simulation | Native simulation keys register state by source line, so `acc(a) + acc(b)` shares one register there but has two in hardware. Put each call on its own line (see [Registers in simulation](#registers-in-simulation--multiple-instances)) | [#353](https://github.com/JulianKemmerer/PipelineC/issues/353) |
+| Simulation | **Two calls to one stateful function on the same source line** | Wrong in native simulation | Native simulation tells call sites apart by source line, so `acc(a) + acc(b)` shares one register there but has two in hardware. Put each call on its own line (see [`sim_call`](#sim_call--single-function-simulation)) | [#353](https://github.com/JulianKemmerer/PipelineC/issues/353) |
 | Simulation | **More than one clock** | Not supported | Native simulation and generated cocotb testbenches run one clock. Native simulation refuses a design whose `@MAIN`s name more than one clock, two rates or two named clocks of one rate, naming the clocks and the `@MAIN`s on each; bare `@MAIN`s name no clock and do not count (see [Simulation across clocks](#simulation-across-clocks)). Build with `--comb --no_synth` and drive `top` from a VHDL testbench of your own | [#354](https://github.com/JulianKemmerer/PipelineC/issues/354), [#342](https://github.com/JulianKemmerer/PipelineC/discussions/342) |
 | Simulation | **`@sim_input` called with different arguments in one cycle** | Wrong in native simulation | The once-per-cycle cache ignores arguments, so every call in a cycle returns the first call's value. Use one function per value | [#355](https://github.com/JulianKemmerer/PipelineC/issues/355) |
-| Simulation | **A `@sim_input` result stored in a local, or used inside an expression** | Rejected | `x = stim()` and `stim() + 1` raise a clear error in native sim (at import) and in elaboration. Declare a module-level `Input[T]` and assign the call to it as its own statement (`in0 = stim()`); it becomes a real top-level port (see [`@sim_input`](#sim_input--driving-simulation-inputs)). A future version could accept a local by turning it into an implicit `Input[T]` port of the function's return type | — |
+| Simulation | **A `@sim_input` result stored in a local, or used inside an expression** | Rejected | `x = stim()` and `stim() + 1` raise a clear error in native sim (at import) and in elaboration. Declare a module-level `Input[T]` and assign the call to it as its own statement (`in0 = stim()`); it becomes a real top-level port (see [`@sim_input`](#sim_input--driving-simulation-inputs)) | — |
 | Simulation | **`sim_print`/`sim_assert` in a function whose result is unused, or in two calls with the same inputs** | Wrong in VHDL simulation | The generated VHDL leaves out a call whose result nothing reads, with its prints and checks, and keeps one of two calls with the same inputs, so a failing check there can pass in GHDL. Use the result (printing it is enough) and give each call its own inputs | [#410](https://github.com/JulianKemmerer/PipelineC/issues/410) |
 | Simulation | **`sim_wave` signals in HDL simulation** | Not supported | `sim_wave` and the stream perf probes record in native simulation only. Elaboration deletes them, so GHDL's `--wave` dump has the generated VHDL's own signals instead | — |
 | Simulation | **Records and arrays in GHDL's VCD and FST** | Not supported by GHDL | GHDL's VCD and FST writers skip records and arrays of vectors, which hold most Pypeline data. Write `--wave FILE.ghw`, GHDL's own format, which keeps every VHDL type, or record the native simulation | — |
 | Simulation | **`@initial`/`@final` under `sim_call`** | Not run | Hooks run in clocked simulation runs (`pypelinec --sim`, `pypeline_sim.py`) only. A plain Python script that drives `sim_call` itself has no run start/end for the tools to hook — call its setup/teardown code directly | — |
 
-Native simulation cannot detect restrictions that appear only after emitting VHDL, such
-as a reserved enum member, an underscore in a string literal or an array-length mismatch.
-Give every reusable source
-block a small synthesizable `@MAIN` wrapper with representative `Input[T]`/`Output[T]`
-ports, then exercise that wrapper using the flows described in
-[Simulation](README.md#simulation) under Tools & CLI.
-
-Coming from PipelineC? See also [docs/pipelinec_to_pypeline.md](pipelinec_to_pypeline.md)
-for a pattern-by-pattern translation reference.
+Native simulation can't catch problems that appear only in the generated VHDL, such as
+a reserved enum member, an underscore in a string literal or an array-length mismatch.
+Give each reusable block a small `@MAIN` wrapper with `Input[T]`/`Output[T]` ports, and
+check it at least once with a VHDL simulation or a synthesis run
+([Simulation](README.md#simulation)).

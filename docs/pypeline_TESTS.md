@@ -2096,6 +2096,11 @@ so it has no timeout, `common.NO_TIMEOUT_S`; it ends itself), `auto_fsm_unit_tes
 above. Set it from a measured duration and record that
 duration at the registration; the sort is stable, so nothing else moves.
 
+**Long testbenches you may stop.** When verifying a change, `pdw_tb` and the other long
+DSP native-simulation testbenches may be stopped once the rest of their category
+passed. The runner reports a stopped test as FAIL: it did not run, so report it as not
+run.
+
 Each category module can also run standalone, e.g.
 `python3 src/tests/pypeline_tests/native_sim_tests.py [-j N]`. Run standalone,
 `synth_tests.py` and `build_report_tests.py` run all three of their tool

@@ -80,7 +80,7 @@ Generate the design's real VHDL without running any synthesis tool:
 pypelinec examples/pypeline/blink.py --comb --no_synth
 ```
 
-Example console output: (final product is VHDL/Verilog files)
+Example console output (the product is the VHDL files listed in `vhdl_files.txt`):
 
 ```
 Output directory: ./pipelinec_output_blink.py_304105
@@ -281,10 +281,6 @@ Libraries can also define [custom operators](pypeline_guide.md#custom-operators)
 a reusable type to carry an implementation rather than forcing every design to
 reconstruct it from low-level wires.
 
-This elaboration model goes beyond a fixed set of HDL `generate` constructs: Python code
-can define new hardware abstractions, and those abstractions compose with the same
-functions, structs, arrays, streams, and interfaces used by hand-written Pypeline logic.
-
 ### Automatic implementation with visible hardware
 
 Pure, feedback-free functions describe dataflow that Pypeline can transform into a
@@ -415,27 +411,10 @@ registers, misses timing, and the 26-register result from iteration 3 is kept:
 [sweep] my_pipeline: met timing, 26 slice(s) built (27 pipeline stages), cuts=26, locked=0 inst(s), iterations=4
 ```
 
-**Multi-cycle paths.** The test design
-[auto_multi_cycle_sweep_design.py](../src/tests/pypeline_tests/inst/auto_multi_cycle_sweep_design.py)
-puts a 16-round add/xor mixing chain behind `make_stream_auto_multi_cycle`, with a 100 MHz
-goal on an Artix-7 with Vivado. The compiler measures its launch-to-capture
-path (~56.5 ns, too slow for one 10 ns cycle), raises the multi-cycle count from
-1 to 6 cycles, elaborates the design again with 6, and a confirmation run passes:
-
-```
-Synthesizing function: func_mcp_func_pypeline_design_mix_latency_None_start_latency_None_max_latency_None_sd46bd87df9db [stream_multi_cycle.py:168] (AUTO_MULTI_CYCLE endpoint evidence)
-...
-[sweep] AUTO_MULTI_CYCLE pypeline_design_mix_mcp: isolated endpoints ~56.528 ns raw; provisional seed 1->6
-...
-[sweep] AUTO_MULTI_CYCLE pypeline_design_mix_mcp (unconstrained): 6 cycle(s) constrained on 1 multi-cycle path(s)
-...
-================== AUTO_PIPELINE Pass 2: Re-elaborating with Discovered Latencies ================================
-AUTO_MULTI_CYCLE pypeline_design_mix_mcp: 6 cycles
-...
-Running confirmation synthesis with pipelining pinned from the previous pass...
-...
-PASS auto_multi_cycle_sweep_main: 106.15 MHz vs 100.00 MHz goal; worst reported path (confirmation run)
-```
+**Multi-cycle paths** are chosen the same way. For a slow function behind
+`make_stream_auto_multi_cycle` with a 100 MHz goal, the build measures its path (say
+56.5 ns, too slow for one 10 ns cycle), raises the cycle count to 6, elaborates the design
+again with 6 cycles, and confirms the result with one more synthesis run.
 
 **When a goal can't be met.** The build fails and prints the troublesome path. The
 counter has nothing to pipeline (its logic sits between registers and output ports), so
@@ -840,9 +819,6 @@ primitives and existing VHDL modules.)
 
 ## Tools & CLI
 
-This section owns tool invocation and generated artifacts. Source syntax and semantics
-belong in the [Pypeline HDL Language Guide](pypeline_guide.md).
-
 ### Common workflows
 
 ```sh
@@ -870,74 +846,58 @@ pypelinec design.py -D WIDTH=16 -D CLK_MHZ=125
 python3 src/pypeline_sim.py design.py --run 100 -D WIDTH=16
 ```
 
-- **Repeat `-D` for each value.** A bare `-D NAME` means `True`.
-- **Undeclared names.** A name no `param()` declares becomes a global the design reads by
-  name, like a C preprocessor macro.
-- **Unused names.** A name the design never uses stops the build, with suggestions.
-- **Bad values.** A bad value stops the build before elaboration, naming the parameter,
-  the value, where it came from and the declaration line.
-- **Recorded values.** The build prints every parameter's value and its source (`-D`,
-  environment or default) after importing the design. It also records them in
-  `<out_dir>/source_provenance.json` under `design_params`.
-- **Shared by every pass and simulation.** Values are fixed for the whole build. Every
-  re-elaboration pass and the simulation of a `--sim` build see the same values.
+Repeat `-D` for each value; a bare `-D NAME` means `True`. A name the design never uses,
+or a value its `param()` doesn't allow, stops the build with a message saying why. The
+build prints each parameter's value and where it came from, records them in
+`<out_dir>/source_provenance.json`, and uses the same values in every pass and in the
+simulation of a `--sim` build.
 
 ### Automatic pipelining
-**Quickly render basic un-pipelined combinatorial logic VHDL:**
-```
-pypelinec ./examples/pypeline/pipeline.py --comb
-```
-**To produce a pipeline that meets timing at operating frequency `F`**:
 
-* First [have tools installed](#set-up-your-tools).
-  * Or use `PART("sky130")` / `--syn_tool device_models` to use a custom internal ASIC timing model.
-* Then give the target frequency and FPGA part on the command line:
-  * `-D MHZ=F` sets the clock rate. In [`pipeline.py`](../examples/pypeline/pipeline.py), `@MAIN(MHZ)` says the `my_pipeline` function is a single top level `@MAIN` function intended to run at `F`MHz, read from a [build parameter](pypeline_guide.md#build-parameters-param-and--d) that defaults to 90 — see [Top-Level Entry Points](pypeline_guide.md#top-level-entry-points).
-  * `--part LFE5UM5G-85F-8BG756C` selects the `ghdl+yosys+nextpnr` `ECP5U` flow.
-  * Or name the tool instead and let it pick its own default part: `--syn_tool quartus`. A design can also fix these in its source with `PART(...)` / `SYN_TOOL(...)` — see [FPGA target device](pypeline_guide.md#fpga-target-device).
+```sh
+# Un-pipelined combinational VHDL, with one timing check
+pypelinec examples/pypeline/pipeline.py --comb
 
-* Since `my_pipeline` is a pure function the Pypeline tool will auto-pipeline the function to meet the target operating frequency.
-```
-pypelinec ./examples/pypeline/pipeline.py --part LFE5UM5G-85F-8BG756C -D MHZ=F
+# A pipeline that meets F MHz on an ECP5 part
+pypelinec examples/pypeline/pipeline.py --part LFE5UM5G-85F-8BG756C -D MHZ=F
+
+# A pipeline of exactly N registers (N+1 stages)
+pypelinec examples/pypeline/pipeline.py --coarse --sweep --start N --stop N
+
+# A quick pipelined result without timing iterations (timing is not verified;
+# raise the clock goal for more stages)
+pypelinec examples/pypeline/pipeline.py --no_sweep --no_hier_syn
 ```
 
-**To produce a pipeline of user selected `N` clock cycles** (N+1 total stages) run this command:
-```
-pypelinec ./examples/pypeline/pipeline.py --coarse --sweep --start N --stop N
-```
-
-**For fast iteration**, to see a pipelined result quickly without waiting on
-sweep synthesis (timing is not verified -- raise the `@MAIN` mhz target for
-more stages) or on hierarchical delay measurement:
-```
-pypelinec ./examples/pypeline/pipeline.py --no_sweep --no_hier_syn
-```
+In [`pipeline.py`](../examples/pypeline/pipeline.py), `@MAIN(MHZ)` reads the clock goal
+from a [build parameter](pypeline_guide.md#build-parameters-param-and--d) that defaults
+to 90 MHz. `my_pipeline` is a pure function, so the tool pipelines it to meet that goal.
+A timing-driven build needs a synthesis tool ([Set up your tools](#set-up-your-tools)) or
+a built-in model: PyRTL when no part is given, or the sky130 ASIC model
+(`--syn_tool device_models`). `--part` selects the tool for that part, and `--syn_tool`
+a tool with its default part; a design can also fix them in its source with
+[`PART(...)` / `SYN_TOOL(...)`](pypeline_guide.md#fpga-target-device).
 
 ### Simulation
 
-Use native strict simulation for fast source-level tests, then include at least one
-generated-VHDL check for every reusable block. Native simulation cannot expose
-VHDL-only identifier restrictions, unknown-value warm-up or raw-VHDL mismatches.
-
 ```sh
-# Native source simulation for a fixed number of cycles
+# Native simulation for a fixed number of cycles
 pypelinec examples/pypeline/blink.py --sim --comb --run 10
 
-# Run until source calls sim_finish()
+# Run until the source calls sim_finish()
 pypelinec design_tb.py --sim --comb --run all
 
-# Simulate generated VHDL through cocotb + GHDL
+# Simulate the generated VHDL with cocotb + GHDL
 pypelinec design_tb.py --sim --comb --cocotb --ghdl --run all
 
-# Run the language guide's VGA example for one 800x525 frame
+# The language guide's VGA example, for one 800x525 frame
 pypelinec examples/pypeline/vga_test_pattern.py --sim --comb --run 420000
 ```
 
-`pypelinec DESIGN.py --sim --run N` simulates the final, possibly automatically
-adjusted implementation. Add `--comb` to simulate the source
-without running automatic implementation first. With no external simulator selected,
-Pypeline uses its native Python simulator in strict, width-accurate mode. It prints a
-clock cycle counter and any `sim_print` output, ex. for
+`--sim --comb` simulates the design as written. Without `--comb`, `--sim` first builds the
+design, with any automatic pipelining, and simulates the result. With no simulator
+selected, Pypeline's native Python simulator runs, width-accurate. It prints a clock cycle
+counter and any `sim_print` output, ex. for
 [counter.py](../examples/pypeline/counter.py)
 (`pypelinec examples/pypeline/counter.py --sim --comb --run 3`):
 
@@ -952,7 +912,13 @@ Clock:  2
 Counter register value: 2
 ```
 
-For lower-level native-simulator control:
+Native simulation is fast, but it runs the Python source, not the VHDL: it cannot catch
+VHDL-only problems such as reserved identifiers, unknown values during pipeline warm-up,
+or a raw `vhdl()` block that disagrees with its model. Check every reusable block at least
+once with a generated-VHDL simulation.
+
+`src/pypeline_sim.py` runs the native simulator directly, with a choice of accuracy
+(`pypelinec --sim` always uses `strict`):
 
 ```sh
 python3 src/pypeline_sim.py DESIGN.py --run 1000 --mode strict
@@ -964,34 +930,20 @@ python3 src/pypeline_sim.py DESIGN.py --run 1000 --mode strict
 | `loose` | Typed `SimVal` values and bit indexing, without arithmetic-width masking |
 | `raw` | Plain Python integers for maximum speed; no casting and no reliable bit indexing on arithmetic results. A struct or array local stops the run, `make_stream_fifo`'s included ([known issue](issues_inventory.md#41-415i415---mode-raw-native-simulation-crashes-on-struct-and-array-locals)) |
 
-The direct simulator accepts a numeric cycle count or `all` to run until
-`sim_finish()` (subject to its safety cap). `pypelinec --sim` currently always uses
-strict mode.
-
-A design's `@initial(sim=True)` / `@final(sim=True)` hooks run once before the first
-clock and once after the last, with every simulator (native or cocotb+GHDL, `--comb`
-or not). The final hooks run however the run ended, which makes them the place for
-end-of-run checks. The bare decorators have the same simulation-only meaning. See
-[`@initial` / `@final`](pypeline_guide.md#initial--final--startend-of-run-hooks).
-
-`PYPELINE_SIM_SOFT_OPS` controls whether matcher-registered operators execute their
-structural implementation during native simulation. Leave it unset (or set `all`/`1`)
-to dispatch every registered operation, use `none`/`0` for the faster built-in
-value-equivalent paths, or provide a comma-separated list such as
-`NEGATE,LT,LTE,GT,GTE`. Source can make the same choice with
-`set_sim_soft_ops(spec)` before simulation; it does not change elaborated hardware.
+`--run` takes a cycle count, or `all` to run until `sim_finish()` (with a safety cap). A
+design's [`@initial` / `@final`](pypeline_guide.md#initial--final--startend-of-run-hooks)
+hooks run once before the first clock and once after the last, with every simulator.
+`PYPELINE_SIM_SOFT_OPS` (or `set_sim_soft_ops()` in the source) chooses which
+[custom operator](pypeline_guide.md#custom-operators) implementations native simulation
+runs; it never changes the hardware.
 
 #### VHDL (cocotb+GHDL) simulation: `--cocotb --ghdl`
 
-Passing `--cocotb --ghdl` on the `pypelinec` command line elaborates the design to VHDL
-and simulates it with a real GHDL simulator via cocotb, instead of using the native
-Python simulator. Use this when you need cycle-accurate confirmation against the actual
-generated VHDL (e.g. verifying a `vhdl()` passthrough or a hand-written `@sim_model`
-really matches its hardware), or when a design uses a feature the native simulator
-doesn't model yet.
-
-`pypelinec` writes a template cocotb testbench that drives the clock and prints the cycle
-count along with `sim_print` output, ex.
+`--cocotb --ghdl` simulates the generated VHDL with GHDL through cocotb, instead of the
+native simulator. Use it to confirm the real VHDL cycle by cycle, for example that a
+`vhdl()` block matches its `@sim_model`, or when a design uses something native
+simulation doesn't model. `pypelinec` writes a template cocotb testbench that drives the
+clock and prints the cycle count along with `sim_print` output, ex.
 `pypelinec examples/pypeline/counter.py --comb --sim --cocotb --ghdl --run 3`:
 
 ```
@@ -1007,22 +959,20 @@ Counter register value: 2
 ...
 ```
 
-The template drives only the clock, so any other inputs stay undriven ('U').
-Native simulation reads the same undriven inputs, `Input[T]` wires and `@MAIN`
-arguments, as zero, so the two simulations can differ on a design that depends on them.
-`--makefile FILE` supplies an existing simulator Makefile instead of the generated one.
-Without [`--wave`](#waveforms), the simulation also writes a standard `.vcd` waveform
-file, `<out_dir>/cocotb/top.vcd`, for viewers like
-[GTKWave](https://gtkwave.github.io/gtkwave/) and
-[Surfer](https://surfer-project.org/). For the counter, `counter_return_output` is always
-`the_counter_reg` plus one, from the adder before the output port:
+The template drives only the clock, so other inputs stay undriven ('U'), while native
+simulation reads undriven `Input[T]` wires and `@MAIN` arguments as zero: the two can
+differ on a design that depends on them. `--makefile FILE` supplies your own simulator
+Makefile instead of the generated one. Without [`--wave`](#waveforms), the simulation
+writes a `.vcd` waveform, `<out_dir>/cocotb/top.vcd`. For the counter,
+`counter_return_output` is always `the_counter_reg` plus one, from the adder before the
+output port:
 
 ![Waveform of the counter: clk_25p0, counter_debug, counter_return_output, and the_counter_reg inside the counter instance, counting up each clock cycle](images/counter_waveform.svg)
 
-For designs with automatic latency, omit `--comb` from both native and generated-VHDL
-simulation and reuse or copy a warm output directory so both runs see the same converged
-implementation. Pair hand-written `vhdl()` with `@sim_model`; use the cycle-diff tool
-below when their timing may disagree.
+To compare native and VHDL simulation of a design with automatic latency, omit `--comb`
+from both and run them from copies of one warm output directory, so both use the same
+built latencies. The cycle-diff tool [below](#pypeline_sim_debugpy--native-vs-vhdl-cycle-diff-tool)
+does this for you.
 
 #### Waveforms
 
@@ -1046,18 +996,15 @@ pypelinec design_tb.py --sim --comb --cocotb --ghdl --run all --wave run.ghw
 | Types | An `@struct` is a scope of its fields, an array one signal per element, an `@enum` its member's name | VHDL's |
 
 `--wave_signals PATTERN` (native simulation only, repeatable) adds the global `Wire`s whose
-path below the top scope matches the glob: `<module>/<wire>`, with each `.` in the
-module's name as `_` (the hardware's name prefix), or `<wire>` for a `Wire` of the
-top-level file. `*` matches any characters, `/` included, so `'*'` adds every `Wire`.
-`python3 src/pypeline_sim.py DESIGN.py --run N --wave FILE` takes the same two flags.
-With `--makefile`, `--wave` is refused: set GHDL's waveform option in your Makefile's
-`SIM_ARGS` instead.
+path matches the glob: `<module>/<wire>` (each `.` in the module name written `_`), or
+`<wire>` for the top-level file; `'*'` adds every `Wire`. `pypeline_sim.py` takes the same
+two flags. With `--makefile`, set GHDL's waveform option in your Makefile's `SIM_ARGS`
+instead.
 
-A native waveform takes one clock period per cycle at 1 ps resolution: cycle N's values
-change at N·P, where the clock rises, and the clock falls half a period later. A run
-ended by `sim_finish()` includes its last cycle, and a run that fails still leaves the
-waveform of its complete cycles. The cocotb testbench's first clock edge is at 1 ps, so
-from cycle 1 on, GHDL's waveform runs P − 1 ps ahead of native simulation's.
+In a native waveform, cycle N's values change at N clock periods, on the rising edge; a
+run that fails still keeps its complete cycles. The cocotb testbench's first clock edge is
+at 1 ps, so from cycle 1 on, GHDL's waveform runs one clock period minus 1 ps ahead of the
+native one.
 
 #### Other HDL simulators
 
@@ -1096,141 +1043,77 @@ cycle 3: counter_debug: 3
 
 #### `pypeline_sim_debug.py` — native-vs-VHDL cycle diff tool
 
-`src/pypeline_sim_debug.py` runs a testbench both ways — native sim, and `--cocotb
---ghdl` VHDL sim — and diffs their `sim_print(..., debug=True)` output cycle by cycle.
-It exists to localize *cycle-timing* mismatches (data correct, but arriving on the
-wrong clock cycle) that ordinary `sim_assert`s don't catch. Invoke it exactly like
-`pypelinec ... --sim ...`; it adds `--cocotb --ghdl` itself for the VHDL run:
-
-```
-pypeline_sim_debug.py ./src/my_design_tb.py --sim --comb --run all   # comb compare
-pypeline_sim_debug.py ./src/my_design_tb.py --sim --run all          # PIPELINED compare
-```
-
-`--comb` runs compare zero-latency native sim against comb VHDL, concurrently. Without
-`--comb`, the tool first does a single build-only pass into `<out_dir>/build`, then
-runs the native and VHDL `--sim` invocations concurrently, each in its own copy of that
-warm directory (`<out_dir>/native`, `<out_dir>/vhdl`), so both converge on the same
-discovered pipeline latencies. The build is repeated only if installing a discovered
-latency changes the realized pipeline shape; both simulator directories are copied from
-the same converged build, so native and VHDL compare the same implementation.
-
-There are three constraints on a pipelined (non-`--comb`) compare:
-- **Valid-gate every probe.** VHDL pipeline registers read `'U'` during warm-up; native
-  delay lines start at typed zeros — an un-gated data print can never match there. Gate
-  on a valid bit carried through the same pipeline.
-- **Probe from stateful code, not inside the pipelined comb.** A print inside a
-  pipelined region fires at stage-0 timing natively but at its retimed stage in VHDL.
-- **Use global wires only in the pipelined function's own body.** Native sim models a
-  pipelined function's non-`VOLATILE` globals there exactly, and stops with
-  `SimPipelineModelError` otherwise (see the guide's
-  [Global wires in pipelined code](pypeline_guide.md#global-wires-in-pipelined-code)).
-
-The tool reports the first cycle where the two runs' debug-tagged lines differ, plus
-the total mismatch count, and exits non-zero on any mismatch. Full raw stdout from both
-runs is always saved to `<out_dir>/native.log` and `<out_dir>/vhdl.log` (`--out_dir`
-defaults to a fresh `./pypeline_sim_debug_out_<design>_<pid>` directory if not given).
-On mismatch, the tool also prints a side-by-side dump of both runs' debug-tagged lines
-for `--context` cycles before and after the first divergence (default 10; pass
-`--context 0` to suppress it). `--wave FILE.vcd` (or `.fst`) records both runs'
-[waveforms](#waveforms), as `<out_dir>/native.vcd` and `<out_dir>/vhdl.vcd`, since the two
-run at once; `--wave_signals` goes to the native run. See the guide's
+`src/pypeline_sim_debug.py` runs a testbench both ways, in native simulation and as
+generated VHDL with cocotb + GHDL, and compares their
 [`sim_print(..., debug=True)`](pypeline_guide.md#sim_print-debugtrue--tagged-prints)
-section for how to tag prints for this tool.
+output cycle by cycle. It finds data that is right but arrives on the wrong clock cycle,
+which `sim_assert`s miss. Call it like `pypelinec ... --sim`:
+
+```
+pypeline_sim_debug.py ./src/my_design_tb.py --sim --comb --run all   # compare the design as written
+pypeline_sim_debug.py ./src/my_design_tb.py --sim --run all          # compare the pipelined build
+```
+
+Without `--comb`, the tool builds the design once and runs both simulations from copies
+of that build, so both use the same pipeline latencies. Such a pipelined compare needs
+three things from the testbench:
+- **Valid-gate every probe.** VHDL pipeline registers start as `'U'`, native ones as
+  zeros, so print data only alongside a valid bit carried through the same pipeline.
+- **Probe from stateful code,** not inside the pipelined logic: a print there fires at
+  stage 0 natively but at its retimed stage in VHDL.
+- **Use global wires only in the pipelined function's own body**
+  ([Global wires in pipelined code](pypeline_guide.md#global-wires-in-pipelined-code)).
+
+The tool reports the first cycle where the runs differ and the number of mismatches,
+prints both runs' tagged lines around it (`--context N`, default 10), and exits non-zero
+on any mismatch. Both runs' output is saved as `native.log` and `vhdl.log` in `--out_dir`
+(by default a new `pypeline_sim_debug_out_<design>_<pid>` directory), and `--wave
+FILE.vcd` records both runs' waveforms there as `native.vcd` and `vhdl.vcd`.
 
 ### Output directories: `--out_dir`
 
-`--out_dir <path>` sets the build/simulation output directory explicitly (VHDL, logs,
-timing-params caches, etc.), instead of a freshly generated default directory.
+`--out_dir <path>` names the directory for a build's or simulation's output: VHDL, logs,
+reports, and the results later builds reuse. Without it, a new directory is created
+inside the current one.
 
-A build leaves several kinds of results behind. Each has one job:
-
-| Result | Where | Used for |
-|---|---|---|
-| Synthesis logs | the output directory; with `--syn_cache`, the shared store | Reused whenever a later run synthesizes exactly the same inputs, in any output directory sharing the store |
-| Latency memory (`latency_memory.json`, store pieces) | the output directory; the store | Starting depths, counts, locks and MAIN implementations for later builds of unchanged hardware. Synthesis confirms every reuse |
-| AUTO_FSM search results (`auto_fsm_searches/`, store `auto_fsm/`) | the output directory; the store | A later build that schedules an FSM from identical inputs (its own function and the alternatives it considers, the delays and cached measurements it reads, the clock goal, its carried schedule and the compiler) reuses the result instead of searching again. Editing another FSM's function, or code no FSM uses, keeps it |
-| `latency_profile.json` | the output directory | What the build built for each AUTO_PIPELINE / AUTO_MULTI_CYCLE. Keep a copy to pass as `--latency_hints` |
-| `--latency_hints FILE` | a file you keep | Starting latencies only, like `start_latency=` |
-| `built_hardware.json` | the output directory, once the build met timing | The finished hardware and the inputs that built it: a testbench simulated in this directory runs on it without any build, and the same build again has nothing to do |
-
-Only the last one fixes the hardware. The others make the next build cheaper, and
-that build still synthesizes and sweeps the top you give it.
-
-- **Nothing changed, nothing runs.** The same build command on the same `--out_dir`
-  again, after a build that met timing, prints `Up to date: ...` and does nothing: no
-  elaboration, search or synthesis. It is the same build when the design sources the
-  build read (its Python files, and the files its import declares with `depends_on`),
-  the `-D` values, the build options (not `-j`, `--out_dir`, `--syn_cache` or
-  simulation options), the compiler's own code and its `PIPELINEC_*` / `PYPELINEC_*` /
-  `PYPELINE_*` environment variables are all unchanged. Anything else builds again,
-  and the build first says what changed. A design that reads a ROM image, or compiles
-  firmware, while it is imported declares those files, so editing them builds again
-  ([Code that runs during design import](pypeline_guide.md#code-that-runs-during-design-import)).
-  `--rebuild` builds anyway, for example after upgrading the synthesis tool or
-  changing a file the design reads without declaring it, which the comparison does not
-  cover. A `--sim` of that same top still builds; simulate a separate testbench file
-  instead to skip the build
-  ([Simulating a testbench on built hardware](#simulating-a-testbench-on-built-hardware)).
-- **Reusing a warm directory.** A later invocation pointed at the same `--out_dir`
-  that does need to build reuses the earlier run's warm sweep/build results instead of
-  paying for them again. So does an invocation pointed at a copy of that directory.
-- **One process at a time.** Never run two invocations in one `--out_dir` at the same
-  time. To run several from the same warm results, give each its own copy.
-- **Example.** The cycle-diff tool uses separate copies of one warm directory so its
-  native and VHDL runs agree on the same discovered pipeline latencies.
-- **Resuming.** If a run stops before it finishes, rerun it with the same `--out_dir` to
-  pick up where it left off. This helps with large designs and long synthesis sweeps.
-- **Reusing after edits.** A synthesis log is reused only for exactly the same inputs:
-  HDL bytes, constraints, part, tool and recipe.
-  - **Edits.** After you edit the design, each log whose inputs changed is set aside
-    (`<log>.stale`) and re-run, and the build says which input changed. Generated
-    VHDL is rewritten whenever its content changes.
-  - **Interrupted runs.** A run stopped during synthesis leaves a log with no input
-    record, and the next run sets it aside the same way.
-  - **Vivado** keeps its stricter rule: an errored or incomplete log stops the build
-    until you move that exact log aside. See
-    [SYN_DESIGN.md](SYN_DESIGN.md#synthesis-logs-in-the-output-directory).
-- **Sharing results between directories.** `--syn_cache DIR` adds a store that any
-  number of output directories share. A run whose exact inputs were synthesized for
-  another directory, or another build profile, reuses that result instead of
-  re-synthesizing. Entries are validated in full on every use. `--syn_cache_prune DAYS`
-  drops entries unused for that long, and deleting the store is always safe. See
-  [SYN_DESIGN.md](SYN_DESIGN.md#shared-synthesis-store---syn_cache-dir).
-- **Measurements instead of estimates.** Before estimating a function's delay or area,
-  a build checks the output directory and the store for an earlier synthesis of that
-  function's exact inputs, and uses it if found. It never runs the tool just to look.
-  A plan can therefore depend on what earlier builds left behind;
-  `--no_stored_measurements` turns this off. See
-  [SYN_DESIGN.md](SYN_DESIGN.md#stored-measurements).
-- **Estimated primitive widths.** A built-in add, subtract, equality or bitwise
-  operator at a width this tool and part haven't measured is estimated from the
-  widths they have, instead of synthesized on its own. AUTO_FSM still measures an
-  estimate close enough to its state budget to change a decision, and full-design
-  synthesis checks the result. `--no_primitive_delay_model` turns this off. See
-  [SYN_DESIGN.md](SYN_DESIGN.md#shared-operator-cache-cache).
-- **Results remembered from earlier builds.** A synthesizing build reuses what
-  earlier builds verified, piece by piece: AUTO_PIPELINE depths, AUTO_MULTI_CYCLE
-  counts, mini-sweep locks and whole MAIN implementations. A piece is reused only
-  for unchanged hardware on the same part and tool, at the same clock goal or as
-  the start for a higher one. The output directory's `latency_memory.json` holds
-  them, and with `--syn_cache` so does the store, which shares them across output
-  directories. Everything reused is confirmed by synthesis. `--latency_hints FILE`
-  supplies starting latencies from a file you keep, and `--no_latency_memory` turns
-  the memory off. See
-  [pypeline_guide.md](pypeline_guide.md#starting-latencies-the-latency-memory-and---latency_hints)
-  and [SWEEP_DESIGN.md](SWEEP_DESIGN.md#5-latency-memory).
-- **Simulating a testbench on built hardware.** See
-  [Simulating a testbench on built hardware](#simulating-a-testbench-on-built-hardware).
-- **Default and layout.** Without `--out_dir`, a new output directory is created inside
-  the current one. `built_in/` holds the VHDL for built-in operators and muxes, `<top>/`
-  (named by `--top`) holds the final top level (and, with `--module_prefix`, the `vhdl/`
-  copy of the final files), and code from each source file goes in a
-  directory named after that file's path. For example, code from
-  `examples/pypeline/blink.py` goes in `examples/pypeline/blink.py/`. This layout may
-  change ([#331](https://github.com/JulianKemmerer/PipelineC/discussions/331),
-  [#214](https://github.com/JulianKemmerer/PipelineC/discussions/214)). Use the manifests
-  in [Generated files and reports](#generated-files-and-reports) rather than relying on it.
+- **Nothing changed, nothing runs.** The same build command on the same `--out_dir`,
+  after a build that met timing, prints `Up to date: ...` and does nothing. That holds
+  while the design's sources (its Python files, and the files its import declares with
+  [`depends_on`](pypeline_guide.md#code-that-runs-during-design-import)), the `-D` values,
+  the build options (other than `-j`, `--out_dir`, `--syn_cache` and simulation options),
+  the compiler and its `PIPELINEC_*` / `PYPELINEC_*` / `PYPELINE_*` environment variables
+  are unchanged; otherwise the build says what changed and builds again. `--rebuild`
+  builds anyway, for example after upgrading the synthesis tool or editing a file the
+  design reads without declaring it. A `--sim` of the same top still builds; to skip the
+  build, [simulate a separate testbench file](#simulating-a-testbench-on-built-hardware).
+- **Reuse and resume.** A build in a directory that already holds results reuses them,
+  and so does a build in a copy of that directory. A run that stopped early picks up
+  where it left off when rerun with the same `--out_dir`. After an edit, only the
+  synthesis runs whose exact inputs changed are redone, and the build says which input
+  changed; their old logs are kept as `<log>.stale`. Vivado is stricter: an errored or
+  incomplete log stops the build until you move it aside
+  ([details](SYN_DESIGN.md#synthesis-logs-in-the-output-directory)).
+- **One process at a time.** Never run two invocations in one `--out_dir` at once; give
+  each its own copy of a warm directory.
+- **Sharing between directories.** `--syn_cache DIR` adds a store of synthesis results
+  that any number of output directories share: a run whose exact inputs were
+  synthesized for another directory reuses that result. `--syn_cache_prune DAYS` drops
+  entries unused that long, and deleting the store is always safe
+  ([details](SYN_DESIGN.md#shared-synthesis-store---syn_cache-dir)).
+- **Remembered latencies.** A synthesizing build remembers the pipeline depths, cycle
+  counts and implementations it verified (`latency_memory.json`, and the `--syn_cache`
+  store), and a later build of unchanged hardware starts from them; synthesis confirms
+  everything reused. `--latency_hints FILE` supplies starting latencies from a file you
+  keep, and `--no_latency_memory` turns the memory off
+  ([Starting latencies](pypeline_guide.md#starting-latencies-the-latency-memory-and---latency_hints)).
+  None of these results fix the hardware: the next build still synthesizes and checks
+  the top you give it.
+- **Layout.** `built_in/` holds the VHDL of built-in operators and muxes, `<top>/` the
+  final top level, and code from each source file goes in a directory named after that
+  file's path (`examples/pypeline/blink.py/`). The layout may change
+  ([#331](https://github.com/JulianKemmerer/PipelineC/discussions/331),
+  [#214](https://github.com/JulianKemmerer/PipelineC/discussions/214)): use the files in
+  [Generated files and reports](#generated-files-and-reports) instead of relying on it.
 
 ### Simulating a testbench on built hardware
 
@@ -1242,74 +1125,59 @@ pypelinec design_top.py --out_dir build_out           # synthesis and the timing
 pypelinec design_tb.py --sim --run all --out_dir build_out
 ```
 
-The second command builds nothing: no elaboration, AUTO_FSM search or synthesis. Native
-simulation of the testbench runs with the MAIN latencies, AUTO_PIPELINE depths,
-AUTO_MULTI_CYCLE counts, AUTO_FSM schedules and RAM plans recorded in
-`build_out/built_hardware.json`, and leaves the directory unchanged.
+The second command builds nothing. The testbench runs in native simulation with the
+pipeline depths, cycle counts, FSM schedules and RAM plans recorded in
+`build_out/built_hardware.json`, and leaves the directory unchanged. (Simulating the
+built file itself in its own directory builds it again, and `--comb` simulation never
+builds. To simulate the generated VHDL with `--cocotb --ghdl`, build the testbench top in
+an output directory of its own.)
 
-**Why not build the testbench instead.** A testbench drives the design with constants or
+**Why not build the testbench instead?** A testbench drives the design with constants or
 with `@sim_input` values that do not exist in hardware. Synthesis can then remove logic
 the testbench never exercises, and a sweep that trusts that timing removes pipeline
-stages the real design needs. A region whose own measured delay cannot meet the clock at
-the depth it was built, while the design met timing anyway, gets a build warning, and the
-latency memory does not remember it.
+stages the real design needs. A build that met timing only because such logic was
+removed gets a warning.
 
 The simulation stops with an error, instead of guessing, when:
-- a source file the build read, or a file its import declared with `depends_on`, has
-  changed since (rebuild the top first);
-- another version of the compiler built the hardware (rebuild the top first);
+- a source file the build read, or a file declared with `depends_on`, changed since, or
+  another version of the compiler built the hardware: rebuild the top first;
 - a design parameter both runs declare has a different value;
-- the testbench uses an AUTO_PIPELINE, AUTO_FSM, AUTO_MULTI_CYCLE or auto-pipelined RAM
-  the build never decided, at the testbench's clock goal when the build built it for
-  several goals, or has a `@MAIN` the sweep could pipeline that the build
-  never built. A testbench's own processes are
-  [simulation-only `@MAIN`s](pypeline_guide.md#simulation-only-mains) (`@MAIN` over
-  `@sim_input` or `@sim_output`), which need no build; so do stateful and `@wires` MAINs.
-  A tag the built design read but never used, such as a factory's unused alternative,
-  is allowed as long as the testbench only reads its `.latency`: it gets the value the
-  build read.
-
-This applies to native simulation without `--comb` of a file other than the one built in
-that directory. Simulating the built file itself in its own directory builds it again, as
-before; `--comb` simulation never builds. To simulate generated VHDL instead
-(`--cocotb --ghdl`), build the testbench top in its own output directory.
+- the testbench uses automatic hardware (an AUTO_PIPELINE, AUTO_FSM, AUTO_MULTI_CYCLE or
+  auto-pipelined RAM, or a `@MAIN` the sweep could pipeline) that the build never built,
+  or built only for another clock goal. Stateful and `@wires` `@MAIN`s need no build,
+  and neither do the testbench's own
+  [simulation-only `@MAIN`s](pypeline_guide.md#simulation-only-mains).
 
 ### Build modes and output options
 
 | Option | Meaning |
 |---|---|
-| *(no mode flag)* | Run the planned timing-driven pipeline sweep for each eligible `@MAIN` with a clock goal |
-| `--comb` | Keep the design combinational and run one timing characterization per clock |
-| `--no_synth` | Write the final VHDL and `vhdl_files.txt`. Skip whole-design synthesis and timing-driven pipelining. |
-| `--full_hier_syn` | Measure every hierarchy level individually instead of estimating its delay. Opaque `vhdl()` text still starts at zero. |
-| `--no_hier_syn` | Estimate hierarchy delays from primitive measurements and disable hierarchical fallback. Automatic multi-cycle and FSM decisions still receive required measurements. |
-| `--no_stored_measurements` | Estimate hierarchy delays and areas even when this `--out_dir` or the `--syn_cache` store holds an earlier synthesis of the same exact inputs (by default such a measurement replaces the estimate) |
-| `--no_primitive_delay_model` | Synthesize every built-in add, subtract, equality and bitwise operator at an unmeasured width, instead of estimating it from the widths this tool/part has measured |
-| `--latency_hints FILE` | Starting latencies for AUTO_PIPELINE / AUTO_MULTI_CYCLE tags, by tag key (a named tag's key is its name): a `latency_profile.json` from an earlier build, or `{"AUTO_PIPELINE": {key: N}, "AUTO_MULTI_CYCLE": {key: N}}`. Each is a start, like `start_latency=`. Repeatable; a result remembered at this goal takes precedence, and one remembered at a lower goal is a floor that a deeper hint starts above |
-| `--no_latency_memory` | Neither use nor update the results earlier builds verified (`latency_memory.json` and the `--syn_cache` store's pieces); `latency_profile.json` is still written and hints still apply |
-| `--pipeline_min_effort N` | After timing is met, allow up to N additional full-design runs to reduce register count; zero accepts the first passing result |
-| `--mult infer\|fabric` | Infer target multiplier/DSP primitives or force multipliers into fabric logic |
-| `--verilog` | Convert the final VHDL top to Verilog through GHDL and Yosys |
+| *(no mode flag)* | Timing-driven build: pipeline each eligible `@MAIN` to meet its clock goal |
+| `--comb` | Keep the design as written, with no automatic changes, and check its timing once per clock |
+| `--no_synth` | Write the final VHDL and `vhdl_files.txt`, with no synthesis |
+| `--top NAME` | Name the generated top-level entity (default `top`) |
+| `--module_prefix PREFIX` | Start the name of every other entity and package of the final files with `PREFIX` (such as `enc_`), so separate builds can share one project ([Two builds in one project](#two-builds-in-one-project)) |
+| `--verilog` | Also convert the final VHDL to Verilog, through GHDL and Yosys |
+| `--pins FILE` | Pin-constraint file for a full bitstream build ([Full bitstream builds](#full-bitstream-builds---pins)) |
+| `--rebuild` | Build even when the output directory's build is [up to date](#output-directories---out_dir) |
+| `-j N`, `--jobs N` | Synthesis runs (and AUTO_FSM search workers) at once. Each is a whole tool process, so lower it on a machine short of memory: Efinity place-and-route has used about 3.7 GB per run |
+| `--mult infer\|fabric` | Infer multiplier/DSP primitives, or force multipliers into fabric logic |
+| `--stop_on_over_capacity` | Vivado: stop at the first whole-design netlist that does not fit the device. Without it the build only warns, but still fails (`DOES NOT FIT`) if the netlist it ends on does not fit |
+| `--pipeline_min_effort N` | After timing is met, allow up to N more full-design runs to reduce the register count |
+| `--latency_hints FILE` | Starting latencies by tag key (a named tag's key is its name): a `latency_profile.json` from an earlier build, or `{"AUTO_PIPELINE": {key: N}, "AUTO_MULTI_CYCLE": {key: N}}` ([Starting latencies](pypeline_guide.md#starting-latencies-the-latency-memory-and---latency_hints)) |
+| `--no_latency_memory` | Neither use nor update the latencies earlier builds verified |
+| `--full_hier_syn` / `--no_hier_syn` | Synthesize every level of the hierarchy to measure its delay / estimate every level from primitive measurements |
+| `--no_stored_measurements` | Estimate delays and areas even where the output directory or `--syn_cache` store holds a synthesis of the same exact inputs |
+| `--no_primitive_delay_model` | Synthesize built-in operators at widths not yet measured, instead of estimating them from measured widths |
+| `--mux_delay_by_width` / `--no_mux_delay_by_width` | Make mux delay estimates depend on operand width, or not (the default depends on the tool) |
 | `--yosys_json` | Stop after writing the Yosys JSON netlist |
 | `--xo_axis` | Write the packaging script for a Vitis AXI-Stream `.xo` IP |
-| `--pins FILE` | Supply the pin-constraint file used for the final implementation (see [Full bitstream builds](#full-bitstream-builds---pins)) |
-| `--top NAME` | Change the generated top-level module name from `top` |
-| `--module_prefix PREFIX` | Start the name of every VHDL entity and package of the final files with `PREFIX` (for example `enc_`), except the `--top` entity, so the output of separate builds can share one project (see [Two builds in one project](#two-builds-in-one-project)) |
-| `--rebuild` | Build even when `--out_dir` already holds the timing-met build of this top from identical inputs (by default that build is up to date and nothing runs; see [Output directories](#output-directories---out_dir)) |
 
-`--mux_delay_by_width` and `--no_mux_delay_by_width` force mux timing-cache keys to
-include or ignore operand width. The default is backend-dependent: PyRTL uses its
-measured width-independent model, while the sky130 device model keys by width.
+How the delay-estimate options work: [SYN_DESIGN.md](SYN_DESIGN.md#stored-measurements).
 
-`-j N` / `--jobs N` limits concurrent synthesis processes, and the worker processes an
-AUTO_FSM area search builds its candidates in. Treat it primarily as a memory limit:
-each synthesis job is a complete vendor process, and each search worker is a copy of
-the compiler. Efinity place-and-route has been observed near 3.7 GB per leaf, so use
-`-j 1` on a memory-constrained machine. The AUTO_FSM result is the same at any `-j`.
-
-An implemented netlist with no timing paths is an error, commonly because all logic was
-optimized away and no top-level output remains. Mark intentionally path-free source with
-`@wires`; otherwise connect an observable output.
+An implemented netlist with no timing paths is an error, usually because all logic was
+optimized away and no top-level output remains. Connect an observable output, or mark
+intentionally path-free source with [`@wires`](pypeline_guide.md#just-wires-synthesis-hint-wires).
 
 ### Synthesis backends and target selection
 
@@ -1346,205 +1214,118 @@ comparisons, not signoff.
 
 ### Automatic implementation and sweeps
 
-The default planned sweep places cuts through eligible combinational logic and uses
-timing feedback to refine the result. Coarse mode instead treats the design as a single
-uniform slicing problem:
+The default sweep places pipeline registers through eligible combinational logic and
+refines them with timing feedback. Coarse mode instead treats the design as one uniform
+slicing problem:
 
 ```sh
-# Search a coarse latency range one cycle at a time
-pypelinec design.py --coarse --sweep --start 2 --stop 8
-
-# Write only the first planned placement; timing is not verified
-pypelinec design.py --no_sweep
+pypelinec design.py --coarse --sweep --start 2 --stop 8   # try 2 to 8 registers, one at a time
+pypelinec design.py --no_sweep                            # the first planned placement only: timing NOT verified
 ```
 
-`--no_sweep` performs zero sweep synthesis iterations and must never be described as a
-timing-passing build. The coarse sweep also has a known limitation on designs with many
-1–3-bit leaves at high cut counts: it can fail with an interior zero-bit-stage error ([#365](https://github.com/JulianKemmerer/PipelineC/issues/365));
-use the default planned sweep for those designs.
+The coarse sweep can fail on designs with many 1–3-bit operations at high register counts
+([#365](https://github.com/JulianKemmerer/PipelineC/issues/365)); use the default sweep for
+those designs.
 
-Automatic latency values depend on the workflow. A normal timing-driven build starts
-`AUTO_PIPELINE(start_latency=S)` at S, discovers the implemented value, and
-re-elaborates until every source read of `.latency` agrees with the hardware. A
-non-`--comb` native simulation uses that converged configuration. `--comb`,
-`--no_synth`, `--yosys_json`, and direct source simulation do not
-discover an unconstrained pipeline or FSM latency: `AUTO_PIPELINE`/`AUTO_FSM` read zero
-there unless a fixed pipeline latency applies. `AUTO_MULTI_CYCLE` reads `latency=`, else
-`start_latency=`, else one. An automatic RAM without a fixed or selected plan uses its
-mandatory one-cycle synchronous baseline. Fixed `AUTO_PIPELINE(latency=N)` and RAM
-latencies are honored in every mode.
+**Which latency the source sees.** A timing-driven build starts each `AUTO_PIPELINE` at
+its `start_latency=` (else 0), finds the depth it needs, and elaborates the source again
+until every `.latency` the source reads matches the hardware; a later native simulation
+of the build uses the same values. `--comb`, `--no_synth`, `--yosys_json` and plain
+source simulation choose nothing: there an `AUTO_PIPELINE` or `AUTO_FSM` reads 0, an
+`AUTO_MULTI_CYCLE` reads `latency=`, else `start_latency=`, else 1, and an automatic RAM
+uses its one-cycle baseline. A fixed `latency=` holds in every mode.
 
-Automatic features add these controls and reports:
-
-- `AUTO_PIPELINE` and `AUTO_MULTI_CYCLE` participate in the latency feedback pass.
-  `sweep_history.json` records the actual cuts, constraints, timing measurements, final
-  outcome, and confirmation run. Fixed `latency=` remains fixed; `max_latency=` is a hard
-  limit.
-- `AUTO_COMB_AREA_OPT` and `AUTO_COMB_DELAY_OPT` write
-  `auto_comb_area_opt_report.json` / `auto_comb_delay_opt_report.json` and candidate
-  source under `auto_comb_opt_generated/`.
-- `AUTO_FSM` writes generated implementations, schedules and `.provenance.json`
-  source maps under `auto_fsm_generated/` for debugging generated hardware.
-  `--auto_fsm_budget_scale` sets the initial fraction of one clock available to a
-  state. `--auto_fsm_no_area_sweep`, `--auto_fsm_abstract_area`,
-  `--auto_fsm_sweep_debug`, repeatable `--auto_fsm_open SUBSTR`, repeatable
-  `--auto_fsm_unshare SUBSTR=N`, and `--auto_fsm_ctl {auto,v3,v2,onehot}` are
-  diagnostic/A-B controls; the defaults perform the normal minimum-area search and
-  automatically select a control encoding.
-- Auto-pipelined RAM plan search supports Vivado and the ECP5 open-tools flow.
-  Target-specific BRAM geometry is resolved before choosing plans, including fixed
-  latency builds. Passing candidates rank by total latency, then BRAM/LUT/register
-  counts; Vivado area ranking counts each RAMB36 as two RAMB18 units and excludes
-  the overlapping Block RAM Tile subtotal. Raw Vivado RAMB18/RAMB36/LUT/FF/DSP and
-  ECP5 DP16KD/LUT4/DFF counts remain visible in the reports.
-  Selected plans also appear in `sweep_history.json`, while
-  `auto_pipeline_ram_history.json` records all tried plans, frequencies, resources, and
-  the winner. Two-writer inferred memories use a shared variable and separate clocked
-  port processes; `--cocotb --ghdl` supplies their required `-frelaxed` option.
+**Reports.** `sweep_history.json` records every timing iteration and the result.
+`AUTO_COMB_AREA_OPT` / `AUTO_COMB_DELAY_OPT` write `auto_comb_area_opt_report.json` /
+`auto_comb_delay_opt_report.json`, with candidate source under `auto_comb_opt_generated/`.
+`AUTO_FSM` writes its generated implementations, schedules and source maps under
+`auto_fsm_generated/`; `--auto_fsm_budget_scale` sets the starting fraction of a clock a
+state may use, and the other `--auto_fsm_*` options are diagnostics. Automatic RAM plans
+(Vivado and the ECP5 open-source flow) appear in `sweep_history.json`, and
+`auto_pipeline_ram_history.json` records every plan tried, with its frequency and
+resources.
 
 ### Generated files and reports
 
-The output directory contains intermediate sweep shapes as well as the final design.
-Consume the explicit manifests and indexes instead of globbing generated directories:
+The output directory also holds intermediate results of the sweep. Use these files
+instead of globbing its directories:
 
-- `vhdl_files.txt` is the authoritative list of final VHDL sources. It is one
-  whitespace-separated line of absolute paths and can be used as a GHDL response-file
-  list. The packages come first, but the entity files are not in compile order
-  (parents are listed before the entities they instantiate), so give the list to a
-  tool that resolves the order itself: `ghdl -i` then `ghdl -m`, a ModelSim project
-  with `project calculateorder` (what `--modelsim` does), or Vivado `read_vhdl`.
-  Analyzing it one file at a time in list order (`ghdl -a`, bare `vcom`) fails. Do not
-  compile a directory glob: it can mix incompatible timing variants left by sweep
-  iterations.
-- `top/top.vhd` is the stable public top after final timing selection.
-  `c_structs_pkg.pkg.vhd` contains translated structs, arrays, enums, and conversions;
-  `global_wires_pkg.pkg.vhd` contains shared-global records.
-- `name_index.log` maps emitted entities, types, helpers, instances, wires, shortened
-  names, source paths/lines, generated sources, and pipeline variants back to Pypeline
-  source. Use it instead of parsing a generated identifier or timing hash.
-- `diagram.html` is the design diagram: open it in a browser to see the files, MAINs,
-  global wires and call hierarchy ([Viewing the design](#viewing-the-design)). Every
-  build writes it; a build that stops early leaves none.
-- `pypeline_generated_source/` contains navigable Python source for generated interface,
-  cast, byte-conversion, and other helper functions.
-- `<top>/sweep_history.json` records every whole-design timing iteration and its final
-  verified or unverified status.
-- `latency_profile.json` (synthesizing builds of Pypeline designs) records what the build
-  built for each AUTO_PIPELINE / AUTO_MULTI_CYCLE and whether that met timing. Copy it to
-  keep as a `--latency_hints` file. `latency_memory.json` holds the verified results
-  (depths, counts, mini-sweep locks, MAIN implementations) later builds reuse; deleting
-  it is always safe.
-- `built_hardware.json` (synthesizing builds of Pypeline designs that met timing) records
-  what native simulation needs from the build: every MAIN latency, AUTO_PIPELINE depth,
-  AUTO_MULTI_CYCLE count, AUTO_FSM schedule and RAM plan, the `.latency` values the
-  design read for tags it never instantiated, the hashes of the sources the build
-  read (including the files its import declared with `depends_on`), and the build's
-  other inputs (options, `-D` values, compiler). A testbench
-  simulated in this output directory runs on this hardware
-  ([Simulating a testbench on built hardware](#simulating-a-testbench-on-built-hardware)),
-  and the same build again is up to date
-  ([Output directories](#output-directories---out_dir)). A new build in the directory
-  removes it first.
-- `clock_crossings.log` (and `clock_crossings.json` for scripts) lists every async wire
-  leaf and global FIFO of a Pypeline design, with its clocks, kind, hardware, depth and
-  source line ([The crossing report](pypeline_guide.md#the-crossing-report)).
-- `software/pypeline_host_types.py` is a standalone standard-library-only Python module for
-  types registered by byte serialization or `host_export(...)`. Copy it beside host
-  software; exported structs are namedtuples with `zero()`, `_replace`, `to_bytes`,
-  `from_bytes`, and `BYTE_LENGTH`, while exported enums are `IntEnum`s.
-- `software/firmware/` holds the Makefile, sources, generated firmware inputs,
-  ELF and any device archive for a RISC-V design that builds firmware during import. Copy this
-  project to rebuild the firmware. The [firmware guide](../include/pypeline/riscv/pypeline_riscv_guide.md#building-firmware)
-  describes the export.
+- `vhdl_files.txt`: the final VHDL sources, as one line of absolute paths. The packages
+  come first, but the entities are not in compile order, so give the list to a tool that
+  orders files itself: `ghdl -i` then `ghdl -m`, Vivado's `read_vhdl`, or a ModelSim
+  project with `project calculateorder`. Analyzing the files one at a time in list order
+  (`ghdl -a`, bare `vcom`) fails, and a glob of the directory can mix in leftover variants
+  from sweep iterations.
+- `top/top.vhd`: the top-level entity. `c_structs_pkg.pkg.vhd` holds the struct, array
+  and enum types and their conversions, `global_wires_pkg.pkg.vhd` the global wire records.
+- `name_index.log`: maps every generated name (entities, types, instances, wires,
+  pipeline variants) back to the Pypeline source it came from. Use it instead of parsing
+  generated names.
+- `diagram.html`: the design diagram ([Viewing the design](#viewing-the-design)).
+- `pypeline_generated_source/`: Python source of generated helper functions (interface
+  wiring, casts, byte conversions).
+- `<top>/sweep_history.json`: every whole-design timing iteration and the final status.
+- `latency_profile.json`: what a synthesizing build built for each AUTO_PIPELINE and
+  AUTO_MULTI_CYCLE, and whether it met timing; keep a copy to use as `--latency_hints`.
+  `latency_memory.json` holds the verified results later builds reuse; deleting it is
+  always safe.
+- `built_hardware.json`: written when a build meets timing. It records the built
+  latencies, schedules and RAM plans and the inputs that built them, so a testbench can
+  [simulate on the built hardware](#simulating-a-testbench-on-built-hardware) and the same
+  build again is [up to date](#output-directories---out_dir).
+- `clock_crossings.log` (and `.json`): every async wire and global FIFO, with its clocks,
+  depth and source line ([The crossing report](pypeline_guide.md#the-crossing-report)).
+- `software/pypeline_host_types.py`: a standalone, standard-library-only Python module
+  with the [types the design exports](pypeline_guide.md#host-type-export-declarations),
+  for host software: structs as namedtuples with `zero()`, `to_bytes`, `from_bytes` and
+  `BYTE_LENGTH`, enums as `IntEnum`s.
+- `software/firmware/`: the firmware project (Makefile, sources, ELF) of a RISC-V design
+  that builds firmware while it is imported
+  ([firmware guide](../include/pypeline/riscv/pypeline_riscv_guide.md#building-firmware)).
 
-Timing-specific generated entities are not a stable integration API. Depend on the
-stable top, import record declarations from `c_structs_pkg`, or add a small scalar-port
-wrapper when external HDL needs a durable boundary.
+Only the top level is a stable interface: other generated entity names change with
+timing. Instantiate the top, use the types in `c_structs_pkg`, or add a small wrapper
+with scalar ports when external HDL needs a durable boundary.
 
 ### Viewing the design
 
-Every build writes `diagram.html` into `--out_dir` and prints its path
-(`Design diagram: ...`). It is one self-contained page: open it in any browser,
-offline, with nothing to install. Each view is one level of your code's hierarchy,
-and by default it is drawn the way you would sketch that block next to a description
-of it: the data path between the blocks it calls, named as your code names it, with
-the details below one click away.
+Every build writes `diagram.html` and prints its path (`Design diagram: ...`). It is one
+self-contained page: open it in any browser, offline. Each view is one level of your
+code's hierarchy, drawn the way you would sketch it: the blocks a function calls and the
+data paths between them, named as your code names them.
 
-- **Left pane:** *whole design* and the top `.py` file both open the design view;
-  below them are the files the top file imports, each with its `@MAIN`s. Expand a
-  MAIN to walk its instance hierarchy.
-- **Design view:** the MAINs, global instances, FIFOs and top-level pins, joined by
-  the global wires between them. Each wire field is drawn in the direction it flows.
-  Pins that an `@wires` I/O MAIN packs into one global wire (the `tdata`, `tkeep`,
-  `tlast` and `tvalid` of an AXIS port) are drawn as the one port they form,
-  `s_axis`. Click another file to see only its MAINs and what they connect to; the
-  banner at the top links back.
-- **Function views:** click a MAIN or a block to see that function's graph: its
-  inputs on the left, its outputs on the right, and the functions it calls in
-  between, each labeled with its latency (`L=n`) and, after synthesis, its measured
-  delay. A function returning a struct has an output per field, as a Python function
-  returning several values does. Click a block to go down a level, and a global wire
-  read or write to jump to the other end of the wire. The breadcrumb and the
-  browser's back button go back up. A generated interface function shows the name
-  you gave the function it was made from.
-- **Wires:** hover an edge to see its wire's name and type, `x: frag_t (290b)`, or
-  for an edge that bundles several wires, each of them; the edge lights up, and
-  hovering a block lights up all its edges. A wire is named as your code names it:
-  `p.second` for a field of a call's result, `o.first` for a field it fills in, a
-  variable, or, with no name in the code, by its two ends,
-  `make_pair.first → bump.v`. Each edge is labeled with its wires' names, the fields
-  of one variable on one line (`result: valid, data`); untick **wire labels** to hide
-  the labels, or right-click an edge to hide or show just its label; *filters* picks
-  whether a label says the name, the type or both. Types show the names your modules
-  give them (`axis_if_t.fwd_t`). An edge through a `Feedback` or a register is
-  dashed.
-- **Logic blocks:** operators (`+`, `==`, muxes, ...) and registers are grouped:
-  each connected cluster of them is one block, a cloud when it is combinational. An
-  operator the compiler implements with a call (the default soft comparator for
-  `<`) counts as the operator. Hover to see what a block holds.
-- **Colors:** one color per clock domain, with a legend. A wire between clock domains
-  is red.
-- **filters** sets what each view leaves out, by kind: inputs, outputs, registers,
-  global wire reads and writes, feedback data, `Feedback` edges, wiring (`@wires`
-  functions and MAINs, casts, MAINs and operators with no logic), operators,
-  constants, and other files' MAINs. Each kind can be shown, or hidden either with
-  its edges passing straight through or with its edges; operators and registers can
-  also be grouped. Inputs, outputs, registers, wire reads and writes, and `Feedback`
-  edges also choose by [interface](pypeline_guide.md#bidirectional-ports-interface)
-  role: forward (streams `{data, valid}` and `.fwd_t`), feedback (`.fb_t`) or plain.
-  So *inputs: hide, all but forward* keeps only the stream inputs. By default:
-  - feedback data (an interface's `ready`, whatever carries it) is hidden, and so is
-    a `Feedback` edge carrying an `.fb_t`, while forward data fed back to an earlier
-    call stays;
-  - in a view whose inputs and outputs both include forward interfaces, the plain
-    ports beside them are sideband and hidden (an `aad_len` next to the streams); a
-    view without such interfaces keeps its plain ports;
-  - wiring passes through, operators and registers are grouped, logic that feeds
-    nothing drawn is hidden, and constants are hidden.
+- **Left pane:** *whole design* and the top `.py` file open the design view; below them
+  are the files the top imports, each with its `@MAIN`s. Expand a `@MAIN` to walk its
+  instance hierarchy.
+- **Design view:** the `@MAIN`s, global instances, FIFOs and top-level pins, joined by the
+  global wires between them, each field drawn in the direction it flows. Click a file to
+  see only its `@MAIN`s and what they connect to.
+- **Function views:** click a `@MAIN` or a block to see its function's graph: inputs on
+  the left, outputs on the right, and the functions it calls in between, labeled with
+  their latency (`L=n`) and, after synthesis, measured delay. Click a block to go down a
+  level, or a global wire read or write to jump to the wire's other end; the breadcrumb
+  and the browser's back button go back up.
+- **Wires and blocks:** hover an edge for its name and type (`x: frag_t (290b)`). Edges
+  are named as your code names the values (`p.second`, `result: valid, data`), and an
+  edge through a `Feedback` or a register is dashed. Operators and registers are grouped
+  into logic blocks, a cloud when combinational. Each clock domain has its own color,
+  and a wire between clock domains is red.
+- **filters** chooses what each view shows: inputs, outputs, registers, wire reads and
+  writes, feedback (such as an interface's `ready`), sideband ports, wiring-only
+  functions, operators, constants and other files' `@MAIN`s. By default feedback,
+  sideband ports and constants are hidden, and operators are grouped; the browser
+  remembers your settings. Right-click a node to hide it (**N hidden** lists them).
+- **hardware scale** sizes each block by its delay and bus width, and in a synthesizing
+  build lays out pipelinable functions along a time axis.
+- **find instance** searches instance names, **source** opens the function in VS Code
+  (Ctrl- or Cmd-click a block for its call site), and **copy as Mermaid** copies the view
+  as a Mermaid `flowchart` for a README, as in the
+  [RISC-V library guide](../include/pypeline/riscv/pypeline_riscv_guide.md#the-datapath).
 
-  The browser remembers the settings.
-- **Hiding one node:** right-click it. **N hidden** lists what you hid, to show it
-  again; a MAIN's checkbox in the left pane hides it too.
-- **hardware scale:** sizes each block by its delay (width) and bus width (height).
-  In a synthesizing build, a function the compiler can pipeline also gets a time
-  axis: each block starts at the time its inputs arrive.
-- **find instance** searches instance names. **source** opens the current function in
-  VS Code; Ctrl- or Cmd-click a block to open its call site. **copy as Mermaid**
-  copies the current view as a Mermaid `flowchart`, for a README: the blocks, and
-  the edges with the labels the view shows, inputs in a column on the left and
-  outputs on the right. The blocks keep the view's left-to-right order, loops
-  included. The [RISC-V library guide](../include/pypeline/riscv/pypeline_riscv_guide.md#the-datapath)
-  shows one.
-
-The page does not show AUTO_PIPELINE or AUTO_FSM internals. An AUTO_FSM call site is
-one block. C designs get the same page, with whole global wires rather than fields.
-
-To share the diagram, send `diagram.html` by itself: it needs no other file from the
-output directory and loads nothing from the network. It contains the build machine's
-file paths and the design's function, wire and type names, and its **source** links
-open only where those paths exist. GitHub shows a committed `.html` file as source
-text; a repository's GitHub Pages site serves it as a page. How it is built:
-[`DIAGRAM_DESIGN.md`](DIAGRAM_DESIGN.md).
+The page does not show the inside of AUTO_PIPELINE or AUTO_FSM implementations; an
+AUTO_FSM call site is one block. C designs get the same page. To share the diagram, send
+`diagram.html` alone: it needs no other file and loads nothing from the network, but it
+contains the build machine's file paths and the design's names.
 
 ### Using the output in an existing project
 
@@ -1577,11 +1358,9 @@ projects built this way, with a Makefile and a Vivado batch script respectively.
 
 ### Two builds in one project
 
-Names in the generated HDL are unique within one build only. Two builds can declare
-the same entity or package name (every build has a `c_structs_pkg`) with different
-contents, and a project that holds both then fails, or silently uses one build's text
-for both: Verilator keeps one of two same-named modules, Yosys stops with
-"Re-definition of module", and GHDL replaces the first `c_structs_pkg` with the second.
+Names in the generated HDL are unique within one build only. Two builds can declare the
+same entity or package name (every build has a `c_structs_pkg`) with different contents,
+and a project holding both then fails, or silently uses one build's text for both.
 Giving each build a prefix makes its names its own:
 
 ```sh
@@ -1589,24 +1368,20 @@ pypelinec core.py --top core_enc --module_prefix enc_ -D DESIGN=encrypt --verilo
 pypelinec core.py --top core_dec --module_prefix dec_ -D DESIGN=decrypt --verilog
 ```
 
-* **What is renamed.** Every entity and package the final files declare, and every
-  reference to them, except the `--top` entity: generated entities, the clock-crossing
-  entities, the built-in FIFOs, `c_structs_pkg` and `global_wires_pkg` (`enc_c_structs_pkg`,
-  and so on). `--verilog` converts those files, so each Verilog module gets the prefix.
-  The top keeps its name, which is the one instance a project makes.
-* **Where.** The renamed files are written to `<out_dir>/<top>/vhdl/`, with the prefix on
-  their file names too, and `vhdl_files.txt`, `read_vhdl.tcl` and `pipelinec_top.qip` list
-  that directory. The build itself, its caches and its timing reports keep the names
-  without a prefix, so a prefix does not cost a re-synthesis.
-* **Choosing the prefix.** Start with a letter, then letters, digits and single
-  underscores (`enc_`). Choose one per build that is unique in your project, and keep
-  each build's `--top` name unique as well. A prefix that would rename a name onto
-  another name the design uses is refused.
-* **Hand-written wrappers.** VHDL that uses a build's types names its package with the
-  prefix (`use work.enc_c_structs_pkg.all;`). Type names keep no prefix, so a wrapper that
-  uses two builds' packages names a type that both declare through its package
-  (`work.enc_c_structs_pkg.<type>`): `use ... .all` of both hides a name they share. A
-  VHDL-only project can skip the prefix and compile each build into a library of its own.
+* **What is renamed:** every entity and package the final files declare, and every
+  reference to them (`enc_c_structs_pkg`, and so on), except the `--top` entity, which a
+  project instantiates by its own name. With `--verilog`, each Verilog module gets the
+  prefix too.
+* **Where:** the renamed files are written to `<out_dir>/<top>/vhdl/`, and
+  `vhdl_files.txt`, `read_vhdl.tcl` and `pipelinec_top.qip` list that directory. The build
+  itself keeps the unprefixed names, so a prefix costs no re-synthesis.
+* **Choosing the prefix:** a letter, then letters, digits and single underscores
+  (`enc_`), unique to each build in your project; keep each build's `--top` unique too.
+* **Hand-written wrappers** name a build's package with the prefix
+  (`use work.enc_c_structs_pkg.all;`). Type names have no prefix, so a wrapper using two
+  builds' packages names a shared type through its package
+  (`work.enc_c_structs_pkg.<type>`). A VHDL-only project can instead skip the prefix and
+  compile each build into a library of its own.
 
 ### Full bitstream builds: `--pins`
 
