@@ -48,7 +48,10 @@ Test commands are under [Testing](#testing).
   shifts line numbers makes a later pass read the wrong block. Edit between runs, or run
   from a frozen copy that includes everything the repo ships (`cache/`, data files).
 - **One `pypelinec` process per output directory.** Copy a warm directory to reuse it in
-  parallel; don't add locking.
+  parallel; don't add locking. A C build reusing an output directory silently builds
+  the old source
+  ([#82](docs/issues_inventory.md#11-82i82-reusing---out_dir-silently-builds-the-old-c-code)):
+  use a fresh one after editing C.
 - **Python 3.8 is supported:** use no newer syntax. Scripts that edit source by `ast` offsets must check
   the text at each offset (3.8 misreports columns inside f-strings).
 - **Long runs** (sweeps, hardware runs, big test selections) go in the background only
@@ -96,8 +99,10 @@ Test commands are under [Testing](#testing).
 - A feature that fits a section of an existing design doc goes in that doc's module. A
   new `src/X.py` is only for a genuinely new subsystem, with its own `docs/X_DESIGN.md`.
   If code lands in another module than its doc text, move the text to that module's doc.
-- Check import constraints: native simulation (`pypeline_sim.py`) never imports
-  `PY_TO_LOGIC`, so code it runs can't live there.
+- Check import constraints: plain native simulation never imports `PY_TO_LOGIC`
+  (`pypeline_sim.py` loads it only to align stages around a `@pipeline_latency`
+  function, [Fixed User Pipelines](docs/pypeline_sim_DESIGN.md#fixed-user-pipelines)),
+  so code every native run needs can't live there.
 - The C front end is intentionally undocumented for now: plan no design docs for it.
 
 ### Layering rules
@@ -142,7 +147,8 @@ Test commands are under [Testing](#testing).
   times slower; declaring imported files with `pypeline.depends_on` caught the same
   edits without slowing it.)
   Run A and B once each, from frozen copies, with the same command and fresh output
-  directories. Only a cost far beyond load noise is a finding: don't serialize or repeat
+  directories (or two copies of one warm directory when the step needs a prior build).
+  Only a cost far beyond load noise is a finding: don't serialize or repeat
   runs to settle a few percent. Time compiler or simulator changes only.
 - **Verify each thing once.** The plan names each run at the step that first needs it;
   later steps rerun only the tests of what they changed, and the final check reruns
@@ -219,17 +225,19 @@ Test commands are under [Testing](#testing).
 ## Writing Pypeline designs and libraries
 
 - **Synthesize what you build.** Native simulation (`sim_call`, `--sim` without
-  `--cocotb`) runs the design as Python, never through the `PY_TO_LOGIC` elaborator, so
-  it misses errors like the next two. Register a `*_synth_top.py` synthesis test for each
+  `--cocotb`) runs the design as Python and writes no VHDL; it elaborates only the
+  callers of a `@pipeline_latency` function, so it misses errors like the next two.
+  Register a `*_synth_top.py` synthesis test for each
   new reusable block, and one for the composed top level: per-block tests miss the
   cross-module paths that often set the clock rate.
-- **VHDL reserved words fail only at synthesis.** Don't name `@enum` members or `@struct`
-  fields `release`, `reject`, `register`, `next`, `block`, `open`, `range`, `wait`, `file`,
-  `label`, `null` or another reserved word (locals are renamed with a warning: grep logs
-  for `not a legal VHDL identifier`, don't trust the exit code). VHDL ignores case, so an
-  `@enum` member must not match a parameter of a function using it: `READ_DATA` next to a
-  `read_data` port fails GHDL
+- **`@enum` member names reach the VHDL unchanged,** so a bad one fails only when a tool
+  reads the VHDL (GHDL or synthesis). Don't name a member `release`, `reject`,
+  `register`, `next`, `block`, `open`, `range`, `wait`, `file`, `label`, `null` or
+  another reserved word. VHDL ignores case, so a member must not match a parameter of a
+  function using it either: `READ_DATA` next to a `read_data` port fails GHDL
   ([#358](docs/issues_inventory.md#29-358i358-enum-member-names-clash-with-other-vhdl-names)).
+  Struct fields and locals are renamed instead (`next` becomes `next_v`); locals warn,
+  so grep logs for `not a legal VHDL identifier` rather than trusting the exit code.
 - **Ternary branches must have identical types:** a bare literal gets its minimum width,
   so `CONST if c else x16` fails for `CONST = 1`. Bind it to a typed local first
   (`k: uint16_t = CONST`).
@@ -280,7 +288,8 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
 - **Select a test by category and exact name:** names repeat across categories, and a bare
   `-t NAME` picks one of them. No numeric `-t` indices (their order can differ from
   `--list`'s); `--list` ignores `-t` and `-k`.
-- **One `-t` and one `-k` per run:** repeating them builds no list, so run names
+- **One `-t` and one `-k` per run:** a repeated one keeps only its last value, so run
+  names
   separately, and don't assume a substring selects every mode of a feature
   ([selection review](docs/code_reviews/tests_review/TEST_REVIEW.md#4-fix-targeting-before-changing-coverage)).
 - **Run new or changed tests through the runner:** a direct run skips the category checks
@@ -438,7 +447,8 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
 - **When you find a bug to address later,** draft a GitHub issue: a title, what happens
   with a minimal reproducing snippet, the observed effect and any workaround. If an issue
   and reproducer already cover the same bug, extend them; otherwise add an entry to
-  [`docs/issues_inventory.md`](docs/issues_inventory.md) at its rank and register a
+  [`docs/issues_inventory.md`](docs/issues_inventory.md) at its
+  [rank](docs/issues_inventory.md#ranking) and register a
   reproducer in `known_issues_tests.py`. The number can stay TBD until the issue exists.
 - **File the general case:** find the condition the code branches on
   ([Find the trigger in the code](#write-tests)) and try the other forms that reach it. A
