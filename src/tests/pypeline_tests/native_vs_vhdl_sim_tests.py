@@ -240,8 +240,10 @@ NON_COMB_TEST_FILES = [
     # Same indexed compound reads and sharing arithmetic through scheduled FSMs.
     ("self_check_auto_fsm_select_share_test.py", INST_DIR, []),
     # Unchanged canonical Poly1305, two lanes, independent Python vectors.
-    # Epilogue measured 2165–2501 s idle and 6622 s with two Vivado builds
-    # sharing the machine, against the category's 7200 s timeout.
+    # Epilogue measured 3580 s alone on 4 cores (Python 3.14, Yosys 0.48+51,
+    # working tree based on dec54c45): FSM search ~1050 s, sky130 Yosys
+    # synthesis of the top ~2400 s. With a native_sim -j 3 run sharing the
+    # machine it exceeded the category's 7200 s timeout.
     ("self_check_auto_fsm_poly1305_test.py", INST_DIR, ["-D", "KERNEL=epilogue"]),
     # Forced descent's width-halving equivalents through the real scheduled
     # FSM: a 0.1 budget scale (4 ns states at 25 MHz) makes the 32-bit

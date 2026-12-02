@@ -52,8 +52,13 @@ Test commands are under [Testing](#testing).
   the old source
   ([#82](docs/issues_inventory.md#11-82i82-reusing---out_dir-silently-builds-the-old-c-code)):
   use a fresh one after editing C.
-- **Python 3.8 is supported:** use no newer syntax. Scripts that edit source by `ast` offsets must check
-  the text at each offset (3.8 misreports columns inside f-strings).
+- **Python 3.10 through the newest release are supported:** use no syntax or standard
+  library newer than 3.10 unguarded. From 3.14, annotations are evaluated only when read:
+  read closures and module annotations through `pypeline._closure_values` and
+  `_module_annotations`, never `__closure__` or `globals()["__annotations__"]`
+  ([lazy annotations](docs/pypeline_DESIGN.md#lazy-annotations-python-314)). Scripts that
+  edit source by `ast` offsets must check the text at each offset (before 3.12, columns
+  inside f-strings can be wrong).
 - **Long runs** (sweeps, hardware runs, big test selections) go in the background only
   when you have relevant work to do meanwhile that doesn't affect them; otherwise block,
   or wait for the completion notification. Don't poll logs or process status, and don't

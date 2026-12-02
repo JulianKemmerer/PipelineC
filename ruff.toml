@@ -1,3 +1,6 @@
+# The oldest supported Python (docs/README.md#quick-start)
+target-version = "py310"
+
 [lint]
 
 extend-select = [

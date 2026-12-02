@@ -88,8 +88,8 @@ async def exact_final_vhdl_divider(dut):
     dut.input_dividend.value = 0
     dut.input_divisor.value = 1
     dut.input_valid.value = 0
-    await Timer(1, units="ns")
-    cocotb.start_soon(Clock(dut.clk, 10, units="ns").start(start_high=False))
+    await Timer(1, "ns")
+    cocotb.start_soon(Clock(dut.clk, 10, "ns").start(start_high=False))
 
     seen = []
     flush = latency + 3
@@ -113,7 +113,7 @@ async def exact_final_vhdl_divider(dut):
         # at the first sampled edge as well.
         input_index = cycle if latency == 0 else cycle + 1 - latency
         if input_index < 0:
-            await Timer(1, units="ps")
+            await Timer(1, "ps")
             continue  # uninitialized pipeline warm-up may legally be U/X
         expected_valid = (
             int(schedule[input_index][0]) if input_index < len(schedule) else 0
@@ -124,7 +124,7 @@ async def exact_final_vhdl_divider(dut):
             f"{expected_valid} (input cycle {input_index}, latency {latency})"
         )
         if not expected_valid:
-            await Timer(1, units="ps")
+            await Timer(1, "ps")
             continue
 
         dividend, divisor = schedule[input_index][1:]
@@ -139,7 +139,7 @@ async def exact_final_vhdl_divider(dut):
         seen.append((dividend, divisor, got_q, got_r))
         # Leave cocotb's read-only phase before the next iteration drives a
         # new transaction.
-        await Timer(1, units="ps")
+        await Timer(1, "ps")
 
     assert len(seen) == len(expected_outputs), (
         f"pipeline flush produced {len(seen)} valid outputs; expected "

@@ -160,8 +160,14 @@ def test_explicit_split_struct_hw_func_simulates():
 
 
 # ── declaration errors ──
+def _raw_namedtuple(name, anns):
+    # NamedTuple's functional form: type(name, (NamedTuple,), ...) worked only
+    # while NamedTuple was a class (Python 3.8)
+    return NamedTuple(name, list(anns.items()))
+
+
 def _iface_from(name, anns):
-    return lambda: interface(type(name, (NamedTuple,), {"__annotations__": anns}))
+    return lambda: interface(_raw_namedtuple(name, anns))
 
 
 def _expect(fn, exc, needle):
@@ -178,14 +184,14 @@ def test_plain_struct_rejects_directional_fields():
     interface inside it is meaningless -- caught at declaration, not later."""
     _expect(
         lambda: struct(
-            type("bad_fb_t", (NamedTuple,), {"__annotations__": {"x": Feedback[uint1_t]}})
+            _raw_namedtuple("bad_fb_t", {"x": Feedback[uint1_t]})
         ),
         TypeError,
         "only meaningful in an @interface",
     )
     _expect(
         lambda: struct(
-            type("bad_if_t", (NamedTuple,), {"__annotations__": {"x": bus_if_t}})
+            _raw_namedtuple("bad_if_t", {"x": bus_if_t})
         ),
         TypeError,
         "use @interface for bundles",
@@ -195,9 +201,9 @@ def test_plain_struct_rejects_directional_fields():
 def test_interface_declaration_errors():
     # A raw (undecorated) NamedTuple sidesteps @struct's check, so @interface
     # still validates nested plain types itself -- including several levels down.
-    raw_fb = type("raw_fb", (NamedTuple,), {"__annotations__": {"x": Feedback[uint1_t]}})
-    raw_if_t = type("raw_if_t", (NamedTuple,), {"__annotations__": {"x": bus_if_t}})
-    raw_deep = type("raw_deep", (NamedTuple,), {"__annotations__": {"inner": raw_if_t}})
+    raw_fb = _raw_namedtuple("raw_fb", {"x": Feedback[uint1_t]})
+    raw_if_t = _raw_namedtuple("raw_if_t", {"x": bus_if_t})
+    raw_deep = _raw_namedtuple("raw_deep", {"inner": raw_if_t})
 
     _expect(_iface_from("a_if_t", {"f": raw_if_t}), InterfaceError, "use @interface")
     _expect(_iface_from("e_if_t", {"f": raw_deep}), InterfaceError, "use @interface")

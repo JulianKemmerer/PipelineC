@@ -33,8 +33,7 @@ as are an unknown name, a name given twice, or a missing feedforward arg.
 
 Mechanism: the pass analyzes the AST and *generates real source*, exec'd into a
 synthetic module registered in `sys.modules` + `linecache`, so native simulation
-and PY_TO_LOGIC elaboration consume one artifact and cannot disagree. Python 3.8
-compatible (no `ast.unparse`).
+and PY_TO_LOGIC elaboration consume one artifact and cannot disagree.
 """
 
 import ast
@@ -57,6 +56,8 @@ from pypeline import (
     hw_func,
     struct,
     _describe,
+    _EMPTY_CELL,
+    _closure_values,
     _name_digest,
     _name_identity,
     _replace_name_info,
@@ -313,12 +314,11 @@ class _Emitter:
 
 def _func_eval_ns(orig):
     ns = dict(getattr(orig, "__globals__", {}))
-    if orig.__closure__:
-        for name, cell in zip(orig.__code__.co_freevars, orig.__closure__):
-            try:
-                ns[name] = cell.cell_contents
-            except ValueError:
-                pass
+    ns.update(
+        (name, value)
+        for name, value in _closure_values(orig).items()
+        if value is not _EMPTY_CELL
+    )
     return ns
 
 

@@ -67,6 +67,7 @@ one paragraph per change.
   - [`_ctype_str(t) → str`](#_ctype_strt--str)
 - [Naming Metadata](#naming-metadata)
   - [User names (`name=`)](#user-names-name)
+- [Lazy annotations (Python 3.14)](#lazy-annotations-python-314)
 - [Struct Support](#struct-support)
   - [`NamedTuple`](#namedtuple)
   - [`@struct` Decorator](#struct-decorator)
@@ -386,8 +387,8 @@ identifiers.
   snapshot that specialization identity is built from (`_name_identity` is its
   JSON form).
   - Lists and tuples, strings and numbers, and punctuation-bearing strings never alias.
-  - A callable contributes its module, qualname, bytecode, constants, closure cells and
-    defaults.
+  - A callable contributes its module, qualname, bytecode, constants, closure cells
+    ([`_closure_values`](#lazy-annotations-python-314)) and defaults.
   - An AUTO_PIPELINE contributes its constructor constraint, never its served
     `.latency`.
   - An AUTO_MULTI_CYCLE contributes its resolved count (see
@@ -468,6 +469,59 @@ documentation.
   optional `name=` without renaming any product of an unnamed call. A real name is
   captured like any argument (`…_name_chacha20_…`). No factory had a `name=None`
   parameter before this rule, so it renamed nothing.
+
+---
+
+## Lazy annotations (Python 3.14)
+
+Python 3.14 evaluates annotations only when something reads them (PEP 649 and PEP 749);
+Python 3.10 to 3.13 evaluate them when the definition runs. Three differences reach
+Pypeline. Each sits behind one helper in `pypeline.py`, so every reader sees the same
+thing on every supported Python:
+
+- **A name used only in local annotations is not a closure cell.** Before 3.14, a
+  factory variable that a nested function names only in a local annotation
+  (`r: Reg[elem_t]`, `x: chunks_t = ...`) is one of the function's closure cells. From
+  3.14 the compiler skips local annotations, so nothing keeps that value once the
+  factory returns ([#417](https://github.com/JulianKemmerer/PipelineC/issues/417)).
+  - `_capture_annotation_closure(fn, frame)` runs first in `_sim_type_wrap`, so for every
+    `@hw_func`, `@MAIN`, `@wires`, `@sim_input`, `@sim_output` and `@pipeline_latency`
+    function, while the factory frame is still on the stack. From the decorator's
+    caller it walks outward to the frame whose code holds `fn`'s code. It collects the
+    names in `fn`'s `AnnAssign` annotations that are not its own locals or closure
+    cells, and records those bound in that frame in `_annotation_closures`, a
+    `WeakKeyDictionary` keyed by the function. It records nothing before 3.14, for a
+    def in a class body, or once the defining frame has returned.
+  - `_closure_values(fn)` returns the closure cells merged with the recorded names, in
+    sorted (`co_freevars`) order, with `_EMPTY_CELL` for a cell not assigned yet. Every
+    closure reader uses it: identities (`_stable_key`), descriptions
+    (`_value_description`, `_describe`), the native-sim namespace
+    (`_build_reg_sim_func`), interface functions (`interface_func._func_eval_ns`) and
+    elaboration (`PY_TO_LOGIC._closure_cells_ns`). They see the closure earlier
+    Pythons build, so two factory products that differ only in such a name keep
+    different identities.
+  - An undecorated nested function has no decoration point. A name it uses only in
+    local annotations still resolves when it is also a bare parameter or return
+    annotation (`PY_TO_LOGIC._recover_annotation_closure_vars`) or a global. Otherwise
+    elaboration stops with an `ElaborationError` that asks for `@hw_func`
+    (`PY_TO_LOGIC._check_annotation_names_kept`), instead of the name falling through
+    `_annotation_to_ctype` as a bare type name.
+- **Module globals hold `__annotate__`, not `__annotations__`.** The globals dict has
+  only the `__annotate__` function until something reads the module's `__annotations__`
+  attribute. `_module_annotations(module_globals)` returns the dict when present, else
+  calls `__annotate__` with format `VALUE`, which evaluates the declarations executed so
+  far. While a module runs, every call evaluates them again, so the readers use only
+  what a declaration holds (its type, `volatile`), never the object's identity. Readers:
+  `_build_reg_sim_func`'s global wire discovery, `_free_name_picker` and
+  `PY_TO_LOGIC`'s clock-name scan. Code holding a module object reads
+  `module.__annotations__`, which works on every version and is cached once the module
+  has run. `PY_TO_LOGIC._discover_global_wires` evaluates each top-level `AnnAssign` of
+  the source itself, so it does not depend on either.
+- **`functools.wraps` copies `__annotate__`.** A wrapper would evaluate its annotations
+  when first read, against what their names are bound to by then (a loop variable that
+  has moved on). `_wraps(fn)` is `functools.wraps` that also gives the wrapper `fn`'s
+  evaluated `__annotations__`, as `functools.wraps` did before 3.14. Every pypeline
+  wrapper of a hardware function uses it.
 
 ---
 

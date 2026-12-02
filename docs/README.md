@@ -17,7 +17,8 @@ Show me what you got. Be inspired by some awesome PypelineC projects others have
 
 ## Quick Start
 
-On Linux, clone the repo and put `pypelinec` on your `PATH`:
+Pypeline needs Python 3.10 or newer. Native simulation and VHDL generation use only
+Python's standard library. On Linux, clone the repo and put `pypelinec` on your `PATH`:
 
 ```
 git clone https://github.com/JulianKemmerer/PipelineC.git
@@ -1487,9 +1488,9 @@ These are only needed for `--sim` runs (see [Simulation](#simulation)):
   [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) with `OSS_CAD_SUITE` set
   (see above). Without it, Pypeline looks for the executables on the `PATH`. Use
   `--verilator` or `--cxxrtl`.
-* **cocotb + GHDL**: Follow the [cocotb install instructions](https://docs.cocotb.org/).
-  GHDL is currently the only simulator supported, and `ghdl` must be on the `PATH`. Use
-  `--cocotb --ghdl`.
+* **cocotb + GHDL**: Follow the [cocotb install instructions](https://docs.cocotb.org/);
+  cocotb 1.x and 2.x both work. GHDL is currently the only simulator supported, and `ghdl`
+  must be on the `PATH`. Use `--cocotb --ghdl`.
 * **GTKWave** (optional): Views waveforms (`--wave`), as does
   [Surfer](https://surfer-project.org/). Its `vcd2fst` must be on the `PATH` for native
   simulation to write `.fst` files.

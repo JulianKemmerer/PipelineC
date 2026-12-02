@@ -13,6 +13,11 @@ import os
 import sys
 from timeit import default_timer as timer
 
+# The oldest Python the compiler supports, checked before importing it: its
+# modules may use syntax an older Python cannot parse (docs/README.md#quick-start)
+if sys.version_info < (3, 10):
+    sys.exit(f"pypelinec needs Python 3.10 or newer; this is Python {sys.version.split()[0]}")
+
 sys.dont_write_bytecode = True
 
 import C_TO_LOGIC

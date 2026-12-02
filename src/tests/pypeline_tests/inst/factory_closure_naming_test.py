@@ -189,6 +189,108 @@ def test_annotation_only_param_recovered_into_closure_ns():
     print("test_annotation_only_param_recovered_into_closure_ns PASS")
 
 
+def _make_narrowing_copy(local_t):
+    # local_t appears only in a local annotation: Python before 3.14 makes it a
+    # closure cell, 3.14 keeps no reference to it (#417)
+    @PL.hw_func
+    def narrowing_copy(x: PL.uint8_t) -> PL.uint8_t:
+        y: local_t = x
+        return y
+
+    return narrowing_copy
+
+
+def test_local_annotation_only_name_kept_in_closure():
+    # Regression (#417): on Python 3.14 the factory variable named only in a
+    # local annotation reached neither the closure nor the native-sim
+    # namespace, so two products differing only in it had one identity and
+    # the typed local was not cast. _capture_annotation_closure records it
+    # when @hw_func decorates; _closure_values merges it back in.
+    u4 = PL.make_uint_t(4)
+    narrow4 = _make_narrowing_copy(u4)
+    narrow8 = _make_narrowing_copy(PL.uint8_t)
+    values = PL._closure_values(inspect.unwrap(narrow4))
+    assert values.get("local_t") is u4, values
+    assert P._closure_cells_ns(inspect.unwrap(narrow4))["local_t"] is u4
+    assert PL._name_identity(narrow4) != PL._name_identity(narrow8)
+    assert int(PL.sim_call(narrow4, 0x1F)) == 0xF
+    assert int(PL.sim_call(narrow8, 0x1F)) == 0x1F
+    print("test_local_annotation_only_name_kept_in_closure PASS")
+
+
+def test_hw_func_wrapper_keeps_annotations_of_its_definition():
+    # Regression: on Python 3.14 functools.wraps copies the lazy __annotate__,
+    # so a wrapper made in a loop read its annotations late, with the loop
+    # variable's last value (pypeline._wraps pins the evaluated dict).
+    made = []
+    for t in (PL.uint8_t, PL.uint16_t):
+
+        @PL.hw_func
+        def ident(x: t) -> t:
+            return x
+
+        made.append(ident)
+    # The wrapper's own annotations, as any reader that does not unwrap sees them
+    assert [f.__annotations__ for f in made] == [
+        {"x": PL.uint8_t, "return": PL.uint8_t},
+        {"x": PL.uint16_t, "return": PL.uint16_t},
+    ], [f.__annotations__ for f in made]
+    print("test_hw_func_wrapper_keeps_annotations_of_its_definition PASS")
+
+
+def test_module_annotations_read_while_module_runs():
+    # Python 3.14 keeps a running module's annotations behind __annotate__
+    # (no __annotations__ in its globals), which native sim's global wire
+    # discovery read directly. _module_annotations gives the declarations
+    # executed so far on every version.
+    mod_ns = {"__name__": "lazy_annotations_fixture"}
+    exec(
+        "import pypeline\n"
+        "from pypeline import Wire, uint8_t\n"
+        "a: Wire[uint8_t]\n"
+        "seen_after_a = sorted(pypeline._module_annotations(globals()))\n"
+        "b: Wire[uint8_t]\n",
+        mod_ns,
+    )
+    assert mod_ns["seen_after_a"] == ["a"], mod_ns["seen_after_a"]
+    anns = PL._module_annotations(mod_ns)
+    assert sorted(anns) == ["a", "b"], anns
+    assert all(isinstance(v, PL._WireType) for v in anns.values()), anns
+    print("test_module_annotations_read_while_module_runs PASS")
+
+
+def _make_undecorated_widen(n):
+    wide_t = PL.make_uint_t(2 * n)
+
+    def widen(a: PL.uint8_t) -> PL.uint16_t:
+        w: wide_t = a
+        return w
+
+    return widen
+
+
+def test_undecorated_local_annotation_only_name():
+    # An undecorated nested function has no decoration point: on Python 3.14+
+    # the factory variable it names only in a local annotation is gone, and
+    # elaboration says to add @hw_func instead of treating the name as a type.
+    # Earlier Pythons keep it as a closure cell.
+    widen = _make_undecorated_widen(8)
+    func_def = P._parsed_func_def(widen)
+    closure_ns = P._closure_cells_ns(widen)
+    if sys.version_info >= (3, 14):
+        assert "wide_t" not in closure_ns, closure_ns
+        try:
+            P._check_annotation_names_kept(func_def, widen, closure_ns)
+        except P.ElaborationError as e:
+            assert "Decorate 'widen' with @hw_func" in str(e), e
+        else:
+            raise AssertionError("an unresolvable annotation name passed")
+    else:
+        assert str(closure_ns["wide_t"]) == "uint16_t", closure_ns
+        P._check_annotation_names_kept(func_def, widen, closure_ns)
+    print("test_undecorated_local_annotation_only_name PASS")
+
+
 def test_recursive_naming_uses_callables_own_globals_and_recovers_annotations():
     # Regression: found via the full synth_tests.py suite (float32_add_test),
     # where a closed-over callable (make_abs's abs_val, imported from a
@@ -956,6 +1058,10 @@ if __name__ == "__main__":
     test_nested_callable_closure_param_recurses_and_stays_unique()
     test_function_type_params_are_not_mistaken_for_hardware_annotations()
     test_annotation_only_param_recovered_into_closure_ns()
+    test_local_annotation_only_name_kept_in_closure()
+    test_hw_func_wrapper_keeps_annotations_of_its_definition()
+    test_module_annotations_read_while_module_runs()
+    test_undecorated_local_annotation_only_name()
     test_recursive_naming_uses_callables_own_globals_and_recovers_annotations()
     test_same_factory_same_args_dedups()
     test_functools_partial_closure_param_no_crash()

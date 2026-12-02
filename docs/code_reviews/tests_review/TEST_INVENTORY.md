@@ -1589,44 +1589,48 @@ Python entry registered; custom entrypoint/manual calls. Registration(s): `unit:
 | [test_nested_callable_closure_param_recurses_and_stays_unique](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L134) | Nested callable closure param recurses and stays unique. |
 | [test_function_type_params_are_not_mistaken_for_hardware_annotations](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L158) | Function type params are not mistaken for hardware annotations. |
 | [test_annotation_only_param_recovered_into_closure_ns](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L176) | Annotation only param recovered into closure ns. |
-| [test_recursive_naming_uses_callables_own_globals_and_recovers_annotations](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L192) | Recursive naming uses callables own globals and recovers annotations. |
-| [test_same_factory_same_args_dedups](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L217) | Same factory same args dedups. |
-| [test_functools_partial_closure_param_no_crash](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L228) | Functools partial closure param no crash. |
-| [test_lambda_closure_param_is_valid_identifier_with_hash](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L236) | Lambda closure param is valid identifier with hash. |
-| [test_hw_func_wrapped_closure_param_unwraps_before_recursing](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L253) | Hw func wrapped closure param unwraps before recursing. |
-| [test_builtin_closure_param_is_readable](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L268) | Builtin closure param is readable. |
-| [test_cycle_guard_falls_back_to_hash_not_infinite_recursion](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L275) | Cycle guard falls back to hash not infinite recursion. |
-| [test_overflow_collapse_keeps_readable_prefix](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L285) | Overflow collapse keeps readable prefix. |
-| [test_negative_int_closure_param_has_no_bare_minus](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L297) | Negative int closure param has no bare minus. |
-| [test_list_closure_param_is_readable_and_distinct](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L312) | List closure param is readable and distinct. |
-| [test_list_closure_param_same_values_dedups](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L327) | List closure param same values dedups. |
-| [test_nested_list_closure_param_is_valid_identifier](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L336) | Nested list closure param is valid identifier. |
-| [test_empty_list_closure_param_no_crash](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L344) | Empty list closure param no crash. |
-| [test_tuple_closure_param_encoded_same_as_list](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L351) | Tuple closure param encoded same as list. |
-| [test_list_closure_param_float_element_is_readable](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L367) | List closure param float element is readable. |
-| [test_unencodable_closure_param_gets_labeled_hash_not_error](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L380) | Unencodable closure param gets labeled hash not error. |
-| [test_ast_meta_src_file_and_line_point_to_true_definition](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L402) | Ast meta src file and line point to true definition. |
-| [test_struct_factory_param_suffix_disambiguates_colliding_field_types](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L461) | Struct factory param suffix disambiguates colliding field types. |
-| [test_struct_factory_param_suffix_deterministic_regardless_of_order](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L477) | Struct factory param suffix deterministic regardless of order. |
-| [test_struct_factory_param_suffix_same_args_same_name](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L497) | Struct factory param suffix same args same name. |
-| [test_struct_bare_decorator_unaffected](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L504) | Struct bare decorator unaffected. |
-| [test_struct_factory_param_suffix_scalar_ctype_value](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L524) | Struct factory param suffix scalar ctype value. |
-| [test_struct_factory_param_suffix_negative_value_safe](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L546) | Struct factory param suffix negative value safe. |
-| [test_struct_factory_param_suffix_overflow_collapses_safely](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L564) | Struct factory param suffix overflow collapses safely. |
-| [test_hw_func_name_elides_redundant_module_prefix](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L580) | Hw func name elides redundant module prefix. |
-| [test_enum_sequential_values_elided_sparse_kept](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L591) | Enum sequential values elided sparse kept. |
-| [test_overflow_collapse_never_lands_mid_token](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L615) | Overflow collapse never lands mid token. Passes without collapsing anything (tree after commit `5b816e9d`): both inputs are 74 and 80 characters, under `PY_TO_LOGIC._MAX_MANGLE_NAME_LEN` (128), so `_collapse_overflow_name` returns them unchanged. Inputs longer than the limit, cut where the old fixed-offset truncation would land mid-token, would test the claim. |
-| [test_generic_call_site_alias_labels_instance_with_callee_name](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L631) | Generic call site alias labels instance with callee name. |
-| [test_loc_str_omits_el_for_single_line_keeps_for_multiline](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L662) | Loc str omits el for single line keeps for multiline. |
-| [test_bin_func_name_sanitizes_array_brackets](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L700) | Bin func name sanitizes array brackets. |
-| [test_unary_func_name_sanitizes_array_brackets](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L708) | Unary func name sanitizes array brackets. |
-| [test_bin_func_name_scalar_types_unaffected](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L716) | Bin func name scalar types unaffected. |
-| [test_bin_func_name_builtin_op_info_keeps_unsanitized_types](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L725) | Bin func name builtin op info keeps unsanitized types. |
-| [test_factory_name_none_is_not_captured](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L746) | Factory name none is not captured. |
-| [test_named_hw_func_key_is_name_plus_digest_of_unnamed_key](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L788) | Named hw func key is name plus digest of unnamed key. |
-| [test_named_hw_func_errors](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L805) | Named hw func errors. |
-| [test_named_struct_and_enum_type_names](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L828) | Named struct and enum type names. |
-| [test_stream_factory_names_unchanged_and_forwarded](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L858) | Stream factory names unchanged and forwarded. |
+| [test_local_annotation_only_name_kept_in_closure](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L203) | A factory local named only in a local annotation stays in the closure, identity and sim result (Python 3.14+, #417). |
+| [test_hw_func_wrapper_keeps_annotations_of_its_definition](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L221) | A hw_func wrapper made in a loop keeps its own iteration's annotations (Python 3.14+). |
+| [test_module_annotations_read_while_module_runs](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L241) | Module Wire annotations are read while the module runs (Python 3.14+). |
+| [test_undecorated_local_annotation_only_name](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L272) | An undecorated nested function using an annotation-only factory local fails clearly (Python 3.14+). |
+| [test_recursive_naming_uses_callables_own_globals_and_recovers_annotations](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L294) | Recursive naming uses callables own globals and recovers annotations. |
+| [test_same_factory_same_args_dedups](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L319) | Same factory same args dedups. |
+| [test_functools_partial_closure_param_no_crash](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L330) | Functools partial closure param no crash. |
+| [test_lambda_closure_param_is_valid_identifier_with_hash](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L338) | Lambda closure param is valid identifier with hash. |
+| [test_hw_func_wrapped_closure_param_unwraps_before_recursing](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L355) | Hw func wrapped closure param unwraps before recursing. |
+| [test_builtin_closure_param_is_readable](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L370) | Builtin closure param is readable. |
+| [test_cycle_guard_falls_back_to_hash_not_infinite_recursion](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L377) | Cycle guard falls back to hash not infinite recursion. |
+| [test_overflow_collapse_keeps_readable_prefix](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L387) | Overflow collapse keeps readable prefix. |
+| [test_negative_int_closure_param_has_no_bare_minus](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L399) | Negative int closure param has no bare minus. |
+| [test_list_closure_param_is_readable_and_distinct](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L414) | List closure param is readable and distinct. |
+| [test_list_closure_param_same_values_dedups](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L429) | List closure param same values dedups. |
+| [test_nested_list_closure_param_is_valid_identifier](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L438) | Nested list closure param is valid identifier. |
+| [test_empty_list_closure_param_no_crash](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L446) | Empty list closure param no crash. |
+| [test_tuple_closure_param_encoded_same_as_list](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L453) | Tuple closure param encoded same as list. |
+| [test_list_closure_param_float_element_is_readable](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L469) | List closure param float element is readable. |
+| [test_unencodable_closure_param_gets_labeled_hash_not_error](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L482) | Unencodable closure param gets labeled hash not error. |
+| [test_ast_meta_src_file_and_line_point_to_true_definition](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L504) | Ast meta src file and line point to true definition. |
+| [test_struct_factory_param_suffix_disambiguates_colliding_field_types](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L563) | Struct factory param suffix disambiguates colliding field types. |
+| [test_struct_factory_param_suffix_deterministic_regardless_of_order](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L579) | Struct factory param suffix deterministic regardless of order. |
+| [test_struct_factory_param_suffix_same_args_same_name](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L599) | Struct factory param suffix same args same name. |
+| [test_struct_bare_decorator_unaffected](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L606) | Struct bare decorator unaffected. |
+| [test_struct_factory_param_suffix_scalar_ctype_value](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L626) | Struct factory param suffix scalar ctype value. |
+| [test_struct_factory_param_suffix_negative_value_safe](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L648) | Struct factory param suffix negative value safe. |
+| [test_struct_factory_param_suffix_overflow_collapses_safely](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L666) | Struct factory param suffix overflow collapses safely. |
+| [test_hw_func_name_elides_redundant_module_prefix](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L682) | Hw func name elides redundant module prefix. |
+| [test_enum_sequential_values_elided_sparse_kept](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L693) | Enum sequential values elided sparse kept. |
+| [test_overflow_collapse_never_lands_mid_token](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L717) | Overflow collapse never lands mid token. Passes without collapsing anything (tree after commit `5b816e9d`): both inputs are 74 and 80 characters, under `PY_TO_LOGIC._MAX_MANGLE_NAME_LEN` (128), so `_collapse_overflow_name` returns them unchanged. Inputs longer than the limit, cut where the old fixed-offset truncation would land mid-token, would test the claim. |
+| [test_generic_call_site_alias_labels_instance_with_callee_name](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L733) | Generic call site alias labels instance with callee name. |
+| [test_loc_str_omits_el_for_single_line_keeps_for_multiline](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L764) | Loc str omits el for single line keeps for multiline. |
+| [test_bin_func_name_sanitizes_array_brackets](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L802) | Bin func name sanitizes array brackets. |
+| [test_unary_func_name_sanitizes_array_brackets](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L810) | Unary func name sanitizes array brackets. |
+| [test_bin_func_name_scalar_types_unaffected](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L818) | Bin func name scalar types unaffected. |
+| [test_bin_func_name_builtin_op_info_keeps_unsanitized_types](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L827) | Bin func name builtin op info keeps unsanitized types. |
+| [test_factory_name_none_is_not_captured](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L848) | Factory name none is not captured. |
+| [test_named_hw_func_key_is_name_plus_digest_of_unnamed_key](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L890) | Named hw func key is name plus digest of unnamed key. |
+| [test_named_hw_func_errors](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L907) | Named hw func errors. |
+| [test_named_struct_and_enum_type_names](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L930) | Named struct and enum type names. |
+| [test_stream_factory_names_unchanged_and_forwarded](../../../src/tests/pypeline_tests/inst/factory_closure_naming_test.py#L960) | Stream factory names unchanged and forwarded. |
 
 ### inst/factory_main_api_unit_test.py
 

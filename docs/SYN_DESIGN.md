@@ -912,7 +912,9 @@ no design document of its own; this subsection describes it.
 - dispatch on those arguments: a top-level sequence of named calls.
 
 It defines no functions and no loops. A step with logic of its own is a function
-in the module whose feature it serves. In order, it:
+in the module whose feature it serves. Before importing any compiler module, it
+exits with a message on a Python older than 3.10, the oldest supported: those
+modules may use syntax an older Python cannot parse. In order, it:
 
 1. parses the arguments and installs the `-D` Pypeline design parameters.
    `--list_params` prints `pypeline_sim.design_param_list_text` and exits. It then

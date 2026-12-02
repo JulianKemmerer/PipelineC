@@ -270,6 +270,13 @@ They share two `SIM.py` helpers:
   (written in `cocotb/`) without `--wave`, else `--vcd=`, `--fst=` or `--wave=` (GHW) with
   the absolute path of the `--wave` file, by its extension (`GHDL_WAVE_OPTIONS`).
 
+The generated files work with cocotb 1.x and 2.x. The testbench imports `SimFailure` from
+`cocotb.regression` (2.x) and falls back to `cocotb.result` (1.x), and passes `Timer`'s
+unit positionally, because 2.x renamed the `units=` keyword to `unit=`. The Makefile sets
+both 1.x's `TOPLEVEL`/`MODULE` and 2.x's `COCOTB_TOPLEVEL`/`COCOTB_TEST_MODULES` to the
+same values: cocotb 1.x ignores the new names, and 2.x warns about the old ones only when
+they differ from the new.
+
 It then runs `make` in that directory, prints stdout only (`pypeline_sim_debug.py`'s cycle
 diff parses the interleaved `Clock: N` and `[SIM DEBUG PRINT: ...]` lines in order), and
 fails the build on a nonzero exit.

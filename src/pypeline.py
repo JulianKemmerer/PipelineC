@@ -42,6 +42,7 @@ import json as _json
 import os as _os
 from pathlib import PurePosixPath as _PurePosixPath
 import re as _re
+import weakref as _weakref
 
 # VHDL-93/2008 reserved words (case-insensitive). PY_TO_LOGIC mangles Python
 # identifiers that collide with them; a user name= that collides is rejected.
@@ -395,12 +396,10 @@ def _stable_key(value, seen=frozenset()):
         value = _inspect.unwrap(value)
         code = getattr(value, "__code__", None)
         if code is not None:
-            cells = []
-            for name, cell in zip(code.co_freevars, value.__closure__ or ()):
-                try:
-                    cells.append((name, _stable_key(cell.cell_contents, seen)))
-                except ValueError:
-                    cells.append((name, "empty_cell"))
+            cells = [
+                (name, "empty_cell" if v is _EMPTY_CELL else _stable_key(v, seen))
+                for name, v in _closure_values(value).items()
+            ]
             # co_code and constants distinguish same-qualname lambdas/defs;
             # repr(code objects) would introduce addresses and absolute paths.
             return (
@@ -592,11 +591,11 @@ def _value_description(value, seen=frozenset()):
         if code is not None:
             params = dict(getattr(value, "_pypeline_factory_args", {}) or {})
             if not params:
-                for k, cell in zip(code.co_freevars, value.__closure__ or ()):
-                    try:
-                        params[k] = cell.cell_contents
-                    except ValueError:
-                        pass
+                params = {
+                    k: v
+                    for k, v in _closure_values(value).items()
+                    if v is not _EMPTY_CELL
+                }
             return _NameInfo(
                 "function",
                 value.__name__,
@@ -648,17 +647,10 @@ def _describe(obj, kind, params=None, frame=None):
     """Snapshot a declaration while its factory parameters are available."""
     obj = _inspect.unwrap(obj)
     params = params or {}
-    if kind == "function" and not params:
-        for name, cell in zip(
-            getattr(obj, "__code__", None).co_freevars
-            if hasattr(obj, "__code__")
-            else (),
-            getattr(obj, "__closure__", None) or (),
-        ):
-            try:
-                params[name] = cell.cell_contents
-            except ValueError:
-                pass
+    if kind == "function" and not params and hasattr(obj, "__code__"):
+        params = {
+            name: v for name, v in _closure_values(obj).items() if v is not _EMPTY_CELL
+        }
     source, line = "", 0
     try:
         source = _inspect.getsourcefile(obj) or ""
@@ -1810,6 +1802,119 @@ def collapse_overflow_name(full: str, fallback_prefix: str, max_len: int) -> str
     return f"{prefix}_{h}"
 
 
+# ─────────────────────────────────────────────
+# Lazy annotations (Python 3.14+, PEP 649/749)
+# ─────────────────────────────────────────────
+# Python 3.14 evaluates annotations only when something reads them. Three
+# consequences reach Pypeline, each behind one helper here so every reader
+# sees the same thing on every supported Python
+# (docs/pypeline_DESIGN.md#lazy-annotations-python-314):
+#   - a name a function uses only in local annotations (`r: Reg[elem_t]`) is
+#     no longer one of its closure cells: _capture_annotation_closure records
+#     it at decoration, _closure_values merges it back in;
+#   - a module's globals hold an __annotate__ function instead of an
+#     __annotations__ dict: _module_annotations;
+#   - functools.wraps copies __annotate__ instead of the evaluated dict, so a
+#     wrapper's annotations would be evaluated late, against whatever the
+#     names are bound to by then: _wraps.
+
+# function -> {name: value} of the enclosing-scope names it uses only in local
+# annotations, recorded at decoration on Python 3.14+ (_capture_annotation_closure)
+_annotation_closures = _weakref.WeakKeyDictionary()
+
+# _closure_values' value for a closure cell not assigned yet
+_EMPTY_CELL = object()
+
+
+def _capture_annotation_closure(fn, frame):
+    """Record the enclosing-scope values of the names a nested function uses
+    only in local annotations (`r: Reg[elem_t]`, `x: chunks_t = ...`).
+    Python before 3.14 made those names closure cells; 3.14 compiles no local
+    annotations, so once the factory returns nothing holds their values
+    (issue #417). Called at decoration, while the defining frame is still on
+    the stack: `frame` is the decorator's caller, and the walk outward stops
+    at the frame whose code holds fn's code. A def in a class body, or one
+    whose defining frame has already returned, records nothing."""
+    if _sys.version_info < (3, 14):
+        return
+    fn = _inspect.unwrap(fn)
+    code = getattr(fn, "__code__", None)
+    if code is None or ".<locals>." not in fn.__qualname__:
+        return
+    while frame is not None and not any(c is code for c in frame.f_code.co_consts):
+        frame = frame.f_back
+    if frame is None or not frame.f_code.co_flags & _inspect.CO_OPTIMIZED:
+        return
+    try:
+        tree = _ast.parse(_textwrap.dedent(_inspect.getsource(fn)))
+    except (OSError, TypeError, SyntaxError):
+        return
+    func_def = next((n for n in tree.body if isinstance(n, _ast.FunctionDef)), None)
+    if func_def is None:
+        return
+    names = {
+        node.id
+        for stmt in _ast.walk(func_def)
+        if isinstance(stmt, _ast.AnnAssign)
+        for node in _ast.walk(stmt.annotation)
+        if isinstance(node, _ast.Name)
+    }
+    names -= set(code.co_varnames) | set(code.co_cellvars) | set(code.co_freevars)
+    scope = frame.f_locals
+    captured = {name: scope[name] for name in names if name in scope}
+    if captured:
+        _annotation_closures[fn] = captured
+
+
+def _closure_values(fn):
+    """{name: value} of a Python function's closure, in co_freevars' (sorted)
+    order: its closure cells (one not assigned yet holds _EMPTY_CELL), plus
+    on Python 3.14+ the names _capture_annotation_closure recorded, which
+    earlier Pythons made closure cells. Every closure reader goes through
+    this, so identities, generated names and evaluation namespaces agree
+    across Python versions. Pass the unwrapped function."""
+    values = {}
+    for name, cell in zip(fn.__code__.co_freevars, fn.__closure__ or ()):
+        try:
+            values[name] = cell.cell_contents
+        except ValueError:
+            values[name] = _EMPTY_CELL
+    captured = _annotation_closures.get(fn)
+    if captured:
+        values = dict(sorted({**captured, **values}.items()))
+    return values
+
+
+def _module_annotations(module_globals):
+    """The module-level annotations (Wire[T], Input[T], Output[T], Inst[f],
+    Fifo[T] declarations, ...) of the module whose globals dict is
+    `module_globals`: while the module runs, those executed so far. Python
+    3.14+ keeps an __annotate__ function in the globals instead of an
+    __annotations__ dict, until something reads the module's attribute."""
+    annotations = module_globals.get("__annotations__")
+    if annotations is not None:
+        return annotations
+    annotate = module_globals.get("__annotate__")
+    if annotate is None:
+        return {}
+    return annotate(1)  # annotationlib.Format.VALUE
+
+
+def _wraps(fn):
+    """functools.wraps(fn) whose wrapper shares fn's evaluated
+    __annotations__, as functools.wraps did before Python 3.14. Since then it
+    copies the lazy __annotate__ instead, so the wrapper would evaluate its
+    annotations when first read, against what their names are bound to then
+    (a loop variable that has moved on, say)."""
+
+    def decorate(wrapper):
+        wrapper = _functools.wraps(fn)(wrapper)
+        wrapper.__annotations__ = fn.__annotations__
+        return wrapper
+
+    return decorate
+
+
 def capture_factory_args(qualname: str, frame) -> dict:
     """Capture the REAL argument values of every enclosing factory function
     named in `qualname`'s '.<locals>.' chain, by walking the live call stack
@@ -2613,7 +2718,7 @@ def sim_output(fn):
     fn._pypeline_sim_only = True  # its own body is plain Python: no call-site check
     hw_fn = _sim_type_wrap(fn)
 
-    @_functools.wraps(fn)
+    @_wraps(fn)
     def wrapper(*args, **kwargs):
         if _const_folding:
             raise SimOnlyCallInElab(wrapper)
@@ -2687,7 +2792,7 @@ def sim_input(fn):
     fn._pypeline_sim_only = True  # its own body is plain Python: no call-site check
     hw_fn = _sim_type_wrap(fn)
 
-    @_functools.wraps(fn)
+    @_wraps(fn)
     def wrapper(*args, **kwargs):
         if _const_folding:
             # Before the cache: elaboration must never run (or cache) the body.
@@ -7104,7 +7209,7 @@ def _free_name_picker(module_globals, reserved=()):
     locals: `base`, or `base_2`, `base_3`, ..., avoiding every name of the
     declaring module (its globals and wire annotations), `reserved`, and each
     name it gave before."""
-    taken = set(module_globals) | set(module_globals.get("__annotations__", {}))
+    taken = set(module_globals) | set(_module_annotations(module_globals))
     taken |= set(reserved)
 
     def free(base):
@@ -8795,7 +8900,7 @@ def _sim_wave_one_arg_calls(filename):
             in (getattr(node.func, "id", None), getattr(node.func, "attr", None))
         ):
             text = _ast.get_source_segment(source, node.args[0])
-            if text is not None:  # None: no positions (inside an f-string, on 3.8)
+            if text is not None:  # None: the node has no source positions
                 calls.append((node.lineno, node.end_lineno, "".join(text.split())))
     return calls
 
@@ -10015,8 +10120,6 @@ def _bit_store_key_node(subscript):
     not a bit store. Used by _TypedAnnAssignRewriter's Rule 7 and
     _GlobalWireRewriter's scalar wire bit store."""
     slc = subscript.slice
-    if isinstance(slc, _ast.Index):  # py3.8 compat
-        slc = slc.value
     if isinstance(slc, _ast.Slice):
         return _ast.Call(
             func=_ast.Name(id="slice", ctx=_ast.Load()),
@@ -10026,7 +10129,7 @@ def _bit_store_key_node(subscript):
             ],
             keywords=[],
         )
-    if isinstance(slc, getattr(_ast, "ExtSlice", ())) or isinstance(slc, _ast.Tuple):
+    if isinstance(slc, _ast.Tuple):
         return None
     return slc
 
@@ -10202,8 +10305,6 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
                     kinds.append(("attr", node.attr))
                 else:
                     slc = node.slice
-                    if isinstance(slc, _ast.Index):  # py3.8 compat
-                        slc = slc.value
                     path.append(slc)
                     kinds.append(("idx", None))
                 path.reverse()
@@ -10227,8 +10328,6 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
                 node = node.value
             else:
                 slc = node.slice
-                if isinstance(slc, _ast.Index):  # py3.8 compat
-                    slc = slc.value
                 path.append(slc)
                 kinds.append(("idx", None))
                 node = node.value
@@ -10306,9 +10405,7 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
                     targets=[elt],
                     value=_ast.Subscript(
                         value=_ast.Name(id=tmp, ctx=_ast.Load()),
-                        slice=_ast.Index(value=_ast.Constant(value=i))
-                        if _sys.version_info < (3, 9)
-                        else _ast.Constant(value=i),
+                        slice=_ast.Constant(value=i),
                         ctx=_ast.Load(),
                     ),
                 ),
@@ -10618,8 +10715,6 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
                 node = node.value
             else:
                 slc = node.slice
-                if isinstance(slc, _ast.Index):  # py3.8 compat
-                    slc = slc.value
                 path.append(slc)
                 kinds.append(("idx", None))
                 node = node.value
@@ -11113,14 +11208,15 @@ def _build_reg_sim_func(fn):
 
     # Build eval namespace: globals + closure variables (for closures like make_vga_timing).
     # Closure variables (e.g. h_uint, V_MAX) appear in Reg[T] annotations and body
-    # expressions but are not in fn.__globals__ — they live in fn.__closure__.
+    # expressions but are not in fn.__globals__ — they live in fn.__closure__
+    # (or, for names used only in annotations on Python 3.14+, in what
+    # _capture_annotation_closure recorded).
     _eval_ns = dict(fn.__globals__)
-    if fn.__code__.co_freevars and fn.__closure__:
-        for _cv, _cell in zip(fn.__code__.co_freevars, fn.__closure__):
-            try:
-                _eval_ns[_cv] = _cell.cell_contents
-            except ValueError:
-                pass
+    _eval_ns.update(
+        (_cv, _value)
+        for _cv, _value in _closure_values(orig_fn).items()
+        if _value is not _EMPTY_CELL
+    )
 
     # Discover global wire names from the function's defining module and rewrite
     # all reads/writes in the function body to go through _sim_wire_read/write.
@@ -11128,15 +11224,14 @@ def _build_reg_sim_func(fn):
     # declaring a same-named Wire[T] (e.g. both calling it "key") don't collide in
     # the single global _sim_wire_state dict.
     _own_mod_name = fn.__module__
-    global_wire_names = {
-        name: f"{_own_mod_name}.{name}"
-        for name, ann in fn.__globals__.get("__annotations__", {}).items()
+    _own_wire_anns = {
+        name: ann
+        for name, ann in _module_annotations(fn.__globals__).items()
         if isinstance(ann, (_WireType, _InputType, _OutputType))
     }
+    global_wire_names = {name: f"{_own_mod_name}.{name}" for name in _own_wire_anns}
     global_wire_ctypes = {
-        name: _wire_ann_inner_ctype(ann)
-        for name, ann in fn.__globals__.get("__annotations__", {}).items()
-        if isinstance(ann, (_WireType, _InputType, _OutputType))
+        name: _wire_ann_inner_ctype(ann) for name, ann in _own_wire_anns.items()
     }
     # Also build a map for cross-module wire access (module_alias.wire_name).
     # Scans all module objects in fn.__globals__ for wire annotations.
@@ -11151,8 +11246,8 @@ def _build_reg_sim_func(fn):
                 module_wire_ctypes[(_alias, _wname)] = _wire_ann_inner_ctype(_ann)
                 if _ann.volatile:
                     _sim_wire_volatile.add(f"{_obj.__name__}.{_wname}")
-    for _name, _ann in fn.__globals__.get("__annotations__", {}).items():
-        if isinstance(_ann, (_WireType, _InputType, _OutputType)) and _ann.volatile:
+    for _name, _ann in _own_wire_anns.items():
+        if _ann.volatile:
             _sim_wire_volatile.add(f"{_own_mod_name}.{_name}")
     # Register every discovered wire's ctype globally (keyed by qualified sim name)
     # so _sim_wire_lens_read/_sim_wire_lens_write can build a typed zero default for
@@ -11851,6 +11946,10 @@ def _sim_type_wrap(fn):
     """
     if is_hw_func(fn):
         return fn
+    # Python 3.14+: the factory locals fn names only in local annotations,
+    # while the factory frame is still live, before anything below reads
+    # fn's closure (_closure_values).
+    _capture_annotation_closure(fn, _sys._getframe(1))
     # Real argument values of every enclosing factory in fn's '.<locals>.'
     # chain, captured NOW while the live call stack still has them -- this is
     # the only point in time they're available. Stashed on both fn and the
@@ -11974,7 +12073,7 @@ def _sim_type_wrap(fn):
         # ── Raw-int mode: zero casting, zero SimVal creation ─────────────────
         # No arg/result casting. Values are plain Python ints throughout.
         # Decoration-time check means zero per-call overhead for the mode branch.
-        @_functools.wraps(fn)
+        @_wraps(fn)
         def wrapper(*args, **kwargs):
             if not _sim_active:
                 if has_state:
@@ -12022,7 +12121,7 @@ def _sim_type_wrap(fn):
 
     else:
         # ── Strict mode: cast arguments and results to their annotated types ──
-        @_functools.wraps(fn)
+        @_wraps(fn)
         def wrapper(*args, **kwargs):
             if not _sim_active:
                 if has_state:

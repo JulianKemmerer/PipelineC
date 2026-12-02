@@ -41,8 +41,9 @@ inspecting the resulting `parser_state` is `elab_introspect`.
 `elab_introspect:untyped_namedtuple_test` parses one fixture importing
 `stream_perf`, verifies that untyped host tuples are absent while typed and nested
 structs remain registered, and runs GHDL VHDL-2008 analysis on `c_structs_pkg`.
-The explicit empty `__annotations__` fixture reproduces issue #394 on Python 3.8
-as well as Python 3.10+. This is a package legality check, with no synthesis.
+The explicit empty `__annotations__` fixture reproduces issue #394 whether or not
+the Python version gives an untyped class an empty `__annotations__` (every
+supported one does). This is a package legality check, with no synthesis.
 
 `unit:enum_null_test` supplies a hand-built shared-IR type fixture to the VHDL
 package writer. GHDL analysis and elaboration use `-Werror=elaboration`, then a
@@ -101,8 +102,10 @@ goal-less MAIN leaves it unconstrained, two goals give the tightest with one NOT
 synthesis-only tool uses the clock's `syn_mhz`.
 
 `self_check_auto_fsm_poly1305_test.py` checks the unchanged arithmetic at reduced
-capacity in GHDL. Its epilogue takes 2,165–2,501 s and its prologue 721–906 s;
-both use `long_pole=True` and fit the category's 7,200 s timeout. Manual
+capacity in GHDL. Its epilogue takes about 3,600 s on an idle machine, two thirds
+of it the sky130 Yosys synthesis of the top, and can exceed the category's 7,200 s
+timeout when other tests share the machine (measurements at its registration); its
+prologue takes 721–906 s. Both use `long_pole=True`. Manual
 full-capacity Vivado fixtures live in `qor/poly1305/` outside the regular suite.
 
 ## Adding a test
@@ -569,6 +572,17 @@ three ways:
 - the third raised `NotImplementedError: Unsupported type annotation`.
 
 See [Port types](PY_TO_LOGIC_DESIGN.md#specialised-functions) in PY_TO_LOGIC_DESIGN.md.
+
+`factory_closure_naming_test.py` (unit) covers
+[lazy annotations](pypeline_DESIGN.md#lazy-annotations-python-314), whose cases fail only on
+Python 3.14 and later when their mechanism is missing:
+- a factory local named only in a local variable's annotation (`y: local_t = x`) stays in
+  the product's closure, its identity and its `sim_call` result
+  ([#417](https://github.com/JulianKemmerer/PipelineC/issues/417));
+- a `@hw_func` wrapper made in a loop keeps the annotations of its own iteration;
+- module-level `Wire` annotations are read while the module still runs;
+- an undecorated nested function that uses such a local fails with an error naming the
+  function to decorate.
 
 `live_root_default_ops_test.py` (`native_sim`) runs plain `sim_call` on ROM callers
 that contain an integer compare. It runs as a plain Python process, because
@@ -2065,6 +2079,15 @@ python3 src/tests/pypeline_tests/run_all.py -k <substring>          # tests whos
 python3 src/tests/pypeline_tests/run_all.py --list                  # print the numbered list, don't run
 python3 src/tests/pypeline_tests/run_all.py --timeout 60             # override every test's timeout
 ```
+
+Some tests also need Python packages that `pypelinec` itself doesn't:
+- `cocotb`, for every `--cocotb` test;
+- `pyrtl`, for the `pyrtl` categories;
+- `numpy`, for the PDW, VGA and NCO tests and `sim_model_convergence_test`;
+- `matplotlib`, for the FIR example testbenches (`fir_*_tb`), which write a plot.
+
+Where the system Python is externally managed (PEP 668), install them in a virtual
+environment and put its `bin/` first on `PATH`.
 
 A `synth_<tool>` / `build_report_<tool>` category needs that tool installed.
 The backends are found by `PATH` first and then a hardcoded fallback path in

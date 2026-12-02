@@ -1264,11 +1264,16 @@ finds it in `module_globals`, sees it is callable but not in `FuncLogicLookupTab
 invokes `_elaborate_live_func`:
 
 1. `inspect.getsource` + `textwrap.dedent` recovers the inner function's source text
-2. Closure variables are extracted from `func.__code__.co_freevars` / `func.__closure__`
-   — e.g. `{"LO_SIZE": 3, "HI_SIZE": 4, "OUT_SIZE": 7}`
-3. Bare names used only in annotations (not body) are recovered from
+2. Closure variables are extracted with `pypeline._closure_values` (`_closure_cells_ns`)
+   — e.g. `{"LO_SIZE": 3, "HI_SIZE": 4, "OUT_SIZE": 7}`. On Python 3.14+ that includes
+   the factory variables the function uses only in local annotations, recorded when it
+   was decorated ([Lazy annotations](pypeline_DESIGN.md#lazy-annotations-python-314))
+3. Bare names used only in parameter or return annotations are recovered from
    `func.__annotations__` and merged into the closure namespace (for naming; the port
-   types themselves come straight from `func.__annotations__`, see **Port types** below)
+   types themselves come straight from `func.__annotations__`, see **Port types** below).
+   On Python 3.14+, a local-annotation name of a nested function that still resolves
+   nowhere stops elaboration with an `ElaborationError` asking for `@hw_func`
+   (`_check_annotation_names_kept`)
 4. A **canonical name** is computed from the factory chain + its REAL captured argument
    values (or, as a fallback, closure variables — see Canonical function name format)
 5. Dedup check: if the canonical name is already in `FuncLogicLookupTable`, return the
@@ -1344,7 +1349,8 @@ struct-scan pass that registers closure structs in `parser_state.struct_to_field
 also inspects `func.__globals__` for struct types.
 
 **Port types** do not go through that namespace. Python evaluates a parameter or return
-annotation once, at `def` time, in the *enclosing* scope, so a name used only there never
+annotation once, in the *enclosing* scope (at `def` time before Python 3.14, when first
+read from 3.14; `@hw_func` reads it at decoration), so a name used only there never
 becomes a closure cell: in
 
 ```python
@@ -1880,9 +1886,8 @@ only the feedforward direction. `make_hw_func_from_interface_func(f)`
 (`include/pypeline/interface_func.py`) runs at import time, analyzes `f`'s AST, and
 **generates real source** for an ordinary reverse-threaded `@hw_func` (plus its port struct),
 which it `exec`s into a synthetic module registered in `sys.modules` + `linecache`. Both
-native simulation and elaboration consume that one artifact, so they cannot disagree. Python
-3.8 compatible: no `ast.unparse` — statements are emitted from templates or copied verbatim
-with `ast.get_source_segment`.
+native simulation and elaboration consume that one artifact, so they cannot disagree.
+Statements are emitted from templates or copied verbatim with `ast.get_source_segment`.
 
 The constructor returns the generated callable itself and memoizes that
 callable, not a `(function, type)` pair. Its `.return_t` exposes the generated
@@ -2032,7 +2037,8 @@ call site — not a downstream `KeyError`.
    `Feedback[...]` field or a whole interface inside it is meaningless and is rejected at
    declaration rather than producing a nonsense C type name that fails later in VHDL writing.
    (`_FeedbackType` also gained a `__call__` so `typing.NamedTuple`\'s `_type_check`, which
-   only requires `callable()`, accepts `Feedback[T]` as a field annotation on Python 3.8.)
+   only requires `callable()` before Python 3.11, accepts `Feedback[T]` as a field annotation
+   on Python 3.10.)
 
 **Rejections.** Straight-line wiring only: `if`/`for`/`while`/`with` and conditional
 expressions raise; interfaces are point-to-point so fan-out of one interface, dangling outputs,

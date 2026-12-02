@@ -514,8 +514,6 @@ def _annotation_to_ctype(ann, eval_ns=None, parser_state=None):
     if isinstance(ann, ast.Subscript):
         base = _annotation_to_ctype(ann.value, eval_ns)
         slc = ann.slice
-        if isinstance(slc, ast.Index):  # Python 3.8 compat
-            slc = slc.value
         if isinstance(slc, ast.Constant):
             return f"{base}[{slc.value}]"
         raise NotImplementedError(
@@ -589,25 +587,24 @@ def _callable_hash_fallback(val):
 
 
 def _closure_cells_ns(func_for_source):
-    """Extract closure-cell variables (co_freevars/__closure__) for a function.
-    Does not recover annotation-only vars -- see _recover_annotation_closure_vars."""
-    closure_ns = {}
-    if func_for_source.__code__.co_freevars and func_for_source.__closure__:
-        for var, cell in zip(
-            func_for_source.__code__.co_freevars, func_for_source.__closure__
-        ):
-            try:
-                closure_ns[var] = cell.cell_contents
-            except ValueError:
-                pass
-    return closure_ns
+    """Extract closure-cell variables (co_freevars/__closure__) for a function,
+    through pypeline._closure_values: on Python 3.14+ that includes the names
+    used only in local annotations, which earlier Pythons made closure cells.
+    Does not recover names used only in parameter or return annotations --
+    see _recover_annotation_closure_vars."""
+    return {
+        var: value
+        for var, value in _pypeline_mod._closure_values(func_for_source).items()
+        if value is not _pypeline_mod._EMPTY_CELL
+    }
 
 
 def _recover_annotation_closure_vars(func_def, func_for_source, closure_ns):
     """Mutate closure_ns in place, adding factory-parameter type vars that are
-    used only in annotations (e.g. VALUE_TYPE in 'v: VALUE_TYPE') and therefore
-    were never captured as closure cells by Python -- but WERE evaluated and
-    stored in __annotations__ at def time. Shared by _elaborate_live_func
+    used only in parameter or return annotations (e.g. VALUE_TYPE in
+    'def f(v: VALUE_TYPE)') and therefore were never captured as closure cells
+    by Python -- but are evaluated into __annotations__ (at def time before
+    Python 3.14, when first read since). Shared by _elaborate_live_func
     (top-level closures) and _callable_canonical_name (nested/recursive
     closures) so the same function gets the same closure_ns -- and therefore
     the same canonical name -- regardless of which caller reaches it first.
@@ -628,6 +625,47 @@ def _recover_annotation_closure_vars(func_def, func_for_source, closure_ns):
         var_name = func_def.returns.id
         if var_name not in closure_ns and "return" in ann_dict:
             closure_ns[var_name] = ann_dict["return"]
+
+
+def _check_annotation_names_kept(func_def, func_for_source, closure_ns):
+    """On Python 3.14+, raise for a name in a nested function's local
+    annotations that resolves nowhere: Python keeps no value for a factory
+    variable a nested function uses only there, and only decoration inside the
+    factory records one (pypeline._capture_annotation_closure). Left alone,
+    the name would fall through _annotation_to_ctype's static fallback as a
+    bare type name and fail later with an unrelated message. Names the
+    fallback does handle (a predefined type not imported) pass."""
+    if sys.version_info < (3, 14) or ".<locals>." not in func_for_source.__qualname__:
+        return
+    code = func_for_source.__code__
+    known = (
+        set(code.co_varnames)
+        | set(code.co_cellvars)
+        | set(closure_ns)
+        | set(func_for_source.__globals__)
+        | set(vars(builtins))
+    )
+    for stmt in ast.walk(func_def):
+        if not isinstance(stmt, ast.AnnAssign):
+            continue
+        for node in ast.walk(stmt.annotation):
+            if (
+                isinstance(node, ast.Name)
+                and node.id not in known
+                and not hasattr(_pypeline_mod, node.id)
+                and not _ctype_is_int(node.id)
+            ):
+                factory = func_for_source.__qualname__.split(".<locals>.")[-2]
+                raise ElaborationError(
+                    f"'{node.id}' in the annotation of '{ast.unparse(stmt.target)}' "
+                    f"in '{func_for_source.__qualname__}' "
+                    f"({code.co_filename}:{stmt.lineno}) is not defined in its "
+                    f"module or closure. On Python 3.14 and later, Python keeps no "
+                    f"value for a variable of '{factory}' that the nested function "
+                    f"uses only in local annotations; pypelinec records one when "
+                    f"the function is decorated inside '{factory}'. Decorate "
+                    f"'{func_for_source.__name__}' with @hw_func."
+                )
 
 
 def _parsed_func_def(func_for_source):
@@ -2390,9 +2428,9 @@ class FuncElaborator:
 
     @staticmethod
     def _describe_callee_expr(func_node):
-        """Best-effort human-readable name for an ast.Call's func expression
-        (ast.unparse isn't available on Python 3.8, the oldest supported
-        version), for use only in error message text."""
+        """Best-effort human-readable name for an ast.Call's func expression:
+        its dotted name, else "this function". Used only in error message
+        text."""
         if isinstance(func_node, ast.Name):
             return func_node.id
         if isinstance(func_node, ast.Attribute):
@@ -4456,8 +4494,6 @@ class FuncElaborator:
         non-constant bound, and for a bit outside base_type. what names the
         operation in those messages. Shared by _try_elab_bit_slice (reads) and
         _try_elab_bit_slice_assign (stores)."""
-        if isinstance(slc, ast.Index):  # Python 3.8 compat
-            slc = slc.value
         if isinstance(slc, ast.Slice):
             # x[15:0]: both bounds must be constants
             if slc.lower is None or slc.upper is None:
@@ -4616,8 +4652,6 @@ class FuncElaborator:
             # on to _emit_var_ref_assign, which would index it as an array.
             _, base_w = _ctype_info(base_type)
             slc = target.slice
-            if isinstance(slc, ast.Index):  # Python 3.8 compat
-                slc = slc.value
             idx = slc.id if isinstance(slc, ast.Name) else "i"
             raise ElaborationError(
                 f"Bit store '{base_node.id}[{idx}] = ...' in func '{self.func_name}' "
@@ -5830,6 +5864,7 @@ class FuncElaborator:
         # regardless of which caller reaches it first.
         closure_ns = _closure_cells_ns(func_for_source)
         _recover_annotation_closure_vars(func_def, func_for_source, closure_ns)
+        _check_annotation_names_kept(func_def, func_for_source, closure_ns)
 
         # Canonical name: factory closures get a name derived from the factory chain
         # + closure vars, so the same factory+args always maps to the same Logic().
@@ -6044,8 +6079,6 @@ class FuncElaborator:
         elif isinstance(node, ast.Subscript):
             parent = self._parse_ref_toks(node.value)
             slc = node.slice
-            if isinstance(slc, ast.Index):  # Python 3.8 compat
-                slc = slc.value
             if isinstance(slc, ast.Constant):
                 return parent + (_sanitize_ref_tok(slc.value),)
             # Try to evaluate as elaboration-time constant (e.g. bits[b] where b in const_env,
@@ -7424,7 +7457,7 @@ def _discover_global_wires(tree, module_globals, parser_state, name_prefix=None)
     # The Python names of the clocks this module makes or imports, for messages
     # and the crossing report: the first name found for each clock (a pin or
     # wire bound to a clock is named after the pin, not the clock)
-    declared = module_globals.get("__annotations__", {})
+    declared = _pypeline_mod._module_annotations(module_globals)
     for name, value in module_globals.items():
         if isinstance(value, _Clock) and not name.startswith("_") and name not in declared:
             parser_state.pypeline_clock_names.setdefault(value.identity, name)
@@ -10547,9 +10580,10 @@ def PREPARE_PIPELINE_LATENCY_SIM(roots, build_timing=None):
                     needs |= graph.tp._has_input_regs or graph.tp._has_output_regs
                     needs |= bool(build_timing)
                     # The ordinary simulator can identify two stateful calls
-                    # on the same source line as one instance (Python 3.8 has
-                    # no instruction columns). The graph carries both exact
-                    # hardware paths, even if no balancing registers are needed.
+                    # on the same source line as one instance (it reads no
+                    # instruction columns unless SIM_TRACE_LOCATIONS is set on
+                    # Python 3.11+). The graph carries both exact hardware
+                    # paths, even if no balancing registers are needed.
                     entities = list(logic.submodule_instances.values())
                     needs |= any(
                         contains(entity) and entities.count(entity) > 1

@@ -52,6 +52,11 @@ TOPLEVEL = {toplevel}
 # MODULE is the basename of the Python test file
 MODULE = {py_basename}
 
+# cocotb 2.x names of the two settings above. Equal values keep 2.x from
+# warning that MODULE and TOPLEVEL are deprecated; cocotb 1.x ignores these.
+COCOTB_TOPLEVEL = $(TOPLEVEL)
+COCOTB_TEST_MODULES = $(MODULE)
+
 # include cocotb's make rules to take care of the simulator setup
 include $(shell cocotb-config --makefiles)/Makefile.sim
       """
@@ -211,7 +216,10 @@ def DUMP_PIPELINEC_DEBUG(dut):\n"""
         )
         py_text = f'''
 import cocotb
-from cocotb.result import SimFailure
+try:
+    from cocotb.regression import SimFailure  # cocotb 2.x
+except ImportError:
+    from cocotb.result import SimFailure  # cocotb 1.x
 from cocotb.triggers import Timer
 
 from pipelinec_cocotb import * # Generated
@@ -234,21 +242,21 @@ async def my_first_test(dut):
 {reset_assert}    # Settle the '0' with a real (if tiny) time advance -- a delta-only
     # NextTimeStep() was not enough to get GHDL/VPI to commit the '0' before
     # the '1' assignment below; an actual Timer wait is.
-    await Timer(1, units="ps")
+    await Timer(1, "ps")
     cycle = 0
     print("Clock: ", cycle, flush=True)
     DUMP_PIPELINEC_DEBUG(dut)
     dut.{clock_name}.value = 1
-    await Timer({int(round(ns/2*1000))}, units="ps")
+    await Timer({int(round(ns/2*1000))}, "ps")
     print("^End Clock: ", cycle, flush=True)
     for i in {remaining_cycles_expr}:
         dut.{clock_name}.value = 0
-{reset_release}        await Timer({int(round(ns/2*1000))}, units="ps")
+{reset_release}        await Timer({int(round(ns/2*1000))}, "ps")
         print("")
         print("Clock: ", i+1, flush=True)
         DUMP_PIPELINEC_DEBUG(dut)
         dut.{clock_name}.value = 1
-        await Timer({int(round(ns/2*1000))}, units="ps")
+        await Timer({int(round(ns/2*1000))}, "ps")
 {run_all_cap_check}
 '''
         py_filepath = COCOTB_OUT_DIR + "/" + py_basename + ".py"
