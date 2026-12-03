@@ -172,6 +172,16 @@ def test_var_ref_naming_design_reparses():
     parse_twice_and_compare(os.path.join(INST_DIR, "var_ref_naming_design.py"))
 
 
+def test_match_design_reparses():
+    first, second = parse_twice_and_compare(os.path.join(INST_DIR, "match_test.py"))
+    for name, logic in first.FuncLogicLookupTable.items():
+        assert (
+            logic.submodule_instances
+            == second.FuncLogicLookupTable[name].submodule_instances
+        ), name
+    print("test_match_design_reparses PASS")
+
+
 def test_user_names_design_reparses():
     # Every form of name= gives the same keys in a second parse (the
     # pin-and-confirm loop's re-elaboration); AUTO tag names are re-registered
@@ -293,6 +303,7 @@ if __name__ == "__main__":
     test_auto_goal_split_design_reparses()
     test_repeated_auto_multi_cycle_design_reparses()
     test_var_ref_naming_design_reparses()
+    test_match_design_reparses()
     test_user_names_design_reparses()
     test_reset_design_reparses()
     test_design_source_is_frozen_across_reparses()

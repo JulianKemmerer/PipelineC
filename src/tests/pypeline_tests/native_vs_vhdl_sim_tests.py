@@ -42,6 +42,11 @@ from riscv.isa_tests import ISA_TESTS, TRAP_ISA_TESTS
 # selects the full-build pipelined compare (pypeline_sim_debug.py builds once
 # then runs native + VHDL concurrently, each in its own copy of the warm build).
 COMB_TEST_FILES = [
+    # Match case probes and self-checks across native simulation and generated VHDL.
+    ("match_test.py", INST_DIR, []),
+    # == and != between an unsigned integer and an enum: the generated
+    # comparison compiles in GHDL and agrees with native simulation.
+    ("enum_int_compare_test.py", INST_DIR, []),
     ("self_check_auto_pipeline_ram_target_test.py", INST_DIR, []),
     ("self_check_dsp_rom_test.py", INST_DIR, []),
     ("valid_join_test.py", INST_DIR, []),

@@ -333,7 +333,7 @@ def _parse(orig):
 
 def _reject_control_flow(fdef):
     for stmt in fdef.body:
-        if isinstance(stmt, (ast.If, ast.For, ast.While, ast.With)):
+        if isinstance(stmt, (ast.If, ast.Match, ast.For, ast.While, ast.With)):
             raise InterfaceFuncError(
                 "conditional/loop control flow is not allowed in an interface "
                 "function; route interfaces through an explicit mux/demux/select "

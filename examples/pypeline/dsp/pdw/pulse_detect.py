@@ -221,10 +221,11 @@ def make_pulse_detect_fsm(data_t, width_t=uint32_t, handshake="elastic"):
 
             # Is the sample presented THIS cycle inside the pulse?
             in_pulse: uint1_t = 0
-            if state == state_t.IDLE:
-                in_pulse = above_high
-            elif state == state_t.PULSE:
-                in_pulse = ~below_low
+            match state:
+                case state_t.IDLE:
+                    in_pulse = above_high
+                case state_t.PULSE:
+                    in_pulse = ~below_low
             # RECOVER -> 0: the CW pulse was already closed at max_width.
 
             # Gate stream out: the PREVIOUS accepted sample, so `last` is known.
@@ -262,54 +263,55 @@ def make_pulse_detect_fsm(data_t, width_t=uint32_t, handshake="elastic"):
                     pdw_reg.valid = 1
                     pdw_pending = 0
 
-                if state == state_t.IDLE:
-                    if above_high:
-                        state = state_t.PULSE
-                        width = 1  # this sample counts
-                        peak = p
-                        toa_latch = toa_counter  # pre-increment: THIS sample
-                elif state == state_t.PULSE:
-                    if below_low:
-                        # Terminating sample NOT counted in pulse_width.
-                        if pdw_reg.valid:
-                            overflow = 1  # unreachable in elastic mode
-                        pdw_reg.data = candidate_pdw_t(
-                            toa=toa_latch,
-                            pulse_width=width,
-                            peak_power=data_t(val=peak),
-                        )
-                        pdw_reg.valid = 1
-                        state = state_t.IDLE
-                    else:
-                        new_width: width_t = width + 1
-                        new_peak: data_val_t = p if p > peak else peak
-                        if new_width >= max_width:
-                            # HELD one accepted sample, unlike the normal
-                            # close above. A normal close is triggered BY the
-                            # first below-threshold sample -- the same sample
-                            # that drives gate_last -- so emitting immediately
-                            # already coincides with gate_last. A force-close
-                            # is triggered by an IN-pulse sample, one earlier
-                            # than the RECOVER transition that makes
-                            # gate_last fire, so emitting immediately would
-                            # put the candidate one cycle AHEAD of its own
-                            # packet's end marker. Holding it restores the
-                            # invariant this module's docstring promises, and
-                            # which the storage engine's descriptor
-                            # construction depends on.
-                            pdw_pending_data = candidate_pdw_t(
+                match state:
+                    case state_t.IDLE:
+                        if above_high:
+                            state = state_t.PULSE
+                            width = 1  # this sample counts
+                            peak = p
+                            toa_latch = toa_counter  # pre-increment: THIS sample
+                    case state_t.PULSE:
+                        if below_low:
+                            # Terminating sample NOT counted in pulse_width.
+                            if pdw_reg.valid:
+                                overflow = 1  # unreachable in elastic mode
+                            pdw_reg.data = candidate_pdw_t(
                                 toa=toa_latch,
-                                pulse_width=new_width,
-                                peak_power=data_t(val=new_peak),
+                                pulse_width=width,
+                                peak_power=data_t(val=peak),
                             )
-                            pdw_pending = 1
-                            state = state_t.RECOVER
+                            pdw_reg.valid = 1
+                            state = state_t.IDLE
                         else:
-                            width = new_width
-                            peak = new_peak
-                else:  # RECOVER
-                    if below_low:
-                        state = state_t.IDLE  # re-arm; one CW -> one candidate
+                            new_width: width_t = width + 1
+                            new_peak: data_val_t = p if p > peak else peak
+                            if new_width >= max_width:
+                                # HELD one accepted sample, unlike the normal
+                                # close above. A normal close is triggered BY the
+                                # first below-threshold sample -- the same sample
+                                # that drives gate_last -- so emitting immediately
+                                # already coincides with gate_last. A force-close
+                                # is triggered by an IN-pulse sample, one earlier
+                                # than the RECOVER transition that makes
+                                # gate_last fire, so emitting immediately would
+                                # put the candidate one cycle AHEAD of its own
+                                # packet's end marker. Holding it restores the
+                                # invariant this module's docstring promises, and
+                                # which the storage engine's descriptor
+                                # construction depends on.
+                                pdw_pending_data = candidate_pdw_t(
+                                    toa=toa_latch,
+                                    pulse_width=new_width,
+                                    peak_power=data_t(val=new_peak),
+                                )
+                                pdw_pending = 1
+                                state = state_t.RECOVER
+                            else:
+                                width = new_width
+                                peak = new_peak
+                    case state_t.RECOVER:
+                        if below_low:
+                            state = state_t.IDLE  # re-arm; one CW -> one candidate
 
                 toa_counter = toa_counter + 1  # last: every read above is pre-increment
             else:
@@ -367,10 +369,11 @@ def make_pulse_detect_fsm(data_t, width_t=uint32_t, handshake="elastic"):
             below_low: uint1_t = p < threshold_low.val
 
             in_pulse: uint1_t = 0
-            if state == state_t.IDLE:
-                in_pulse = above_high
-            elif state == state_t.PULSE:
-                in_pulse = ~below_low
+            match state:
+                case state_t.IDLE:
+                    in_pulse = above_high
+                case state_t.PULSE:
+                    in_pulse = ~below_low
 
             o.gate_valid = gate_valid_r
             o.gate_last = gate_last_r
@@ -403,42 +406,43 @@ def make_pulse_detect_fsm(data_t, width_t=uint32_t, handshake="elastic"):
                     pdw_reg.valid = 1
                     pdw_pending = 0
 
-                if state == state_t.IDLE:
-                    if above_high:
-                        state = state_t.PULSE
-                        width = 1
-                        peak = p
-                        toa_latch = toa_counter  # pre-increment: THIS sample
-                elif state == state_t.PULSE:
-                    if below_low:
-                        if pdw_reg.valid:
-                            overflow = 1  # reachable: input can't be stalled
-                        pdw_reg.data = candidate_pdw_t(
-                            toa=toa_latch,
-                            pulse_width=width,
-                            peak_power=data_t(val=peak),
-                        )
-                        pdw_reg.valid = 1
-                        state = state_t.IDLE
-                    else:
-                        new_width: width_t = width + 1
-                        new_peak: data_val_t = p if p > peak else peak
-                        if new_width >= max_width:
-                            # Held one accepted sample so it coincides with
-                            # its own gate_last -- see the elastic branch.
-                            pdw_pending_data = candidate_pdw_t(
+                match state:
+                    case state_t.IDLE:
+                        if above_high:
+                            state = state_t.PULSE
+                            width = 1
+                            peak = p
+                            toa_latch = toa_counter  # pre-increment: THIS sample
+                    case state_t.PULSE:
+                        if below_low:
+                            if pdw_reg.valid:
+                                overflow = 1  # reachable: input can't be stalled
+                            pdw_reg.data = candidate_pdw_t(
                                 toa=toa_latch,
-                                pulse_width=new_width,
-                                peak_power=data_t(val=new_peak),
+                                pulse_width=width,
+                                peak_power=data_t(val=peak),
                             )
-                            pdw_pending = 1
-                            state = state_t.RECOVER
+                            pdw_reg.valid = 1
+                            state = state_t.IDLE
                         else:
-                            width = new_width
-                            peak = new_peak
-                else:  # RECOVER
-                    if below_low:
-                        state = state_t.IDLE
+                            new_width: width_t = width + 1
+                            new_peak: data_val_t = p if p > peak else peak
+                            if new_width >= max_width:
+                                # Held one accepted sample so it coincides with
+                                # its own gate_last -- see the elastic branch.
+                                pdw_pending_data = candidate_pdw_t(
+                                    toa=toa_latch,
+                                    pulse_width=new_width,
+                                    peak_power=data_t(val=new_peak),
+                                )
+                                pdw_pending = 1
+                                state = state_t.RECOVER
+                            else:
+                                width = new_width
+                                peak = new_peak
+                    case state_t.RECOVER:
+                        if below_low:
+                            state = state_t.IDLE
 
                 toa_counter = toa_counter + 1  # last: every read above is pre-increment
             else:

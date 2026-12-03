@@ -540,6 +540,10 @@ _MAX_CALLABLE_RECURSION_DEPTH = 16
 # user wrote, which the design diagram does not name wires by
 INLINE_CTOR_PREFIX = "INLINE_CTOR_"
 
+# Prefix for temporary match subject and pattern bindings. Bracketed source
+# locations keep them disjoint from user names. They never become hardware wires.
+MATCH_SUBJECT_PREFIX = "MATCH_SUBJECT_"
+
 # Safety limit shared by _elab_for and _elab_while: prevents a non-terminating
 # (or absurdly long) compile-time loop from hanging the compiler.
 _MAX_LOOP_UNROLL = 65536
@@ -2019,6 +2023,78 @@ class ElaborationError(Exception):
     pass
 
 
+def _match_values(pattern, func_name, src_file):
+    """Return the value expressions for a case, or an empty list for '_'."""
+    if (
+        isinstance(pattern, ast.MatchAs)
+        and pattern.pattern is None
+        and pattern.name is None
+    ):
+        return []
+    arms = pattern.patterns if isinstance(pattern, ast.MatchOr) else [pattern]
+    for arm in arms:
+        if not isinstance(arm, ast.MatchValue):
+            hint = ""
+            if isinstance(arm, ast.MatchAs) and arm.pattern is None and arm.name:
+                hint = f" A bare name captures the value; write the member dotted, 'case state_t.{arm.name}:'."
+            raise ElaborationError(
+                f"Unsupported match pattern {type(arm).__name__} in func "
+                f"'{func_name}' ({src_file}:{arm.lineno}). "
+                "Use a value, values joined by |, or _, optionally with a guard." + hint
+            )
+    return [arm.value for arm in arms]
+
+
+def _match_covers_enum(enum, cases):
+    """An unguarded final member can be the fallback only within its own enum."""
+    if not enum or cases[-1][0].guard is not None:
+        return False
+    covered = set()
+    for case, values in cases:
+        if not values:  # wildcard
+            return False
+        for _, val in values:
+            if getattr(type(val), "_pypeline_ctype_name", None) != enum.name:
+                return False
+            if case.guard is None:
+                covered.add(val)
+    return covered == set(enum.id_to_int_val.values())
+
+
+def _match_if_chain(subject, cases):
+    """Build the equivalent priority chain, preserving locations for instance names.
+
+    An unguarded case with no values to compare (a wildcard, a case a constant
+    subject matches, or the last case of an exhaustive enum match) is the
+    fallback: it ends the chain, and later cases are unreachable.
+    """
+    tail = []
+    for case, values in reversed(cases):
+        if not values and case.guard is None:
+            tail = case.body
+            continue
+        tests = [
+            ast.copy_location(
+                ast.Compare(left=subject, ops=[ast.Eq()], comparators=[value]), value
+            )
+            for value in values
+        ]
+        test = case.guard
+        if tests:
+            test = (
+                tests[0]
+                if len(tests) == 1
+                else ast.copy_location(
+                    ast.BoolOp(op=ast.Or(), values=tests), case.pattern
+                )
+            )
+            if case.guard is not None:
+                test = ast.BoolOp(op=ast.And(), values=[test, case.guard])
+        branch = ast.If(test=test, body=case.body, orelse=tail)
+        tail = [ast.copy_location(branch, case.pattern)]
+    return [ast.fix_missing_locations(stmt) for stmt in tail]
+
+
 def _const_target_names(target):
     """Flat tuple of every leaf ast.Name id in a (possibly nested) constant
     assignment target -- a bare Name, or a Tuple/List of the same. Used by
@@ -2685,6 +2761,8 @@ class FuncElaborator:
             self._elab_while(stmt)
         elif isinstance(stmt, ast.If):
             self._elab_if(stmt)
+        elif isinstance(stmt, ast.Match):
+            self._elab_match(stmt)
         elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
             pass  # docstring or bare string expression — skip
         elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
@@ -4174,6 +4252,75 @@ class FuncElaborator:
             else:
                 self._invalidate_env_for_var_write(ref_toks)
 
+    def _elab_match(self, stmt):
+        """Evaluate the subject once, then elaborate the first matching case."""
+        bindings = {}
+
+        def reference(node):
+            name = _sanitize_vhdl_name(
+                f"{MATCH_SUBJECT_PREFIX}[{_loc_str(self.src_file, node)}]"
+            )
+            return ast.copy_location(ast.Name(id=name, ctx=ast.Load()), node)
+
+        subject = reference(stmt.subject)
+        const = self._try_eval_const(stmt.subject)
+        ctype = None
+        enum = None
+        if const is not None:
+            self.const_env[subject.id] = const
+        else:
+            wire, ctype = self._elab_expr(stmt.subject)
+            bindings[subject.id] = (wire, ctype)
+            enum = self.parser_state.enum_info_dict.get(ctype)
+
+        # IntEnum members compare by value in Python, including against plain
+        # integers. Express known values in the subject's hardware type.
+        cases = []
+        for case in stmt.cases:
+            values = _match_values(case.pattern, self.func_name, self.src_file)
+            cases.append((case, [(v, self._try_eval_const(v)) for v in values]))
+        members = {v: k for k, v in enum.id_to_int_val.items()} if enum else {}
+        exhaustive = _match_covers_enum(enum, cases)
+        branches = []
+        for case, values in cases:
+            if exhaustive and case is stmt.cases[-1]:
+                # The earlier cases leave only this case's members, so it
+                # needs no comparison: it is the chain's else.
+                branches.append((case, []))
+                continue
+            alternatives = []
+            for value, val in values:
+                if const is not None and val is not None:
+                    if const == val:
+                        alternatives = []  # Only the guard is left to test.
+                        break
+                    continue
+                if enum and isinstance(val, int):
+                    if val not in members:
+                        continue
+                    ref = reference(value)
+                    bindings[ref.id] = self._enum_const_wire(ctype, members[val], value)
+                    value = ref
+                elif (
+                    ctype
+                    and _ctype_is_int(ctype)
+                    and getattr(type(val), "_pypeline_is_enum", False)
+                ):
+                    value = ast.copy_location(ast.Constant(value=int(val)), value)
+                alternatives.append(value)
+            else:
+                if values and not alternatives:
+                    continue  # No alternative can match the subject.
+            branches.append((case, alternatives))
+
+        self.env.update(bindings)
+        for branch in _match_if_chain(subject, branches):
+            self._elab_stmt(branch)
+        for key in bindings:
+            del self.env[key]
+        if const is not None:
+            del self.const_env[subject.id]
+
     def _read_branch_coverage(
         self, ref_toks, mux_type, env_branch, aliases_branch, ast_node, branch_tag
     ):
@@ -4314,15 +4461,7 @@ class FuncElaborator:
                     enum_ctype = type_obj._pypeline_ctype_name
                     enum_info = self.parser_state.enum_info_dict.get(enum_ctype)
                     if enum_info and member_name in enum_info.id_to_int_val:
-                        coord_str = _loc_str(self.src_file, expr)
-                        wire_name = (
-                            LOGIC.CONST_PREFIX
-                            + member_name
-                            + LOGIC.ENUM_CONST_MARKER
-                            + coord_str
-                        )
-                        _add_wire(self.logic, wire_name, enum_ctype)
-                        return wire_name, enum_ctype
+                        return self._enum_const_wire(enum_ctype, member_name, expr)
             return self._elab_ref_read(expr)
         elif isinstance(expr, ast.IfExp):
             return self._elab_if_expr(expr)
@@ -4378,6 +4517,17 @@ class FuncElaborator:
         raise ElaborationError(
             f"Unknown name '{python_name}' in func '{self.func_name}'"
         )
+
+    def _enum_const_wire(self, ctype, member, node):
+        """A CONST wire of enum type `ctype` holding `member`, named by `node`'s location."""
+        wire = (
+            LOGIC.CONST_PREFIX
+            + member
+            + LOGIC.ENUM_CONST_MARKER
+            + _loc_str(self.src_file, node)
+        )
+        _add_wire(self.logic, wire, ctype)
+        return wire, ctype
 
     def _elab_python_value(self, val, ast_node):
         """Emit a plain Python int/bool as a CONST wire in the hardware graph.
@@ -4888,6 +5038,11 @@ class FuncElaborator:
                 left=node, ops=[ast.NotEq()], comparators=[ast.Constant(value=0)]
             )
             ast.copy_location(n, node)
+            if isinstance(node, ast.Compare) and isinstance(node.ops[0], ast.NotEq):
+                # The comparison already uses this span. Put the implicit
+                # truth test at the end of its operand.
+                n.lineno = node.end_lineno
+                n.col_offset = node.end_col_offset
             ast.fix_missing_locations(n)
             return n
 
@@ -4896,6 +5051,11 @@ class FuncElaborator:
             rhs = wrap_neq0(v)
             synth = ast.BinOp(left=synth, op=bin_op, right=rhs)
             ast.copy_location(synth, v)
+            if isinstance(v, ast.BinOp) and type(v.op) is type(bin_op):
+                # The RHS already owns this operator at its source span.
+                # Name the combining operator after the whole prefix instead.
+                synth.lineno = expr.values[0].lineno
+                synth.col_offset = expr.values[0].col_offset
             ast.fix_missing_locations(synth)
         return self._elab_expr(synth)
 

@@ -44,6 +44,7 @@ Python design files into PypelineC's internal `Logic()` graph representation. Fo
   - [Clock Enable Propagation Through `if`](#clock-enable-propagation-through-if)
   - [Reduction (`_reduce_driven_ref_toks`)](#reduction-_reduce_driven_ref_toks)
   - [Reading Branch Wires](#reading-branch-wires)
+- [`match` Statements — Lowered to `if` Chains](#match-statements--lowered-to-if-chains)
 - [For and While Loop Unrolling](#for-and-while-loop-unrolling)
   - [For Loops](#for-loops)
   - [While Loops](#while-loops)
@@ -1130,6 +1131,45 @@ MUX has produced the authoritative, more recent value for that path.
 
 ---
 
+## `match` Statements — Lowered to `if` Chains
+
+`_elab_stmt` dispatches an `ast.Match` to `_elab_match`. A value pattern tests
+equality, `|` combines value tests with `or`, and a guard adds an `and`. A
+guarded wildcard tests the guard alone. An unguarded wildcard supplies the
+fallback body. Captures (including `as`), singleton, class, sequence, star
+and mapping patterns raise an `ElaborationError` identifying the pattern and
+its source location. A bare name is a capture in Python.
+
+The subject is evaluated once. A source-derived temporary holds the value in
+`const_env` for constant folding, or points at the existing wire in `env` for
+a runtime subject. All comparisons of a field or dynamic subscript therefore
+share one read. Known case values are compared at elaboration time for a constant
+subject, leaving only the matching cases’ guards. For a runtime enum subject,
+`_enum_const_wire` represents each numeric case value by the corresponding
+member of the subject type. A number outside the enum cannot match.
+For an integer subject, a constant enum pattern uses its integer encoding.
+These temporary bindings exist only while elaborating this statement.
+
+For a runtime enum subject, the last arm supplies the fallback, with no
+comparison or member constant built for it, when every pattern names members
+of the subject's enum, the unguarded cases cover every member value, and the
+last arm is unguarded. The VHDL carries an enum as its unsigned encoding
+(`VHDL.C_TYPE_STR_TO_VHDL_TYPE_STR`), which can have room for codes that are
+not members, but Pypeline code never produces one: an enum register powers up
+as its first member, every write is a member, and casting to an enum is not
+supported. A value entering from outside the design, such as a top-level enum
+input, is trusted to be a member. A missing member or a guard on the only case
+covering a member keeps the explicit comparison.
+
+`_match_if_chain` assigns the pattern's location to each synthetic `if` and
+the alternative's location to its equality test. Instance names and timing
+paths therefore identify the case in the design source. The chain uses
+`_elab_if`'s constant folding, clock enables, and muxes. A sole default body
+is elaborated directly. Locals used after a runtime match must be declared
+before it, just as for a [runtime `if`](#names-first-assigned-inside-an-if).
+
+---
+
 ## For and While Loop Unrolling
 
 Both loop constructs are **fully unrolled at elaboration time**. The loop condition or
@@ -2040,7 +2080,7 @@ call site — not a downstream `KeyError`.
    only requires `callable()` before Python 3.11, accepts `Feedback[T]` as a field annotation
    on Python 3.10.)
 
-**Rejections.** Straight-line wiring only: `if`/`for`/`while`/`with` and conditional
+**Rejections.** Straight-line wiring only: `if`/`match`/`for`/`while`/`with` and conditional
 expressions raise; interfaces are point-to-point so fan-out of one interface, dangling outputs,
 input-to-output bypass, and use of an interface value outside a module call all raise with a
 specific message. A plain statement *may* read a non-interface field off a call result (a status
@@ -4028,8 +4068,10 @@ a and b and c   →   ((a != 0) & (b != 0)) & (c != 0)
 2. **AST rewrite** — each operand is wrapped in a synthetic `ast.Compare` node (`!= 0`)
    and the operands are left-folded into a chain of `ast.BinOp` nodes using `ast.BitAnd`
    or `ast.BitOr`. Source locations are preserved with `ast.copy_location` so that every
-   synthetic node inherits the position of its original operand, avoiding duplicate instance
-   names when the same source line contains multiple `and`/`or` operands.
+   operand has its own source span. When the right operand uses the same bitwise
+   operator, the combining operator takes the span from the first operand through
+   the right operand. For an explicit `!=` operand, its implicit truth test takes
+   the end position. Both operations can then be named on the same line.
 
 3. **Delegation** — the rewritten `ast.BinOp` tree is passed back to `_elab_expr`, which
    dispatches through the normal `_elab_binop` / compare paths. No new hardware primitives
@@ -6729,6 +6771,7 @@ top.py  (single-file or multi-file entry point)
   │       ├─ _elab_aug_assign           const_env update or hardware BinOp
   │       ├─ _elab_for                  unroll over constant iterable
   │       ├─ _elab_while                unroll while _try_eval_const(condition)
+  │       ├─ _elab_match                bind subject once, lower cases to a priority if chain
   │       ├─ _elab_if                   eliminate (const) or snapshot+MUX (hardware)
   │       └─ _elab_return               error if void; error if bare return in non-void; error if already driven; connect result wire
   │           ├─ compound form          _elab_compound_init writes sub-field aliases; _connect_compound_return assembles via CONST_REF_RD → drives return_output

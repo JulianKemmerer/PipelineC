@@ -1483,12 +1483,16 @@ def GET_BIN_OP_EQ_NEQ_C_BUILT_IN_C_ENTITY_WIRES_DECL_AND_PROCESS_STAGES_TEXT(
             f"Unsupported == or != compare between array/struct and non array/struct. {logic.c_ast_node.coord}"
         )
 
+    # An enum's VHDL type is its unsigned encoding type
+    # (VHDL.C_TYPE_STR_TO_VHDL_TYPE_STR), so enums and unsigned integers,
+    # mixed or not, compare as unsigned values.
+    unsigned_inputs = all(
+        LOGIC.C_TYPE_IS_UINT_N(logic.wire_to_c_type[wire])
+        or LOGIC.WIRE_IS_ENUM(wire, logic, parser_state)
+        for wire in logic.inputs
+    )
     # Only ints+floats for now, check all inputs
-    if (
-        LOGIC.WIRES_ARE_INT_N(logic.inputs, logic)
-        or LOGIC.WIRES_ARE_UINT_N(logic.inputs, logic)
-        or LOGIC.WIRES_ARE_ENUM(logic.inputs, logic, parser_state)
-    ):
+    if LOGIC.WIRES_ARE_INT_N(logic.inputs, logic) or unsigned_inputs:
         # HACK OH GOD NO dont look up enums
         left_width = LOGIC.GET_WIDTH_FROM_C_TYPE_STR(parser_state, left_type)
         right_width = LOGIC.GET_WIDTH_FROM_C_TYPE_STR(parser_state, right_type)

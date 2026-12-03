@@ -38,7 +38,15 @@ Registered binary/comparison dispatch is repeated in `_elab_binop` and `_elab_co
 
 A registered operator implementation is instanced without the call path's steps (working tree based on `e30c7dd2`, found while fixing [#382](https://github.com/JulianKemmerer/PipelineC/issues/382)). The registered branches of `_elab_binop` (variable shift and general), `_elab_compare` and `_elab_unaryop` each build the implementation's instance with `_add_submodule_instance` directly, where a call goes through `_elab_submodule_instance`, which also adds the clock-enable input of a callee that has state (`LOGIC.LOGIC_NEEDS_CLOCK_ENABLE`). An implementation with a `Reg` therefore gets an undriven clock enable and `LOGIC.TRIM_COLLAPSE_FUNC_DEFS_RECURSIVE` raises `KeyError` on it, verified for `/` ([inventory entry](../../issues_inventory.md#40-414i414-an-operator-implementation-with-reg-state-crashes-elaboration-and-native-simulation-gives-all-its-uses-one-state)). Whatever else `_elab_submodule_instance` does for a call (from the code: the instance label for generic aliases) has to be copied into each operator branch by hand; one shared instancing helper would keep them in step.
 
-The larger reduction is **whole-aggregate SSA with explicit extract/insert operations**: preserve a value for the entire aggregate and merge that value at a branch. Lower dynamic inserts to muxes later. This can replace coverage bookkeeping instead of hiding it behind a class, but must preserve partial initialization and out-of-range behavior. Add a normalization pass for augmented assignment, unpacking and conditional expressions, retaining original source locations.
+The larger reduction is **whole-aggregate SSA with explicit extract/insert operations**: preserve a value for the entire aggregate and merge that value at a branch. Lower dynamic inserts to muxes later. This can replace coverage bookkeeping instead of hiding it behind a class, but must preserve partial initialization and out-of-range behavior. Add a normalization pass for augmented assignment, unpacking, conditional expressions and match statements, retaining original source locations.
+
+Statement support has two less visible consumers (working tree based on `c0a6933b`).
+`interface_func._reject_control_flow` enumerates forbidden statements before the
+straight-line interface generator copies plain statements. Each new conditional form
+needs a rejection there. `pypeline._local_name_bindings` finds assignments through
+AST targets, while match captures store their names as strings on pattern nodes.
+Supporting captures in hardware would also require accounting for these bindings
+when resolving names shared with global wires.
 
 A session-owned function descriptor should hold frozen AST, annotations, closure bindings, source origins and operator scope. Latency-dependent Python still needs re-execution when it changes topology; optimize reuse of unaffected functions rather than promising to eliminate all reparses. The [scoped-registration defect](pypeline_COMPLEXITY_REVIEW.md#duplication-and-simplification) makes lifecycle cleanup urgent.
 

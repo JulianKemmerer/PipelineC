@@ -116,54 +116,55 @@ def i2s_rx(
     # Everything occuring relative to sclk rising edges
     if sclk_rising_edge:
         # Waiting for R->L transition start of I2S frame, left sample data
-        if state == i2s_state_t.RL_WAIT:
-            if (last_lr == RIGHT) & (lr == LEFT):
-                # Next SCLK rising edge starts sample bits
-                state = i2s_state_t.SAMPLE
-        # Waiting for L->R transition start of right sample data
-        elif state == i2s_state_t.LR_WAIT:
-            if (last_lr == LEFT) & (lr == RIGHT):
-                # Next SCLK rising edge starts sample bits
-                state = i2s_state_t.SAMPLE
-        # Sampling data bit
-        else:  # if state == SAMPLE
-            # Data is MSB first, put data into bottom/lsb such that
-            # after N bits the first bit is in correct positon at MSB
-            for i in range(SAMPLE_BITWIDTH - 1, 0, -1):
-                curr_sample_bits[i] = curr_sample_bits[i - 1]
-            curr_sample_bits[0] = data
+        match state:
+            case i2s_state_t.RL_WAIT:
+                if (last_lr == RIGHT) & (lr == LEFT):
+                    # Next SCLK rising edge starts sample bits
+                    state = i2s_state_t.SAMPLE
+            # Waiting for L->R transition start of right sample data
+            case i2s_state_t.LR_WAIT:
+                if (last_lr == LEFT) & (lr == RIGHT):
+                    # Next SCLK rising edge starts sample bits
+                    state = i2s_state_t.SAMPLE
+            # Sampling data bit
+            case i2s_state_t.SAMPLE:
+                # Data is MSB first, put data into bottom/lsb such that
+                # after N bits the first bit is in correct positon at MSB
+                for i in range(SAMPLE_BITWIDTH - 1, 0, -1):
+                    curr_sample_bits[i] = curr_sample_bits[i - 1]
+                curr_sample_bits[0] = data
 
-            # Was this the last bit?
-            if curr_sample_bit_count == (SAMPLE_BITWIDTH - 1):
-                # Form the current full sample
-                curr_sample: q0_23_t
-                curr_sample.qmn = int24_t(array_to_uint_le(curr_sample_bits))
-                curr_sample_bit_count = 0  # Reset count
-                # Overflow if there is sample still in the output buffer
-                rv.overflow = output_reg.valid
+                # Was this the last bit?
+                if curr_sample_bit_count == (SAMPLE_BITWIDTH - 1):
+                    # Form the current full sample
+                    curr_sample: q0_23_t
+                    curr_sample.qmn = int24_t(array_to_uint_le(curr_sample_bits))
+                    curr_sample_bit_count = 0  # Reset count
+                    # Overflow if there is sample still in the output buffer
+                    rv.overflow = output_reg.valid
 
-                # Were these bits L or R data?
-                # Last LR since last bit LR switched at falling edge for next channel potentially
-                if last_lr == LEFT:
-                    output_reg.data.l_data = curr_sample
-                    l_sample_valid = 1
-                    # Right sample next
-                    state = i2s_state_t.LR_WAIT
+                    # Were these bits L or R data?
+                    # Last LR since last bit LR switched at falling edge for next channel potentially
+                    if last_lr == LEFT:
+                        output_reg.data.l_data = curr_sample
+                        l_sample_valid = 1
+                        # Right sample next
+                        state = i2s_state_t.LR_WAIT
+                    else:
+                        output_reg.data.r_data = curr_sample
+                        r_sample_valid = 1
+                        # Left sample next
+                        state = i2s_state_t.RL_WAIT
+
+                    # Enough to output stream data of both LR samples?
+                    if l_sample_valid & r_sample_valid:
+                        output_reg.valid = 1
+                        # Clear individual LR valid for next time
+                        l_sample_valid = 0
+                        r_sample_valid = 0
                 else:
-                    output_reg.data.r_data = curr_sample
-                    r_sample_valid = 1
-                    # Left sample next
-                    state = i2s_state_t.RL_WAIT
-
-                # Enough to output stream data of both LR samples?
-                if l_sample_valid & r_sample_valid:
-                    output_reg.valid = 1
-                    # Clear individual LR valid for next time
-                    l_sample_valid = 0
-                    r_sample_valid = 0
-            else:
-                # More bits coming
-                curr_sample_bit_count += 1
+                    # More bits coming
+                    curr_sample_bit_count += 1
 
         # Remember lr value for next iter
         last_lr = lr
@@ -213,64 +214,65 @@ def i2s_tx(
     # Everything occuring relative to sclk falling edges
     if sclk_falling_edge:
         # Waiting for R->L transition start of I2S frame, left sample data
-        if state == i2s_state_t.RL_WAIT:
-            output_data_reg = 0  # No out data until next sample
-            if (last_lr == RIGHT) & (lr == LEFT):
-                # Must have valid sample to start I2S frame
-                if input_reg.valid:
+        match state:
+            case i2s_state_t.RL_WAIT:
+                output_data_reg = 0  # No out data until next sample
+                if (last_lr == RIGHT) & (lr == LEFT):
+                    # Must have valid sample to start I2S frame
+                    if input_reg.valid:
+                        # Next SCLK falling edge starts sample bits
+                        state = i2s_state_t.SAMPLE
+                        # Make sure output reg has left data
+                        curr_sample_bits = uint_to_array_le(
+                            uint24_t(input_reg.data.l_data.qmn), 1
+                        )
+                        # Data is MSB first, output bit from top of array
+                        output_data_reg = curr_sample_bits[SAMPLE_BITWIDTH - 1]
+            # Waiting for L->R transition start of right sample data
+            case i2s_state_t.LR_WAIT:
+                output_data_reg = 0  # No out data until next sample
+                if (last_lr == LEFT) & (lr == RIGHT):
+                    # Input samples assumed valid at this point, now done with them, reset
+                    input_reg.valid = 0
                     # Next SCLK falling edge starts sample bits
                     state = i2s_state_t.SAMPLE
-                    # Make sure output reg has left data
+                    # Make sure output reg has right data
                     curr_sample_bits = uint_to_array_le(
-                        uint24_t(input_reg.data.l_data.qmn), 1
+                        uint24_t(input_reg.data.r_data.qmn), 1
                     )
                     # Data is MSB first, output bit from top of array
                     output_data_reg = curr_sample_bits[SAMPLE_BITWIDTH - 1]
-        # Waiting for L->R transition start of right sample data
-        elif state == i2s_state_t.LR_WAIT:
-            output_data_reg = 0  # No out data until next sample
-            if (last_lr == LEFT) & (lr == RIGHT):
-                # Input samples assumed valid at this point, now done with them, reset
-                input_reg.valid = 0
-                # Next SCLK falling edge starts sample bits
-                state = i2s_state_t.SAMPLE
-                # Make sure output reg has right data
-                curr_sample_bits = uint_to_array_le(
-                    uint24_t(input_reg.data.r_data.qmn), 1
-                )
-                # Data is MSB first, output bit from top of array
+            # Transmitting sample data bits
+            case i2s_state_t.SAMPLE:
+                # Current bit is output is from reg above
+                # Then shift bits up and out for next bit in MSB
+                for i in range(SAMPLE_BITWIDTH - 1, 0, -1):
+                    curr_sample_bits[i] = curr_sample_bits[i - 1]
+                # Next data output bit from top of array
                 output_data_reg = curr_sample_bits[SAMPLE_BITWIDTH - 1]
-        # Transmitting sample data bits
-        else:  # if state == SAMPLE
-            # Current bit is output is from reg above
-            # Then shift bits up and out for next bit in MSB
-            for i in range(SAMPLE_BITWIDTH - 1, 0, -1):
-                curr_sample_bits[i] = curr_sample_bits[i - 1]
-            # Next data output bit from top of array
-            output_data_reg = curr_sample_bits[SAMPLE_BITWIDTH - 1]
 
-            # Was this the last bit?
-            if curr_sample_bit_count == (SAMPLE_BITWIDTH - 1):
-                curr_sample_bit_count = 0  # Reset count
-                # Were these bits L or R data?
-                # Last LR since last bit LR switched at falling edge for next channel potentially
-                if last_lr == LEFT:
-                    l_sample_done = 1
-                    # Right sample next
-                    state = i2s_state_t.LR_WAIT
+                # Was this the last bit?
+                if curr_sample_bit_count == (SAMPLE_BITWIDTH - 1):
+                    curr_sample_bit_count = 0  # Reset count
+                    # Were these bits L or R data?
+                    # Last LR since last bit LR switched at falling edge for next channel potentially
+                    if last_lr == LEFT:
+                        l_sample_done = 1
+                        # Right sample next
+                        state = i2s_state_t.LR_WAIT
+                    else:
+                        r_sample_done = 1
+                        # Left sample next
+                        state = i2s_state_t.RL_WAIT
+
+                    # Done outputting both LR samples?
+                    if l_sample_done & r_sample_done:
+                        # Clear individual LR done for next time
+                        l_sample_done = 0
+                        r_sample_done = 0
                 else:
-                    r_sample_done = 1
-                    # Left sample next
-                    state = i2s_state_t.RL_WAIT
-
-                # Done outputting both LR samples?
-                if l_sample_done & r_sample_done:
-                    # Clear individual LR done for next time
-                    l_sample_done = 0
-                    r_sample_done = 0
-            else:
-                # More bits coming
-                curr_sample_bit_count += 1
+                    # More bits coming
+                    curr_sample_bit_count += 1
 
         # Remember lr value for next iter
         last_lr = lr

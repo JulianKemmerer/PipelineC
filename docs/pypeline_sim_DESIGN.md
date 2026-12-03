@@ -2861,6 +2861,10 @@ One trap when writing a design that will be diffed against real VHDL:
 
 ## Limitations
 
+- **`match` statements** — native simulation executes any `match` with Python
+  semantics. A hardware build accepts only the
+  [elaborator’s value patterns, alternatives, wildcard and guards](PY_TO_LOGIC_DESIGN.md#match-statements--lowered-to-if-chains).
+
 - **Registers (`Reg[T]`)** — supported; functions must carry `@hw_func` (or `@MAIN`).
   `Reg[T, MULTI_CYCLE[...].start/.end]` tags are resolved even when the `MULTI_CYCLE[...]`
   call is assigned to a local (`MC = MULTI_CYCLE[32]`) earlier in the same body (`_local_const_ns`).

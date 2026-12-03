@@ -121,12 +121,13 @@ def dut_all():
     a[2] = a[2] + 2
     p.x = p.x + 1
     p.y = p.y - 1
-    if c == color_t.BLUE:
-        c = color_t.RED
-    elif c == color_t.RED:
-        c = color_t.GREEN
-    else:
-        c = color_t.BLUE
+    match c:
+        case color_t.BLUE:
+            c = color_t.RED
+        case color_t.RED:
+            c = color_t.GREEN
+        case color_t.GREEN:
+            c = color_t.BLUE
     h = h + 1
 
 
@@ -167,10 +168,11 @@ def checker():
     sim_assert((a_out[0] == m_a0) & (a_out[1] == 2) & (a_out[2] == m_a2), f"a at {t}")
     sim_assert((p_out.x == m_px) & (p_out.y == m_py), f"p at {t}")
     c: uint8_t = 0
-    if c_out == color_t.GREEN:
-        c = 1
-    elif c_out == color_t.BLUE:
-        c = 2
+    match c_out:
+        case color_t.GREEN:
+            c = 1
+        case color_t.BLUE:
+            c = 2
     sim_assert(c == m_c, f"c {c} != {m_c} at {t}")
     sim_assert(h_out == t, f"NO_RESET h {h_out} != {t}")
     if (t & 1) == 0:

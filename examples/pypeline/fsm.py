@@ -50,19 +50,20 @@ def fsm() -> my_fsm_outputs_t:
     # output wires
     outputs: my_fsm_outputs_t
     # State machine logic
-    if state == my_state_t.STATE_A:
-        sim_print("State A!")
-        outputs.some_output_signal = ord("A")
-        state = my_state_t.STATE_B
-    elif state == my_state_t.STATE_B:
-        sim_print("State B!")
-        outputs.some_output_signal = ord("B")
-        state = my_state_t.STATE_C
-    else:  # state == my_state_t.STATE_C
-        sim_print("State C!")
-        outputs.some_output_signal = ord("C")
-        if some_input_signal:
-            state = my_state_t.STATE_A
-        else:
-            sim_print("Not starting over yet!")
+    match state:
+        case my_state_t.STATE_A:
+            sim_print("State A!")
+            outputs.some_output_signal = ord("A")
+            state = my_state_t.STATE_B
+        case my_state_t.STATE_B:
+            sim_print("State B!")
+            outputs.some_output_signal = ord("B")
+            state = my_state_t.STATE_C
+        case my_state_t.STATE_C:
+            sim_print("State C!")
+            outputs.some_output_signal = ord("C")
+            if some_input_signal:
+                state = my_state_t.STATE_A
+            else:
+                sim_print("Not starting over yet!")
     return outputs

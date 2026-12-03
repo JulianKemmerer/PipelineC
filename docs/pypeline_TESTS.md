@@ -51,7 +51,9 @@ VHDL testbench checks first-member defaults in records, nested record arrays and
 enum arrays. Cases include zero, sparse nonzero, signed negative/positive and a
 41-bit one-hot encoding. This catches issue #395 without synthesis; the existing
 `enum_test` registrations retain native behavior and device_models synthesis
-coverage of Pypeline enum designs.
+coverage of Pypeline enum designs. `native_vs_vhdl_sim:enum_int_compare_test_comb`
+compares an unsigned integer with an enum (`==` and `!=`, a member and a register
+operand, both operand orders) in GHDL, cycle by cycle against native simulation.
 
 ## Naming convention in `inst/`
 
@@ -1321,7 +1323,8 @@ covered:
   (`reg_aug_assign_test`, `reg_bitwise_mask_test`, `reg_undefined_width_test`,
   `sim_loop_reg_state_test`), casts, widths and types (`call_arg_width_test`,
   `nested_truncate_test`, `struct_ctor_positional_test`, `cast_interface_test`,
-  `char_array_test`, `enum_test`, `bit_math_test`, `bit_store_test`), the `sim_*` APIs
+  `char_array_test`, `enum_test`, `enum_int_compare_test`, `match_test`, `bit_math_test`,
+  `bit_store_test`), the `sim_*` APIs
   (`sim_input_test`, `sim_output_direct_wire_test`, `sim_only_main_test`, `sim_print_test`,
   `sim_assert_finish_test`,
   `sim_print_hex_signed_test`, `sim_print_decimal_test`, `sim_print_char_array_test`,
@@ -1370,6 +1373,16 @@ covered:
 | `self_check_factory_main_test` | `native_vs_vhdl_sim` (`--comb`), `synth_device_models` (`--comb`) | counter lanes on one wire's elements, two FIFO lanes from one `make_stream_fifo`, and a factory closure writing a wire: native sim and GHDL match cycle by cycle, and sky130 synthesizes it |
 | `stateless_caller_sim_state_test_comb`, `stateless_caller_sim_state_loose_test` | `native_vs_vhdl_sim` (`--comb`), `native_sim` | the case root frames do not cover: inside one `@MAIN`, a stateless wrapper called twice, two `make_stream_fifo` FIFOs and one AUTO_PIPELINE behind a stateless wrapper called twice each keep their own native-sim state, cycle by cycle against GHDL and by the checker's asserts in loose mode (`stateless_caller_sim_state_test.py`, [#382](https://github.com/JulianKemmerer/PipelineC/issues/382)) |
 | `live_root_submodule_labels_known_issue` | `known_issues` | native sim after a build: a sub-module MAIN's call to a same-module function is labeled without the build's module prefix, so its pipeline placement is not found (`live_root_submodule_labels_test.py`, [#379](https://github.com/JulianKemmerer/PipelineC/issues/379)) |
+
+## Match statement coverage
+
+| Test | Category | What it covers |
+|---|---|---|
+| `match_test` | `native_sim` | Direct calls through every FSM state, guarded fall-through, integer alternatives, and an unmatched indexed subject. |
+| `match_test_comb` | `native_vs_vhdl_sim` | Cycle-by-cycle field and indexed dispatch probes, an exhaustive enum FSM, and self-checks in native simulation and GHDL. |
+| `match_elab_test` | `elab_introspect` | Hardware instance counts against equivalent if chains, constant folding, single subject reads, exhaustiveness, guard naming and pattern diagnostics. |
+| `double_parse_file_test` | `elab_introspect` | Re-parsing the match fixture preserves its instance names and callees. |
+| `interface_func_test` | `native_sim` | The interface-function generator rejects conditional wiring through a match. |
 
 ## Augmented assignment coverage
 

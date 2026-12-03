@@ -152,7 +152,10 @@ Test commands are under [Testing](#testing).
   times slower; declaring imported files with `pypeline.depends_on` caught the same
   edits without slowing it.)
   Run A and B once each, from frozen copies, with the same command and fresh output
-  directories (or two copies of one warm directory when the step needs a prior build).
+  directories (or two copies of one warm directory when the step needs a prior build),
+  under the same load: never time one side while your own background runs share the
+  machine. (A reported 35% elaboration slowdown came from B runs sharing the machine with
+  three of the session's own simulations; quiet runs showed none.)
   Only a cost far beyond load noise is a finding: don't serialize or repeat
   runs to settle a few percent. Time compiler or simulator changes only.
 - **Verify each thing once.** The plan names each run at the step that first needs it;
@@ -189,6 +192,12 @@ Test commands are under [Testing](#testing).
   when it may be read (a `.latency`, an identity hash, a cache key, a record format),
   check each reader in `src/`, `include/`, `examples/`, the tests and named downstream
   designs. A value hashed into generated names renames hardware when it changes.
+- **Keep a feature's changes on its own path.** Change a helper that every design's
+  elaboration or VHDL goes through (`_elab_python_value`, an operator's generator in
+  `RAW_VHDL.py`) only when a test of the feature needs it. Then build an existing design
+  that reaches the changed branch, through GHDL: an A/B of the designs the feature
+  converts doesn't reach it. (Typing enum constants read through a name as the enum, for
+  one corner of `match`, made `x == INIT` with an integer `x` fail GHDL.)
 - **Keep evidence you can't attribute:** a measurement (a timing path, say) that can't be
   matched to part of the design is handled conservatively or reported, never dropped.
 - **Console noise:** print each compiler `NOTE:` or warning once per build phase or
@@ -418,6 +427,9 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   paragraphs or trailing notes.
 - **Re-read what a scripted edit wrote:** a literal `\n`, a sentence run onto a list item,
   or a docstring replaced by an import passes every test, the link test included.
+- **Check what you write about generated HDL in a generated file,** not in the generator
+  or a plan. (A design doc justified a rule by VHDL enumeration types holding only their
+  members; the generated VHDL carries an enum as an `unsigned` vector.)
 - **Audience separation:** the user guides (`README.md`, `docs/README.md`,
   `docs/pypeline_guide.md`) are for people who use `pypelinec`, not for compiler
   contributors, and cover workflows, CLI usage and behavior in plain terms.

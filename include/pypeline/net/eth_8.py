@@ -91,71 +91,72 @@ def eth_8_tx(frame: eth8_frame_stream_t, mac_axis_ready: uint1_t) -> eth_8_tx_t:
 
     # FSM using counter to build bytes of each ethernet field
     # MAC+LEN/TYPE MSBs are first, shift from top
-    if state == eth8_state_t.IDLE_DST_MAC:
-        # Wait for frame to TX
-        if frame.valid:
-            if counter == 0:
-                header = frame.data.header
+    match state:
+        case eth8_state_t.IDLE_DST_MAC:
+            # Wait for frame to TX
+            if frame.valid:
+                if counter == 0:
+                    header = frame.data.header
+                o.mac_axis.valid = 1
+                dst_mac: uint48_t = header.dst_mac
+                o.mac_axis.data.frag.data[0] = dst_mac[47:40]
+                if mac_axis_ready:
+                    header.dst_mac = header.dst_mac << 8
+                    if counter == (MAC_LEN - 1):
+                        state = eth8_state_t.SRC_MAC
+                        counter = 0
+                    else:
+                        counter += 1
+        case eth8_state_t.SRC_MAC:
             o.mac_axis.valid = 1
-            dst_mac: uint48_t = header.dst_mac
-            o.mac_axis.data.frag.data[0] = dst_mac[47:40]
+            src_mac: uint48_t = header.src_mac
+            o.mac_axis.data.frag.data[0] = src_mac[47:40]
             if mac_axis_ready:
-                header.dst_mac = header.dst_mac << 8
+                header.src_mac = header.src_mac << 8
                 if counter == (MAC_LEN - 1):
-                    state = eth8_state_t.SRC_MAC
+                    state = eth8_state_t.LEN_TYPE
                     counter = 0
                 else:
                     counter += 1
-    elif state == eth8_state_t.SRC_MAC:
-        o.mac_axis.valid = 1
-        src_mac: uint48_t = header.src_mac
-        o.mac_axis.data.frag.data[0] = src_mac[47:40]
-        if mac_axis_ready:
-            header.src_mac = header.src_mac << 8
-            if counter == (MAC_LEN - 1):
-                state = eth8_state_t.LEN_TYPE
-                counter = 0
-            else:
-                counter += 1
-    elif state == eth8_state_t.LEN_TYPE:
-        o.mac_axis.valid = 1
-        o.mac_axis.data.frag.data[0] = header.ethertype[15:8]
-        if mac_axis_ready:
-            header.ethertype = header.ethertype << 8
-            if counter == (ETHERTYPE_LEN - 1):
-                state = eth8_state_t.PAYLOAD
-                counter = 0
-            else:
-                counter += 1
-    # Pass through payload bytes
-    elif state == eth8_state_t.PAYLOAD:
-        # Output
-        o.mac_axis.data = frame.data.payload
-        # tlast let through if not undersized
-        if undersized_payload:
-            o.mac_axis.data.eod[0] = 0
-        else:
-            o.mac_axis.data.eod[0] = frame.data.payload.eod[0]
-        o.mac_axis.valid = frame.valid
-        o.frame_ready = mac_axis_ready
-        if o.mac_axis.valid & mac_axis_ready:
-            if frame.data.payload.eod[0]:
-                # Add padding after user frame payload?
-                if undersized_payload:
-                    state = eth8_state_t.PADDING
+        case eth8_state_t.LEN_TYPE:
+            o.mac_axis.valid = 1
+            o.mac_axis.data.frag.data[0] = header.ethertype[15:8]
+            if mac_axis_ready:
+                header.ethertype = header.ethertype << 8
+                if counter == (ETHERTYPE_LEN - 1):
+                    state = eth8_state_t.PAYLOAD
+                    counter = 0
                 else:
+                    counter += 1
+        # Pass through payload bytes
+        case eth8_state_t.PAYLOAD:
+            # Output
+            o.mac_axis.data = frame.data.payload
+            # tlast let through if not undersized
+            if undersized_payload:
+                o.mac_axis.data.eod[0] = 0
+            else:
+                o.mac_axis.data.eod[0] = frame.data.payload.eod[0]
+            o.mac_axis.valid = frame.valid
+            o.frame_ready = mac_axis_ready
+            if o.mac_axis.valid & mac_axis_ready:
+                if frame.data.payload.eod[0]:
+                    # Add padding after user frame payload?
+                    if undersized_payload:
+                        state = eth8_state_t.PADDING
+                    else:
+                        state = eth8_state_t.IDLE_DST_MAC
+                        counter = 0
+                if undersized_payload:
+                    counter += 1
+        # Zeros for extra padding as needed
+        case eth8_state_t.PADDING:
+            o.mac_axis.data.frag.data[0] = 0
+            o.mac_axis.data.eod[0] = ~undersized_payload
+            o.mac_axis.valid = 1
+            if o.mac_axis.valid & mac_axis_ready:
+                counter += 1
+                if o.mac_axis.data.eod[0]:
                     state = eth8_state_t.IDLE_DST_MAC
                     counter = 0
-            if undersized_payload:
-                counter += 1
-    # Zeros for extra padding as needed
-    elif state == eth8_state_t.PADDING:
-        o.mac_axis.data.frag.data[0] = 0
-        o.mac_axis.data.eod[0] = ~undersized_payload
-        o.mac_axis.valid = 1
-        if o.mac_axis.valid & mac_axis_ready:
-            counter += 1
-            if o.mac_axis.data.eod[0]:
-                state = eth8_state_t.IDLE_DST_MAC
-                counter = 0
     return o

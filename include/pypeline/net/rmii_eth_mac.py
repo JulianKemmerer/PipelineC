@@ -96,56 +96,57 @@ def rmii_rx_mac(
     preamble_bits: uint1_t = data_in_valid_delayed & (data_in_delayed == 0b01)
     sfd_bits: uint1_t = data_in_valid_delayed & (data_in_delayed == 0b11)
 
-    if state == rmii_rx_mac_state_t.RX_IDLE:  # IDLE (Find Preamble)
-        last = 0
-        valid = 0
-        data_out_reg = 0
-        bit_counter = 0
-        fcs_reg = 0
-        if preamble_bits:  # preamble start
-            err = 0  # reset error ?
-            state = rmii_rx_mac_state_t.RX_PREAMBLE  # Goto Preamble
-    elif state == rmii_rx_mac_state_t.RX_PREAMBLE:  # PREAMBLE (Find SFD)
-        if preamble_bits:
-            state = rmii_rx_mac_state_t.RX_PREAMBLE  # Repeat Preamble
-        elif sfd_bits:
-            state = rmii_rx_mac_state_t.RX_DATA  # Found SFD goto DATA
-        else:
-            state = rmii_rx_mac_state_t.RX_IDLE  # ERROR
-            err = 1
-    elif state == rmii_rx_mac_state_t.RX_DATA:  # DATA
-        if data_in_valid_delayed:
-            out_low6: uint6_t = data_out_reg[7:2]
-            data_out_reg = concat(data_in_delayed, out_low6)
-            valid = bit_end
+    match state:
+        case rmii_rx_mac_state_t.RX_IDLE:  # IDLE (Find Preamble)
+            last = 0
+            valid = 0
+            data_out_reg = 0
+            bit_counter = 0
+            fcs_reg = 0
+            if preamble_bits:  # preamble start
+                err = 0  # reset error ?
+                state = rmii_rx_mac_state_t.RX_PREAMBLE  # Goto Preamble
+        case rmii_rx_mac_state_t.RX_PREAMBLE:  # PREAMBLE (Find SFD)
+            if preamble_bits:
+                state = rmii_rx_mac_state_t.RX_PREAMBLE  # Repeat Preamble
+            elif sfd_bits:
+                state = rmii_rx_mac_state_t.RX_DATA  # Found SFD goto DATA
+            else:
+                state = rmii_rx_mac_state_t.RX_IDLE  # ERROR
+                err = 1
+        case rmii_rx_mac_state_t.RX_DATA:  # DATA
+            if data_in_valid_delayed:
+                out_low6: uint6_t = data_out_reg[7:2]
+                data_out_reg = concat(data_in_delayed, out_low6)
+                valid = bit_end
+                if bit_end:
+                    bit_counter = 0
+                    # Frame end
+                    # If no more bits next cycle
+                    # (checking not register delayed version of valid)
+                    # then this was last byte this cycle
+                    # Note: not checking length or FCS
+                    if ~data_in_valid:
+                        last = 1
+                        bit_counter = 0  # reset for crc
+                        state = rmii_rx_mac_state_t.RX_FCS  # Goto FCS
+                else:
+                    bit_counter += 2
+        case rmii_rx_mac_state_t.RX_FCS:
+            # Just wait through CRC bytes
+            # save data for debug only
+            fcs_shifted: uint30_t = fcs_reg >> 2
+            fcs_reg = concat(data_in_delayed, fcs_shifted)
+            data_out_reg = 0
             if bit_end:
+                if byte_counter == 3:
+                    state = rmii_rx_mac_state_t.RX_IDLE  # Goto IDLE
+                    byte_counter = 0
+                else:
+                    byte_counter += 1
                 bit_counter = 0
-                # Frame end
-                # If no more bits next cycle
-                # (checking not register delayed version of valid)
-                # then this was last byte this cycle
-                # Note: not checking length or FCS
-                if ~data_in_valid:
-                    last = 1
-                    bit_counter = 0  # reset for crc
-                    state = rmii_rx_mac_state_t.RX_FCS  # Goto FCS
             else:
                 bit_counter += 2
-    elif state == rmii_rx_mac_state_t.RX_FCS:
-        # Just wait through CRC bytes
-        # save data for debug only
-        fcs_shifted: uint30_t = fcs_reg >> 2
-        fcs_reg = concat(data_in_delayed, fcs_shifted)
-        data_out_reg = 0
-        if bit_end:
-            if byte_counter == 3:
-                state = rmii_rx_mac_state_t.RX_IDLE  # Goto IDLE
-                byte_counter = 0
-            else:
-                byte_counter += 1
-            bit_counter = 0
-        else:
-            bit_counter += 2
 
     # Input delay registers
     for i in range(RMII_ETH_MAC_N_INPUT_REGS - 1, 0, -1):
@@ -223,62 +224,63 @@ def rmii_tx_mac(
     o.tx_mac_output_valid = 0
     o.tx_mac_input_ready = 0
     reset_crc: uint1_t = 0
-    if state == rmii_tx_mac_state_t.TX_IDLE:  # IDLE
-        reset_crc = 1
-        if axis_in.valid:
-            state = rmii_tx_mac_state_t.TX_PREAMBLE  # Send preamble if ready
-    elif state == rmii_tx_mac_state_t.TX_PREAMBLE:  # PREAMBLE
-        o.tx_mac_output_data = 0b01
-        o.tx_mac_output_valid = 1
-        if preamble_ctr_end:
-            state = rmii_tx_mac_state_t.TX_SFD  # Goto SFD
-            bit_counter = 0
-        else:
-            bit_counter += INC
-    elif state == rmii_tx_mac_state_t.TX_SFD:  # SFD
-        o.tx_mac_output_valid = 1
-        o.tx_mac_output_data = 0b11
-        state = rmii_tx_mac_state_t.TX_DATA  # Goto DATA
-        # Take input data this cycle to serialize next cycle
-        data_reg = axis_in.data.frag.data[0]
-        last_byte_reg = axis_in.data.eod[0]
-        o.tx_mac_input_ready = 1
-        bit_counter = 0
-    elif state == rmii_tx_mac_state_t.TX_DATA:  # DATA
-        # Output bottom two bits of data reg
-        o.tx_mac_output_data = data_reg[1:0]
-        o.tx_mac_output_valid = 1
-        # Update crc shift reg
-        crc_shift_reg = crc
-        # Last two bits of data byte?
-        last_bits_of_last_byte: uint1_t = last_bits_of_byte & last_byte_reg
-        if last_bits_of_byte:
-            if last_bits_of_last_byte:
+    match state:
+        case rmii_tx_mac_state_t.TX_IDLE:  # IDLE
+            reset_crc = 1
+            if axis_in.valid:
+                state = rmii_tx_mac_state_t.TX_PREAMBLE  # Send preamble if ready
+        case rmii_tx_mac_state_t.TX_PREAMBLE:  # PREAMBLE
+            o.tx_mac_output_data = 0b01
+            o.tx_mac_output_valid = 1
+            if preamble_ctr_end:
+                state = rmii_tx_mac_state_t.TX_SFD  # Goto SFD
                 bit_counter = 0
-                state = rmii_tx_mac_state_t.TX_FCS  # Goto FCS
             else:
-                # Next byte coming
-                # Take input data this cycle to serialize next
-                data_reg = axis_in.data.frag.data[0]
-                last_byte_reg = axis_in.data.eod[0]
-                o.tx_mac_input_ready = 1
-                bit_counter = 0
-        else:
-            # Next two bits of byte
-            bit_counter += INC
-            data_reg = data_reg >> 2
-    elif state == rmii_tx_mac_state_t.TX_FCS:  # FCS
-        # Output bottom two bits of 32b CRC data
-        o.tx_mac_output_data = crc_shift_reg[1:0]
-        o.tx_mac_output_valid = 1
-        # Last two bits of CRC bytes?
-        if fcs_ctr_end:
-            state = rmii_tx_mac_state_t.TX_IDLE  # Goto IDLE
+                bit_counter += INC
+        case rmii_tx_mac_state_t.TX_SFD:  # SFD
+            o.tx_mac_output_valid = 1
+            o.tx_mac_output_data = 0b11
+            state = rmii_tx_mac_state_t.TX_DATA  # Goto DATA
+            # Take input data this cycle to serialize next cycle
+            data_reg = axis_in.data.frag.data[0]
+            last_byte_reg = axis_in.data.eod[0]
+            o.tx_mac_input_ready = 1
             bit_counter = 0
-        else:
-            # Next two bits of word
-            bit_counter += INC
-            crc_shift_reg = crc_shift_reg >> 2
+        case rmii_tx_mac_state_t.TX_DATA:  # DATA
+            # Output bottom two bits of data reg
+            o.tx_mac_output_data = data_reg[1:0]
+            o.tx_mac_output_valid = 1
+            # Update crc shift reg
+            crc_shift_reg = crc
+            # Last two bits of data byte?
+            last_bits_of_last_byte: uint1_t = last_bits_of_byte & last_byte_reg
+            if last_bits_of_byte:
+                if last_bits_of_last_byte:
+                    bit_counter = 0
+                    state = rmii_tx_mac_state_t.TX_FCS  # Goto FCS
+                else:
+                    # Next byte coming
+                    # Take input data this cycle to serialize next
+                    data_reg = axis_in.data.frag.data[0]
+                    last_byte_reg = axis_in.data.eod[0]
+                    o.tx_mac_input_ready = 1
+                    bit_counter = 0
+            else:
+                # Next two bits of byte
+                bit_counter += INC
+                data_reg = data_reg >> 2
+        case rmii_tx_mac_state_t.TX_FCS:  # FCS
+            # Output bottom two bits of 32b CRC data
+            o.tx_mac_output_data = crc_shift_reg[1:0]
+            o.tx_mac_output_valid = 1
+            # Last two bits of CRC bytes?
+            if fcs_ctr_end:
+                state = rmii_tx_mac_state_t.TX_IDLE  # Goto IDLE
+                bit_counter = 0
+            else:
+                # Next two bits of word
+                bit_counter += INC
+                crc_shift_reg = crc_shift_reg >> 2
 
     # Compute CRC as axis in data is registered (SFD and DATA states)
     # (with extra regs to help meet tight timing)

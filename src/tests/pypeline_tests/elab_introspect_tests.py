@@ -27,6 +27,14 @@ def get_tests() -> list:
             cmd=[INST_DIR / "untyped_namedtuple_test.py"],
         )
     )
+    # Match and if twins have the same instances; invalid patterns identify the case.
+    tests.append(
+        Test(
+            name="match_elab_test",
+            category="elab_introspect",
+            cmd=[INST_DIR / "match_elab_test.py"],
+        )
+    )
     # A bit store into an integer at a hardware index (x[i] = v) is an
     # ElaborationError naming it and its workaround, not the internal
     # "substring not found" of issue #362.

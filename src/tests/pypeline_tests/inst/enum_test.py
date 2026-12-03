@@ -109,10 +109,11 @@ def is_idle(s: state_t) -> uint1_t:
 @MAIN
 def simple_fsm(trigger: uint1_t) -> state_t:
     st: Reg[state_t]
-    if st == state_t.IDLE and trigger:
-        st = state_t.RUNNING
-    elif st == state_t.RUNNING:
-        st = state_t.DONE
+    match st:
+        case state_t.IDLE if trigger:
+            st = state_t.RUNNING
+        case state_t.RUNNING:
+            st = state_t.DONE
     return st
 
 

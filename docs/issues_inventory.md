@@ -125,7 +125,7 @@ Within each group, bugs that affect both front ends come first, problems in the 
 | 45 | [#286][i286] | C | The tool does not run on macOS | No, from the thread |
 | 46 | [#52][i52] | C | A typedef alias gives a misleading type error | Yes |
 | 47 | [#388][i388] | C | Any C float `+` or `*` stops the build at `GET_RAW_HDL_WIRES_DECL_TEXT` | Yes |
-| 48 | [#76][i76] | Both | No `switch` (C) or `match` (Python) | C yes; Python from the code |
+| 48 | [#76][i76] | C | No `switch` statement | Yes |
 | 49 | [#398][i398] | Python | No formal equivalence check of generated HDL against the source or another build (feature request) | No, from the issue |
 | 50 | [#365][i365] | Both | `--coarse --sweep` may crash on narrow leaves | Not reproduced |
 | 51 | [#372][i372] | Python | `AUTO_PIPELINE(latency=N)` adds N cuts when `@pipeline_latency` calls already supply N cycles | Yes |
@@ -846,12 +846,12 @@ Within each group, bugs that affect both front ends come first, problems in the 
 
 ## Missing features that block designs
 
-### 48. [#76][i76]: no `switch` or `match` statement
+### 48. [#76][i76]: no `switch` statement
 
-- **Front ends:** both.
-- **What happens:** C `switch` fails with the internal error "C ast node cannot be parsed to logic" (verified). Python has no handling for `match` (Python 3.10 and later), so elaboration stops with "Unsupported statement" (from the code).
-- **Where to look:** C: `C_AST_NODE_TO_LOGIC` (`src/C_TO_LOGIC.py:444`). Python: `_elab_stmt` (`src/PY_TO_LOGIC.py:2649`).
-- **Workaround:** an `if`/`else if` chain in C, `if`/`elif` in Python.
+- **Front ends:** C.
+- **What happens:** C `switch` fails with the internal error "C ast node cannot be parsed to logic" (verified).
+- **Where to look:** `C_AST_NODE_TO_LOGIC` (`src/C_TO_LOGIC.py:444`).
+- **Workaround:** an `if`/`else if` chain in C.
 
 ### 49. [#398][i398]: no formal equivalence check of generated HDL against the source or another build
 

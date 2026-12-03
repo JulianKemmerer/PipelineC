@@ -327,6 +327,13 @@ def test_rejections():
         p = inc2(a)
         return p.stream_out_if
 
+    def match_flow(a: chan_if_t) -> chan_if_t:
+        match a.valid:
+            case 1:
+                pass
+        p = inc2(a)
+        return p.stream_out_if
+
     def ternary(a: chan_if_t) -> chan_if_t:
         p = inc2(a if a.valid else a)
         return p.stream_out_if
@@ -345,6 +352,10 @@ def test_rejections():
     _expect(lambda: make_hw_func_from_interface_func(dangling), "never consumed")
     _expect(
         lambda: make_hw_func_from_interface_func(control_flow),
+        "control flow is not allowed",
+    )
+    _expect(
+        lambda: make_hw_func_from_interface_func(match_flow),
         "control flow is not allowed",
     )
     _expect(

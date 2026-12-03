@@ -219,7 +219,8 @@ combinational and registered logic.
 
 The [Python-versus-hardware execution
 model](pypeline_guide.md#python-vs-hardware-execution) defines how each construct maps to
-hardware: an `if` on a hardware value becomes a MUX, compile-time loops are unrolled,
+hardware: an `if` on a hardware value becomes a MUX, a `match` becomes the same MUX chain
+as `if`/`elif`, compile-time loops are unrolled,
 register writes commit on a clock edge, and every call site creates a distinct module instance.
 Functions marked [`@MAIN`](pypeline_guide.md#top-level-entry-points) become single-instance
 top-level modules whose typed arguments and return value define FPGA ports.

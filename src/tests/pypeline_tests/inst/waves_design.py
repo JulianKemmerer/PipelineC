@@ -80,10 +80,12 @@ def counter() -> uint8_t:
     sim_wave("pair", [n, n + 2])
     hs("beat", n[0], n[1])
     state("fsm", phase, PHASE_NAMES)
-    if phase == phase_t.IDLE:
-        phase = phase_t.COUNT
-    elif n == 4:
-        phase = phase_t.DONE
+    match phase:
+        case phase_t.IDLE:
+            phase = phase_t.COUNT
+        case _:
+            if n == 4:
+                phase = phase_t.DONE
     down -= 1
     if n == FINISH_CYCLE - 1:
         sim_finish()

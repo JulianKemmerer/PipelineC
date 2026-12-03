@@ -7,7 +7,7 @@ See the [Pypeline language guide](../../docs/pypeline_guide.md) and
 * [counter.py](counter.py) — a counter register with an extra `Output[T]` debug port, simulated
   natively, with cocotb+GHDL, or with Verilator using
   [counter_verilator_main.cpp](counter_verilator_main.cpp).
-* [fsm.py](fsm.py) — a simple state machine (`@enum` state register, `@struct` outputs), its input
+* [fsm.py](fsm.py) — a simple state machine (`match` on an `@enum` state register, `@struct` outputs), its input
   driven in simulation by `@sim_input`.
 * [pipeline.py](pipeline.py) — a minimal pure-function pipeline (float adder) showing auto-pipelining.
 * [stream_pipeline.py](stream_pipeline.py) — a pipeline behind valid/ready stream handshakes

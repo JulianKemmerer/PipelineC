@@ -383,10 +383,11 @@ def result_mux(
 ) -> uint32_t:
     """The ResultSrc mux: choose the value written to rd."""
     result = alu_result
-    if decoded.result_src == result_src_t.MEMORY:
-        result = read_data
-    elif decoded.result_src == result_src_t.PC_PLUS_4:
-        result = pc_plus4
+    match decoded.result_src:
+        case result_src_t.MEMORY:
+            result = read_data
+        case result_src_t.PC_PLUS_4:
+            result = pc_plus4
     return result
 
 

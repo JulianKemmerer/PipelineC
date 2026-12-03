@@ -439,55 +439,56 @@ def make_packet_store(
 
         accept_r: Reg[uint1_t]
         empty_r: Reg[uint1_t]
-        if state == store_state_t.IDLE:
-            if sf.data_out_valid:
-                cur = sf.data_out.pdw
-                remaining = sf.data_out.pdw.pkt_samples
-                accept_r = sf.data_out.accept
-                # pkt_samples == 0 is only reachable when a full FIFO ate every
-                # beat of the packet, which also forces accept=0 -- nothing is
-                # buffered to flush. It still has to collect its measurement,
-                # or every later packet would be paired with the wrong one.
-                empty_r = sf.data_out.pdw.pkt_samples == 0
-                state = store_state_t.WAIT_MEAS
-        elif state == store_state_t.WAIT_MEAS:
-            if mf.data_out_valid:
-                # Merge the measurement in. Everything else in the descriptor
-                # was already final when the pulse closed.
-                cur.pri = mf.data_out.pri
-                cur.peak_power_db = mf.data_out.peak_power_db
-                cur.noise_power_db = mf.data_out.noise_power_db
-                cur.freq_start = mf.data_out.freq_start
-                cur.freq_stop = mf.data_out.freq_stop
-                degen_set: uint32_t = STATUS_FREQ_DEGENERATE
-                priinv_set: uint32_t = STATUS_PRI_INVALID
-                zero_st: uint32_t = 0
-                degen_bit: uint32_t = (
-                    degen_set if mf.data_out.freq_degenerate else zero_st
-                )
-                priinv_bit: uint32_t = zero_st if mf.data_out.pri_valid else priinv_set
-                cur.status_flags = cur.status_flags | degen_bit | priinv_bit
-                if empty_r:
-                    state = store_state_t.IDLE
-                elif accept_r:
-                    state = store_state_t.EMIT_PDW
-                else:
-                    state = store_state_t.FLUSH
-        elif state == store_state_t.EMIT_PDW:
-            if pdw_out_if.ready:
-                state = store_state_t.SEND_PKT
-        elif state == store_state_t.SEND_PKT:
-            if df.data_out_valid & pkt_out_if.ready:
-                if remaining == 1:
-                    state = store_state_t.IDLE
-                else:
-                    remaining = remaining - 1
-        else:  # FLUSH
-            if df.data_out_valid:
-                if remaining == 1:
-                    state = store_state_t.IDLE
-                else:
-                    remaining = remaining - 1
+        match state:
+            case store_state_t.IDLE:
+                if sf.data_out_valid:
+                    cur = sf.data_out.pdw
+                    remaining = sf.data_out.pdw.pkt_samples
+                    accept_r = sf.data_out.accept
+                    # pkt_samples == 0 is only reachable when a full FIFO ate every
+                    # beat of the packet, which also forces accept=0 -- nothing is
+                    # buffered to flush. It still has to collect its measurement,
+                    # or every later packet would be paired with the wrong one.
+                    empty_r = sf.data_out.pdw.pkt_samples == 0
+                    state = store_state_t.WAIT_MEAS
+            case store_state_t.WAIT_MEAS:
+                if mf.data_out_valid:
+                    # Merge the measurement in. Everything else in the descriptor
+                    # was already final when the pulse closed.
+                    cur.pri = mf.data_out.pri
+                    cur.peak_power_db = mf.data_out.peak_power_db
+                    cur.noise_power_db = mf.data_out.noise_power_db
+                    cur.freq_start = mf.data_out.freq_start
+                    cur.freq_stop = mf.data_out.freq_stop
+                    degen_set: uint32_t = STATUS_FREQ_DEGENERATE
+                    priinv_set: uint32_t = STATUS_PRI_INVALID
+                    zero_st: uint32_t = 0
+                    degen_bit: uint32_t = (
+                        degen_set if mf.data_out.freq_degenerate else zero_st
+                    )
+                    priinv_bit: uint32_t = zero_st if mf.data_out.pri_valid else priinv_set
+                    cur.status_flags = cur.status_flags | degen_bit | priinv_bit
+                    if empty_r:
+                        state = store_state_t.IDLE
+                    elif accept_r:
+                        state = store_state_t.EMIT_PDW
+                    else:
+                        state = store_state_t.FLUSH
+            case store_state_t.EMIT_PDW:
+                if pdw_out_if.ready:
+                    state = store_state_t.SEND_PKT
+            case store_state_t.SEND_PKT:
+                if df.data_out_valid & pkt_out_if.ready:
+                    if remaining == 1:
+                        state = store_state_t.IDLE
+                    else:
+                        remaining = remaining - 1
+            case store_state_t.FLUSH:
+                if df.data_out_valid:
+                    if remaining == 1:
+                        state = store_state_t.IDLE
+                    else:
+                        remaining = remaining - 1
 
         return o
 

@@ -92,31 +92,34 @@ def make_uart_tx_mac(clks_per_bit):
         rv.tx = tx
         rv.in_stream_if.ready = state == uart_tx_state_t.TX_IDLE
 
-        if state == uart_tx_state_t.TX_IDLE:
-            if in_stream_if.stream.valid:
-                shifter = in_stream_if.stream.data
-                clk_counter = 0
-                tx = UART_START
-                state = uart_tx_state_t.TX_SEND_START
-        elif clk_counter == clks_per_bit - 1:
-            clk_counter = 0
-            if state == uart_tx_state_t.TX_SEND_START:
-                bit_counter = 0
-                tx = shifter[0]
-                shifter >>= 1
-                state = uart_tx_state_t.TX_TRANSMIT
-            elif state == uart_tx_state_t.TX_TRANSMIT:
-                if bit_counter == UART_WORD_BITS - 1:
-                    tx = UART_STOP
-                    state = uart_tx_state_t.TX_SEND_STOP
+        match state:
+            case uart_tx_state_t.TX_IDLE:
+                if in_stream_if.stream.valid:
+                    shifter = in_stream_if.stream.data
+                    clk_counter = 0
+                    tx = UART_START
+                    state = uart_tx_state_t.TX_SEND_START
+            case _:
+                if clk_counter == clks_per_bit - 1:
+                    clk_counter = 0
+                    match state:
+                        case uart_tx_state_t.TX_SEND_START:
+                            bit_counter = 0
+                            tx = shifter[0]
+                            shifter >>= 1
+                            state = uart_tx_state_t.TX_TRANSMIT
+                        case uart_tx_state_t.TX_TRANSMIT:
+                            if bit_counter == UART_WORD_BITS - 1:
+                                tx = UART_STOP
+                                state = uart_tx_state_t.TX_SEND_STOP
+                            else:
+                                bit_counter += 1
+                                tx = shifter[0]
+                                shifter >>= 1
+                        case uart_tx_state_t.TX_SEND_STOP:
+                            state = uart_tx_state_t.TX_IDLE
                 else:
-                    bit_counter += 1
-                    tx = shifter[0]
-                    shifter >>= 1
-            elif state == uart_tx_state_t.TX_SEND_STOP:
-                state = uart_tx_state_t.TX_IDLE
-        else:
-            clk_counter += 1
+                    clk_counter += 1
         return rv
 
     return uart_tx_mac
@@ -147,31 +150,32 @@ def make_uart_rx_mac(clks_per_bit):
         rv.overflow = valid & ~out_stream_if.ready
         valid = 0
 
-        if state == uart_rx_state_t.RX_IDLE:
-            # Wait until the synchronizer contains pin samples. Its reset
-            # value alone would arm RX on a permanently low or undriven pin.
-            if rx_sampled[1] & (rx_sync == UART_IDLE):
-                clk_counter = 0
-                state = uart_rx_state_t.RX_WAIT_START
-        elif state == uart_rx_state_t.RX_WAIT_START:
-            if rx_sync == UART_START:
-                if clk_counter == half_clks - 1:
+        match state:
+            case uart_rx_state_t.RX_IDLE:
+                # Wait until the synchronizer contains pin samples. Its reset
+                # value alone would arm RX on a permanently low or undriven pin.
+                if rx_sampled[1] & (rx_sync == UART_IDLE):
                     clk_counter = 0
-                    bit_counter = 0
-                    state = uart_rx_state_t.RX_RECEIVE
+                    state = uart_rx_state_t.RX_WAIT_START
+            case uart_rx_state_t.RX_WAIT_START:
+                if rx_sync == UART_START:
+                    if clk_counter == half_clks - 1:
+                        clk_counter = 0
+                        bit_counter = 0
+                        state = uart_rx_state_t.RX_RECEIVE
+                    else:
+                        clk_counter += 1
+            case uart_rx_state_t.RX_RECEIVE:
+                if clk_counter == clks_per_bit - 1:
+                    clk_counter = 0
+                    shifter = (shifter >> 1) | (uint8_t(rx_sync) << (UART_WORD_BITS - 1))
+                    if bit_counter == UART_WORD_BITS - 1:
+                        valid = 1
+                        state = uart_rx_state_t.RX_IDLE
+                    else:
+                        bit_counter += 1
                 else:
                     clk_counter += 1
-        elif state == uart_rx_state_t.RX_RECEIVE:
-            if clk_counter == clks_per_bit - 1:
-                clk_counter = 0
-                shifter = (shifter >> 1) | (uint8_t(rx_sync) << (UART_WORD_BITS - 1))
-                if bit_counter == UART_WORD_BITS - 1:
-                    valid = 1
-                    state = uart_rx_state_t.RX_IDLE
-                else:
-                    bit_counter += 1
-            else:
-                clk_counter += 1
 
         rx_sampled = (rx_sampled << 1) | 1
         rx_sync = rx_meta

@@ -184,7 +184,16 @@ class state_t(IntEnum):
 
 Enums are integer-encoded (not one-hot). The bit width is computed automatically from the
 largest member value. Member access (`state_t.IDLE`) and comparisons (`s == state_t.IDLE`)
-work identically to PipelineC. Use `Reg[state_t]` for FSM state registers.
+work identically to PipelineC. Use `Reg[state_t]` for FSM state registers. A C
+`switch` on an enum translates to a Pypeline `match`. Cases have no fall-through:
+
+```python
+match state:
+    case state_t.IDLE:
+        state = state_t.RUNNING
+    case state_t.RUNNING | state_t.DONE:
+        state = state_t.DONE
+```
 
 Parameterizable enums (like parameterizable structs) are written as user factories:
 

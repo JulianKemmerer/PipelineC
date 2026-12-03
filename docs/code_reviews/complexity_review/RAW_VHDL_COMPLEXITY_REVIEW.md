@@ -33,6 +33,8 @@ CCN is a branch-count heuristic, not a defect count. File hash and reproducible 
 
 This is the clearest large clone family. The inherited normalized-AST scan found high similarity across roughly eight 130–255-line arithmetic generators, and across the 75–91-line atomic generators. ROTL/ROTR share normalized structure. Those scores abstract identifiers/constants and do not prove semantic identity; overlapping clone windows are not additive.
 
+Operand type conversion is decided in each generator on its own (working tree based on `c0a6933b`). `GET_BIN_OP_EQ_NEQ_C_BUILT_IN_C_ENTITY_WIRES_DECL_AND_PROCESS_STAGES_TEXT` must know that an enum's VHDL type is its unsigned encoding, which `VHDL.C_TYPE_STR_TO_VHDL_TYPE_STR` decides, and it sends any operand pair it does not classify to a `<VHDL type>_to_slv(...)` conversion that exists only for named types. A pair a generator does not classify therefore produces VHDL that GHDL rejects, not an error naming the types: an unsigned integer compared with an enum did so until both were classified as unsigned (`native_vs_vhdl_sim:enum_int_compare_test_comb`).
+
 Factor three concepts: operand/result type conversion, a validated stage partition, and operation-specific state/update expressions. Start with atomic bitwise/unary skeletons and rotations, then share carry-chain skeletons with explicit signedness/carry/compare policy. Retain ACCUM's state semantics separately. A typed operator table can drive dispatch, simulator evaluation and width rules, but one universal template with dozens of flags would recreate the current problem.
 
 Estimated net deletion for the RAW_VHDL families is roughly 500–1,200 physical source lines after replacement helpers, an engineering estimate rather than an implemented diff.

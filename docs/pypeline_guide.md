@@ -247,13 +247,14 @@ For readers coming from a traditional HDL (or the PipelineC C front end):
 | Module | `@hw_func` (or any type-annotated function) |
 | Input / output port | `Input[T]` / `Output[T]`, or a function argument / return value |
 | Combinational logic | A plain function (no `Reg`/`Feedback`) |
-| State machine | `AUTO_FSM(...)`, or a hand-written `Reg[state_t]`-based FSM |
+| State machine | `AUTO_FSM(...)`, or a hand-written `Reg[state_t]` FSM with `match state:` |
 
 ### Reference: Python construct → hardware meaning
 
 | Python construct | Meaning | Restriction |
 |---|---|---|
 | `if` / `else` | Multiplexer selecting between both elaborated branches | No early return from inside a branch ([#343](https://github.com/JulianKemmerer/PipelineC/discussions/343)) |
+| `match` / `case` | First matching case wins, using the same MUX chain as `if` / `elif` | [Value patterns, alternatives, wildcards and guards](#match--ifelif-chain) |
 | `for range(N)` | Unrolled N times at compile time | `N` must be a compile-time constant ([#344](https://github.com/JulianKemmerer/PipelineC/discussions/344)) |
 | `while` | Unrolled at compile time | Condition must be compile-time evaluable ([#344](https://github.com/JulianKemmerer/PipelineC/discussions/344)) |
 | Function call | Instantiates a hardware submodule | Each call site is a distinct instance |
@@ -334,7 +335,8 @@ Every rule in this section follows from that:
 - **Calling a hardware function instantiates it.** Two calls are two separate circuits
   with independent state ([Calling Functions](#calling-functions)).
 - **`if`/`else` on a hardware value becomes a MUX,** not a branch: both arms become
-  logic, and a multiplexer picks between their results every cycle
+  logic, and a multiplexer picks between their results every cycle. A runtime
+  `match` selects its first matching case with the same chain of multiplexers
   ([Control flow](#control-flow)).
 - **`for`/`while` loops unroll at elaboration time.** The loop variable is a plain Python
   value, and the body is emitted once per iteration.
@@ -655,12 +657,38 @@ def abs_val(x: int32_t) -> int32_t:
 > inside an `if`/`else` branch. To make a value conditional, assign to a variable in
 > each branch (as above) and return it once at the end.
 
-> ⚠ **Declare the variable before the `if`.** A local first assigned inside the arms
-> of a runtime `if` is unknown after it, even when every arm assigns it, and the
+> ⚠ **Declare the variable before the `if` or `match`.** A local first assigned inside the arms
+> of either runtime statement is unknown after it, even when every arm assigns it, and the
 > build stops with `Unknown name`. Native simulation accepts it. Write
 > `result: int32_t` (or `result: int32_t = x`, as above) first. A ternary that
 > introduces a name, `out = a if c else b`, needs its annotation for the same reason.
 > See [#411](issues_inventory.md#38-411i411-a-local-first-assigned-inside-a-runtime-if-is-unknown-after-the-if).
+
+#### `match` → `if`/`elif` chain
+
+Match a hardware value against dotted enum members or integer literals. Use
+`|` to group values. A guard (`if`) can decline a case and let a later case
+match the same value. Write enum members as `state_t.IDLE` because Python
+treats a bare `IDLE` as a capture.
+
+```python
+result: uint8_t = 0
+match command:
+    case 1 | 2 if enabled:
+        result = 10
+    case 1:
+        result = 20
+    case _:
+        result = 30
+```
+
+The subject is evaluated once. The first matching case whose guard is true
+runs. With no matching case, execution continues after the statement.
+An unguarded `case _:` supplies a default. For an enum, you can name the
+final state explicitly. When every pattern names members of that enum,
+unguarded cases cover every member, and the last case is unguarded, the last
+case supplies the default in hardware.
+Assignments and the single final `return` follow the same rules as for `if`.
 
 #### Ternary expression
 
@@ -1326,10 +1354,11 @@ Use `Reg[state_t]` for FSM state registers:
 @MAIN
 def simple_fsm(trigger: uint1_t) -> state_t:
     st: Reg[state_t]
-    if st == state_t.IDLE and trigger:
-        st = state_t.RUNNING
-    elif st == state_t.RUNNING:
-        st = state_t.DONE
+    match st:
+        case state_t.IDLE if trigger:
+            st = state_t.RUNNING
+        case state_t.RUNNING:
+            st = state_t.DONE
     return st
 ```
 
@@ -5895,7 +5924,8 @@ notes give the workaround. The last column links the GitHub issue (a bug) or dis
 | Language | **Starred unpack targets** | Not supported | Nested unpacking is supported for compile-time values; hardware-valued unpacking must be flat and use a literal tuple/list RHS | [#345](https://github.com/JulianKemmerer/PipelineC/discussions/345) |
 | Language | **Iterating a `set`/`frozenset` in a `for` loop** | Not supported | Its order can change from run to run; iterate `sorted(...)` of it. Other iterables are fine | — |
 | Language | **Bit index from a hardware signal (`x[i]`)** | Not supported | Bit positions must be compile-time constants. A hardware index currently crashes the elaborator with `ValueError: substring not found` instead of a clear error. Split the value into bits first, `bits: uint1_t[32] = uint_to_array_le(x, 1)`, then index `bits[i]` (see [Built-in bit helpers](#built-in-bit-helpers)) | [#362](https://github.com/JulianKemmerer/PipelineC/issues/362), [#323](https://github.com/JulianKemmerer/PipelineC/discussions/323) |
-| Language | **A local first assigned inside a runtime `if`** | Build error | A name assigned in the arms of a runtime `if`, or introduced by an unannotated ternary, is unknown after it (`Unknown name`), even when every arm assigns it. Native simulation accepts it. Declare the local before the `if` (see [Control flow](#if--else--hardware-mux)) | [#411](https://github.com/JulianKemmerer/PipelineC/issues/411) |
+| Language | **Other `match` patterns** | Build error | Native simulation executes Python patterns. Hardware accepts value patterns, `\|` alternatives, `_` and guards (see [Control flow](#match--ifelif-chain)). | — |
+| Language | **A local first assigned inside a runtime `if` or `match`** | Build error | A name assigned in the arms of either statement, or introduced by an unannotated ternary, is unknown after it (`Unknown name`), even when every arm assigns it. Native simulation accepts it. Declare the local before the statement (see [Control flow](#if--else--hardware-mux)) | [#411](https://github.com/JulianKemmerer/PipelineC/issues/411) |
 | Language | **Casting to an `@enum` or an array type** | Not supported | Scalar int/uint and `char_t` casting, and compound (struct/`@interface`-half) casting via `@cast`/`register_cast`, are supported (see [Casting](#casting)). An array destination is rejected with a clear error. Any `state_t(...)` call inside a hardware function currently crashes with an internal `TypeError`; use the members (`state_t.RUN`) directly | [#362](https://github.com/JulianKemmerer/PipelineC/issues/362) |
 | Language | **Assigning or returning an array of a different length** | Invalid VHDL | A `uint2_t[4]` value assigned to a `uint2_t[16]` local, or returned from a function declared `-> uint2_t[16]`, is accepted. Native simulation passes the 4-element value through, and GHDL rejects the generated VHDL. Keep array lengths equal | [#359](https://github.com/JulianKemmerer/PipelineC/issues/359) |
 | Language | **Arrays of `@enum` (`some_enum_t[N]`)** | Not supported | The subscript is `IntEnum` member lookup and raises `KeyError`. Wrap the enum in a `@struct` and make an array of that | [#362](https://github.com/JulianKemmerer/PipelineC/issues/362) |
@@ -5907,7 +5937,7 @@ notes give the workaround. The last column links the GitHub issue (a bug) or dis
 | Language | **Float literals as hardware values** | Not supported | Use `float_t.as_const(value)` at elaboration time | [#345](https://github.com/JulianKemmerer/PipelineC/discussions/345) |
 | Language | **Global wires through `from module import ...`** | Not supported | `from module import *` and `from module import name` work for functions, types and constants. A `Wire[T]` has no Python value to import, so use `import module` and `module.w` (see [Calling functions across files](#calling-functions-across-files)) | — |
 | Language | **Initializers on `Wire[T]` / `Input[T]` / `Output[T]`** | Not allowed | Assign inside `@MAIN` instead | — |
-| Language | **Control flow inside an interface function** | Rejected | `if`/`for`/`while` and conditional expressions in an interface-function body raise an `InterfaceError`; route conditional steering through an explicit handshake mux/demux module instead (see [`@interface`](#bidirectional-ports-interface)). Interfaces are also point-to-point: fan-out of a single interface, dangling outputs and input-to-output bypass are rejected — fan out through a module with an [array port](#array-ports-fan-out) instead. Array *input* ports are not supported. Compile-time `for`/`while` unrolling in ordinary `@hw_func`s is unaffected | — |
+| Language | **Control flow inside an interface function** | Rejected | `if`/`match`/`for`/`while`/`with` and conditional expressions in an interface-function body raise an `InterfaceFuncError`; route conditional steering through an explicit handshake mux/demux module instead (see [`@interface`](#bidirectional-ports-interface)). Interfaces are also point-to-point: fan-out of a single interface, dangling outputs and input-to-output bypass are rejected — fan out through a module with an [array port](#array-ports-fan-out) instead. Array *input* ports are not supported. Compile-time `for`/`while` unrolling in ordinary `@hw_func`s is unaffected | — |
 | Source model | **Multiple clock domains** | Supported | `@MAIN`s on several clocks, named clocks from `make_clock`, clock pins, async wires and global FIFOs across clocks; see [Part IV](#part-iv--multiple-clock-domains). Every pair of different clocks is asynchronous. The rows below list what is not built yet | [#342](https://github.com/JulianKemmerer/PipelineC/discussions/342) |
 | Source model | **Related clocks** | Not supported | Clocks from one source with an integer ratio, whose paths between them would be timed. Until then every pair of different clocks is asynchronous, with untimed paths | [#342](https://github.com/JulianKemmerer/PipelineC/discussions/342) |
 | Source model | **Crossings between related clocks** | Not supported | Free-flowing integer-ratio crossings like PipelineC's `volatile` crossings. Use an async wire or a global FIFO | [#342](https://github.com/JulianKemmerer/PipelineC/discussions/342) |
