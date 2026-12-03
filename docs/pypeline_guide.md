@@ -5634,7 +5634,7 @@ called, so declare the `@MAIN` that finishes after those whose last-cycle checks
 > ⚠ A `Wire[T]` that only simulation-only `@MAIN`s read gets no port, so synthesis removes
 > the hardware that computes it, and one that only they drive stops the build. Declare
 > such a value `Output[T]` or `Input[T]` to make it a top-level port
-> ([#416](issues_inventory.md#59-416i416-a-wire-that-only-a-simulation-only-main-reads-or-drives-gets-no-top-level-port)).
+> ([#416](issues_inventory.md#56-416i416-a-wire-that-only-a-simulation-only-main-reads-or-drives-gets-no-top-level-port)).
 
 ### `sim_print` — printf-style console output
 

@@ -112,7 +112,7 @@ uint1_t blink()
 | SoC system bus helpers | No | Yes |
 | Design diagram webpage (files, MAINs, wires, call hierarchy) (New) | [Yes](docs/README.md#viewing-the-design) | Yes (whole wires) |
 | Generates software Helper Code | [Yes](docs/pypeline_guide.md#host-type-export-declarations) | Yes |
-| `match` statements on enums (New) | [Yes](docs/pypeline_guide.md#match--ifelif-chain) | No ([`switch`, #76](docs/issues_inventory.md#48-76i76-no-switch-statement)) |
+| `match` statements on enums (New) | [Yes](docs/pypeline_guide.md#match--ifelif-chain) | No ([`switch`, #76](https://github.com/JulianKemmerer/PipelineC/issues/76)) |
 | Derived FSM style code | No | Yes |
 | Documentation | Comprehensive, planned | Ad-hoc, organic |
 | Compiler tests | Many, Automated | Limited, Hand-run |
