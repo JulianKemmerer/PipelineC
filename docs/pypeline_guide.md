@@ -5878,8 +5878,9 @@ next to the library source it documents. See that file for the full reference.
 ## RISC-V CPU
 
 The single-cycle RV32I core runs import-built C firmware and upstream ISA tests.
-The core's fixed bus connects to control, status and FIFO handshake devices.
-The memory map supplies their C declarations in the exported firmware project.
+The core factory takes a memory map of control, status and FIFO handshake
+devices, whose signals the core then takes and returns. The same map supplies
+the devices' C declarations in the exported firmware project.
 The example top enables machine-mode exceptions and CSRs by default
 (`-D WITH_TRAPS=0` turns them off). The core factory and firmware API take
 `with_traps=True` to enable them.

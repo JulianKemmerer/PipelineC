@@ -30,10 +30,13 @@ branch's next PC, target or PC + 4, so `pc_src` is set for every branch and
 jump. Loads and stores also handle bytes and halfwords, which the book
 figures leave out.
 
-This is the core's view without traps (`-D WITH_TRAPS=0`) in the example's `diagram.html`
+This is the datapath's view, `single_cycle_core`, without traps (`-D WITH_TRAPS=0`) in
+the example's `diagram.html`
 ([Viewing the design](../../../docs/README.md#viewing-the-design)), copied with
 **copy as Mermaid**. Dotted edges go through a `Feedback`: a value a later stage
-computes and an earlier one uses in the same cycle.
+computes and an earlier one uses in the same cycle. The example's core holds
+this datapath and its memory map, which answers `mem_map_req` with
+`mem_map_rsp` and `device_halt` ([Core and device port](#core-and-device-port)).
 
 ```mermaid
 flowchart LR
@@ -142,7 +145,8 @@ flowchart LR
 ```
 
 To refresh the core views, build the example with `--comb --no_synth`, open
-`diagram.html`, go to `core_main` and then `core`, and use **copy as Mermaid**.
+`diagram.html`, go to `core_main`, then `core`, then `single_cycle_core`, and use
+**copy as Mermaid**.
 Add `-D WITH_TRAPS=0` to export the view without traps.
 
 ## Address map and reset
@@ -192,48 +196,68 @@ Reload the image to restore its initial values.
 
 ## Core and device port
 
-The core's fixed bus uses `mem_map_req_t` for the request and
-`mem_map_rsp_t` for the response, both in `cpu.mem_map_port`. The legacy
-PipelineC cores call them `riscv_mem_map_mod_in_t` and
-`riscv_mem_map_mod_out_t`. The
-top calls the core and its device once per clock and connects the response
-and halt request with `Feedback`.
+Pass the hardware function returned by `mm.build()` as `mem_map=` when
+constructing a core with its own devices. The core joins the map to MEM's
+request and response port with `Feedback`: the map answers the current
+instruction's load and fault check in the same cycle, and its halt request
+reaches the PC. This adds no clock cycle.
+
+The core's `mem_map_inputs` argument has type `mem_map.inputs_t`. Its result
+field `mem_map_outputs` has type `mem_map.outputs_t`. Each type contains
+only the devices with signals in that direction. Call `core()` when the map
+has no design inputs. When it has no design outputs the result contains
+only CPU status. Use `core.return_t` to annotate the full result.
 
 ```python
-from pypeline import MAIN, Feedback, Output, uint1_t
-from cpu.mem_map import AddressMap
-from cpu.mem_map_port import mem_map_rsp_t
+from typing import NamedTuple
+from pypeline import MAIN, Input, Output, struct, uint1_t, uint32_t
+from cpu.mem_map import AddressMap, MemoryMap
 from riscv import firmware
 from riscv.single_cycle import make_rv32i_single_cycle_core
 from riscv.tohost import make_tohost_device
+
+@struct
+class gpio_word_t(NamedTuple):
+    value: uint32_t
 
 # MMIO below both RAMs, with unmapped space between the regions.
 layout = AddressMap(
     imem_base=0x8000, imem_size=1024, dmem_base=0x10000, dmem_size=2048,
     mmio_base=0x400, mmio_size=128, tohost=0x440,
 )
-fw = firmware.build(sources=[source], layout=layout)
+mm = MemoryMap(layout=layout)
+mm.add("tohost", make_tohost_device(tohost=layout.tohost))
+mm.add("gpio", ctrl_regs_t=gpio_word_t, status_regs_t=gpio_word_t)
+mem_map = mm.build()
+fw = firmware.build(sources=[source], layout=layout, mem_map=mm)
 core = make_rv32i_single_cycle_core(
-    imem_init=fw.imem_init, dmem_init=fw.dmem_init, layout=layout,
+    imem_init=fw.imem_init, dmem_init=fw.dmem_init, layout=layout, mem_map=mem_map,
 )
-device = make_tohost_device(tohost=layout.tohost)
+switches: Input[uint32_t]
+leds: Output[uint32_t]
 passed: Output[uint1_t]
 
 @MAIN
 def core_main():
-    mem_map_rsp: Feedback[mem_map_rsp_t]
-    device_halt: Feedback[uint1_t]
-    cpu = core(mem_map_rsp=mem_map_rsp, device_halt=device_halt)
-    tohost = device(req=cpu.mem_map_req)
-    mem_map_rsp = tohost.rsp
-    device_halt = tohost.halt
-    passed = tohost.outputs.exit_code == 1
+    inputs = mem_map.inputs_t(gpio=gpio_word_t(value=switches))
+    cpu = core(mem_map_inputs=inputs)
+    leds = cpu.mem_map_outputs.gpio.value
+    passed = cpu.mem_map_outputs.tohost.exit_code == 1
 ```
 
+When the caller connects the devices itself, omit `mem_map=`. That core takes
+`mem_map_rsp` and `device_halt` and returns `mem_map_req`, and the caller
+joins it to a device or map in the same cycle with `Feedback`, as the core
+does with its own map.
+The fixed request and response types are `mem_map_req_t` and `mem_map_rsp_t`
+in `cpu.mem_map_port`. The legacy PipelineC names are
+`riscv_mem_map_mod_in_t` and `riscv_mem_map_mod_out_t`.
+
 Separate call sites instantiate independent cores, including when they use
-the same factory result. Each factory can take its own layout and firmware.
-The result gives the current `pc`, `illegal_instruction`, `mem_out_of_range`,
-`halt` and `mem_map_req`. With traps off, ECALL, EBREAK and a device halt
+the same factory result. Each instance has its own CPU and map registers.
+Each factory can take its own layout and firmware.
+Both interfaces report the current `pc`, `illegal_instruction`, `mem_out_of_range`
+and `halt`. With traps off, ECALL, EBREAK and a device halt
 request each stop execution. With traps enabled, ECALL and EBREAK enter the
 handler, and the device can still halt the core. On the first halt cycle the
 PC identifies the stopping instruction. At the edge it returns to the reset
@@ -281,8 +305,8 @@ Build a `MemoryMap(layout=layout)` and add devices by name before calling
 and an optional `mem_map_inputs` struct. Each field of that struct is named
 for the device it drives. The result carries the bus `rsp`, the OR of the
 devices' halt requests, and `mem_map_outputs` when devices expose outputs.
-Connect `rsp` and `halt` to the core through the same Feedback join shown
-above. Read design-side outputs directly from the map result.
+A core built with the map consumes `rsp` and `halt` and passes the
+design-side outputs through its result, including on idle and halted cycles.
 
 ```python
 from cpu.mem_map import MemoryMap
@@ -539,7 +563,7 @@ runs to its exit store. The top asserts a `MAX_CYCLES` deadline.
 `-D RISCV_TRACE=1` prints, for each instruction, the PC and
 instruction word, the register write (`reg_write`, `rd` and the data), and
 the memory access (`mem_write`, the address, rs2's value and the unshifted
-byte mask). The core prints before the top calls the tohost device, so an
+byte mask). The datapath prints before its map calls the tohost device, so an
 exit store still appears in the trace. With traps enabled, a second line appears for trap
 entry, MRET and CSR writes. It includes the cause for trap entry, the final
 next PC, and the CSR address and write operand when a CSR write is enabled.

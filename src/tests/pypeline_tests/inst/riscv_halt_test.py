@@ -1,11 +1,11 @@
-"""Check independent CPU instances on their own bus ports, retirement on halt and an always-clocked peripheral."""
+"""Check independent CPU instances with independent memory maps, retirement on halt and an always-clocked peripheral."""
 
 from typing import NamedTuple
 
 from pypeline import *
-from cpu.mem_map import AddressMap
+from cpu.mem_map import AddressMap, MemoryMap
 from cpu.mem_map_port import mem_map_req_t, mem_map_rsp_t
-from riscv.single_cycle import make_rv32i_single_cycle_core, riscv_out_t
+from riscv.single_cycle import make_rv32i_single_cycle_core
 
 
 @struct
@@ -32,65 +32,49 @@ def peripheral(req: mem_map_req_t) -> peripheral_out_t:
     return rv
 
 
-@struct
-class idle_device_out_t(NamedTuple):
-    rsp: mem_map_rsp_t
-
-
-@hw_func
-def idle_device(req: mem_map_req_t) -> idle_device_out_t:
-    rv: idle_device_out_t
-    return rv
-
-
-# The same factory result at two call sites has independent architectural state.
+# The same core with an empty map at two call sites has independent state.
+layout = AddressMap(imem_size=8, dmem_size=4)
 core = make_rv32i_single_cycle_core(
-    layout=AddressMap(imem_size=8, dmem_size=4),
+    layout=layout,
+    mem_map=MemoryMap(layout=layout).build(),
     imem_init=[0x00700093, 0x00100073],
     dmem_init=[0],
 )
 # LUI x1,1; ADDI x1,x1,4; SW x0,0(x1). The store itself requests halt.
+other_layout = AddressMap(
+    imem_size=12,
+    dmem_size=4,
+    imem_base=0x104,
+    dmem_base=0x24,
+    mmio_base=0x1000,
+    tohost=0x1004,
+)
+mm = MemoryMap(layout=other_layout)
+mm.add("timer", peripheral, base=other_layout.tohost, size=4)
 other = make_rv32i_single_cycle_core(
     imem_init=[0x000010B7, 0x00408093, 0x0000A023],
     dmem_init=[0],
-    layout=AddressMap(
-        imem_size=12,
-        dmem_size=4,
-        imem_base=0x104,
-        dmem_base=0x24,
-        mmio_base=0x1000,
-        tohost=0x1004,
-    ),
+    layout=other_layout,
+    mem_map=mm.build(),
 )
 
 
 @MAIN
 def check():
     cycle: Reg[uint32_t]
-    first_rsp: Feedback[mem_map_rsp_t]
-    second_rsp: Feedback[mem_map_rsp_t]
-    third_rsp: Feedback[mem_map_rsp_t]
-    third_halt: Feedback[uint1_t]
-    first = core(mem_map_rsp=first_rsp, device_halt=0)
-    first_dev = idle_device(req=first.mem_map_req)
-    first_rsp = first_dev.rsp
-    second: riscv_out_t
-    second_rsp = mem_map_rsp_t(addr_is_mapped=0, rd_data=0)
+    first = core()
+    second: core.return_t
     if cycle >= 2:
-        second = core(mem_map_rsp=second_rsp, device_halt=0)
-        second_dev = idle_device(req=second.mem_map_req)
-        second_rsp = second_dev.rsp
-    third = other(mem_map_rsp=third_rsp, device_halt=third_halt)
-    third_dev = peripheral(req=third.mem_map_req)
-    third_rsp = third_dev.rsp
-    third_halt = third_dev.halt
+        second = core()
+    third = other()
     sim_assert(first.halt == (cycle >= 1))
     sim_assert(first.pc == (uint32_t(4) if cycle == 1 else uint32_t(0)))
     sim_assert(second.halt == (cycle >= 3))
     sim_assert(second.pc == (uint32_t(4) if cycle == 3 else uint32_t(0)))
     sim_assert(third.halt == (cycle >= 2))
     sim_assert(
-        third_dev.outputs == cycle, f"device clock stalled at {third_dev.outputs}"
+        third.mem_map_outputs.timer == cycle,
+        f"device clock stalled at {third.mem_map_outputs.timer}",
     )
     if cycle == 2:
         sim_assert(third.pc == 0x10C)

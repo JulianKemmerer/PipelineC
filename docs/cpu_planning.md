@@ -147,7 +147,7 @@ on `PATH`; the legacy Makefiles say `export PATH=$PATH:/opt/riscv/bin`.
 | Bit store into a struct field or array element, `s.f[0] = v` | Not supported ([#362](https://github.com/JulianKemmerer/PipelineC/issues/362)): elaboration stops with an internal error, native simulation with a `TypeError`. Bit stores into a local, a parameter, a `Reg` or a wire work in both | Store into a local and write the field back. JALR clears bit 0 of a local: `result[0] = 0` |
 | Reading a field of a call's result, `f(x).y` | Elaboration stops with an internal error ([#71](https://github.com/JulianKemmerer/PipelineC/issues/71)) | Bind the result to a local first: `o = ram(...)`, then `o.p0.rd_data` |
 | Memories on iCE40 | The UP5K has no distributed RAM: its block RAMs (EBR) and SPRAM read on a clock edge. It has 5,280 LUT4s and 5,280 flip-flops. Combinational-read memories therefore become flip-flops or logic: a 2 KiB DMEM alone is 16,384 bits. A constant IMEM is a ROM that synthesis reduces to logic, so a short program whose memory is mostly zeros may fit | Arty is the first board. [M5](#m5-hardware-bring-up) tries pico-ice with a blink firmware and the smallest memories that hold it. A registered-read core is [deferred](#deferred) |
-| Wires, ports, instances and FIFOs made by library code | Not supported. A `@MAIN` that a library factory makes cannot reach the design's wires | The design module owns the pins and joins the core and its devices through local feedback |
+| Wires, ports, instances and FIFOs made by library code | Not supported. A `@MAIN` that a library factory makes cannot reach the design's wires | The design module owns the pins and wires the devices to the core's map input and output structs |
 | Native simulation speed | On the M2 tree based on `e30c7dd2`, with Python 3.8 on an Intel Core i5-750, run alone with tracing off, `pypelinec top.py --sim --comb --run all` simulates `rv32ui/ld_st` at 9.0 cycles per second: 928 cycles in 103.0 s with traps off, 1,005 cycles in 112.1 s with traps enabled. At `69be5ff8`, the M1 core ran `ld_st` at 77 cycles per second (928 cycles in 12.1 s). M0's decode spike ran at 499. M3's shared top, with every demo device in its memory map, runs the same trap-enabled `ld_st` 1,005 cycles in 254.33 s, about 4.0 cycles per second ([M3's native timing table](#demos-and-native-simulation)). [M4](#m4-console-and-uart) runs it in 250.85 s with the idle console | Enough for the ISA tests, whose longest program, `ld_st` with traps enabled, runs 1,005 cycles. At M3's speed 10,000 cycles take about 42 minutes. Each M4 console test runs natively in under six minutes, so native simulation has not been profiled |
 | Verilator and CXXRTL simulation | The conversion they run drops `sim_print` and `sim_finish()` ([Other HDL simulators](README.md#other-hdl-simulators)), and `--verilator --run all` crashes ([#406](https://github.com/JulianKemmerer/PipelineC/issues/406)) | Not used by these milestones: tests run in native simulation and cocotb + GHDL, and the console is an MMIO device ([M4](#m4-console-and-uart)) |
 
@@ -166,13 +166,16 @@ on `PATH`; the legacy Makefiles say `export PATH=$PATH:/opt/riscv/bin`.
    The request is `mem_map_req_t` and the response `mem_map_rsp_t`, in
    `cpu/mem_map_port.py`: the legacy `riscv_mem_map_mod_in_t` and
    `riscv_mem_map_mod_out_t` without the `riscv_` prefix, since the port is
-   not specific to RISC-V. The core leaves the
-   memory map out of its signature: the top calls the map beside the core and
-   joins them with `Feedback`, so several cores can coexist without global wires
-   between hierarchy levels. No building block of the CPU library depends on a global
-   wire; the top level may use them to compose a SoC. A device's halt request reaches the core as a
-   separate `device_halt` input, and a device's status, such as the
-   exit mailbox's exit code, is a design-side output of the device.
+   not specific to RISC-V. Given the built map, the core joins it to this port
+   with `Feedback`, so the map answers in the same cycle and the OR of the
+   devices' halt requests reaches the PC. The top drives the map's device inputs
+   and reads its outputs, including the mailbox's exit code, through the core,
+   as the legacy core's `mem_map_inputs` and `mem_map_outputs` do. Each call
+   site has its own map and device registers, so several cores coexist without
+   global wires between hierarchy levels. A core built without a map exposes
+   the port and a separate `device_halt` input for a device the caller
+   connects. No building block of the CPU library depends on a global wire; the
+   top level may use them to compose a SoC.
 
    Every memory and device sees this port. The legacy module's `valid` and `ready`
    signals belong to the multi-cycle cores, which are [deferred](#deferred).
@@ -243,8 +246,8 @@ add them:
 Four rules keep each run one command:
 
 - **One description, two consumers.** The firmware helper and the core factory share
-  the address layout and the `with_traps` option. The top connects the built
-  map to the core and gives the same map to the firmware helper.
+  the address layout and the `with_traps` option. The top passes the built
+  map to the core factory and the corresponding builder to the firmware helper.
   It derives the linker script, the header and `-march` from them, so the firmware and
   the hardware cannot disagree, and the top states each choice once.
 - **The top's module-level code sets the order.** The hardware definitions come
@@ -256,7 +259,9 @@ Four rules keep each run one command:
   mm.add("gpio", ctrl_regs_t=gpio_ctrl_regs_t, status_regs_t=gpio_status_regs_t)
   mem_map = mm.build()
   fw = firmware.build(sources=("checksum.c",), layout=layout, mem_map=mm)
-  core = make_rv32i_single_cycle_core(layout=layout, imem_init=fw.imem_init, dmem_init=fw.dmem_init)
+  core = make_rv32i_single_cycle_core(
+      imem_init=fw.imem_init, dmem_init=fw.dmem_init, layout=layout, mem_map=mem_map,
+  )
   ```
 
 - **Firmware inputs are fixed during import.** Parameters, Python constants, struct
@@ -434,11 +439,15 @@ runs the C demo, a selected ISA test or a prebuilt ELF. The core works around:
 `riscv.single_cycle.make_rv32i_single_cycle_core` returns the core as a hardware function. It takes:
 
 - the address layout, including region capacities;
-- the IMEM and DMEM contents.
+- the IMEM and DMEM contents;
+- the optional built memory map and the `with_traps` selection.
 
-The hardware function takes `mem_map_rsp` and `device_halt` and returns
-`mem_map_req` alongside the core status. The top connects the exit mailbox
-device or the built memory map beside the core.
+With a built map, the hardware function takes the map's `mem_map_inputs` and
+returns its `mem_map_outputs` alongside the CPU status, omitting each direction
+that has no fields. It joins the map to the bus port of the datapath,
+`single_cycle_core`, whose stages follow. Without a map, the hardware function
+is that datapath: it takes `mem_map_rsp` and `device_halt` and returns
+`mem_map_req` for a device the caller connects.
 
 The core is one function per stage of the textbook datapath, plus the PC:
 
@@ -783,8 +792,8 @@ checked against GHDL by
 ### Memory map
 
 A builder collects devices and places them in the MMIO window. It checks alignment and
-overlaps, then builds address constants and a hardware function the top calls beside
-the core.
+overlaps, then builds address constants and a hardware function the core calls
+beside its datapath every cycle.
 
 ```python
 mm = MemoryMap(layout=layout)
@@ -834,7 +843,8 @@ mem_map = mm.build()
   `mem_map_outputs` result field, and their structs `mem_map_inputs_t` and
   `mem_map_outputs_t`, have one field per device with design inputs or outputs.
   They are left out when no device has any, so the map never declares a struct with no
-  fields.
+  fields. A core built with the map takes and returns them under the same rule, so the
+  core factory defines its map wrapper with and without the `mem_map_inputs` argument.
 
 The fixed bus follows the CPU-side pattern in VexRiscv's dBus adapters,
 LiteX CPU wrappers and Rocket Chip's TileLink nodes. Rocket's regmap,

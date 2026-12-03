@@ -17,7 +17,7 @@ def get_tests() -> list:
     tests = [
         # Synthetic ELF placement and invalid input diagnostics need no toolchain.
         Test("riscv_elf_test", "unit", [INST_DIR / "riscv_elf_test.py"]),
-        # Verify mapped C offsets and the header ABI with the RV32 compiler.
+        # Check mapped core port shapes and verify C offsets and the header ABI with RV32 GCC.
         Test(
             "riscv_mem_map_test",
             "unit",

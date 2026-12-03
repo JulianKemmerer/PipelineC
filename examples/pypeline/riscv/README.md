@@ -32,7 +32,10 @@ needs cocotb. See the repository's [tool setup](../../../docs/README.md#set-up-y
 ## Files
 
 - [`top.py`](top.py): the build parameters, the memory map, the firmware
-  selection, the core's `core_main` and the simulation checkers.
+  selection, the core's `core_main` and the simulation checkers. The core
+  factory takes the built map, so `core_main` passes device status and
+  incoming stream signals as `core(mem_map_inputs=...)` and connects the
+  controls and outgoing stream signals from `cpu.mem_map_outputs`.
 - One file per device beside the core. Each holds its registers, pins,
   hardware and `@MAIN`, and global wires that `core_main` connects to the
   memory map:

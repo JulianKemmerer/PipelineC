@@ -5,10 +5,9 @@ from pathlib import Path
 
 from cpu.console import add_console, make_console
 from cpu.mem_map import AddressMap, MemoryMap
-from cpu.mem_map_port import mem_map_req_t, mem_map_rsp_t
+from cpu.mem_map_port import mem_map_req_t
 from pypeline import (
     MAIN,
-    Feedback,
     Reg,
     Wire,
     array_to_uint_le,
@@ -64,7 +63,7 @@ console = make_console(clks_per_bit=CLKS_PER_BIT)
 software = Path(__file__).resolve().parents[4] / "examples/pypeline/riscv/software"
 fw = firmware.build(sources=(software / (PROGRAM + ".c"),), layout=layout, mem_map=mm)
 core = make_rv32i_single_cycle_core(
-    layout=layout, imem_init=fw.imem_init, dmem_init=fw.dmem_init
+    layout=layout, imem_init=fw.imem_init, dmem_init=fw.dmem_init, mem_map=mem_map
 )
 
 # Mirror the text in examples/pypeline/riscv/software/hello.c and echo.c.
@@ -107,17 +106,12 @@ def console_main():
 
 @MAIN
 def riscv():
-    mem_map_rsp: Feedback[mem_map_rsp_t]
-    device_halt: Feedback[uint1_t]
-    cpu = core(mem_map_rsp=mem_map_rsp, device_halt=device_halt)
     mem_map_inputs = mem_map.inputs_t(
         uart_tx=uart_if.fb_t(ready=uart_tx_ready),
         uart_rx=uart_if.fwd_t(stream=uart_rx_stream),
     )
-    mem_map_result = mem_map(req=cpu.mem_map_req, mem_map_inputs=mem_map_inputs)
-    mem_map_rsp = mem_map_result.rsp
-    device_halt = mem_map_result.halt
-    mem_map_outputs = mem_map_result.mem_map_outputs
+    cpu = core(mem_map_inputs=mem_map_inputs)
+    mem_map_outputs = cpu.mem_map_outputs
     uart_tx_stream = mem_map_outputs.uart_tx.stream
     uart_rx_ready = mem_map_outputs.uart_rx.ready
     firmware_exit = mem_map_outputs.tohost.exit_code

@@ -24,7 +24,6 @@ from pathlib import Path
 from pypeline import *
 from cpu.console import add_console
 from cpu.mem_map import AddressMap, MemoryMap
-from cpu.mem_map_port import mem_map_rsp_t
 from riscv import firmware
 from riscv.isa_tests import (
     INCLUDES,
@@ -133,6 +132,7 @@ core = make_rv32i_single_cycle_core(
     dmem_init=fw.dmem_init,
     layout=layout,
     with_traps=WITH_TRAPS,
+    mem_map=mem_map,
 )
 
 # High once the program stores the success code 1 to tohost, until reset.
@@ -143,9 +143,6 @@ passed: Output[uint1_t]
 # the device and its outputs to the device.
 @MAIN(reset=clock.rst, reset_registers="all")
 def core_main():
-    mem_map_rsp: Feedback[mem_map_rsp_t]
-    device_halt: Feedback[uint1_t]
-    cpu = core(mem_map_rsp=mem_map_rsp, device_halt=device_halt)
     mem_map_inputs = mem_map.inputs_t(
         clock=clock.status,
         gpio=gpio.status,
@@ -155,10 +152,8 @@ def core_main():
         uart_tx=console.stream_if_t.fb_t(ready=console.tx_ready),
         uart_rx=console.stream_if_t.fwd_t(stream=console.rx_stream),
     )
-    mem_map_result = mem_map(req=cpu.mem_map_req, mem_map_inputs=mem_map_inputs)
-    mem_map_rsp = mem_map_result.rsp
-    device_halt = mem_map_result.halt
-    mem_map_outputs = mem_map_result.mem_map_outputs
+    cpu = core(mem_map_inputs=mem_map_inputs)
+    mem_map_outputs = cpu.mem_map_outputs
     gpio.control = mem_map_outputs.gpio
     compute.control = mem_map_outputs.compute
     fifo_loopback.in_stream = mem_map_outputs.fifo_in.stream

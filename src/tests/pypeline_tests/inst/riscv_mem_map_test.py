@@ -1,4 +1,4 @@
-"""Check MMIO layout and the generated C ABI without elaborating a CPU."""
+"""Check MMIO layout, core port types and the generated C ABI without elaborating a CPU."""
 
 import os
 from pathlib import Path
@@ -14,6 +14,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "include/pypeline")]
 from cpu.mem_map import AddressMap, MemoryMap
 from pypeline import (
     NamedTuple,
+    hw_arg_types,
     struct,
     uint4_t,
     uint8_t,
@@ -24,6 +25,7 @@ from pypeline import (
 )
 from pypeline_host import check_c_layout
 from riscv.firmware import find_gcc
+from riscv.single_cycle import make_rv32i_single_cycle_core
 from riscv.tohost import make_tohost_device
 
 
@@ -63,6 +65,29 @@ def test_placement_uses_device_window_and_c_alignment():
     assert built.devices["ctrl"].base == 0x80000010
     assert built.devices["ctrl"].size == 24
     assert built.devices["rx"].base == 0x80000028
+
+
+def test_core_exposes_only_configured_map_ports():
+    layout = AddressMap(imem_size=4, dmem_size=4)
+    status_fields = {"pc", "halt", "illegal_instruction", "mem_out_of_range"}
+    for ctrl, status in (
+        (None, None),
+        (word_t, None),
+        (None, word_t),
+        (word_t, word_t),
+    ):
+        mm = MemoryMap(layout=layout)
+        if ctrl or status:
+            mm.add("gpio", ctrl_regs_t=ctrl, status_regs_t=status)
+        built = mm.build()
+        core = make_rv32i_single_cycle_core(
+            imem_init=[0x00100073], dmem_init=[0], layout=layout, mem_map=built
+        )
+        assert hw_arg_types(core) == ((built.inputs_t,) if status else ())
+        expected_fields = status_fields | ({"mem_map_outputs"} if ctrl else set())
+        assert set(core.return_t._fields) == expected_fields
+        if ctrl:
+            assert core.return_t.typeof("mem_map_outputs") is built.outputs_t
 
 
 def test_invalid_windows_are_named():

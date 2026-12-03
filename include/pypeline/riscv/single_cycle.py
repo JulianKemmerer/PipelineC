@@ -22,9 +22,10 @@ the register file in ID, and the next PC and halt request to the PC.
 The core differs from the textbook figure in a few ways. Execute also decides
 branches and produces the next PC for every jump and branch. Loads and stores
 handle bytes and halfwords as well as words. Addresses at or above the
-memory-mapped I/O base use a fixed request and response port. The caller
-connects a device or memory map beside the core and supplies its halt request.
-By default ECALL, EBREAK and a device request halt the core.
+memory-mapped I/O base use a fixed request and response port. Given a built
+memory map, the core connects that port to the map in the same cycle;
+otherwise the caller connects a device beside the core and supplies its halt
+request. By default ECALL, EBREAK and a device request halt the core.
 
 With `with_traps=True`, the trap unit commits the instruction after WB.
 It handles machine CSRs and MRET, and redirects faults, ECALL and EBREAK to
@@ -125,13 +126,18 @@ class wb_out_t(NamedTuple):
 
 
 def make_rv32i_single_cycle_core(
-    imem_init, dmem_init, layout=AddressMap(), with_traps=False
+    imem_init, dmem_init, layout=AddressMap(), with_traps=False, mem_map=None
 ):
-    """Return a core that takes a fixed MMIO response and device halt input.
+    """Return a core as a hardware function.
 
     `imem_init` and `dmem_init` are the memories' initial 32-bit words.
     `layout` gives each region's base and size in bytes.
     `with_traps` enables machine-mode exception handling and CSRs.
+    `mem_map` is the hardware function that `MemoryMap.build()` returns. The
+    core then takes the map's `mem_map_inputs` and returns its
+    `mem_map_outputs`, each only when the map has signals in that direction.
+    Without a map, the core takes a fixed MMIO response and device halt input
+    and returns its bus request.
     """
     # The first instruction runs from the IMEM base.
     reset_vector = layout.imem_base
@@ -417,7 +423,8 @@ def make_rv32i_single_cycle_core(
         )
         ex_out = ex_stage(pc=if_out.pc, pc_plus4=if_out.pc_plus4, id_out=id_out)
         # Use the settled register-write feedback for the instruction trace.
-        # The caller can finish simulation when it handles the bus request.
+        # It prints before the bus request reaches a device, which can finish
+        # simulation on this instruction.
         if RISCV_TRACE:
             if pc_out.running:
                 sim_print(
@@ -487,4 +494,61 @@ def make_rv32i_single_cycle_core(
                     )
         return rv
 
-    return single_cycle_core
+    if mem_map is None:
+        return single_cycle_core
+
+    # With a memory map, the core joins the map to its bus port. The map
+    # decodes MEM's request and answers in the same cycle, and its halt
+    # request reaches the PC. The result carries the map's design-side
+    # outputs in place of the bus request.
+    has_outputs = mem_map.outputs_t is not None
+
+    @struct
+    class riscv_mapped_out_t(NamedTuple):
+        halt: uint1_t
+        pc: uint32_t
+        illegal_instruction: uint1_t
+        mem_out_of_range: uint1_t
+        if has_outputs:
+            mem_map_outputs: mem_map.outputs_t
+
+    # The two forms differ only in whether the map takes design inputs.
+    if mem_map.inputs_t is None:
+
+        @hw_func
+        def mapped_core() -> riscv_mapped_out_t:
+            mem_map_rsp: Feedback[mem_map_rsp_t]
+            device_halt: Feedback[uint1_t]
+            cpu = single_cycle_core(mem_map_rsp=mem_map_rsp, device_halt=device_halt)
+            mapped = mem_map(req=cpu.mem_map_req)
+            mem_map_rsp = mapped.rsp
+            device_halt = mapped.halt
+            rv: riscv_mapped_out_t
+            rv.halt = cpu.halt
+            rv.pc = cpu.pc
+            rv.illegal_instruction = cpu.illegal_instruction
+            rv.mem_out_of_range = cpu.mem_out_of_range
+            if has_outputs:
+                rv.mem_map_outputs = mapped.mem_map_outputs
+            return rv
+
+        return mapped_core
+
+    @hw_func
+    def mapped_core(mem_map_inputs: mem_map.inputs_t) -> riscv_mapped_out_t:
+        mem_map_rsp: Feedback[mem_map_rsp_t]
+        device_halt: Feedback[uint1_t]
+        cpu = single_cycle_core(mem_map_rsp=mem_map_rsp, device_halt=device_halt)
+        mapped = mem_map(req=cpu.mem_map_req, mem_map_inputs=mem_map_inputs)
+        mem_map_rsp = mapped.rsp
+        device_halt = mapped.halt
+        rv: riscv_mapped_out_t
+        rv.halt = cpu.halt
+        rv.pc = cpu.pc
+        rv.illegal_instruction = cpu.illegal_instruction
+        rv.mem_out_of_range = cpu.mem_out_of_range
+        if has_outputs:
+            rv.mem_map_outputs = mapped.mem_map_outputs
+        return rv
+
+    return mapped_core

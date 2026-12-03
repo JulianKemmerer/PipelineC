@@ -248,10 +248,11 @@ place does not exercise the copy.
 
 The RISC-V trace comparisons depend on call order at the bus join.
 `tohost_device` ends native simulation on the exit store, while GHDL
-completes the cycle. The core prints the instruction and CSR trace before
-the top invokes the device. Any additional tagged prints from the top must
-account for the exit cycle. The comparison harness checks both simulator
-exit codes and compares tagged lines within each cycle.
+completes the cycle. The core's datapath prints the instruction and CSR trace
+before the core's memory map, or a top that joins its own device, invokes the
+device. Any additional tagged prints from the top must account for the exit
+cycle. The comparison harness checks both simulator exit codes and compares
+tagged lines within each cycle.
 
 `diagram_render_test` passes the runner's per-test `TMPDIR` to Chrome. A
 nested scratch root can make Chrome's singleton socket path exceed the Unix

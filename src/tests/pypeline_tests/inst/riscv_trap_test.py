@@ -2,13 +2,12 @@
 
 from pathlib import Path
 
-from pypeline import Feedback, MAIN, Reg, sim_assert, uint1_t, uint32_t
-from cpu.mem_map import AddressMap
-from cpu.mem_map_port import mem_map_rsp_t
+from pypeline import MAIN, Reg, sim_assert, uint32_t
+from cpu.mem_map import AddressMap, MemoryMap
 from riscv import firmware
 from riscv.isa_tests import P_INCLUDES
 from riscv.tohost import make_tohost_device
-from riscv.single_cycle import make_rv32i_single_cycle_core, riscv_out_t
+from riscv.single_cycle import make_rv32i_single_cycle_core
 
 # Use the default address map so DMEM word zero and the IMEM/DMEM gap are known.
 layout = AddressMap()
@@ -20,25 +19,21 @@ fw = firmware.build(
     bootstrap=False,
     with_traps=True,
 )
-# The simulation-control device validates the test's RVTEST_PASS exit store.
+# The tohost device in the core's map checks the test's RVTEST_PASS exit store.
+mm = MemoryMap(layout=layout)
+mm.add("tohost", make_tohost_device(tohost=layout.tohost))
 core = make_rv32i_single_cycle_core(
     imem_init=fw.imem_init,
     dmem_init=fw.dmem_init,
+    mem_map=mm.build(),
     layout=layout,
     with_traps=True,
 )
-tohost_device = make_tohost_device(tohost=layout.tohost)
 
 
 @MAIN
-def riscv() -> riscv_out_t:
-    mem_map_rsp: Feedback[mem_map_rsp_t]
-    device_halt: Feedback[uint1_t]
+def riscv() -> core.return_t:
     cycle: Reg[uint32_t]
     sim_assert(cycle < 1024, f"directed trap test timed out at {cycle}")
     cycle += 1
-    o = core(mem_map_rsp=mem_map_rsp, device_halt=device_halt)
-    mm_out = tohost_device(req=o.mem_map_req)
-    mem_map_rsp = mm_out.rsp
-    device_halt = mm_out.halt
-    return o
+    return core()
