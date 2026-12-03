@@ -8,7 +8,8 @@ constraints/openxc7_basys3_blink.xdc:
 - "full": the sweep times -noiopad characterization tops, then
   GENERATE_BITSTREAM implements the board-facing top;
 - "comb": --comb times a characterization top the same way;
-- "full rerun": "full" again, into the same out_dir (after it finished).
+- "full rerun": "full" again with --rebuild, into the same out_dir (after it
+  finished); without --rebuild an identical build is up to date and runs nothing.
 
 Each build must implement the board-facing top exactly once, into an
 open_tools_final.log holding that one nextpnr run (no earlier run appended),
@@ -95,7 +96,7 @@ def main():
     for label, name, flags in (
         ("full", "full", ()),
         ("comb", "comb", ("--comb",)),
-        ("full rerun", "full", ()),
+        ("full rerun", "full", ("--rebuild",)),
     ):
         directory = out / name  # one pypelinec process per out_dir at a time
         directory.mkdir(parents=True, exist_ok=True)

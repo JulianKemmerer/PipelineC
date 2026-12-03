@@ -10,21 +10,15 @@ import sys
 
 import SYN
 import VHDL
-from utilities import GET_SHELL_CMD_OUTPUT, GET_TOOL_PATH
+from utilities import GET_SHELL_CMD_OUTPUT, GET_TOOL_PATH, OSS_CAD_SUITE_PATH
 
 # Tool names
 YOSYS_EXE = "yosys"
 NEXT_PNR_EXE = "nextpnr-ecp5"
 GHDL_EXE = "ghdl"
 
-# Hard coded/default exe paths for simplest oss-cad-suite based install
-# https://github.com/YosysHQ/oss-cad-suite-build/releases/
-# Download, extract, set env var or path here
-OSS_CAD_SUITE_ENV_PATH = os.environ.get("OSS_CAD_SUITE")
-if OSS_CAD_SUITE_ENV_PATH:
-    OSS_CAD_SUITE_PATH = OSS_CAD_SUITE_ENV_PATH
-else:
-    OSS_CAD_SUITE_PATH = "/media/1TB/Programs/Linux/oss-cad-suite"
+# Exe paths: OSS CAD Suite's bin/ (OSS_CAD_SUITE_PATH, the OSS_CAD_SUITE environment
+# variable or utilities.py's default install path) when it has the tool, else PATH.
 YOSYS_BIN_PATH = None
 GHDL_BIN_PATH = None
 NEXTPNR_BIN_PATH = None

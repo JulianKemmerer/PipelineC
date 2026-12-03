@@ -69,6 +69,22 @@ assert (REPO_ROOT / "src" / "pypelinec").is_file(), (
 sys.path.insert(0, str(REPO_ROOT / "include/pypeline"))
 from riscv.firmware import find_gcc
 
+# utilities imports nothing from the compiler (see SYN_TOOLS below on why that matters).
+sys.path.insert(0, str(REPO_ROOT / "src"))
+from utilities import OSS_CAD_SUITE_PATH
+
+# PATH the tests run with and their Test.requires tool checks search: the inherited
+# PATH, then OSS CAD Suite's bin/ (the install pypelinec itself defaults to) when it
+# exists, so tests calling Yosys or nextpnr by name need no PATH setup. Appended, not
+# prepended: a tool installed on PATH keeps priority (OSS CAD Suite's cocotb-config
+# belongs to its own bundled Python, not the one running the tests).
+_OSS_CAD_SUITE_BIN = os.path.join(OSS_CAD_SUITE_PATH, "bin")
+TEST_PATH = os.environ.get("PATH", "")
+if os.path.isdir(_OSS_CAD_SUITE_BIN) and _OSS_CAD_SUITE_BIN not in TEST_PATH.split(
+    os.pathsep
+):
+    TEST_PATH = os.pathsep.join(p for p in (TEST_PATH, _OSS_CAD_SUITE_BIN) if p)
+
 
 def riscv_gcc():
     """Set RISCV_GCC or install riscv32-unknown-elf-gcc on PATH or in /opt/riscv/bin."""
@@ -180,7 +196,7 @@ _TOOL_WHICH_CACHE = {}
 
 def _tool_available(tool: str) -> bool:
     if tool not in _TOOL_WHICH_CACHE:
-        _TOOL_WHICH_CACHE[tool] = shutil.which(tool) is not None
+        _TOOL_WHICH_CACHE[tool] = shutil.which(tool, path=TEST_PATH) is not None
     return _TOOL_WHICH_CACHE[tool]
 
 
@@ -312,8 +328,11 @@ def run_test(test: Test, tmp_root: Path) -> TestResult:
     # reused, and a --syn_cache store may be shared), or its sweep -- and what
     # it asserts about it -- would depend on run history. Latency memory tests
     # set it back to "0" in their own env.
+    #
+    # PATH: TEST_PATH, the same PATH the requires check above searched.
     env = {
         **os.environ,
+        "PATH": TEST_PATH,
         "TMPDIR": str(test_dir),
         "PIPELINEC_INTERNAL_NO_LATENCY_MEMORY": "1",
         **{k: str(v) for k, v in test.env.items()},

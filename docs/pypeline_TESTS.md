@@ -515,7 +515,9 @@ ends TIMING NOT MET instead of restoring the passing implementation
 - a full build: the sweep times `-noiopad` characterization tops, then
   `GENERATE_BITSTREAM` implements the board-facing top;
 - a `--comb` build, timed on a characterization top the same way;
-- the full build again, into the first build's out_dir once it has finished.
+- the full build again with `--rebuild`, into the first build's out_dir once it
+  has finished (without `--rebuild` an identical build is up to date and runs
+  nothing).
 
 Each build must implement the board-facing top exactly once, and its
 `open_tools_final.log` must hold that one nextpnr run: the log is appended to,
@@ -2090,11 +2092,15 @@ Where the system Python is externally managed (PEP 668), install them in a virtu
 environment and put its `bin/` first on `PATH`.
 
 A `synth_<tool>` / `build_report_<tool>` category needs that tool installed.
-The backends are found by `PATH` first and then a hardcoded fallback path in
+The vendor backends are found by `PATH` first and then a hardcoded fallback path in
 `src/<TOOL>.py`, so a tool that is installed but not on `PATH` still works --
 which also means a tool name in `Test.requires=` (a `shutil.which` check) cannot
 gate these categories, and a missing backend shows up as a failure rather than a
-skip. A `Test.requires=` entry can instead be a zero-argument function that returns
+skip. Yosys, GHDL and nextpnr come from OSS CAD Suite's `bin/` first (the
+`OSS_CAD_SUITE` root, else the default install path in `src/utilities.py`), then
+`PATH`. The runner appends that `bin/` to the `PATH` its tests run with and its
+`Test.requires=` checks search, so tests that call Yosys need no `PATH` setup; a
+tool already on `PATH` keeps priority. A `Test.requires=` entry can instead be a zero-argument function that returns
 whether the requirement is met; a false one skips the test with the function's name
 and docstring as the reason. The RISC-V firmware tests use one, `common.riscv_gcc`,
 which runs the firmware helper's own gcc search, `/opt/riscv/bin` fallback included.

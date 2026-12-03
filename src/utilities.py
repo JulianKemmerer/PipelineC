@@ -1,6 +1,7 @@
 """Small helpers every compiler module may import (tool lookup, shell commands, repo
 paths, version string, regex matching). They import nothing from the compiler, so any
-module can use them without joining an import cycle. No design doc of its own.
+module can use them without joining an import cycle, and the test runner
+(src/tests/pypeline_tests/common.py) can too. No design doc of its own.
 """
 
 import os
@@ -10,6 +11,13 @@ import subprocess
 import sys
 from shutil import which
 from typing import Optional
+
+# OSS CAD Suite install root (https://github.com/YosysHQ/oss-cad-suite-build/releases/):
+# the OSS_CAD_SUITE environment variable, else this default install path. OPEN_TOOLS
+# takes Yosys, GHDL and nextpnr from its bin/ when that exists, before PATH.
+OSS_CAD_SUITE_PATH = (
+    os.environ.get("OSS_CAD_SUITE") or "/media/1TB/Programs/Linux/oss-cad-suite"
+)
 
 
 def GET_TOOL_PATH(tool_exe_name: str) -> Optional[str]:
