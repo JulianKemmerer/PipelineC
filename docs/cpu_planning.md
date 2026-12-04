@@ -48,6 +48,7 @@ cycle diff) where a row says so, and the GCC toolchain described under
 - [M4: Console and UART](#m4-console-and-uart)
 - [M5: Hardware bring-up](#m5-hardware-bring-up)
   - [The bench](#the-bench)
+  - [Building and programming](#building-and-programming)
   - [Clocks, reset and pins](#clocks-reset-and-pins)
   - [Run report](#run-report)
   - [Arty tests](#arty-tests)
@@ -148,7 +149,7 @@ on `PATH`; the legacy Makefiles say `export PATH=$PATH:/opt/riscv/bin`.
 | C header export | `pypeline_host.py` emits C typedefs alongside the Python host module support | The map generates `mem_map.h` during import, before GCC builds the RAM contents |
 | Packed C structs for MMIO | Pypeline's byte layout matches `-fpack-struct=1`, but packing changes how GCC accesses fields. With GCC 12.1 (`-march=rv32i -O2`, with or without `-mstrict-align`), a `uint32_t` field write through a pointer to a packed struct becomes four `lbu` + `sb` pairs. A write through a constant address stays one `sw`. A register with side effects, such as a UART TX, would see four byte writes and four reads | Mapped structs keep natural alignment, so the plain C layout equals Pypeline's. The header uses no packing and checks every offset with `_Static_assert` ([Struct layout shared with C](#struct-layout-shared-with-c)) |
 | Struct constants from a Python table | A `for` loop over a module-level list of `(mask, match, ctrl_t(...))` rows fails at `c = ctrl` with "Cannot emit non-int Python value as hardware". It is one of the forms of [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), whose inventory entry and reproducer include it. A typed local in the loop, `k: ctrl_t = ctrl`, elaborates | Fix #402 before the table decoder in the [RISC-V guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work) |
-| A wire or port declared inside a module-level `if` | Bug, [#404](https://github.com/JulianKemmerer/PipelineC/issues/404): an `Output[T]` gets no port, and the `@MAIN`'s write to it is dropped with no error. A `Wire[T]` read by another `@MAIN` stops the build with "Unknown name". Native simulation treats both as wires | Fix before [M5](#m5-hardware-bring-up), whose board tops choose pins. Until then, choose variants by conditional `import` |
+| A wire or port declared inside a module-level `if` | Bug, [#404](https://github.com/JulianKemmerer/PipelineC/issues/404): an `Output[T]` gets no port, and the `@MAIN`'s write to it is dropped with no error. A `Wire[T]` read by another `@MAIN` stops the build with "Unknown name". Native simulation treats both as wires | Fix before [M5](#m5-hardware-bring-up), whose board tops take their pins from the board modules, which [M6](#m6-board-level-integration) then chooses per board. Until then, choose variants by conditional `import` |
 | Reversed bit slice `x[0:7]` | Bug, [#405](https://github.com/JulianKemmerer/PipelineC/issues/405): built as `x[7:0]`; native simulation raises | The CPU needs no reversed slice |
 | Bit index from a hardware value, `x[i]` | Not supported ([#362](https://github.com/JulianKemmerer/PipelineC/issues/362)) | Load and store byte lanes index a `uint_to_array_le` array instead |
 | Bit store into a struct field or array element, `s.f[0] = v` | Not supported ([#362](https://github.com/JulianKemmerer/PipelineC/issues/362)): elaboration stops with an internal error, native simulation with a `TypeError`. Bit stores into a local, a parameter, a `Reg` or a wire work in both | Store into a local and write the field back. JALR clears bit 0 of a local: `result[0] = 0` |
@@ -1116,30 +1117,64 @@ M4 meets all four exit criteria.
 ## M5: Hardware bring-up
 
 **Before it starts:** fix [#404](https://github.com/JulianKemmerer/PipelineC/issues/404), a wire or port
-declared inside a module-level `if` being dropped. Board tops choose pins per board, and a dropped
-pin shows up only on the board. Watch Vivado's log for `TIMING LOOPS!`
+declared inside a module-level `if` being dropped. M5's board tops take every pin from the
+board modules in `include/pypeline/board/`, which can then choose pins under a module-level
+`if`, as [M6](#m6-board-level-integration)'s board descriptions will. Without the fix, a
+dropped pin would show up only on the board. Watch Vivado's log for `TIMING LOOPS!`
 ([#318](https://github.com/JulianKemmerer/PipelineC/issues/318): Vivado removes logic it
 treats as a timing loop, cause unknown).
 
-- **Arty first:** the single-cycle core, with memories in LUT RAM. The A7-35T has
-  400 Kbit of distributed RAM. The board top reuses `examples/pypeline/arty`'s
-  `board.vhd` (an MMCM) and its Vivado Makefile.
+- **Only RISC-V tests:** every M5 test runs firmware on the single-cycle core. The board
+  examples' own designs (blinky, the VGA test pattern) are not M5 tests.
+- **Arty first:** the single-cycle core, with memories in LUT RAM. The bench's Arty is an
+  A7-100T, with 1,188 Kbit of distributed RAM. Its board top goes in
+  `examples/pypeline/arty/riscv/` and runs in the Vivado project
+  `examples/arty/arty_100t.xpr`, whose `examples/arty/board.vhd` makes the clocks with
+  Clocking Wizard IP.
 - **pico-ice second, small images:** the same single-cycle core with traps off and the
   smallest IMEM and DMEM that hold each image. IMEM is a constant ROM that synthesis
   reduces to logic, so its zero words cost nothing. DMEM and the register file
-  (31 × 32 bits) become flip-flops. The top reuses `examples/pypeline/pico_ice`'s
-  `top.sv` and Makefile, without the PLL ([Clocks, reset and pins](#clocks-reset-and-pins)).
-  An image that does not fit gets its utilization recorded; the registered-read core it
-  would need is deferred.
+  (31 × 32 bits) become flip-flops. The board top goes in
+  `examples/pypeline/pico_ice/riscv/`, as `i2s_rx_eth_tx/` does, and builds with that
+  example's Makefile and `top.sv`, at the PLL's lowest rate, 16 MHz
+  ([Clocks, reset and pins](#clocks-reset-and-pins)). An image that does not fit gets its
+  utilization recorded; the registered-read core it would need is deferred.
+- **Shared code:** the memory map, the devices and the firmware selection move out of
+  `examples/pypeline/riscv/top.py` into a module that the simulation top and both board
+  tops import. Each board top adds `examples/pypeline/riscv` to `sys.path`. The devices'
+  pins become `Wire`s, which the simulation top connects to its own ports and each board
+  top to the board's pins. The clock and the reset come from the top too, and M5 keeps
+  them as the board examples have them: no new PLL, divider or wrapper, and no reset
+  button. The per-board clock and PLL setup is [M6](#m6-board-level-integration)'s.
+- **Board pins from the board library:** each board top imports every pin it uses from
+  a module in `include/pypeline/board/`, and declares none itself. The ports keep the
+  names of the board's constraint file (Digilent's master `.xdc`, `ice40.pcf`), the names
+  [M6](#m6-board-level-integration)'s `--pins` build needs. M5 uses the existing
+  `board.arty.part100t`, `board.arty.vga_pmod_ja_jb` and `board.pico_ice.rgb_led`, and
+  adds the modules that are missing, in the same style:
+  - Arty: the green LEDs (`led`), RGB LED 0 (`led0_r`, `led0_g`, `led0_b`), the
+    switches (`sw`) and the buttons (`btn`). The switches and buttons are asynchronous
+    inputs, synchronized through two registers in their module;
+  - pico-ice: the UART on `ICE_25` (TX) and `ICE_27` (RX).
+
+  The clock inputs stay the wrappers' names, as in the board examples: `clk_25p0` and
+  `pll_locked` from `board.vhd`, `pll_clk` and `pll_locked` from `top.sv`.
+
+  `board.arty.vga_pmod_ja_jb` names its ports `ja_0` to `jb_5`, where the `.xdc` has
+  `ja[0]` to `jb[5]`. `board.vhd`'s port map bridges the two in M5; M6 reconciles them
+  for `--pins`.
 - **Final VHDL, then by hand:** the `pypelinec` command builds the firmware and writes
-  the final VHDL and its file list, `vhdl_files.txt`. The user then runs the rest by
-  hand, as in the board examples: the vendor flow, with the board wrapper (`board.vhd`
-  or `top.sv`, holding the clock) and the constraints, and then programming the board.
-  The example README gives these steps. Rebuild the bitstream after every firmware
-  edit, because the firmware is in the IMEM and DMEM contents. The board examples'
-  Makefile rules depend only on the wrapper and the constraints, so their documented
-  command is `make clean all`. [M6](#m6-board-level-integration) generates the wrapper
-  and runs the vendor flow from the build.
+  the final VHDL. The vendor flow and programming then run as in the board examples
+  ([Building and programming](#building-and-programming)). Rebuild the bitstream after
+  every firmware edit, because the firmware is in the IMEM and DMEM contents.
+  [M6](#m6-board-level-integration) generates the wrapper and runs the vendor flow from
+  the build.
+- **Simulation:** the bench checks need no simulation. The M5 session runs each
+  checklist program's board top once in native simulation and records its
+  [run report](#run-report) in the README, which the board's report must equal. Each new
+  block (the run report, the VGA digits, the new firmware, the board tops' pin wiring)
+  has that native run before its first bitstream. M1 to M4 simulated the core and the
+  devices, not these, and a bitstream build is a slow way to find a bug.
 
 ### The bench
 
@@ -1147,37 +1182,96 @@ M5 tests on the two boards as they are wired for StreamSoC, without rewiring the
 
 | Board | Programmed through | Results come back through | Connected, unused by M5 |
 |---|---|---|---|
-| Arty A7-35T | JTAG over the board's USB cable (`program.tcl`, volatile) | The four green LEDs, the four RGB LEDs, and a monitor on the 12-bit VGA PMOD in JA and JB. The board's USB-UART does not work, so no Arty test uses a serial port | The camera PMOD in JC and JD; the Ethernet port, cabled to the pico-ice |
+| Arty A7-100T | JTAG over the board's USB cable, from Vivado's Hardware Manager (volatile) | The four green LEDs, RGB LED 0, and a monitor on the 12-bit VGA PMOD in JA and JB. The board's USB-UART does not work, so no Arty test uses a serial port | The camera PMOD in JC and JD; the Ethernet port, cabled to the pico-ice |
 | pico-ice | USB DFU (`make prog_pico`). A CPU bitstream replaces the audio design, which is programmed again after the tests | The RGB LED, and the USB serial port: the RP2040 bridges it to the iCE40 UART pins `ICE_25` (TX) and `ICE_27` (RX), which the C examples use at 115200 baud (`include/board/pico_ice.h`) | The I2S PMOD on PMOD1 and the LAN8720 RMII board on PMOD0 |
 
 The board tops leave the unused devices' pins undriven.
 
+### Building and programming
+
+`-D DEMO=...` or `-D ISA_TEST=...` selects the program, as for the simulation top. The
+board READMEs give the command for each test.
+
+**Arty.** From the repository root:
+
+```
+./src/pypelinec examples/pypeline/arty/riscv/riscv_top.py --comb --no_synth --out_dir <dir> -D DEMO=blinky
+```
+
+The top imports `board.arty.part100t`, so the build writes `<dir>/read_vhdl.tcl`. Then, in
+`examples/arty/arty_100t.xpr`:
+
+1. Once: replace `top_inst`'s port map in `examples/arty/board.vhd` with the one the
+   README gives. Its formals are the `board` entity's own pin names:
+
+   ```vhdl
+   top_inst : entity work.top port map (
+     clk_25p0 => clk_25,
+     pll_locked(0) => clks_ready,
+     std_logic_vector(led) => led,
+     sw => unsigned(sw),
+     btn => unsigned(btn),
+     led0_r(0) => led0_r,
+     led0_g(0) => led0_g,
+     led0_b(0) => led0_b,
+     ja_0(0) => ja(0),  -- through ja_7, then jb_0 to jb_5: the VGA PMOD
+     ...
+   );
+   ```
+
+2. Per program: remove the previous program's generated VHDL from the project
+   (`remove_files`), then `source <dir>/read_vhdl.tcl`.
+3. Per program: generate the bitstream and program the board from the Hardware Manager.
+
+**pico-ice.** From `examples/pypeline/pico_ice/`:
+
+```
+make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D DEMO=blinky"
+make prog_pico
+```
+
+`top.sv`, `ice40.pcf` and the PLL step are the example's own. M5 adds one Makefile
+variable, `PYPELINEC_ARGS`, appended to the `pypelinec` command. `--timing-allow-fail`
+lets `nextpnr` write a bitstream although its estimate for the core is below 16 MHz
+([Clocks, reset and pins](#clocks-reset-and-pins)). After the tests, the audio design is
+rebuilt and programmed with the command in the pico-ice README.
+
 ### Clocks, reset and pins
 
-- **Arty clock and reset:** 25 MHz from the MMCM in `board.vhd`. The VGA pixel clock
-  needs the same rate, so the CPU, its devices and the screen share one clock. M4's
-  Vivado estimates for the core are 55.21 MHz (fit build) and 44.70 MHz (hello ELF).
-  The reset combines the MMCM's lock with the red RESET button (`ck_rst`, active low),
-  through the Arty example's two registers.
-- **pico-ice clock and reset:** the iCE40 PLL's lowest output is 16 MHz:
-  `icepll -i 12 -o 10` stops with "PLL output frequency 10.000 MHz is outside range
-  16 MHz - 275 MHz". The core reaches less on the UP5K: 11.77 MHz in the
-  [M4 fit build](#m4-console-and-uart) and 9.63 MHz with the UART echo below. The
-  pico-ice top therefore runs the CPU at 6 MHz, with no PLL: `top.sv` halves the
-  RP2040's 12 MHz clock on `ICE_35` with a flip-flop. With no lock signal, a power-on
-  counter makes the reset. At 6 MHz the UART divisor for 115200 baud is 52
-  (115,385 baud, 0.16% fast).
-- **Arty pins:**
-  - the green LEDs from M3's `gpio` control register;
-  - the switches and buttons into its status registers;
-  - RGB LED 0 and the VGA PMOD from the [run report](#run-report);
-  - `ck_rst` into the reset.
+- **Arty clock and reset:** 25 MHz, the `clk_25` output of `board.vhd`'s Clocking
+  Wizard (`clks_sys_clk_100`). The VGA pixel clock needs the same rate, so the CPU, its
+  devices and the screen share one clock. M4's Vivado estimates for the core, on the
+  A7-35T's `-1L` part, are 55.21 MHz (fit build) and 44.70 MHz (hello ELF). The
+  wizard's lock, `clks_ready`, comes in as `pll_locked` and becomes the reset through
+  two registers, as `lock_sync` does in `examples/pypeline/arty/top.py`. No button
+  resets the CPU.
+- **pico-ice clock and reset:** the example's PLL in `top.sv` at its lowest output,
+  `PLL_CLK_MHZ=16.0`: `icepll -i 12 -o 12` stops with "PLL output frequency 12.000 MHz
+  is outside range 16 MHz - 275 MHz", and for 16 MHz it achieves 15.938 MHz. The reset
+  is the PLL's lock, `pll_locked`, through two registers, as `lock_sync` does in the
+  example's `top.py`. No button resets the CPU.
+  - **Timing:** `nextpnr` estimates the core below 16 MHz on the UP5K: 11.77 MHz in the
+    [M4 fit build](#m4-console-and-uart) and 9.63 MHz with the UART echo below. The
+    build passes `--timing-allow-fail`, and the bench shows whether this chip runs
+    faster than the estimate. A clock too fast for the core shows as a hang, garbled
+    serial text or a report that differs from simulation. Then a slower clock is the
+    next step: the RP2040's 12 MHz on `ICE_35` without the PLL, or that clock halved.
+  - **UART:** `uart_clks_per_bit(16.0)` truncates to a divisor of 138, which at
+    15.938 MHz is 115,489 baud, 0.25% fast.
+- **Arty pins,** named after the `board` entity's ports:
+  - `led`, the green LEDs, from M3's `gpio` control register;
+  - `sw` and `btn` into its status registers;
+  - `led0_r`, `led0_g`, `led0_b` and the VGA PMOD from the [run report](#run-report).
+    The VGA pins are `ja_0` to `ja_7` and `jb_0` to `jb_5`, from
+    `board.arty.vga_pmod_ja_jb`, as in the Arty example;
+  - `clk_25p0` and `pll_locked` from the Clocking Wizard.
 
-  The console's UART pins stay unconnected.
-- **pico-ice pins:**
-  - the RGB LED (active low) from the `gpio` control register;
-  - the console's UART on `ICE_25` and `ICE_27`, whose TX pin the run report takes
-    after a halt.
+  The console's UART stays inside the top, with no pins.
+- **pico-ice pins,** named after `ice40.pcf`'s:
+  - the RGB LED, `ICE_39` to `ICE_41` (active low), from the `gpio` control register;
+  - the console's UART on `ICE_25` (TX) and `ICE_27` (RX). The run report takes the TX
+    pin after a halt;
+  - `pll_clk` and `pll_locked` from the PLL in `top.sv`.
 
   The `gpio` status inputs read zero.
 
@@ -1224,7 +1318,6 @@ contents. Traps stay on, the example top's default.
 | Blinky | `DEMO=blinky` | Clock, reset, fetch, MMIO control writes, the cycle counter | The green LEDs toggle every 0.2 s (`BLINK_CYCLES`, 5,000,000 cycles at 25 MHz) |
 | Programs with an exit code | The checksum (default), `compute`, `loopback` and `traps` demos; `rv32ui/ld_st`, `rv32ui/jalr`, `rv32mi/ma_addr` and `rv32mi/illegal` | The datapath, libgcc division, `.data`, `.rodata` and `.bss`, status registers read in the same cycle, handshake FIFOs, byte lanes, and the trap unit | The report shows exit code 1, and the cycle count and signature of the board top's native simulation |
 | Switches and buttons | A new `DEMO=switches`: the green LEDs show the switches XOR the buttons | M3's status registers | Each switch and button flips its LED |
-| Reset | A new `DEMO=boots`: a boot counter in `.data`, incremented at each start and shown on the green LEDs | The RESET button reaches the core, and DMEM keeps its contents through a reset ([Resets](pypeline_guide.md#resets)) | Each press of RESET adds one |
 
 ### pico-ice tests
 
@@ -1233,7 +1326,7 @@ logic cells ([M4](#m4-console-and-uart)). The pico-ice tests use smaller images.
 
 | Test | Firmware | Passes when |
 |---|---|---|
-| Blink | `DEMO=blinky` | The RGB LED toggles every 0.83 s (5,000,000 cycles at 6 MHz) |
+| Blink | `DEMO=blinky` | The RGB LED toggles every 0.31 s (5,000,000 cycles at 15.938 MHz) |
 | UART echo | `echo.c`'s loop without its banner, so the image has no read-only data | A host script sends a line over the USB serial port and reads it back with the letter case swapped. Typing in a terminal checks the same by hand |
 | Run report | The ISA programs whose builds place, starting with `rv32ui/lui`, the fit tests' program | The report line on the serial port shows exit code 1, and the cycle count and signature of its native simulation |
 
@@ -1276,16 +1369,18 @@ Arty console with one small rewiring step. The tests above do not assume one.
 
 ### M5 exit criteria
 
-- On Arty, blinky blinks, and the switches and buttons reach the LEDs. RESET counts
-  boots. Each program with an exit code shows exit code 1, with the cycle count and
+- On Arty, blinky blinks, and the switches and buttons reach the LEDs. Each program with an exit code shows exit code 1, with the cycle count and
   signature of its native simulation.
 - On pico-ice, blink blinks, the echo answers the host check, and `rv32ui/lui`'s report
   line matches its native simulation. A program that does not place has its
   utilization, and what would make it fit, recorded here.
-- Each board top has a registered synthesis test: Vivado for Arty and open tools for
-  pico-ice, as `example_arty_top` and `example_pico_ice_top` do.
-- The example README gives the manual steps from the final VHDL to a programmed board,
-  the hardware checklist, and the report each checklist program shows.
+- Each RISC-V board top has a registered synthesis test: Vivado on the A7-100T part
+  `xc7a100tcsg324-1`, which has a committed cache, for Arty, and open tools for
+  pico-ice.
+- The READMEs of `examples/pypeline/arty/riscv/` and `examples/pypeline/pico_ice/riscv/`
+  give the steps of [Building and programming](#building-and-programming), the whole
+  `board.vhd` port map, the hardware checklist, and the report each checklist program
+  shows.
 
 ## M6: Board-level integration
 
@@ -1299,7 +1394,8 @@ decision with its dependency and licence cost:
   standards, and the connectors. It could be read as data, with no LiteX dependency in
   the generated design.
 - **This repository's own pin groups:** `include/pypeline/board/` already has
-  per-board pin and clock modules (`arty`, `pico_ice`, `pico2_ice`).
+  per-board pin and clock modules (`arty`, `pico_ice`, `pico2_ice`), and M5 adds every
+  pin its board tops use.
 - **A Pypeline-native description** that either of the above converts into.
 
 Pypeline supplies the whole board top. A board description gives the build what M5
@@ -1314,8 +1410,8 @@ flow through to a bitstream with `--pins`.
   switches, UART). The top then holds no pin names.
 - **Generated board top and constraints:** the clock input, the PLL or MMCM, the reset
   from its lock signal and the pin constraints, in the board's own format (`.xdc` for
-  Arty, `.pcf` for pico-ice). They replace `board.vhd`, `top.sv` and the constraint
-  files M5 copied from the board examples.
+  Arty, `.pcf` for pico-ice). They replace the `board.vhd`, `top.sv` and constraint
+  files that M5 uses from the board examples.
 - **Vendor flow from the build:** `--pins` already runs the OpenXC7 and Gowin flows to
   a bitstream. M6 extends the same path to the flows M5 used (Vivado for Arty and
   nextpnr-ice40 for pico-ice), through the one decision point in `SYN.py` that every
