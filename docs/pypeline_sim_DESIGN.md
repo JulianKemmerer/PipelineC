@@ -195,7 +195,7 @@ captures only `(filename, lineno)`, which tells apart calls on different source 
 `SIM_TRACE_LOCATIONS=True` also captures column offsets with `frame.f_code.co_positions()`
 (Python 3.11+), which tells apart two calls on one line. The `co_positions()` call is
 expensive (it allocates per-bytecode tuples), so it is off by default, and two calls on one
-line share state ([#353](issues_inventory.md#15-353i353-two-calls-to-one-stateful-function-on-one-line-share-state-in-native-simulation)).
+line share state ([#353](issues_inventory.md#14-353i353-two-calls-to-one-stateful-function-on-one-line-share-state-in-native-simulation)).
 The frame costs every hardware-function call a `sys._getframe` and a push and pop
 ([5. One Wrapper per Mode](#5-one-wrapper-per-mode)).
 
@@ -480,7 +480,7 @@ are not cast. The separate Rule 3/3b/4 lens machinery below (`_sim_lens_set` +
 `_sim_cast_deep`) casts only the specific *leaf* ctype it can statically resolve. Neither
 path resizes a whole compound value to a differently-shaped declared type: a list of
 another length keeps its length
-([#359](issues_inventory.md#30-359i359-an-array-of-a-different-length-is-accepted-and-produces-invalid-vhdl)).
+([#359](issues_inventory.md#29-359i359-an-array-of-a-different-length-is-accepted-and-produces-invalid-vhdl)).
 A soft-operator author relying on "reassign a differently-sized value, the
 runtime/backend will reconcile it" — as `include/pypeline/operators/soft_mult.py`'s
 carry-save multiplier does throughout its per-level reduction loop — should keep that
@@ -1159,7 +1159,7 @@ The call site is the **immediate Python caller**, which is not always the user's
 A call made from pypeline's own code takes that code's line: every registered operator
 implementation is called from the same line of `SimVal._dispatch_binary`, so all uses of a
 stateful implementation share one state
-([known issue](issues_inventory.md#40-414i414-an-operator-implementation-with-reg-state-crashes-elaboration-and-native-simulation-gives-all-its-uses-one-state)).
+([known issue](issues_inventory.md#39-414i414-an-operator-implementation-with-reg-state-crashes-elaboration-and-native-simulation-gives-all-its-uses-one-state)).
 Library hardware functions are unaffected: their calls come from their callers' own
 lines, and the frames above them tell their instances apart. The `@sim_output` and
 `@sim_input` decorators put a wrapper of their own between the user's call and the
@@ -1672,8 +1672,9 @@ pypelinec my_design.py --sim --comb --run 1000
 ```
 
 Imports the design file (triggering all `@MAIN`/`@hw_func` decorations and `MAIN()` calls,
-populating `_main_registry`), discovers global wire names recursively from module `__annotations__`,
-and runs N simulated clock cycles, bracketed by the design's `@initial`/`@final(sim)`
+populating `_main_registry`), discovers global wire names recursively using
+`pypeline._module_annotations`, and runs N simulated clock cycles bracketed by the
+design's `@initial`/`@final(sim)`
 hooks (see [Start/end-of-run hooks](#initial--final--startend-of-run-hooks) below).
 
 `-D NAME=VALUE` sets design parameters, as for `pypelinec` (see
@@ -1952,7 +1953,7 @@ call-site awareness) — a `@sim_input` function called with different arguments
 same cycle returns the first call's cached result regardless of the later call's own
 arguments, and a stateful one called from several sites advances each site's registers
 only in the cycles that site's call comes first
-([#355](issues_inventory.md#16-355i355-sim_input-ignores-its-arguments-and-call-site-within-a-cycle)).
+([#355](issues_inventory.md#15-355i355-sim_input-ignores-its-arguments-and-call-site-within-a-cycle)).
 
 ### Simulation-only `@MAIN`s
 
@@ -2822,7 +2823,7 @@ When `SIM_RAW_INTS=True`, three decoration-time changes are made:
    Python assignments. The rewriter also zero-initializes bare struct and array
    declarations (Rule 3) and turns their field and element writes into whole-value updates,
    so in raw mode `o: pair_t` binds no name and `o.lo = x` fails
-   ([known issue](issues_inventory.md#41-415i415---mode-raw-native-simulation-crashes-on-struct-and-array-locals)).
+   ([known issue](issues_inventory.md#40-415i415---mode-raw-native-simulation-crashes-on-struct-and-array-locals)).
 
 3. **`SimVal` arithmetic returns plain `int`** — all arithmetic dunder methods return a plain
    Python `int` immediately. After the first arithmetic on a struct-field `SimVal`, all
@@ -2885,8 +2886,9 @@ One trap when writing a design that will be diffed against real VHDL:
   own but import ones that do — e.g. a module whose only job is cross-module wiring between
   other modules' globals). Wire sim-keys are module-qualified (`<module>.<wire>`), so
   same-named wires in different modules stay distinct. HDL discovery reaches the same modules from the module-level
-  import statements that ran, including those chosen by a module-level `if`/`try`. A
-  `@MAIN` that sim would run but HDL cannot reach is a build error, so the two layers
+  import statements that ran, including those chosen by a module-level `if`/`try`.
+  Both layers see the [global declarations that ran](PY_TO_LOGIC_DESIGN.md#conditional-global-declarations).
+  A `@MAIN` that sim would run but HDL cannot reach is a build error, so the two layers
   agree on the MAIN set (see PY_TO_LOGIC_DESIGN.md, Conditional imports).
 - **Closures from factory functions** — add `@hw_func` to the inner closure definition.
   `_build_reg_sim_func` resolves `Reg[T]` annotations using closure-captured variables.
@@ -3135,7 +3137,7 @@ two `make_stream_fifo` FIFOs, whose `make_fifo` models are called from one line 
 called twice. Its checker asserts each instance's own values. It runs through the strict
 `native_vs_vhdl_sim` GHDL comparison and through the multi-MAIN runner in loose mode. It
 can't run raw yet
-([known issue](issues_inventory.md#41-415i415---mode-raw-native-simulation-crashes-on-struct-and-array-locals)).
+([known issue](issues_inventory.md#40-415i415---mode-raw-native-simulation-crashes-on-struct-and-array-locals)).
 
 `inst/bit_store_test.py` covers bit stores (Rule 7 and the scalar wire bit store). Its
 `@MAIN`s store into a typed, a signed and an untyped local, a parameter, a `Reg` and a wire,

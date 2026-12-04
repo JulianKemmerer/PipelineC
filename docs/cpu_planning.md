@@ -149,7 +149,7 @@ on `PATH`; the legacy Makefiles say `export PATH=$PATH:/opt/riscv/bin`.
 | C header export | `pypeline_host.py` emits C typedefs alongside the Python host module support | The map generates `mem_map.h` during import, before GCC builds the RAM contents |
 | Packed C structs for MMIO | Pypeline's byte layout matches `-fpack-struct=1`, but packing changes how GCC accesses fields. With GCC 12.1 (`-march=rv32i -O2`, with or without `-mstrict-align`), a `uint32_t` field write through a pointer to a packed struct becomes four `lbu` + `sb` pairs. A write through a constant address stays one `sw`. A register with side effects, such as a UART TX, would see four byte writes and four reads | Mapped structs keep natural alignment, so the plain C layout equals Pypeline's. The header uses no packing and checks every offset with `_Static_assert` ([Struct layout shared with C](#struct-layout-shared-with-c)) |
 | Struct constants from a Python table | A `for` loop over a module-level list of `(mask, match, ctrl_t(...))` rows fails at `c = ctrl` with "Cannot emit non-int Python value as hardware". It is one of the forms of [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), whose inventory entry and reproducer include it. A typed local in the loop, `k: ctrl_t = ctrl`, elaborates | Fix #402 before the table decoder in the [RISC-V guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work) |
-| A wire or port declared inside a module-level `if` | Bug, [#404](https://github.com/JulianKemmerer/PipelineC/issues/404): an `Output[T]` gets no port, and the `@MAIN`'s write to it is dropped with no error. A `Wire[T]` read by another `@MAIN` stops the build with "Unknown name". Native simulation treats both as wires | Fix before [M5](#m5-hardware-bring-up), whose board tops take their pins from the board modules, which [M6](#m6-board-level-integration) then chooses per board. Until then, choose variants by conditional `import` |
+| Board-specific wires and ports | [#404](https://github.com/JulianKemmerer/PipelineC/issues/404) is fixed. Module-level `if` blocks can declare the selected pins | [M5](#m5-hardware-bring-up) takes pins from board modules. [M6](#m6-board-level-integration) chooses the board |
 | Reversed bit slice `x[0:7]` | Bug, [#405](https://github.com/JulianKemmerer/PipelineC/issues/405): built as `x[7:0]`; native simulation raises | The CPU needs no reversed slice |
 | Bit index from a hardware value, `x[i]` | Not supported ([#362](https://github.com/JulianKemmerer/PipelineC/issues/362)) | Load and store byte lanes index a `uint_to_array_le` array instead |
 | Bit store into a struct field or array element, `s.f[0] = v` | Not supported ([#362](https://github.com/JulianKemmerer/PipelineC/issues/362)): elaboration stops with an internal error, native simulation with a `TypeError`. Bit stores into a local, a parameter, a `Reg` or a wire work in both | Store into a local and write the field back. JALR clears bit 0 of a local: `result[0] = 0` |
@@ -325,7 +325,7 @@ Four rules keep each run one command:
 | [M2](#m2-machine-mode-traps-and-csrs) | Optional machine-mode CSRs, ECALL, EBREAK, MRET and exception traps | Diagram layout for a two-way pair with Feedback | Done. The unmodified riscv-tests `p` environment passes with `rv32ui` and the supported `rv32mi` set in native simulation and GHDL |
 | [M3](#m3-memory-mapped-control-and-status-registers) | Memory map with struct registers for LEDs, buttons and a cycle counter; handshake registers (`MM_STREAM`) for FIFOs; C header export with the polling helpers | Nothing: [#382](https://github.com/JulianKemmerer/PipelineC/issues/382), which it needed, is fixed | Done. Firmware reads and writes every field of the mapped structs, checked field by field, and the FIFO loopback through handshake registers passes, in native simulation and GHDL |
 | [M4](#m4-console-and-uart) | Console MMIO device, UART and firmware library | Nothing (#382 is fixed) | Done. Hello prints in native simulation, and the hello and echo UART tests agree with GHDL cycle by cycle |
-| [M5](#m5-hardware-bring-up) | Arty bring-up with results on LEDs and a VGA monitor, then pico-ice blink and UART echo | Fix the dropped conditional declaration, [#404](https://github.com/JulianKemmerer/PipelineC/issues/404) | Programs on Arty show the cycle count and control-flow signature of their native simulation; blink and echo run on pico-ice ([M5 exit criteria](#m5-exit-criteria)) |
+| [M5](#m5-hardware-bring-up) | Arty bring-up with results on LEDs and a VGA monitor, then pico-ice blink and UART echo | Nothing ([#404](https://github.com/JulianKemmerer/PipelineC/issues/404) is fixed) | Programs on Arty show the cycle count and control-flow signature of their native simulation; blink and echo run on pico-ice ([M5 exit criteria](#m5-exit-criteria)) |
 | [M6](#m6-board-level-integration) | Board descriptions that supply the clock, reset, pins and constraints, and a board top generated from them; the vendor flow run through to a bitstream | M5 done, and a survey of existing board descriptions (such as LiteX's) that picks the source of the board data | One command per board builds the bitstream for the same firmware on Arty and on pico-ice, with no hand-written board top or constraint file |
 
 ## M0: Audit
@@ -346,7 +346,7 @@ Every open bug has an entry in the [issues inventory](issues_inventory.md) and a
 
 | Bug | Found by | Issue |
 |---|---|---|
-| A wire or port declared inside a module-level `if` is dropped | The [StreamSoC survey](pypeline_stream_soc_gaps.md) | [#404](https://github.com/JulianKemmerer/PipelineC/issues/404) |
+| A wire or port declared inside a module-level `if` is dropped | The [StreamSoC survey](pypeline_stream_soc_gaps.md) | [#404](https://github.com/JulianKemmerer/PipelineC/issues/404), fixed |
 | A reversed bit slice `x[0:7]` is built as `x[7:0]` | The StreamSoC survey | [#405](https://github.com/JulianKemmerer/PipelineC/issues/405) |
 | `--verilator --run all` crashes | Rechecking the survey | [#406](https://github.com/JulianKemmerer/PipelineC/issues/406) |
 | A struct constant from a module-level table does not elaborate | The decoder-table check | Part of [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), whose reproducer has the table form |
@@ -355,8 +355,9 @@ Every open bug has an entry in the [issues inventory](issues_inventory.md) and a
 | A single-bit store, `x[i] = v`, stops elaboration with an internal error | The `decode()` port | A new form of [#362](https://github.com/JulianKemmerer/PipelineC/issues/362), added to the issue; fixed with #408 |
 | Reading a field of a call's result, `f(x).y`, stops elaboration | The `decode()` testbench | Already [#71](https://github.com/JulianKemmerer/PipelineC/issues/71) |
 
-Each open one has a workaround in the gaps table; #408, #409 and the single-bit store are
-fixed. #404 is fixed before M5, and #402 before the table decoder in the [RISC-V guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work).
+Each open one has a workaround in the gaps table. #404, #408, #409 and the single-bit
+store are fixed. #402 is a prerequisite for the table decoder in the
+[RISC-V guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work).
 
 ### Legacy sources
 
@@ -439,7 +440,7 @@ runs the C demo, a selected ISA test or a prebuilt ELF. The core works around:
   array;
 - [#71](https://github.com/JulianKemmerer/PipelineC/issues/71): bind a call's result to a
   local before reading its fields;
-- [a local first assigned inside an `if`](issues_inventory.md#38-411i411-a-local-first-assigned-inside-a-runtime-if-is-unknown-after-the-if):
+- [a local first assigned inside an `if`](issues_inventory.md#37-411i411-a-local-first-assigned-inside-a-runtime-if-is-unknown-after-the-if):
   declare it before the `if` or ternary that assigns it.
 
 ### Core
@@ -1116,11 +1117,9 @@ M4 meets all four exit criteria.
 
 ## M5: Hardware bring-up
 
-**Before it starts:** fix [#404](https://github.com/JulianKemmerer/PipelineC/issues/404), a wire or port
-declared inside a module-level `if` being dropped. M5's board tops take every pin from the
-board modules in `include/pypeline/board/`, which can then choose pins under a module-level
-`if`, as [M6](#m6-board-level-integration)'s board descriptions will. Without the fix, a
-dropped pin would show up only on the board. Watch Vivado's log for `TIMING LOOPS!`
+M5's board tops take every pin from the board modules in `include/pypeline/board/`.
+The modules can choose pins under a module-level `if`, as
+[M6](#m6-board-level-integration)'s board descriptions will. Watch Vivado's log for `TIMING LOOPS!`
 ([#318](https://github.com/JulianKemmerer/PipelineC/issues/318): Vivado removes logic it
 treats as a timing loop, cause unknown).
 

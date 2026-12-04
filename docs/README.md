@@ -246,7 +246,9 @@ clock port a fixed name, as in the
 [pico-ice example](#pico-ice-example). The board modules in
 [include/pypeline/board](../include/pypeline/board) declare ports like these for supported
 boards; [board/arty/clocks.py](../include/pypeline/board/arty/clocks.py) binds the Arty's
-100 MHz clock to `CLK100MHZ`. Designs on more than one clock are described in the guide's
+100 MHz clock to `CLK100MHZ`. A board top can use a
+[module-level `if`](pypeline_guide.md#choosing-board-pins) to declare its
+selected board's pins. Designs on more than one clock are described in the guide's
 [Part IV — Multiple clock domains](pypeline_guide.md#part-iv--multiple-clock-domains).
 In native simulation, drive `Input[T]` ports from
 [`@sim_input`](pypeline_guide.md#sim_input--driving-simulation-inputs) functions, as
@@ -930,7 +932,7 @@ python3 src/pypeline_sim.py DESIGN.py --run 1000 --mode strict
 |---|---|
 | `strict` (default) | Typed values with masking/sign behavior at every operation and assignment |
 | `loose` | Typed `SimVal` values and bit indexing, without arithmetic-width masking |
-| `raw` | Plain Python integers for maximum speed; no casting and no reliable bit indexing on arithmetic results. A struct or array local stops the run, `make_stream_fifo`'s included ([known issue](issues_inventory.md#41-415i415---mode-raw-native-simulation-crashes-on-struct-and-array-locals)) |
+| `raw` | Plain Python integers for maximum speed; no casting and no reliable bit indexing on arithmetic results. A struct or array local stops the run, `make_stream_fifo`'s included ([known issue](issues_inventory.md#40-415i415---mode-raw-native-simulation-crashes-on-struct-and-array-locals)) |
 
 `--run` takes a cycle count, or `all` to run until `sim_finish()` (with a safety cap). A
 design's [`@initial` / `@final`](pypeline_guide.md#initial--final--startend-of-run-hooks)

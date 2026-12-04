@@ -153,6 +153,15 @@ def get_tests() -> list:
             cmd=[INST_DIR / "conditional_import_test.py"],
         )
     )
+    # Module-level conditional declarations agree in elaboration and native sim,
+    # including board-specific port types, clock/reset bindings and global instances.
+    tests.append(
+        Test(
+            name="conditional_global_decl_test",
+            category="elab_introspect",
+            cmd=[INST_DIR / "conditional_global_decl_test.py"],
+        )
+    )
     # A sub-file's bare helper call binds to that file's own (or imported)
     # function, never the top file's same-named one pre-registered in Step 6.
     tests.append(

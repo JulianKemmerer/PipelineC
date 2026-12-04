@@ -203,6 +203,13 @@ uint32_t.width         # → 32   (property, raises for array types)
 returns a proper class object with `_ctype_name = "point_t[10]"`. This is why
 `uint32_t[4]` works as a type annotation in `NamedTuple` fields.
 
+Every subscription builds a new class, and `_CTypeMeta` defines no `__eq__`, so
+`uint32_t[4] == uint32_t[4]` is false. The same holds for the annotation wrappers
+(`Wire[T]`, `Output[T]`, ...). Code that compares a re-evaluated type with another one
+compares names (`str()`), as
+[conditional global declarations](PY_TO_LOGIC_DESIGN.md#conditional-global-declarations)
+do.
+
 The returned array class also gets `arr._elem_ctype` and `arr._arr_len` set — a direct
 reference to the element type object (not just its name string) and this array's own
 outer element count. This lets the simulator zero-initialize arrays of structs correctly
@@ -512,11 +519,11 @@ thing on every supported Python:
   calls `__annotate__` with format `VALUE`, which evaluates the declarations executed so
   far. While a module runs, every call evaluates them again, so the readers use only
   what a declaration holds (its type, `volatile`), never the object's identity. Readers:
-  `_build_reg_sim_func`'s global wire discovery, `_free_name_picker` and
-  `PY_TO_LOGIC`'s clock-name scan. Code holding a module object reads
-  `module.__annotations__`, which works on every version and is cached once the module
-  has run. `PY_TO_LOGIC._discover_global_wires` evaluates each top-level `AnnAssign` of
-  the source itself, so it does not depend on either.
+  `_build_reg_sim_func`'s global wire discovery, `_free_name_picker`,
+  `pypeline_sim._discover_wire_names` and `PY_TO_LOGIC`'s global wire and clock
+  discovery. The live annotations determine which
+  [conditional declarations](PY_TO_LOGIC_DESIGN.md#conditional-global-declarations)
+  executed and which hardware type each declares.
 - **`functools.wraps` copies `__annotate__`.** A wrapper would evaluate its annotations
   when first read, against what their names are bound to by then (a loop variable that
   has moved on). `_wraps(fn)` is `functools.wraps` that also gives the wrapper `fn`'s

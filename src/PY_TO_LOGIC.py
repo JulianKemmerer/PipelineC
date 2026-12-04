@@ -7367,10 +7367,82 @@ class GlobalFifoDecl(GlobalInstDecl):
         return 1 << (max(self.n, 4) - 1).bit_length()
 
 
+def _global_wire_declarations(tree, module_globals, declared):
+    """Yield (node, annotation) for each module-scope global declaration.
+
+    A declaration nested in a module-level block (see _module_level_statements)
+    counts only if its name is in `declared`, the module's live annotations,
+    which hold only the declarations that ran; the block's condition is never
+    re-evaluated. The live annotation is then the declared type, and the
+    source node only supplies the location and the initializer form."""
+    eval_ns = {**module_globals}
+
+    def evaluate(node):
+        try:
+            return eval(
+                compile(ast.Expression(body=node.annotation), "<wire_ann>", "eval"),
+                eval_ns,
+            )
+        except Exception:
+            return None
+
+    nodes = []
+    candidates = {}
+    for node, conditional in _module_level_statements(tree, ast.AnnAssign):
+        if not isinstance(node.target, ast.Name):
+            continue
+        if conditional:
+            if not node.simple or node.target.id not in declared:
+                continue
+            candidates.setdefault(node.target.id, [])
+        nodes.append(node)
+
+    for node in nodes:
+        if node.target.id in candidates:
+            candidates[node.target.id].append(node)
+
+    for name, choices in candidates.items():
+        ann = declared[name]
+        if not isinstance(ann, (_WireType, _InputType, _OutputType)):
+            candidates[name] = None
+            continue
+        if len(choices) > 1:
+            # Annotation wrappers are rebuilt by subscription. Compare their
+            # fields (including clock markers and instance targets), not
+            # identity, then their printed form: an array type is a new object
+            # on every subscription (uint8_t[4] != uint8_t[4]).
+            evaluated = [(node, evaluate(node)) for node in choices]
+            evaluated = [(n, v) for n, v in evaluated if type(v) is type(ann)]
+            matches = [n for n, v in evaluated if vars(v) == vars(ann)] or [
+                n for n, v in evaluated if str(v) == str(ann)
+            ]
+            choices = matches or choices
+            # The live type is authoritative even when a type alias has since
+            # been rebound. Tied source sites can supply the same initializer
+            # check, but a binding alone cannot identify who assigned it.
+            has_initializer = choices[0].value is not None
+            if any((node.value is not None) != has_initializer for node in choices):
+                locations = ", ".join(_decl_loc_str(module_globals, n) for n in choices)
+                raise ElaborationError(
+                    f"Cannot identify the initializer for conditional global '{name}' "
+                    f"({locations}): matching declarations mix bare and initialized "
+                    "forms. Declare it with the same form in every branch, or "
+                    "use a different name in each."
+                )
+        candidates[name] = choices[0]
+
+    for node in nodes:
+        name = node.target.id
+        if name not in candidates:
+            yield node, evaluate(node)
+        elif node is candidates[name]:
+            yield node, declared[name]
+
+
 def _discover_global_wires(tree, module_globals, parser_state, name_prefix=None):
-    """Scan top-level AnnAssign nodes for Wire[T] annotations.
+    """Scan module-scope annotations for global wires and ports.
     Populates parser_state.global_vars with a VariableInfo per wire.
-    Errors if a Wire[T] declaration has an initializer (other than make_clock).
+    A Wire[T] initializer can bind a clock or reset.
     An Inst[f] is a compound wire of f's ports, with no initializer, and a
     Fifo[T] one that must have one, its hardware; each also goes into
     parser_state.pypeline_global_insts (a GlobalInstDecl / GlobalFifoDecl).
@@ -7380,19 +7452,8 @@ def _discover_global_wires(tree, module_globals, parser_state, name_prefix=None)
     name_prefix: if given, registers wires as "{name_prefix}_{bare_name}" to allow
     multiple imported design files to share the same parser_state without collisions.
     """
-    eval_ns = {**module_globals}
-    for node in tree.body:
-        if not isinstance(node, ast.AnnAssign):
-            continue
-        if not isinstance(node.target, ast.Name):
-            continue
-        try:
-            ann_val = eval(
-                compile(ast.Expression(body=node.annotation), "<wire_ann>", "eval"),
-                eval_ns,
-            )
-        except Exception:
-            continue
+    declared = _pypeline_mod._module_annotations(module_globals)
+    for node, ann_val in _global_wire_declarations(tree, module_globals, declared):
         if isinstance(ann_val, _FifoType):
             kind = "Fifo"
         elif isinstance(ann_val, _InstType):
@@ -7479,10 +7540,10 @@ def _discover_global_wires(tree, module_globals, parser_state, name_prefix=None)
         # an ordinary @struct once derived. Only Wire gets this sugar: a
         # bare interface as a chip-boundary Input/Output isn't a use case
         # that's come up yet.
-        if kind == "Wire" and getattr(
-            ann_val.inner_ctype, "_pypeline_is_interface", False
-        ):
-            ann_val.inner_ctype = ann_val.inner_ctype.wire_t
+        inner_ctype = _pypeline_mod._wire_ann_inner_ctype(ann_val)
+        if inner_ctype is not ann_val.inner_ctype:
+            ann_val = copy.copy(ann_val)
+            ann_val.inner_ctype = inner_ctype
         # Mirrors _elab_ann_assign's local-variable ban on .fwd_t/.fb_t: a
         # global Wire/Input/Output is not itself a paired-port-pairing
         # construct -- Wire is plain internal wiring, and Input/Output are
@@ -7617,7 +7678,6 @@ def _discover_global_wires(tree, module_globals, parser_state, name_prefix=None)
     # The Python names of the clocks this module makes or imports, for messages
     # and the crossing report: the first name found for each clock (a pin or
     # wire bound to a clock is named after the pin, not the clock)
-    declared = _pypeline_mod._module_annotations(module_globals)
     for name, value in module_globals.items():
         if isinstance(value, _Clock) and not name.startswith("_") and name not in declared:
             parser_state.pypeline_clock_names.setdefault(value.identity, name)
@@ -9183,11 +9243,11 @@ def _module_has_explicit_pypeline_content(sub_mod, sub_tree):
             return True
         if inspect.isfunction(obj) and _pypeline_module.is_hw_func(obj):
             return True
-    if getattr(sub_mod, "__annotations__", None):
+    sub_globals = vars(sub_mod)
+    if _pypeline_module._module_annotations(sub_globals):
         # Module-level Wire[T]/Input[T]/Output[T] declarations (even bare,
         # unassigned ones) show up here -- see _discover_global_wires.
         return True
-    sub_globals = vars(sub_mod)
     for node in sub_tree.body:
         if isinstance(node, ast.FunctionDef) and _is_hardware_func(
             node, eval_ns=sub_globals
@@ -9291,19 +9351,19 @@ def _discover_and_queue_module(
     return has_content
 
 
-def _module_level_imports(tree):
-    """(node, conditional) for every ast.Import / ast.ImportFrom that executes at
-    module scope, in source order: tree.body's own statements (conditional=False,
+def _module_level_statements(tree, statement_types):
+    """(node, conditional) for each matching statement at module scope,
+    in the existing traversal order: tree.body's own statements (conditional=False,
     they always ran) and those nested in module-level if/elif/else, try/except/
     else/finally, with, for/while (+else) and match blocks (conditional=True:
     the block may have run partly or not at all). def/class bodies are never
-    entered -- an import there binds no module global."""
+    entered. Callers use live module state to tell which nested statements ran."""
 
     def walk(stmts, conditional):
         for stmt in stmts:
-            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            if isinstance(stmt, statement_types):
                 yield stmt, conditional
-            elif not isinstance(
+            if not isinstance(
                 stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
             ):
                 for field in ("body", "orelse", "finalbody"):
@@ -9316,7 +9376,7 @@ def _module_level_imports(tree):
 
 
 def _nested_import_ran(node, module_globals):
-    """Whether a conditional import statement (see _module_level_imports) is what
+    """Whether a conditional import statement (see _module_level_statements) is what
     actually bound its names, judged from the module's live globals -- never by
     re-evaluating the branch condition (side effects; try/loop control flow has
     no condition) and never by sys.modules presence alone (an untaken branch's
@@ -9358,7 +9418,7 @@ def _process_imports(
     processed_files=None,
 ):
     """Scan the module-level ast.Import and ast.ImportFrom nodes of tree (see
-    _module_level_imports), recursing into each newly discovered sub-module's
+    _module_level_statements), recursing into each newly discovered sub-module's
     own tree so transitive (multi-hop) import chains are followed automatically
     -- not just the top file's direct imports, regardless of whether a given hop
     in the chain uses 'import X' or 'from X import Y'.
@@ -9402,7 +9462,7 @@ def _process_imports(
         if top_file:
             processed_files[os.path.abspath(top_file)] = True
     importer_file = module_globals.get("__file__")
-    for node, conditional in _module_level_imports(tree):
+    for node, conditional in _module_level_statements(tree, (ast.Import, ast.ImportFrom)):
         if isinstance(node, ast.Import):
             aliases = (
                 _nested_import_ran(node, module_globals) if conditional else node.names

@@ -43,6 +43,9 @@ Test commands are under [Testing](#testing).
 
 - **Scratch goes outside the repo:** build output (`--out_dir`), harness scripts, A/B
   copies, handoff notes.
+- **Keep the human's uncommitted edits.** The working tree often holds the human's own
+  unfinished changes. Run `git diff` on a file before you edit it and again after, and
+  restore any of their hunks your edit removed, whitespace included.
 - **Don't edit sources while your own build runs.** Pipelining passes re-run the design
   in-process and re-read function source from disk (`inspect.getsource`), so an edit that
   shifts line numbers makes a later pass read the wrong block. Edit between runs, or run
@@ -50,7 +53,7 @@ Test commands are under [Testing](#testing).
 - **One `pypelinec` process per output directory.** Copy a warm directory to reuse it in
   parallel; don't add locking. A C build reusing an output directory silently builds
   the old source
-  ([#82](docs/issues_inventory.md#11-82i82-reusing---out_dir-silently-builds-the-old-c-code)):
+  ([#82](docs/issues_inventory.md#10-82i82-reusing---out_dir-silently-builds-the-old-c-code)):
   use a fresh one after editing C.
 - **Python 3.10 through the newest release are supported:** use no syntax or standard
   library newer than 3.10 unguarded. From 3.14, annotations are evaluated only when read:
@@ -200,6 +203,10 @@ Test commands are under [Testing](#testing).
   one corner of `match`, made `x == INIT` with an integer `x` fail GHDL.)
 - **Keep evidence you can't attribute:** a measurement (a timing path, say) that can't be
   matched to part of the design is handled conservatively or reported, never dropped.
+- **Pypeline types compare by name:** each subscription (`uint8_t[4]`, `Output[T]`)
+  builds a new object, and `==` is identity
+  ([`_CTypeMeta`](docs/pypeline_DESIGN.md#_ctypemeta-metaclass)). Compare `str()`, and
+  test array types as well as scalars.
 - **Console noise:** print each compiler `NOTE:` or warning once per build phase or
   session, not per candidate pass or iteration.
 
@@ -249,7 +256,7 @@ Test commands are under [Testing](#testing).
   `register`, `next`, `block`, `open`, `range`, `wait`, `file`, `label`, `null` or
   another reserved word. VHDL ignores case, so a member must not match a parameter of a
   function using it either: `READ_DATA` next to a `read_data` port fails GHDL
-  ([#358](docs/issues_inventory.md#29-358i358-enum-member-names-clash-with-other-vhdl-names)).
+  ([#358](docs/issues_inventory.md#28-358i358-enum-member-names-clash-with-other-vhdl-names)).
   Struct fields and locals are renamed instead (`next` becomes `next_v`); locals warn,
   so grep logs for `not a legal VHDL identifier` rather than trusting the exit code.
 - **Ternary branches must have identical types:** a bare literal gets its minimum width,
@@ -351,6 +358,8 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   test's plumbing without checking what it proves.
 - **Prove the test catches the bug:** revert the fix by hand, see it fail, restore. The
   exact construction often decides whether the buggy path is reached.
+- **Test each new error:** a case that triggers it and checks that the message names
+  what the user wrote.
 - **A failing existing test is evidence:** find out why before editing it. Delete it or
   invert its assertion only if the human agreed to drop that behavior, and say so.
 - **Reuse a related test file when its execution mode and setup fit,** without mixing
@@ -399,6 +408,9 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
 - **Report what you couldn't run,** before the results: skips, timeouts, missing tools
   and stopped runners are not passes. Say why, and give the commands that complete the
   coverage.
+- **Report departures from the plan:** each step or test case you skipped, changed or
+  added, with the reason. (One fix dropped the plan's test of its own new error without
+  saying so.)
 
 ## Documentation
 

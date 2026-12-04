@@ -179,9 +179,8 @@ This is the Pypeline counterpart of the C macros that declare MAINs, global wire
 Still missing:
 
 - **Wires, ports, instances and FIFOs declared by library code.** Global wires are found by
-  scanning the source AST, only among the direct children of the module body. A factory
-  cannot declare a `Wire[T]`, `Input[T]`, `Output[T]`, `Inst[f]` or `Fifo[T]`, and neither
-  can a module-level `if` or loop (see gap 11 for the silent failure this causes). The
+  scanning module-scope declarations, including those in a module-level block that ran.
+  A factory cannot declare a `Wire[T]`, `Input[T]`, `Output[T]`, `Inst[f]` or `Fifo[T]`. The
   guide's Limitations table lists "Global FIFOs and instances made by library code".
 - **No instance arrays.** There is no way to say "each instance that writes this wire gets
   its own element of this array", which is what `INST_ARRAY` does for the shared bus
@@ -341,9 +340,8 @@ there is no shared source, so the C side has to be generated:
   pairs, plus `examples/pypeline/arty` (an MMCM in `board.vhd`, with the PLL lock made
   into a reset). A device can declare its own `Input`/`Output` ports with the board pin
   names, but that ties the device to specific pins.
-- **Ports cannot be chosen by condition.** A port declared inside a module-level `if` is
-  silently dropped (gap 11), so pin selection needs one module per choice, imported
-  conditionally.
+- **Board tops can choose ports by condition.** Declare the selected pins inside a
+  [module-level `if`](pypeline_guide.md#choosing-board-pins).
 - **No `FUNC_BLACKBOX`.** The TEMAC Ethernet IP is a `__vhdl__` component in C, marked
   `FUNC_BLACKBOX` so timing synthesis replaces it with IO registers. Pypeline has no such
   marker, and what its timing synthesis does with an unresolved vendor component inside
@@ -352,14 +350,13 @@ there is no shared source, so the C side has to be generated:
 
 ## 11. Small language gaps and bugs
 
-**Size XS each.** Found while checking the ports above, and rechecked at `b88f7600`. The
-two bugs are [#404](https://github.com/JulianKemmerer/PipelineC/issues/404) and [#405](https://github.com/JulianKemmerer/PipelineC/issues/405), in the
-[issues inventory](issues_inventory.md) with reproducers
-(`conditional_global_decl_known_issue` and `reversed_bit_slice_known_issue`).
+**Size XS each.** The [issues inventory](issues_inventory.md) tracks
+[#405](https://github.com/JulianKemmerer/PipelineC/issues/405) and its
+`reversed_bit_slice_known_issue` reproducer.
 
 | Item | Status | Workaround |
 |---|---|---|
-| `Output[T]` (or any global wire) declared inside a module-level `if` | **Bug ([#404](https://github.com/JulianKemmerer/PipelineC/issues/404)):** the build succeeds, no port is created, and the MAIN's write to it becomes an unused local. A `Wire[T]` read by another MAIN stops the build with "Unknown name" instead. Native simulation treats both as wires | Declare ports unconditionally, or in a conditionally imported module |
+| `Output[T]` or another global declaration inside a module-level `if` | **Fixed ([#404](https://github.com/JulianKemmerer/PipelineC/issues/404)).** Elaboration and native simulation include the declarations from the branch that runs | — |
 | Reversed bit slice `x[0:7]`, which FFT `rev()` uses in C as `v(0, 31)` | **Bug ([#405](https://github.com/JulianKemmerer/PipelineC/issues/405)):** hardware silently emits `x(7 downto 0)`, not reversed; native simulation raises `ValueError: negative shift count` | Split to bits with `uint_to_array_le`, reverse them in a loop, rejoin with `array_to_uint_le` (native simulation and GHDL agree). A `bit_reverse()` helper would be better |
 | `limited_while(cond, i, N)` loops with a hardware condition (`fixed_sqrt`) | Not supported, as documented | `for i in range(N):` with an exit flag |
 | Selecting a struct field by name string in hardware | Not supported (`getattr` rejected) | Generate source text, or write fields out (gap 8) |

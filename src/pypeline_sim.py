@@ -715,7 +715,7 @@ def _discover_wire_names(module) -> tuple:
         if id(mod) in seen_ids:
             return
         seen_ids.add(id(mod))
-        for name, ann in getattr(mod, "__annotations__", {}).items():
+        for name, ann in pypeline._module_annotations(vars(mod)).items():
             if isinstance(
                 ann, (pypeline._WireType, pypeline._InputType, pypeline._OutputType)
             ):

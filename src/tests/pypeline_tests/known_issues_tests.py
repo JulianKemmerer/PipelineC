@@ -419,19 +419,6 @@ def get_tests() -> list:
             expect_fail=True,
         )
     )
-    # An Output[T] declared inside a module-level `if` that ran gets no port
-    # and the MAIN's write to it is dropped, with no error; native sim treats
-    # it as a wire. In process: fails while led is missing from
-    # output_wires, passes if it is a port or PARSE_FILE refuses it by name.
-    # Issue #404.
-    tests.append(
-        Test(
-            name="conditional_global_decl_known_issue",
-            category="known_issues",
-            cmd=[INST_DIR / "conditional_global_decl_test.py"],
-            expect_fail=True,
-        )
-    )
     # A sim_print or sim_assert inside a called function is trimmed with the
     # call: removed when the call's result is unused, merged when two calls
     # have the same inputs. Native simulation runs every call, so the cycle

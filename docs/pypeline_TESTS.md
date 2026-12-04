@@ -1509,11 +1509,9 @@ Every case fails on the tree before the fix. Two wrong fixes are caught as well.
 Treating every nested import as taken fails "both choices" and "untaken". Treating a
 from-import as taken when its module is merely in `sys.modules` fails "untaken".
 
-Declarations have no such rule yet. `conditional_global_decl_known_issue`
-(`known_issues`, in process) parses an `Output[T]` declared inside a module-level `if`
-that ran, which gets no port. It fails while `led` is missing from
-`ParserState.output_wires`, and passes if the port exists or `PARSE_FILE` refuses the
-declaration by name (see the [issues inventory](issues_inventory.md)).
+| Test | Category | What it covers |
+|---|---|---|
+| `conditional_global_decl_test` | `elab_introspect` | Elaboration and native discovery agree on global declarations in taken and untaken branches, including differing port widths (scalar and array, with the declaring line), `try`/`except`, clock and reset bindings, and `Inst`/`Fifo`. Branches that declare one type, one bare and one binding a reset, are refused by name. Function and class annotations stay local, and conditional `@MAIN`s are registered when their blocks run. |
 
 ## Design parameter coverage
 
@@ -1609,7 +1607,7 @@ The design diagram (`diagram.html`, [DIAGRAM_DESIGN.md](DIAGRAM_DESIGN.md)):
 | Test | Category | What it covers |
 |---|---|---|
 | `sim_only_reg_state_test` | `native_sim` | one design under `pypeline_sim.py`, every check an `assert` in a simulation-only body: a `@sim_output`'s registers are per call site (two sites in one body), per `@hw_func` instance and per loop iteration, start from their initial values, update once per cycle and hold in a cycle the call is skipped; a `@sim_input` simulation-only `@MAIN` counts cycles in a register and drives the reset pin; the registers reset by the calling `@MAIN`'s policy (`"all"`, `Reg[T, RESET]` under the default, a simulation-only `@MAIN`'s `Reg[T, RESET]` on its clock's reset); an `@final` hook checks each register was checked in the expected cycles |
-| `sim_input_cache_key_known_issue` | `known_issues` | the once-per-cycle `@sim_input` cache keyed by the function: two calls with different arguments get the first one's result, and a stateful `@sim_input` called at two sites advances only the site that ran; both forms are reported in one run ([inventory](issues_inventory.md#16-355i355-sim_input-ignores-its-arguments-and-call-site-within-a-cycle)) |
+| `sim_input_cache_key_known_issue` | `known_issues` | the once-per-cycle `@sim_input` cache keyed by the function: two calls with different arguments get the first one's result, and a stateful `@sim_input` called at two sites advances only the site that ran; both forms are reported in one run ([inventory](issues_inventory.md#15-355i355-sim_input-ignores-its-arguments-and-call-site-within-a-cycle)) |
 
 The `Reg[T, RESET]` error for a simulation-only `@MAIN` without a reset is a case of
 `reset_sim_timeline_test` ([Reset coverage](#reset-coverage)).
@@ -2028,8 +2026,8 @@ registration per way a value is produced.
 | `sim_print_char_array_line_buffer_comb` | `native_vs_vhdl_sim` (`--comb`) | a byte ROM drained through a character register, the console line printer's shape: short, CR LF, exactly full, overfull and empty lines |
 | `sim_assert_fail_print_test` | `build_report_device_models` | the failing assertion's message prints a padded character array without its NULs in both simulators |
 | `sim_print_test` | `native_sim` | without GHDL: native text after an element store, and after a whole assignment followed by element stores |
-| `sim_print_char_array_grid_known_issue` | `known_issues` | interpolating a whole `char_t[2][4]` produces VHDL that GHDL rejects ([inventory](issues_inventory.md#44-printing-a-whole-multidimensional-character-array-produces-invalid-vhdl)) |
-| `char_array_compound_literal_struct_known_issue`, `char_array_compound_literal_grid_known_issue` | `known_issues` | a string literal in a struct constructor or a list of rows stops elaboration ([inventory](issues_inventory.md#37-362i362-unsupported-python-constructs-crash-with-internal-errors)) |
+| `sim_print_char_array_grid_known_issue` | `known_issues` | interpolating a whole `char_t[2][4]` produces VHDL that GHDL rejects ([inventory](issues_inventory.md#43-printing-a-whole-multidimensional-character-array-produces-invalid-vhdl)) |
+| `char_array_compound_literal_struct_known_issue`, `char_array_compound_literal_grid_known_issue` | `known_issues` | a string literal in a struct constructor or a list of rows stops elaboration ([inventory](issues_inventory.md#36-362i362-unsupported-python-constructs-crash-with-internal-errors)) |
 
 ## `native_vs_vhdl_sim` probe rules
 

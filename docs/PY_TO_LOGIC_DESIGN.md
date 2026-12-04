@@ -93,6 +93,7 @@ Python design files into PypelineC's internal `Logic()` graph representation. Fo
   - [Name mangling rule](#name-mangling-rule)
   - [`PARSE_FILE` import pre-pass (`_process_imports`)](#parse_file-import-pre-pass-_process_imports)
   - [Conditional imports (module-level `if` / `try`)](#conditional-imports-module-level-if--try)
+  - [Conditional global declarations](#conditional-global-declarations)
   - [Registered MAINs: Step 7.2](#registered-mains-step-72)
   - [MAINs added after clock assignment: `_add_late_mains`](#mains-added-after-clock-assignment-_add_late_mains)
   - [Elaboration ordering — sub-files first](#elaboration-ordering--sub-files-first)
@@ -377,7 +378,7 @@ variable being assigned to is already a hardware wire in `self.env`.
 
 A Python boolean that survives as a hardware operand retains its Python spelling in
 the constant wire name. VHDL emission expects a numeric literal there. See the
-[boolean constant reproducer](issues_inventory.md#39-412i412-a-python-boolean-used-as-a-hardware-constant-breaks-vhdl-generation).
+[boolean constant reproducer](issues_inventory.md#38-412i412-a-python-boolean-used-as-a-hardware-constant-breaks-vhdl-generation).
 
 **Value-context subscript/attribute reads:** bare-name reads (`_elab_name`) resolve a
 name that isn't a declared hardware variable by checking `const_env`, then
@@ -1029,7 +1030,7 @@ name first assigned inside the `if`, and step 11's restore drops it. Such a name
 therefore local to its arm, as a C block variable is. That holds even when both arms
 assign it, with the same annotated type, which Python and native simulation accept.
 A later read stops with `Unknown name`, which does not say why. This is a
-[#411](issues_inventory.md#38-411i411-a-local-first-assigned-inside-a-runtime-if-is-unknown-after-the-if).
+[#411](issues_inventory.md#37-411i411-a-local-first-assigned-inside-a-runtime-if-is-unknown-after-the-if).
 A name declared before the `if` (`value: uint8_t`) is muxed normally.
 
 ### Clock Enable Propagation Through `if`
@@ -1705,7 +1706,7 @@ Member names are stored unchanged, and `VHDL.WRITE_C_DEFINED_VHDL_STRUCTS_PACKAG
 them as the bare literals of the VHDL enumeration type. Nothing checks them against VHDL
 reserved words, or against the port names of the functions that use them (VHDL names
 ignore case), so either clash gives invalid VHDL
-([known issue #358](issues_inventory.md#29-358i358-enum-member-names-clash-with-other-vhdl-names)).
+([known issue #358](issues_inventory.md#28-358i358-enum-member-names-clash-with-other-vhdl-names)).
 
 **`_discover_enums_from_module(module, parser_state)`** — walks `vars(module)` and registers
 every object with `_pypeline_is_enum = True`. Called immediately after
@@ -1915,11 +1916,10 @@ exactly as above; only the bare class gets the sugar. Because `.wire_t` is built
 `struct(NamedTuple(...))` call `.fwd_t`/`.fb_t` already use, it is an ordinary `@struct` once
 derived and gets full flattened multi-writer support for free — `foo_if.stream` written by one
 function, `foo_if.ready` written by another, both read by a third, no new flattening logic
-needed. Native sim's independent module-scanning paths (`pypeline_sim._discover_wire_names`,
-`pypeline.py`'s per-function `_GlobalWireRewriter` setup) do not go through
-`_discover_global_wires` and so needed the identical substitution added separately — both now
-funnel through the shared `pypeline._wire_ann_inner_ctype(ann)` helper, so the real-VHDL path
-and every native-sim path agree on what a `Wire[SomeInterface]` annotation actually denotes.
+needed. Elaboration and native sim's module scan and per-function wire rewriting use
+the shared `pypeline._wire_ann_inner_ctype(ann)` helper. When normalization changes
+the inner type, `_discover_global_wires` records a copy of the annotation. This keeps
+the original module annotation available to other readers.
 
 A function annotated with a whole `@interface` is an **interface function**: its body wires
 only the feedforward direction. `make_hw_func_from_interface_func(f)`
@@ -2425,11 +2425,11 @@ def a_b_connect():
 ### Discovery
 
 `_discover_global_wires(tree, module_globals, parser_state, name_prefix=None)` scans
-`tree.body` for top-level `ast.AnnAssign` nodes whose annotation evaluates to
-`_WireType`. For each one a `LOGIC.VariableInfo()` is created (with `name` and
+module-scope `ast.AnnAssign` nodes, including [conditional global declarations](#conditional-global-declarations),
+for `_WireType` annotations. For each one a `LOGIC.VariableInfo()` is created (with `name` and
 `type_name` set) and stored in `parser_state.global_vars[reg_name]`, where
 `reg_name = f"{name_prefix}_{bare_name}"` if a prefix is given, else `bare_name`.
-An initializer on the declaration is an `ElaborationError`.
+An initializer is an `ElaborationError` unless it binds a clock or reset.
 
 `var_info.pipeline_timing` is set to `"volatile"` for `Wire/Input/Output[T, VOLATILE]`
 and to `"aligned"` otherwise (C globals keep the `"legacy"` default). Every function's
@@ -2749,8 +2749,8 @@ shadowing between files.
 
 ### Discovery
 
-`_discover_global_wires` (called in `PARSE_FILE`) scans `tree.body` for top-level
-`AnnAssign` nodes whose annotation evaluates to `_InputType` or `_OutputType`. For
+`_discover_global_wires` (called in `PARSE_FILE`) scans module-scope
+`AnnAssign` nodes for `_InputType` or `_OutputType` annotations. For
 each one a `VariableInfo` is created and stored in `parser_state.global_vars`, and
 the name is added to `parser_state.input_wires` or `parser_state.output_wires`.
 
@@ -3142,8 +3142,9 @@ this, HDL discovery scanned only `tree.body`, so the chosen module was invisible
 elaboration. The result was `KeyError` or `Unknown reference base` the first time
 anything touched its wires.
 
-`_module_level_imports(tree)` yields `(node, conditional)` for every import that runs
-at module scope, in source order. Statements in `tree.body` give `conditional=False`.
+`_module_level_statements(tree, (ast.Import, ast.ImportFrom))` yields
+`(node, conditional)` for import statements at module scope.
+Statements in `tree.body` give `conditional=False`.
 Those nested in `if`/`elif`/`else`, `try`/`except`/`else`/`finally`, `with`,
 `for`/`while` (and their `else`), and `match` arms give `conditional=True`. It never
 enters a `def` or `class` body, because an import there binds no module global. A
@@ -3186,6 +3187,46 @@ Everything after discovery is unchanged:
   from an `AUTO_PIPELINE.latency`), sees the new modules.
 - Source freezing is path-based (`_is_frozen_source`), so a conditionally imported file
   is frozen at its first read like any other.
+
+### Conditional global declarations
+
+`_global_wire_declarations` uses the same module-scope walker for `ast.AnnAssign`.
+`pypeline._module_annotations` supplies the live annotations. A declaration in
+a nested block counts only if Python recorded its name. This applies to
+`Wire`, `Input`, `Output`, `Inst` and `Fifo`. Direct module declarations keep
+their source annotation evaluation unless they share a name with a conditional
+declaration.
+
+When several sites declare one conditional name (an `if`/`else` choosing a port's
+width, or a top-level declaration that a nested one overrides), the live annotation
+supplies its hardware type and only one site is registered. Elaboration evaluates each
+site's annotation and compares it with the live one to choose the source location and
+the initializer form to check. The comparison is by kind and fields (`vars()`: inner
+type, clock markers, instance target), then by printed form (`str()`), never identity:
+annotation wrappers are rebuilt on every subscription, and an array type is a new
+object each time (`uint8_t[4] != uint8_t[4]`), so a fields comparison never matches an
+array port. Equivalent sites can share the initializer check if they are all bare or
+all initialized. If the live annotation cannot tell a bare site from an initialized one
+(`rst: Input[uint1_t] = make_reset()` in one branch, `rst: Input[uint1_t]` in the
+other), elaboration refuses the declaration by name: choosing wrong would drop a reset
+or clock binding that native simulation keeps. Declaring it with the same form in every
+branch, or under a different name in each, resolves it. Native simulation reads the
+same live annotations through `pypeline._module_annotations`.
+
+Rejected alternative: refusing every nested declaration with an error. It is smaller,
+but board tops choose their pins under a module-level `if`.
+
+Limits:
+
+- A declaration that is not nested still takes its type from evaluating its annotation
+  against the module's final globals. On Python 3.10–3.13, Python evaluated it when the
+  declaration ran, so a type alias rebound after the declaration (`T = uint4_t`,
+  `led: Output[T]`, `T = uint3_t`) gives elaboration `uint3_t` and native simulation
+  `uint4_t`. A nested declaration uses the live annotation and agrees. 3.14 evaluates
+  both late and agrees.
+- When one name has several sites, choosing one evaluates every site's annotation, the
+  untaken branches' included, so a factory called in an annotation (`Inst[make_f(4)]`)
+  runs for each.
 
 ### Registered MAINs: Step 7.2
 
@@ -3479,7 +3520,7 @@ are pre-existing and documented.
 | File with hardware → its module prefix (`None` for the top file) | `parser_state.file_to_module_prefix` (declared in `LOGIC.ParserState`) |
 | Import edges, for the design diagram | `parser_state.pypeline_file_imports` (declared in `LOGIC.ParserState`) |
 | Cross-file alias collision guard | `_process_imports` — `ElaborationError` if an alias already maps to a different actual module |
-| Module-level imports, incl. inside `if`/`try`/`with`/loops | `_module_level_imports(tree)` → `(node, conditional)` |
+| Module-level statements, incl. imports and annotations inside `if`/`try`/`with`/loops | `_module_level_statements(tree, statement_types)` → `(node, conditional)` |
 | Did a conditional import run? | `_nested_import_ran(node, module_globals)` — live-binding proof |
 | Registered `@MAIN`s that are not top-level defs, duplicate MAIN names, lost MAINs | `PARSE_FILE` Step 7.2 (`_elaborate_registered_mains`) — elaborates them under their MAIN names; `ElaborationError` for a duplicate name, a clash, or a MAIN in an undiscovered module with hardware |
 | Sub-file wire discovery | `_discover_global_wires(..., name_prefix=actual_name)` |
