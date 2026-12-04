@@ -223,12 +223,13 @@ def make_fir_core(
                 # time to a pre-adder, a pre-subtractor, or no pre-op at
                 # all. `SGN[j] * window[B[j]].val` would instead emit a real
                 # multiply by a constant, once per tap.
-                if SGN[j] == 1:
-                    nodes[0][j] = (window[A[j]].val + window[B[j]].val) * CQ[j]
-                elif SGN[j] == -1:
-                    nodes[0][j] = (window[A[j]].val - window[B[j]].val) * CQ[j]
-                else:
-                    nodes[0][j] = window[A[j]].val * CQ[j]
+                match SGN[j]:
+                    case 1:
+                        nodes[0][j] = (window[A[j]].val + window[B[j]].val) * CQ[j]
+                    case -1:
+                        nodes[0][j] = (window[A[j]].val - window[B[j]].val) * CQ[j]
+                    case _:
+                        nodes[0][j] = window[A[j]].val * CQ[j]
             for j in range(NT, NPAD):
                 nodes[0][j] = 0
             for lvl in range(LEVELS):
@@ -250,12 +251,13 @@ def make_fir_core(
                 # time to a pre-adder, a pre-subtractor, or no pre-op at
                 # all. `SGN[j] * window[B[j]].val` would instead emit a real
                 # multiply by a constant, once per tap.
-                if SGN[j] == 1:
-                    nodes[0][j] = (window[A[j]].val + window[B[j]].val) * CQ[j]
-                elif SGN[j] == -1:
-                    nodes[0][j] = (window[A[j]].val - window[B[j]].val) * CQ[j]
-                else:
-                    nodes[0][j] = window[A[j]].val * CQ[j]
+                match SGN[j]:
+                    case 1:
+                        nodes[0][j] = (window[A[j]].val + window[B[j]].val) * CQ[j]
+                    case -1:
+                        nodes[0][j] = (window[A[j]].val - window[B[j]].val) * CQ[j]
+                    case _:
+                        nodes[0][j] = window[A[j]].val * CQ[j]
             for j in range(NT, NPAD):
                 nodes[0][j] = 0
             for lvl in range(LEVELS):

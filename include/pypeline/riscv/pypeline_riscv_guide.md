@@ -30,6 +30,13 @@ branch's next PC, target or PC + 4, so `pc_src` is set for every branch and
 jump. Loads and stores also handle bytes and halfwords, which the book
 figures leave out.
 
+In [the RV32I decoder](rv32i.py), `match rv.opcode` selects an instruction
+family using the [seven-bit opcode encodings](encoding.py). The subject is
+the raw seven-bit field, so a reserved opcode reaches `case _` and raises
+`illegal_instruction`. Inside a family, `match rv.funct3` distinguishes
+operations that reuse the same three bits. For example, `010` selects LW
+in a load and SW in a store. A guard admits JALR only when `funct3 == 0`.
+
 This is the datapath's view, `single_cycle_core`, without traps (`-D WITH_TRAPS=0`) in
 the example's `diagram.html`
 ([Viewing the design](../../../docs/README.md#viewing-the-design)), copied with
@@ -581,6 +588,41 @@ These extensions are not built yet.
 - **Decoder table:** each instruction is a Python row of name, mask, match and control
   values. A compile-time loop over the rows builds `decode()`. Traces use the same table
   to name instructions.
+- **Match several fields in one case.** Prioritize fixed-length tuple subjects and
+  nested sequence patterns. They would let a reader check an instruction against
+  the ISA encoding in one line. For example, this proposed spelling describes the
+  register ADD/SUB and immediate ADDI families. ADDI uses every value of the upper
+  immediate bits, while register ADD/SUB accepts exactly two values of `funct7`.
+
+  ```python
+  match rv.opcode, rv.funct3, rv.funct7:
+      case opcode_t.OP, enc.FUNCT3_ADD_SUB, enc.FUNCT7_ADD | enc.FUNCT7_SUB:
+          rv.reg_write = 1
+      case opcode_t.OP_IMM, enc.FUNCT3_ADD_SUB, _:
+          rv.reg_write = 1
+      # Other instruction families go here.
+      case _:
+          rv.illegal_instruction = 1
+  ```
+
+  Allow alternatives and wildcards within each field. Keep guards on the whole
+  case so a rejected guard falls through to the next pattern. A mask/value
+  table row can already use `case _ if (instr & mask) == value:`.
+- **Bind fields that a rule uses.** A capture such as `case opcode_t.LOAD, width, _:`
+  would bind the raw three-bit load width for a guard or a nested match. An `as` pattern
+  such as `(enc.FUNCT3_LB | enc.FUNCT3_LH) as width` could name the matched load
+  width for its guard and body. Require the same bindings in every alternative of
+  an OR pattern and preserve each field's width and signedness. A read after
+  the match needs a typed local with a value on every incoming path.
+- **Match hardware records by field name.** A keyword class pattern such as
+  `case decoded_t(opcode=opcode_t.JALR, funct3=0):` would let execute and trap
+  rules name only the fields they inspect. Positional patterns could follow the
+  `NamedTuple` field order. For fixed-size hardware arrays, sequence patterns
+  could check the length and allow one starred remainder with a statically known
+  length. Mapping patterns could select fields in elaboration-time tables with
+  known keys. Singleton patterns (`True`, `False`, `None`) would need subjects
+  with Python's corresponding identity semantics. A one-bit integer already
+  matches the value patterns `0` and `1`. [Python pattern reference](https://docs.python.org/3/reference/compound_stmts.html#patterns)
 - **`decoded_t`:** built with `struct(NamedTuple(...))` from the field lists of the
   enabled plugins.
 - **Plugins:** a plugin is a Python object that contributes rows, control fields and an
@@ -600,7 +642,7 @@ These extensions are not built yet.
 - **Optimized decoder netlist** (needs a compiler feature): a combinational function
   tagged for optimization would be synthesized on its own with Yosys and ABC. The
   optimized gate netlist would come back as ordinary Pypeline operators, so the source
-  can be a table loop or a plain `if`/`elif` chain and still get an optimized netlist.
+  can be a table loop or a `match` statement and still get an optimized netlist.
   Unlike a `vhdl()` body, the result stays visible to the elaborator, so autopipelining
   can cut it. No such tag exists. A manual trial on a divider step cut cells and delay
   sharply; limiting ABC's gate list to AND, OR, XOR and MUX avoids gates that Pypeline

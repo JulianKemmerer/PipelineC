@@ -710,7 +710,7 @@ def _build_carry_save_stage(levels, idx, in_width, out_bits, max_width, final_ou
     (offsets, widths) vary, via branch elimination on kind (op[0], unpacked
     fresh each iteration from OPS) -- a closure-constant int, so `if kind
     == 0: ... else: ...` never becomes a hardware mux, exactly like
-    soft_div_radix's own `if op == _OP_SHL1:`.
+    the `match op` over soft_div_radix's constant plan.
 
     The final level's raw reduction result can be wider OR narrower than
     out_bits (_plan_carry_save_levels's own docstring) -- handled by ONE

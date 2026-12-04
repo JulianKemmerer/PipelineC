@@ -455,15 +455,16 @@ def make_cordic_rotate(amp_t, n_iters=16, work_bits=24, phase_bits=32):
         nfy: work_t = -fy
         oi: work_t = fx
         oq: work_t = fy
-        if fq == 1:
-            oi = nfy
-            oq = fx
-        elif fq == 2:
-            oi = nfx
-            oq = nfy
-        elif fq == 3:
-            oi = fy
-            oq = nfx
+        match fq:
+            case 1:
+                oi = nfy
+                oq = fx
+            case 2:
+                oi = nfx
+                oq = nfy
+            case 3:
+                oi = fy
+                oq = nfx
         o_i_r = oi[amp_bits - 1 : 0]
         o_q_r = oq[amp_bits - 1 : 0]
         o_v_r = vs[n_iters]

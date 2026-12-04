@@ -99,7 +99,11 @@ make_soft_signed_mod = _make_signed(want_remainder=True)
 # inside tuples, both raise ElaborationError (confirmed by hitting both while
 # building this). So the plan is a plain tuple of (op_code, a, b) int-triples,
 # list-index m -> multiple m's build step (index 0 unused padding).
-_OP_BASE, _OP_SHL1, _OP_ADD, _OP_SUB = 0, 1, 2, 3
+class _MultipleOp:
+    BASE = 0
+    SHL1 = 1
+    ADD = 2
+    SUB = 3
 
 
 def _build_multiples(top):
@@ -112,31 +116,31 @@ def _build_multiples(top):
     chain is depth 3 -- and that chain sits directly on the critical path,
     ahead of every step's compare."""
     depth = {1: 0}
-    plan = {1: (_OP_BASE, 0, 0)}
+    plan = {1: (_MultipleOp.BASE, 0, 0)}
     for m in range(2, top + 1):
         best = None
         if m % 2 == 0 and (m // 2) in depth:
-            cand = (depth[m // 2], (_OP_SHL1, m // 2, 0))
+            cand = (depth[m // 2], (_MultipleOp.SHL1, m // 2, 0))
             if best is None or cand[0] < best[0]:
                 best = cand
         for a in range(1, m):
             b = m - a
             if a in depth and b in depth:
                 d = max(depth[a], depth[b]) + 1
-                cand = (d, (_OP_ADD, a, b))
+                cand = (d, (_MultipleOp.ADD, a, b))
                 if best is None or cand[0] < best[0]:
                     best = cand
         for a in range(m + 1, top + 1):
             b = a - m
             if a in depth and b in depth:
                 d = max(depth[a], depth[b]) + 1
-                cand = (d, (_OP_SUB, a, b))
+                cand = (d, (_MultipleOp.SUB, a, b))
                 if best is None or cand[0] < best[0]:
                     best = cand
         assert best is not None, f"no build plan found for multiple {m}"
         depth[m] = best[0]
         plan[m] = best[1]
-    return tuple(plan.get(m, (_OP_BASE, 0, 0)) for m in range(top + 1))
+    return tuple(plan.get(m, (_MultipleOp.BASE, 0, 0)) for m in range(top + 1))
 
 
 def _make_radix_restoring(bits_per_step, want_remainder):
@@ -213,12 +217,13 @@ def _make_radix_restoring(bits_per_step, want_remainder):
                 # plan is a closure constant and m a constant loop index, so
                 # this unpack is elaboration-time-free Python bookkeeping.
                 op, pa, pb = plan[m]
-                if op == _OP_SHL1:
-                    d[m] = d[pa] << 1
-                elif op == _OP_ADD:
-                    d[m] = d[pa] + d[pb]
-                elif op == _OP_SUB:
-                    d[m] = d[pa] - d[pb]
+                match op:
+                    case _MultipleOp.SHL1:
+                        d[m] = d[pa] << 1
+                    case _MultipleOp.ADD:
+                        d[m] = d[pa] + d[pb]
+                    case _MultipleOp.SUB:
+                        d[m] = d[pa] - d[pb]
 
             remainder: eff_l_t = 0
             quot: eff_l_t = 0

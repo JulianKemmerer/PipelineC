@@ -30,35 +30,36 @@ Cause  Exception in decreasing priority
 from typing import NamedTuple
 
 from pypeline import *
-from riscv.rv32i import OP_SYSTEM, decoded_t, reg_write_t
+from riscv import encoding as enc
+from riscv.rv32i import decoded_t, opcode_t, reg_write_t
+
+# Keep the CSR address and instruction constants available to callers.
+from riscv.encoding import (
+    FUNCT3_CSRRW,
+    FUNCT3_CSRRS,
+    FUNCT3_CSRRC,
+    FUNCT3_CSRRWI,
+    FUNCT3_CSRRSI,
+    FUNCT3_CSRRCI,
+    CSR_MVENDORID,
+    CSR_MARCHID,
+    CSR_MIMPID,
+    CSR_MHARTID,
+    CSR_MSTATUS,
+    CSR_MISA,
+    CSR_MIE,
+    CSR_MTVEC,
+    CSR_MSTATUSH,
+    CSR_MSCRATCH,
+    CSR_MEPC,
+    CSR_MCAUSE,
+    CSR_MTVAL,
+    CSR_MIP,
+)
 
 # SYSTEM instructions distinguished by their full encoding.
 INST_MRET = 0x30200073
 INST_WFI = 0x10500073
-# SYSTEM funct3 values for the six Zicsr instructions.
-FUNCT3_CSRRW = 0b001
-FUNCT3_CSRRS = 0b010
-FUNCT3_CSRRC = 0b011
-FUNCT3_CSRRWI = 0b101
-FUNCT3_CSRRSI = 0b110
-FUNCT3_CSRRCI = 0b111
-
-# Machine information CSRs.
-CSR_MVENDORID = 0xF11
-CSR_MARCHID = 0xF12
-CSR_MIMPID = 0xF13
-CSR_MHARTID = 0xF14
-# Machine configuration, trap setup and trap handling CSRs.
-CSR_MSTATUS = 0x300
-CSR_MISA = 0x301
-CSR_MIE = 0x304
-CSR_MTVEC = 0x305
-CSR_MSTATUSH = 0x310
-CSR_MSCRATCH = 0x340
-CSR_MEPC = 0x341
-CSR_MCAUSE = 0x342
-CSR_MTVAL = 0x343
-CSR_MIP = 0x344
 # The M-mode interrupt-enable stack and the fixed previous privilege.
 MSTATUS_MIE = 0x00000008
 MSTATUS_MPIE = 0x00000080
@@ -105,19 +106,20 @@ def decode_system(instr: uint32_t) -> system_decoded_t:
     rv.wfi = instr == INST_WFI
     rv.csr_addr = instr[31:20]
     funct3 = instr[14:12]
-    if instr[6:0] == OP_SYSTEM:
-        rv.csr = (
-            (funct3 == FUNCT3_CSRRW)
-            | (funct3 == FUNCT3_CSRRS)
-            | (funct3 == FUNCT3_CSRRC)
-            | (funct3 == FUNCT3_CSRRWI)
-            | (funct3 == FUNCT3_CSRRSI)
-            | (funct3 == FUNCT3_CSRRCI)
-        )
-        # RS and RC read without writing when the rs1/uimm field is zero.
-        rv.csr_write = rv.csr & (
-            (funct3 == FUNCT3_CSRRW) | (funct3 == FUNCT3_CSRRWI) | (instr[19:15] != 0)
-        )
+    if instr[6:0] == opcode_t.SYSTEM:
+        match funct3:
+            case enc.FUNCT3_CSRRW | enc.FUNCT3_CSRRWI:
+                rv.csr = 1
+                rv.csr_write = 1
+            case (
+                enc.FUNCT3_CSRRS
+                | enc.FUNCT3_CSRRC
+                | enc.FUNCT3_CSRRSI
+                | enc.FUNCT3_CSRRCI
+            ):
+                rv.csr = 1
+                # RS and RC read without writing when rs1/uimm is zero.
+                rv.csr_write = instr[19:15] != 0
     return rv
 
 
@@ -147,29 +149,32 @@ def make_trap_unit(reset_vector):
         csr_addr = system.csr_addr
         csr_read_data: uint32_t = 0
         csr_known: uint1_t = 1
-        if csr_addr == CSR_MSTATUS:
-            csr_read_data = mstatus
-        elif csr_addr == CSR_MISA:
-            csr_read_data = 0x40000100
-        elif csr_addr == CSR_MTVEC:
-            csr_read_data = mtvec
-        elif csr_addr == CSR_MSCRATCH:
-            csr_read_data = mscratch
-        elif csr_addr == CSR_MEPC:
-            csr_read_data = mepc
-        elif csr_addr == CSR_MCAUSE:
-            csr_read_data = mcause
-        else:
-            csr_known = (
-                (csr_addr == CSR_MIE)
-                | (csr_addr == CSR_MSTATUSH)
-                | (csr_addr == CSR_MTVAL)
-                | (csr_addr == CSR_MIP)
-                | (csr_addr == CSR_MVENDORID)
-                | (csr_addr == CSR_MARCHID)
-                | (csr_addr == CSR_MIMPID)
-                | (csr_addr == CSR_MHARTID)
-            )
+        match csr_addr:
+            case enc.CSR_MSTATUS:
+                csr_read_data = mstatus
+            case enc.CSR_MISA:
+                csr_read_data = 0x40000100
+            case enc.CSR_MTVEC:
+                csr_read_data = mtvec
+            case enc.CSR_MSCRATCH:
+                csr_read_data = mscratch
+            case enc.CSR_MEPC:
+                csr_read_data = mepc
+            case enc.CSR_MCAUSE:
+                csr_read_data = mcause
+            case (
+                enc.CSR_MIE
+                | enc.CSR_MSTATUSH
+                | enc.CSR_MTVAL
+                | enc.CSR_MIP
+                | enc.CSR_MVENDORID
+                | enc.CSR_MARCHID
+                | enc.CSR_MIMPID
+                | enc.CSR_MHARTID
+            ):
+                csr_read_data = 0
+            case _:
+                csr_known = 0
         csr_illegal = system.csr & (
             ~csr_known | (system.csr_write & (csr_addr[11:10] == 3))
         )
@@ -177,10 +182,11 @@ def make_trap_unit(reset_vector):
         if decoded.funct3[2]:
             csr_source = decoded.rs1
         csr_write_data: uint32_t = csr_source
-        if decoded.funct3[1:0] == FUNCT3_CSRRS:
-            csr_write_data = csr_read_data | csr_source
-        elif decoded.funct3[1:0] == FUNCT3_CSRRC:
-            csr_write_data = csr_read_data & ~csr_source
+        match decoded.funct3[1:0]:
+            case enc.FUNCT3_CSRRS:
+                csr_write_data = csr_read_data | csr_source
+            case enc.FUNCT3_CSRRC:
+                csr_write_data = csr_read_data & ~csr_source
 
         rv: trap_out_t
         rv.next_pc = next_pc
@@ -225,16 +231,19 @@ def make_trap_unit(reset_vector):
             rv.rd_write.write_data = csr_read_data
             rv.rd_write.reg_write = 1
         if rv.csr_write:
-            if csr_addr == CSR_MSTATUS:
-                mstatus = MSTATUS_MPP | (csr_write_data & (MSTATUS_MIE | MSTATUS_MPIE))
-            elif csr_addr == CSR_MTVEC:
-                mtvec = csr_write_data & 0xFFFFFFFC
-            elif csr_addr == CSR_MSCRATCH:
-                mscratch = csr_write_data
-            elif csr_addr == CSR_MEPC:
-                mepc = csr_write_data & 0xFFFFFFFC
-            elif csr_addr == CSR_MCAUSE:
-                mcause = csr_write_data
+            match csr_addr:
+                case enc.CSR_MSTATUS:
+                    mstatus = MSTATUS_MPP | (
+                        csr_write_data & (MSTATUS_MIE | MSTATUS_MPIE)
+                    )
+                case enc.CSR_MTVEC:
+                    mtvec = csr_write_data & 0xFFFFFFFC
+                case enc.CSR_MSCRATCH:
+                    mscratch = csr_write_data
+                case enc.CSR_MEPC:
+                    mepc = csr_write_data & 0xFFFFFFFC
+                case enc.CSR_MCAUSE:
+                    mcause = csr_write_data
         if rv.mret:
             rv.next_pc = mepc
             mstatus[3] = mstatus[7]

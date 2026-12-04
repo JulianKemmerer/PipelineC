@@ -27,6 +27,8 @@ from riscv.isa_tests import ISA_TESTS, TRAP_ISA_TESTS
 PLAIN_PYTHON_TEST_FILES = [
     # Direct calls check enum, guarded and indexed match cases.
     "match_test.py",
+    # Raw RV32I encodings, including reserved fields before trap-side write cancellation.
+    "riscv_decode_legality_test.py",
     "stream_auto_pipeline_test.py",
     "stream_ii1_throughput_test.py",
     "auto_pipeline_test.py",

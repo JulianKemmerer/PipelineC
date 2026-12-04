@@ -666,10 +666,13 @@ def abs_val(x: int32_t) -> int32_t:
 
 #### `match` → `if`/`elif` chain
 
-Match a hardware value against dotted enum members or integer literals. Use
-`|` to group values. A guard (`if`) can decline a case and let a later case
-match the same value. Write enum members as `state_t.IDLE` because Python
-treats a bare `IDLE` as a capture.
+Match a hardware value against integer literals, dotted integer constants, or
+enum members. An integer subject can match an enum member by its encoding.
+The [RV32I decoder](../include/pypeline/riscv/pypeline_riscv_guide.md#the-datapath)
+uses this to recognize opcodes and reject reserved encodings. Use `|` to group
+values. A guard (`if`) can decline a case and let a later case match the same
+value. Write enum members as `state_t.IDLE` because Python treats a bare
+`IDLE` as a capture.
 
 ```python
 result: uint8_t = 0

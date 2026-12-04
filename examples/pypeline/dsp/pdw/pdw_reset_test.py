@@ -184,14 +184,15 @@ def pulse_sample(n: uint16_t) -> _DP.complex_t:
     i: int16_t = 0
     q: int16_t = 0
     if in1 | in2:
-        if sel == 0:
-            i = amp
-        elif sel == 1:
-            q = amp
-        elif sel == 2:
-            i = namp
-        else:
-            q = namp
+        match sel:
+            case 0:
+                i = amp
+            case 1:
+                q = amp
+            case 2:
+                i = namp
+            case _:
+                q = namp
     return _DP.complex_t(i=_DP.rail_t(val=i), q=_DP.rail_t(val=q))
 
 

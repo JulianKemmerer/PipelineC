@@ -26,55 +26,51 @@ from enum import IntEnum
 from typing import NamedTuple
 
 from pypeline import *
+from riscv import encoding as enc
 
-# Opcodes, instruction bits 6:0. The comment gives the format and the instructions.
-OP_LUI = 0b0110111  # U: LUI
-OP_AUIPC = 0b0010111  # U: AUIPC
-OP_JAL = 0b1101111  # J: JAL
-OP_JALR = 0b1100111  # I: JALR
-OP_BRANCH = 0b1100011  # B: BEQ BNE BLT BGE BLTU BGEU
-OP_LOAD = 0b0000011  # I: LB LH LW LBU LHU
-OP_STORE = 0b0100011  # S: SB SH SW
-OP_IMM = 0b0010011  # I: ADDI SLTI SLTIU XORI ORI ANDI SLLI SRLI SRAI
-OP_OP = 0b0110011  # R: ADD SUB SLL SLT SLTU XOR SRL SRA OR AND
-OP_MISC_MEM = 0b0001111  # I: FENCE
-OP_SYSTEM = 0b1110011  # I: ECALL EBREAK
+# Re-export the integer encodings used by callers to assemble instructions.
+from riscv.encoding import (
+    opcode_t,
+    FUNCT3_ADD_SUB,
+    FUNCT3_SLL,
+    FUNCT3_SLT,
+    FUNCT3_SLTU,
+    FUNCT3_XOR,
+    FUNCT3_SRL_SRA,
+    FUNCT3_OR,
+    FUNCT3_AND,
+    FUNCT7_ADD,
+    FUNCT7_SUB,
+    FUNCT7_SRL,
+    FUNCT7_SRA,
+    FUNCT3_BEQ,
+    FUNCT3_BNE,
+    FUNCT3_BLT,
+    FUNCT3_BGE,
+    FUNCT3_BLTU,
+    FUNCT3_BGEU,
+    FUNCT3_LB,
+    FUNCT3_LH,
+    FUNCT3_LW,
+    FUNCT3_LBU,
+    FUNCT3_LHU,
+    FUNCT3_SB,
+    FUNCT3_SH,
+    FUNCT3_SW,
+)
 
-# ALU operations of OP and OP-IMM, instruction bits 14:12 (funct3). The
-# register and immediate forms share a code: ADD and ADDI are both 000.
-FUNCT3_ADD_SUB = 0b000
-FUNCT3_SLL = 0b001
-FUNCT3_SLT = 0b010
-FUNCT3_SLTU = 0b011
-FUNCT3_XOR = 0b100
-FUNCT3_SRL_SRA = 0b101
-FUNCT3_OR = 0b110
-FUNCT3_AND = 0b111
-# Instruction bits 31:25 (funct7) pick SUB over ADD and SRA over SRL. For
-# SRLI and SRAI the same bits are the top of the immediate.
-FUNCT7_ADD = 0b0000000
-FUNCT7_SUB = 0b0100000
-FUNCT7_SRL = 0b0000000
-FUNCT7_SRA = 0b0100000
-
-# Branch comparisons, funct3 of OP_BRANCH. Codes 010 and 011 are unused.
-FUNCT3_BEQ = 0b000
-FUNCT3_BNE = 0b001
-FUNCT3_BLT = 0b100
-FUNCT3_BGE = 0b101
-FUNCT3_BLTU = 0b110
-FUNCT3_BGEU = 0b111
-
-# Access widths, funct3 of OP_LOAD and OP_STORE. Bit 2 set means a load
-# zero-extends its result instead of sign-extending it.
-FUNCT3_LB = 0b000
-FUNCT3_LH = 0b001
-FUNCT3_LW = 0b010
-FUNCT3_LBU = 0b100
-FUNCT3_LHU = 0b101
-FUNCT3_SB = 0b000
-FUNCT3_SH = 0b001
-FUNCT3_SW = 0b010
+# Integer opcode names exported for callers that assemble instruction words.
+OP_LUI = opcode_t.LUI.value
+OP_AUIPC = opcode_t.AUIPC.value
+OP_JAL = opcode_t.JAL.value
+OP_JALR = opcode_t.JALR.value
+OP_BRANCH = opcode_t.BRANCH.value
+OP_LOAD = opcode_t.LOAD.value
+OP_STORE = opcode_t.STORE.value
+OP_IMM = opcode_t.OP_IMM.value
+OP_OP = opcode_t.OP.value
+OP_MISC_MEM = opcode_t.MISC_MEM.value
+OP_SYSTEM = opcode_t.SYSTEM.value
 
 # The two SYSTEM instructions a core without CSRs recognizes, as whole words.
 INST_ECALL = 0x00000073
@@ -150,99 +146,83 @@ def decode(instr: uint32_t) -> decoded_t:
     rv.rs1 = instr[19:15]
     rv.rs2 = instr[24:20]
     rv.funct7 = instr[31:25]
-    if rv.opcode == OP_OP:
-        # rd = rs1 op rs2. Only ADD/SUB and SRL/SRA use a nonzero funct7.
-        if rv.funct3 == FUNCT3_ADD_SUB:
-            if (rv.funct7 == FUNCT7_ADD) | (rv.funct7 == FUNCT7_SUB):
-                rv.reg_write = 1
-            else:
-                rv.illegal_instruction = 1
-        elif rv.funct3 == FUNCT3_SRL_SRA:
-            if (rv.funct7 == FUNCT7_SRL) | (rv.funct7 == FUNCT7_SRA):
-                rv.reg_write = 1
-            else:
-                rv.illegal_instruction = 1
-        else:
-            if rv.funct7 == 0:
-                rv.reg_write = 1
-            else:
-                rv.illegal_instruction = 1
-    elif rv.opcode == OP_IMM:
-        # rd = rs1 op imm. A shift's imm[4:0] is the shift amount and its top
-        # seven bits are a funct7: zero, or FUNCT7_SRA for SRAI.
-        if (rv.funct3 == FUNCT3_SLL) | (rv.funct3 == FUNCT3_SRL_SRA):
-            if (rv.funct7 == FUNCT7_SRL) | (
-                (rv.funct3 == FUNCT3_SRL_SRA) & (rv.funct7 == FUNCT7_SRA)
-            ):
-                rv.reg_write = 1
-            else:
-                rv.illegal_instruction = 1
-        else:
+    match rv.opcode:
+        case opcode_t.OP:
+            # Only ADD/SUB and SRL/SRA accept the alternate funct7.
+            match rv.funct3:
+                case enc.FUNCT3_ADD_SUB | enc.FUNCT3_SRL_SRA:
+                    rv.reg_write = (rv.funct7 == FUNCT7_ADD) | (rv.funct7 == FUNCT7_SUB)
+                case _:
+                    rv.reg_write = rv.funct7 == 0
+            rv.illegal_instruction = ~rv.reg_write
+        case opcode_t.OP_IMM:
+            # Only shifts constrain the top seven bits of the immediate.
+            match rv.funct3:
+                case enc.FUNCT3_SLL:
+                    rv.reg_write = rv.funct7 == 0
+                case enc.FUNCT3_SRL_SRA:
+                    rv.reg_write = (rv.funct7 == FUNCT7_SRL) | (rv.funct7 == FUNCT7_SRA)
+                case _:
+                    rv.reg_write = 1
+            rv.illegal_instruction = ~rv.reg_write
+        case opcode_t.LUI | opcode_t.AUIPC:
+            # rd = imm (LUI) or PC + imm (AUIPC), computed by execute.
             rv.reg_write = 1
-    elif (rv.opcode == OP_LUI) | (rv.opcode == OP_AUIPC):
-        # rd = imm (LUI) or PC + imm (AUIPC), computed by execute.
-        rv.reg_write = 1
-    elif rv.opcode == OP_JAL:
-        # Jump to PC + imm and write the return address PC + 4 to rd.
-        rv.pc_src = 1
-        rv.reg_write = 1
-        rv.result_src = result_src_t.PC_PLUS_4
-    elif (rv.opcode == OP_JALR) & (rv.funct3 == 0):
-        # Jump to rs1 + imm and write the return address PC + 4 to rd.
-        rv.pc_src = 1
-        rv.reg_write = 1
-        rv.result_src = result_src_t.PC_PLUS_4
-    elif rv.opcode == OP_BRANCH:
-        # Execute compares rs1 with rs2 and supplies the next PC either way.
-        if (rv.funct3 == 0b010) | (rv.funct3 == 0b011):
-            rv.illegal_instruction = 1
-        else:
+        case opcode_t.JAL:
+            # Jump to PC + imm and write the return address PC + 4 to rd.
             rv.pc_src = 1
-    elif rv.opcode == OP_LOAD:
-        # rd = memory[rs1 + imm], extended to 32 bits.
-        rv.mem_read = 1
-        rv.reg_write = 1
-        rv.result_src = result_src_t.MEMORY
-        if rv.funct3 == FUNCT3_LW:
-            rv.mem_byte_mask = WORD_MASK
-        elif rv.funct3 == FUNCT3_LH:
-            rv.mem_byte_mask = HALF_MASK
-            rv.mem_sign_extend = 1
-        elif rv.funct3 == FUNCT3_LHU:
-            rv.mem_byte_mask = HALF_MASK
-        elif rv.funct3 == FUNCT3_LB:
-            rv.mem_byte_mask = BYTE_MASK
-            rv.mem_sign_extend = 1
-        elif rv.funct3 == FUNCT3_LBU:
-            rv.mem_byte_mask = BYTE_MASK
-        else:
+            rv.reg_write = 1
+            rv.result_src = result_src_t.PC_PLUS_4
+        case opcode_t.JALR if rv.funct3 == 0:
+            # Jump to rs1 + imm and write the return address PC + 4 to rd.
+            rv.pc_src = 1
+            rv.reg_write = 1
+            rv.result_src = result_src_t.PC_PLUS_4
+        case opcode_t.BRANCH:
+            # Execute compares rs1 with rs2 and supplies the next PC either way.
+            match rv.funct3:
+                case 0b010 | 0b011:
+                    rv.illegal_instruction = 1
+                case _:
+                    rv.pc_src = 1
+        case opcode_t.LOAD:
+            # rd = memory[rs1 + imm], extended to 32 bits.
+            match rv.funct3:
+                case enc.FUNCT3_LW:
+                    rv.mem_byte_mask = WORD_MASK
+                case enc.FUNCT3_LH | enc.FUNCT3_LHU:
+                    rv.mem_byte_mask = HALF_MASK
+                    rv.mem_sign_extend = rv.funct3 == FUNCT3_LH
+                case enc.FUNCT3_LB | enc.FUNCT3_LBU:
+                    rv.mem_byte_mask = BYTE_MASK
+                    rv.mem_sign_extend = rv.funct3 == FUNCT3_LB
+                case _:
+                    rv.illegal_instruction = 1
+            if ~rv.illegal_instruction:
+                rv.mem_read = 1
+                rv.reg_write = 1
+                rv.result_src = result_src_t.MEMORY
+        case opcode_t.STORE:
+            # memory[rs1 + imm] = the low bytes of rs2.
+            match rv.funct3:
+                case enc.FUNCT3_SW:
+                    rv.mem_byte_mask = WORD_MASK
+                case enc.FUNCT3_SH:
+                    rv.mem_byte_mask = HALF_MASK
+                case enc.FUNCT3_SB:
+                    rv.mem_byte_mask = BYTE_MASK
+                case _:
+                    rv.illegal_instruction = 1
+            rv.mem_write = ~rv.illegal_instruction
+        case opcode_t.MISC_MEM:
+            # FENCE is a no-op on this in-order core. FENCE.I is unsupported.
+            rv.illegal_instruction = rv.funct3 != 0
+        case opcode_t.SYSTEM:
+            rv.is_ecall = instr == INST_ECALL
+            rv.is_ebreak = instr == INST_EBREAK
+            rv.illegal_instruction = ~(rv.is_ecall | rv.is_ebreak)
+        case _:
             rv.illegal_instruction = 1
-            rv.mem_read = 0
-            rv.reg_write = 0
-            rv.result_src = result_src_t.ALU
-    elif rv.opcode == OP_STORE:
-        # memory[rs1 + imm] = the low bytes of rs2.
-        rv.mem_write = 1
-        if rv.funct3 == FUNCT3_SW:
-            rv.mem_byte_mask = WORD_MASK
-        elif rv.funct3 == FUNCT3_SH:
-            rv.mem_byte_mask = HALF_MASK
-        elif rv.funct3 == FUNCT3_SB:
-            rv.mem_byte_mask = BYTE_MASK
-        else:
-            rv.illegal_instruction = 1
-            rv.mem_write = 0
-    elif rv.opcode == OP_MISC_MEM:
-        # FENCE orders memory accesses; this core already completes them in
-        # order, so FENCE does nothing. FENCE.I (funct3 001) is not supported.
-        if rv.funct3 != 0b000:
-            rv.illegal_instruction = 1
-    elif rv.opcode == OP_SYSTEM:
-        rv.is_ecall = instr == INST_ECALL
-        rv.is_ebreak = instr == INST_EBREAK
-        rv.illegal_instruction = ~(rv.is_ecall | rv.is_ebreak)
-    else:
-        rv.illegal_instruction = 1
     return rv
 
 
@@ -264,14 +244,15 @@ def imm_gen(instr: uint32_t) -> int32_t:
         instr[31], instr[19:12], instr[20], instr[30:21], uint1_t(0)
     )
     imm: int32_t = i_imm
-    if opcode == OP_STORE:
-        imm = s_imm
-    elif opcode == OP_BRANCH:
-        imm = b_imm
-    elif (opcode == OP_LUI) | (opcode == OP_AUIPC):
-        imm = u_imm
-    elif opcode == OP_JAL:
-        imm = j_imm
+    match opcode:
+        case opcode_t.STORE:
+            imm = s_imm
+        case opcode_t.BRANCH:
+            imm = b_imm
+        case opcode_t.LUI | opcode_t.AUIPC:
+            imm = u_imm
+        case opcode_t.JAL:
+            imm = j_imm
     return imm
 
 
@@ -302,78 +283,80 @@ def execute(
     shamt_imm: uint5_t = imm_bits[4:0]
     # PCTarget: the branch, JAL and AUIPC adder.
     pc_plus_imm: uint32_t = pc + imm_bits
-    if decoded.opcode == OP_OP:
-        if decoded.funct3 == FUNCT3_ADD_SUB:
-            if decoded.funct7 == FUNCT7_SUB:
-                result = read_data1 - read_data2
-            else:
-                result = read_data1 + read_data2
-        elif decoded.funct3 == FUNCT3_SLT:
-            result = signed1 < signed2
-        elif decoded.funct3 == FUNCT3_SLTU:
-            result = read_data1 < read_data2
-        elif decoded.funct3 == FUNCT3_AND:
-            result = read_data1 & read_data2
-        elif decoded.funct3 == FUNCT3_OR:
-            result = read_data1 | read_data2
-        elif decoded.funct3 == FUNCT3_XOR:
-            result = read_data1 ^ read_data2
-        elif decoded.funct3 == FUNCT3_SLL:
-            result = read_data1 << shamt_reg
-        elif decoded.funct3 == FUNCT3_SRL_SRA:
-            if decoded.funct7 == FUNCT7_SRA:
-                result = signed1 >> shamt_reg
-            else:
-                result = read_data1 >> shamt_reg
-    elif decoded.opcode == OP_IMM:
-        if decoded.funct3 == FUNCT3_ADD_SUB:
+    match decoded.opcode:
+        case opcode_t.OP:
+            match decoded.funct3:
+                case enc.FUNCT3_ADD_SUB:
+                    if decoded.funct7 == FUNCT7_SUB:
+                        result = read_data1 - read_data2
+                    else:
+                        result = read_data1 + read_data2
+                case enc.FUNCT3_SLT:
+                    result = signed1 < signed2
+                case enc.FUNCT3_SLTU:
+                    result = read_data1 < read_data2
+                case enc.FUNCT3_AND:
+                    result = read_data1 & read_data2
+                case enc.FUNCT3_OR:
+                    result = read_data1 | read_data2
+                case enc.FUNCT3_XOR:
+                    result = read_data1 ^ read_data2
+                case enc.FUNCT3_SLL:
+                    result = read_data1 << shamt_reg
+                case enc.FUNCT3_SRL_SRA:
+                    if decoded.funct7 == FUNCT7_SRA:
+                        result = signed1 >> shamt_reg
+                    else:
+                        result = read_data1 >> shamt_reg
+        case opcode_t.OP_IMM:
+            match decoded.funct3:
+                case enc.FUNCT3_ADD_SUB:
+                    result = read_data1 + imm_bits
+                case enc.FUNCT3_AND:
+                    result = read_data1 & imm_bits
+                case enc.FUNCT3_OR:
+                    result = read_data1 | imm_bits
+                case enc.FUNCT3_XOR:
+                    result = read_data1 ^ imm_bits
+                case enc.FUNCT3_SLL:
+                    result = read_data1 << shamt_imm
+                case enc.FUNCT3_SLT:
+                    result = signed1 < imm
+                case enc.FUNCT3_SLTU:
+                    result = read_data1 < imm_bits
+                case enc.FUNCT3_SRL_SRA:
+                    if decoded.funct7 == FUNCT7_SRA:
+                        result = signed1 >> shamt_imm
+                    else:
+                        result = read_data1 >> shamt_imm
+        case opcode_t.AUIPC | opcode_t.JAL:
+            result = pc_plus_imm
+        case opcode_t.LUI:
+            result = imm_bits
+        case opcode_t.BRANCH:
+            taken: uint1_t = 0
+            match decoded.funct3:
+                case enc.FUNCT3_BLT:
+                    taken = signed1 < signed2
+                case enc.FUNCT3_BLTU:
+                    taken = read_data1 < read_data2
+                case enc.FUNCT3_BGE:
+                    taken = signed1 >= signed2
+                case enc.FUNCT3_BGEU:
+                    taken = read_data1 >= read_data2
+                case enc.FUNCT3_BEQ:
+                    taken = read_data1 == read_data2
+                case enc.FUNCT3_BNE:
+                    taken = read_data1 != read_data2
+            result = pc_plus_imm if taken else pc_plus4
+        case opcode_t.JALR:
+            # JALR clears bit 0 of the sum, so the target is always even.
+            target: uint32_t = read_data1 + imm_bits
+            target[0] = 0
+            result = target
+        case opcode_t.LOAD | opcode_t.STORE:
+            # The memory address.
             result = read_data1 + imm_bits
-        elif decoded.funct3 == FUNCT3_AND:
-            result = read_data1 & imm_bits
-        elif decoded.funct3 == FUNCT3_OR:
-            result = read_data1 | imm_bits
-        elif decoded.funct3 == FUNCT3_XOR:
-            result = read_data1 ^ imm_bits
-        elif decoded.funct3 == FUNCT3_SLL:
-            result = read_data1 << shamt_imm
-        elif decoded.funct3 == FUNCT3_SLT:
-            result = signed1 < imm
-        elif decoded.funct3 == FUNCT3_SLTU:
-            result = read_data1 < imm_bits
-        elif decoded.funct3 == FUNCT3_SRL_SRA:
-            if decoded.funct7 == FUNCT7_SRA:
-                result = signed1 >> shamt_imm
-            else:
-                result = read_data1 >> shamt_imm
-    elif decoded.opcode == OP_AUIPC:
-        result = pc_plus_imm
-    elif decoded.opcode == OP_LUI:
-        result = imm_bits
-    elif decoded.opcode == OP_BRANCH:
-        taken: uint1_t = 0
-        if decoded.funct3 == FUNCT3_BLT:
-            taken = signed1 < signed2
-        elif decoded.funct3 == FUNCT3_BLTU:
-            taken = read_data1 < read_data2
-        elif decoded.funct3 == FUNCT3_BGE:
-            taken = signed1 >= signed2
-        elif decoded.funct3 == FUNCT3_BGEU:
-            taken = read_data1 >= read_data2
-        elif decoded.funct3 == FUNCT3_BEQ:
-            taken = read_data1 == read_data2
-        elif decoded.funct3 == FUNCT3_BNE:
-            taken = read_data1 != read_data2
-        result = pc_plus_imm if taken else pc_plus4
-    elif decoded.opcode == OP_JAL:
-        result = pc_plus_imm
-    elif decoded.opcode == OP_JALR:
-        # JALR clears bit 0 of the sum, so the target is always even.
-        target: uint32_t = read_data1 + imm_bits
-        target[0] = 0
-        result = target
-    elif (decoded.opcode == OP_LOAD) | (decoded.opcode == OP_STORE):
-        # The memory address.
-        result = read_data1 + imm_bits
     return result
 
 

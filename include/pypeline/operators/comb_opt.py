@@ -83,18 +83,19 @@ def make_narrow_binary(left_t, right_t, out_t, bits, op, left_bits=None, right_b
         x: narrow_left_t = a
         y: narrow_right_t = b
         result: narrow_t = 0
-        if op == 0:
-            result = x + y
-        elif op == 1:
-            result = x - y
-        elif op == 2:
-            result = x * y
-        elif op == 3:
-            result = x & y
-        elif op == 4:
-            result = x | y
-        else:
-            result = x ^ y
+        match op:
+            case 0:
+                result = x + y
+            case 1:
+                result = x - y
+            case 2:
+                result = x * y
+            case 3:
+                result = x & y
+            case 4:
+                result = x | y
+            case _:
+                result = x ^ y
         return result
 
     return _primitive_math(narrow_binary)

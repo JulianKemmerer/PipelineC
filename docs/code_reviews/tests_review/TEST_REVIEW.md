@@ -254,6 +254,12 @@ device. Any additional tagged prints from the top must account for the exit
 cycle. The comparison harness checks both simulator exit codes and compares
 tagged lines within each cycle.
 
+The register-write trace in `single_cycle_core` observes the final write from
+WB or `trap_unit` (working tree based on `f3a28a8b`). On a trap, the trace
+therefore cannot establish whether the base decoder itself disabled the write.
+`riscv_decode_legality_test` checks the controls directly on illegal words.
+Removing the JALR guard in isolation makes it fail on `0x00001067`.
+
 `diagram_render_test` passes the runner's per-test `TMPDIR` to Chrome. A
 nested scratch root can make Chrome's singleton socket path exceed the Unix
 socket limit and abort before it reads the page. The same test passes through

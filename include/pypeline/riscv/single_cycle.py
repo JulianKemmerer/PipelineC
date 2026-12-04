@@ -44,9 +44,8 @@ from cpu.mem_map_port import (
     mem_map_rsp_t,
     region_offset,
 )
+from riscv import rv32i
 from riscv.rv32i import (
-    BYTE_MASK,
-    HALF_MASK,
     decode,
     decoded_t,
     execute,
@@ -364,18 +363,19 @@ def make_rv32i_single_cycle_core(
         # to 32 bits with copies of its sign bit or with zeros.
         word: uint32_t = mem_map_rsp.rd_data if in_mmio else ram.p0.rd_data
         rv.read_data = word
-        if mask == BYTE_MASK:
-            bytes_of_word: uint8_t[4] = uint_to_array_le(word, 8)
-            byte_val: uint8_t = bytes_of_word[byte_offset]
-            rv.read_data = byte_val
-            if decoded.mem_sign_extend:
-                rv.read_data = int32_t(int8_t(byte_val))
-        elif mask == HALF_MASK:
-            halves_of_word: uint16_t[2] = uint_to_array_le(word, 16)
-            half_val = halves_of_word[address[1]]
-            rv.read_data = half_val
-            if decoded.mem_sign_extend:
-                rv.read_data = int32_t(int16_t(half_val))
+        match mask:
+            case rv32i.BYTE_MASK:
+                bytes_of_word: uint8_t[4] = uint_to_array_le(word, 8)
+                byte_val: uint8_t = bytes_of_word[byte_offset]
+                rv.read_data = byte_val
+                if decoded.mem_sign_extend:
+                    rv.read_data = int32_t(int8_t(byte_val))
+            case rv32i.HALF_MASK:
+                halves_of_word: uint16_t[2] = uint_to_array_le(word, 16)
+                half_val = halves_of_word[address[1]]
+                rv.read_data = half_val
+                if decoded.mem_sign_extend:
+                    rv.read_data = int32_t(int16_t(half_val))
         return rv
 
     @hw_func
