@@ -1147,7 +1147,7 @@ treats as a timing loop, cause unknown).
 - **Shared code:** the memory map, the devices and the firmware selection move out of
   `examples/pypeline/riscv/top.py` into `soc.py`, which the simulation top and both
   board tops import. The core's halt, PC and exit code reach the tops through
-  `status.py`'s `cpu_status` wire, which the run report reads without importing `soc`.
+  `soc.cpu_status`. Each board top that uses the run report passes those fields to it.
   Each board top adds `examples/pypeline/riscv` to `sys.path`. The devices' pins become
   `Wire`s, which the simulation top connects to its own ports and each board top to the
   board's pins. The clock and the reset come from the top too, and M5 keeps
@@ -1337,9 +1337,9 @@ synthesis tests leave it out
   no longer uses, and repeats it about once a second, because a terminal is usually
   opened after `make prog_pico`.
 - **Simulation:** the board top's native simulation prints the same line with
-  `sim_print`, in the halt cycle. The tohost device ends the simulation in that cycle,
-  so each board top declares the report's MAIN before the core's
-  ([`sim_finish`](pypeline_guide.md#sim_assert--sim_finish--simulation-control)).
+  `sim_print`, in the halt cycle. The tohost device calls
+  [`sim_finish`](pypeline_guide.md#sim_assert--sim_finish--simulation-control) and
+  the board top's report logic runs in the same cycle before simulation ends.
 
 ### Arty tests
 
@@ -1403,17 +1403,27 @@ echo's build carries none.
 [Building and programming](#building-and-programming) to `gateware.bin`, places on the
 UP5K. None meets 16 MHz in `nextpnr`'s estimate; the bench shows whether the chip does.
 The builds used Yosys 0.48+51 and nextpnr-ice40 0.7-142 from the OSS CAD Suite, seed 0,
-the pins of `ice40.pcf` and the PLL at 15.938 MHz, on the working tree based on
-`953a493a`:
+the pins of `ice40.pcf` and the PLL at 15.938 MHz. The blink and UART echo builds use
+the working tree based on `953a493a`. The run report build uses the working tree
+based on `13ecc13c`.
 
 | Program | Logic cells | Block RAMs | Estimate |
 |---|---|---|---|
 | Blink | 3,907 of 5,280 (74%) | 2 of 30 | 9.95 MHz |
 | UART echo | 4,153 (79%) | 2 | 9.67 MHz |
-| Run report, `rv32ui/lui` | 2,354 (45%) | 1 | 10.88 MHz |
+| Run report, `rv32ui/lui` | 2,315 (44%) | 1 | 11.01 MHz |
+
+With the standalone report MAIN on the working tree based on `953a493a`,
+the pin-constrained `lui` build used 2,354 cells at 10.88 MHz.
 
 The registered `riscv_board_pico_ice` test places the same `lui` build with
-unconstrained pins and seed 1: 2,334 cells at 10.37 MHz.
+unconstrained pins and seed 1. With the report called by the board top
+(working tree based on `13ecc13c`, same Yosys and nextpnr versions), it places in
+2,387 cells at 10.67 MHz. The standalone report MAIN build on `953a493a` used
+2,334 cells at 10.37 MHz. Both netlists use 667 flip-flops and one block RAM
+after Yosys optimization. The networks entering ABC have the same input and
+output counts and differ by one AND gate. The mapped netlist grows from 1,787
+to 1,839 LUTs.
 
 These cell counts move by several percent with changes that keep the logic. M4's
 `riscv_fit_pico_ice` build gives 1,722 cells (12.27 MHz) before M5 moved the shared
