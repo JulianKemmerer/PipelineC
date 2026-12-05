@@ -84,8 +84,8 @@ Principles:
   plan only when a milestone's design needs it and no clean library workaround exists. It
   then goes through the [issues inventory](issues_inventory.md) like any other change.
   The memory map needs two: a struct field named by a string known at elaboration, and a
-  call to a hardware function held in a loop variable
-  ([Before the bench](#before-the-bench)).
+  call to a hardware function held in a loop variable. They land before M5's bench,
+  without inventory entries ([Before the bench](#before-the-bench)).
 - **Fix blocking bugs first.** Where a known bug sits on a milestone's path, the
   milestone lists it under "Before it starts", and the bug is fixed before the
   milestone begins rather than worked around in library code.
@@ -1225,8 +1225,8 @@ recorded here.
    - calling a hardware function held in a loop variable or a tuple element, as in
      `for name, dev in devices:` then `dev.hardware(req=request)`.
 
-   Both go through the [issues inventory](issues_inventory.md) into `PY_TO_LOGIC.py`,
-   and native simulation runs the same code. The map then loops over its devices during
+   Both go into `PY_TO_LOGIC.py` before the bench, with no inventory entries, and
+   native simulation runs the same code. The map then loops over its devices during
    elaboration, choosing each call's arguments with `if`s on the device's Python
    properties (inputs, outputs, halt), and the handshake device reads and writes its
    fields with `getattr` and `setattr`.
