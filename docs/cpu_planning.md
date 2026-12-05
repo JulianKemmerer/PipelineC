@@ -47,6 +47,7 @@ cycle diff) where a row says so, and the GCC toolchain described under
   - [M3 exit criteria](#m3-exit-criteria)
 - [M4: Console and UART](#m4-console-and-uart)
 - [M5: Hardware bring-up](#m5-hardware-bring-up)
+  - [Before the bench](#before-the-bench)
   - [The bench](#the-bench)
   - [Building and programming](#building-and-programming)
   - [Clocks, reset and pins](#clocks-reset-and-pins)
@@ -82,8 +83,9 @@ Principles:
   `include/pypeline/`: Pypeline hardware plus host Python. A compiler change enters the
   plan only when a milestone's design needs it and no clean library workaround exists. It
   then goes through the [issues inventory](issues_inventory.md) like any other change.
-  Compile-time `getattr` on hardware structs is not needed
-  ([Gaps](#gaps-and-how-the-plan-handles-them) says why).
+  The memory map needs two: a struct field named by a string known at elaboration, and a
+  call to a hardware function held in a loop variable
+  ([Before the bench](#before-the-bench)).
 - **Fix blocking bugs first.** Where a known bug sits on a milestone's path, the
   milestone lists it under "Before it starts", and the bug is fixed before the
   milestone begins rather than worked around in library code.
@@ -147,7 +149,7 @@ on `PATH`; the legacy Makefiles say `export PATH=$PATH:/opt/riscv/bin`.
 | Gap | Status | Plan |
 |---|---|---|
 | Preparing RAM contents | Module-level Python runs on every design import | M1 compiles firmware in a private temporary directory and passes its words to the RAM factories ([Firmware build and RAM contents](#firmware-build-and-ram-contents)) |
-| Selecting a hardware struct field by string | In a hardware body, `getattr(regs, "led")` and `setattr(o, "led", v)` both fail: "only supported with compile-time constant arguments" | Not needed: the memory map maps each device's structs whole, through bytes. Add compile-time `getattr` only when a design needs it |
+| Selecting a hardware struct field by string, or a hardware function by a Python value | In a hardware body, `getattr(regs, "led")` and `setattr(o, "led", v)` both fail: "only supported with compile-time constant arguments". A call through a loop variable, `for name, dev in devices:` then `dev(v=v)`, stops with `Call to unknown function 'dev'` (working tree based on `5d10c24b`) | Needed: without them the memory map writes its hardware functions as Python source text. Both are added before M5's bench, and the map becomes an ordinary hardware function ([Before the bench](#before-the-bench)) |
 | C header export | `pypeline_host.py` emits C typedefs alongside the Python host module support | The map generates `mem_map.h` during import, before GCC builds the RAM contents |
 | Packed C structs for MMIO | Pypeline's byte layout matches `-fpack-struct=1`, but packing changes how GCC accesses fields. With GCC 12.1 (`-march=rv32i -O2`, with or without `-mstrict-align`), a `uint32_t` field write through a pointer to a packed struct becomes four `lbu` + `sb` pairs. A write through a constant address stays one `sw`. A register with side effects, such as a UART TX, would see four byte writes and four reads | Mapped structs keep natural alignment, so the plain C layout equals Pypeline's. The header uses no packing and checks every offset with `_Static_assert` ([Struct layout shared with C](#struct-layout-shared-with-c)) |
 | Struct constants from a Python table | A `for` loop over a module-level list of `(mask, match, ctrl_t(...))` rows fails at `c = ctrl` with "Cannot emit non-int Python value as hardware". It is one of the forms of [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), whose inventory entry and reproducer include it. A typed local in the loop, `k: ctrl_t = ctrl`, elaborates | Fix #402 before the table decoder in the [RISC-V guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work) |
@@ -328,7 +330,7 @@ Four rules keep each run one command:
 | [M2](#m2-machine-mode-traps-and-csrs) | Optional machine-mode CSRs, ECALL, EBREAK, MRET and exception traps | Diagram layout for a two-way pair with Feedback | Done. The unmodified riscv-tests `p` environment passes with `rv32ui` and the supported `rv32mi` set in native simulation and GHDL |
 | [M3](#m3-memory-mapped-control-and-status-registers) | Memory map with struct registers for LEDs, buttons and a cycle counter; handshake registers (`MM_STREAM`) for FIFOs; C header export with the polling helpers | Nothing: [#382](https://github.com/JulianKemmerer/PipelineC/issues/382), which it needed, is fixed | Done. Firmware reads and writes every field of the mapped structs, checked field by field, and the FIFO loopback through handshake registers passes, in native simulation and GHDL |
 | [M4](#m4-console-and-uart) | Console MMIO device, UART and firmware library | Nothing (#382 is fixed) | Done. Hello prints in native simulation, and the hello and echo UART tests agree with GHDL cycle by cycle |
-| [M5](#m5-hardware-bring-up) | Arty bring-up with results on LEDs and a VGA monitor, then pico-ice blink and UART echo | Nothing ([#404](https://github.com/JulianKemmerer/PipelineC/issues/404) is fixed) | Programs on Arty show the cycle count and control-flow signature of their native simulation; blink and echo run on pico-ice ([M5 exit criteria](#m5-exit-criteria)) |
+| [M5](#m5-hardware-bring-up) | Arty bring-up with results on LEDs and a VGA monitor, then pico-ice blink and UART echo | Nothing ([#404](https://github.com/JulianKemmerer/PipelineC/issues/404) is fixed). The bench tests wait for the [fixes before the bench](#before-the-bench) | Programs on Arty show the cycle count and control-flow signature of their native simulation; blink and echo run on pico-ice ([M5 exit criteria](#m5-exit-criteria)) |
 | [M6](#m6-board-level-integration) | RISC-V board tops built to bitstreams by one command, on the board modules, PLL clocks and vendor flows of [bitstream planning](bitstream_planning.md) | M5 done, and bitstream planning's phases 1 to 4 | One command per board builds the bitstream for the same firmware on Arty and on pico-ice, with no hand-written board top or constraint file |
 
 ## M0: Audit
@@ -1185,6 +1187,109 @@ treats as a timing loop, cause unknown).
   has that native run before its first bitstream. M1 to M4 simulated the core and the
   devices, not these, and a bitstream build is a slow way to find a bug.
 
+### Before the bench
+
+The M5 code builds and its board tops simulate, but parts of it are shaped around
+compiler limits or keep patterns that are no longer needed. These changes land before
+the bench tests, each with its tests and docs. None of them changes what the hardware
+does: afterwards the board tops' native runs print the report lines the READMEs give,
+and the board synthesis tests and pico-ice fits run again, with any number that moves
+recorded here.
+
+1. **`sim_finish()` ends the whole cycle in native simulation.** GHDL runs every
+   statement of the finishing cycle. Native simulation raises `SimFinish` from
+   `sim_finish()` in the cycle's final pass, which stops the rest of that `@MAIN`.
+   `_run_clock_cycle` (`src/pypeline_sim.py`) then runs the other MAINs, after restoring
+   the wires the finishing one had not written yet from a copy of the wire state that it
+   takes before every MAIN, every cycle. The CPU is shaped around this:
+   - the core prints its `RISCV_TRACE` line before the memory stage, ahead of the tohost
+     device's `sim_finish()` (`riscv/single_cycle.py`; the RISC-V guide's trace
+     paragraph states the order);
+   - `core_main`'s write of `cpu_status`, after the core call, does not run in that
+     pass.
+
+   Fix: in the final pass, `sim_finish()` records the request and returns, and the run
+   stops when the pass ends, without the register update, as now. The per-MAIN wire copy
+   and the trace print's placement are then unneeded. A regression test checks that a
+   statement after `sim_finish()` in the same `@MAIN` runs natively as it does in GHDL,
+   and the guide's and `pypeline_sim_DESIGN.md`'s sentences about the stopped MAIN are
+   rewritten.
+2. **The memory map as an ordinary hardware function.** `make_mem_map` and
+   `_make_handshake_device` (`cpu/mem_map.py`) write their hardware functions as Python
+   source text and run it with `_exec_generated_func`, through four private `pypeline`
+   helpers. Two compiler features are missing
+   ([Gaps](#gaps-and-how-the-plan-handles-them)):
+   - reading and writing a struct field whose name is a string known at elaboration:
+     `getattr(mem_map_inputs, name)` and `setattr(rv.mem_map_outputs, name, value)`, on
+     locals, registers, parameters and wires;
+   - calling a hardware function held in a loop variable or a tuple element, as in
+     `for name, dev in devices:` then `dev.hardware(req=request)`.
+
+   Both go through the [issues inventory](issues_inventory.md) into `PY_TO_LOGIC.py`,
+   and native simulation runs the same code. The map then loops over its devices during
+   elaboration, choosing each call's arguments with `if`s on the device's Python
+   properties (inputs, outputs, halt), and the handshake device reads and writes its
+   fields with `getattr` and `setattr`.
+3. **Both map structs always exist.** A struct with no fields elaborates but stops VHDL
+   writing with `Unknown VHDL type for C type` (working tree based on `5d10c24b`). So the
+   map leaves out `mem_map_inputs_t` or `mem_map_outputs_t` when no device uses that
+   direction, and the core has a second `mapped_core` and a conditional result field for
+   those maps. Pypeline needs no empty structs: a direction with no device gets one
+   unused 1-bit field, under a name `MemoryMap.add` reserves. The core then has one
+   `mapped_core`, which always takes `mem_map_inputs` and returns `mem_map_outputs`.
+4. **Interface halves by cast.** A half is rebuilt at each call, because it can't be a
+   local, a wire or a `Feedback`; that rule stays. The registered cast is shorter:
+   `stream_if_t.fb_t(ready)` for `stream_if_t.fb_t(ready=ready)`, and `fwd_t(stream)`
+   likewise ([Casting](pypeline_guide.md#casting)). It applies in `soc.py`'s `core_main`,
+   the example's `console.py` and `fifo_loopback.py`, `cpu/console.py` and
+   `report_uart.py`.
+5. **Simulation callbacks keep their state in `Reg[T]`.** `top.py`'s `blinky_check` and
+   both board tops' LED printers keep their state in module-level dictionaries, a
+   pattern from before `@sim_output` took registers
+   ([`@sim_output`](pypeline_guide.md#sim_output--side-effects-once-per-cycle)). Their
+   state moves into registers, as the board tops' `@sim_input` already does.
+6. **One wire per stream.** `console.py` and `fifo_loopback.py` carry each stream as two
+   wires, the stream and its ready. One `Wire[stream_if_t]` holds both, written by
+   different functions
+   ([where halves may appear](pypeline_guide.md#where-fwd_tfb_t-may-appear--and-where-it-may-not)),
+   so each file needs two wires instead of four.
+7. **The UART divisor comes from each top's clock.** `console.py` builds the console
+   during import from its `UART_CLKS_PER_BIT` param, and a param has one default. So the
+   pico-ice top can only check the divisor against `PLL_CLK_MHZ`, and every pico-ice
+   command and test carries `-D UART_CLKS_PER_BIT=138`. Instead, `console.py` keeps its
+   wires and gains `make_console_main(clks_per_bit)`, which builds the console and makes
+   its `@MAIN` with `MAIN(fn, ...)`. A `@MAIN` made in `console.py` reaches that module's
+   wires ([MAINs made in code](pypeline_guide.md#mains-made-in-code-mainfn-name)). Each
+   top calls it once:
+   - the simulation top with its own `UART_CLKS_PER_BIT` param, default 2;
+   - the pico-ice top with `uart_clks_per_bit(PLL_CLK_MHZ)`;
+   - the Arty top with its 25 MHz rate.
+
+   The pico-ice top's check goes, and so does the `-D UART_CLKS_PER_BIT=138` in its
+   commands, tests and README. No Arty checklist program uses the console, so the Arty
+   reports don't change.
+8. **No unused re-exports.** `rv32i.py` defines `OP_*` integers and imports funct3 and
+   funct7 names for callers, and `traps.py` imports the CSR and funct3 names for
+   callers; nothing imports any of them. Each module keeps only the names it uses, and
+   the [legacy sources](#legacy-sources) row's "The module-level integer names remain
+   available" goes.
+
+These stay as they are:
+
+- the rules for interface halves: where a half may appear, and two halves of one
+  interface sharing a port name, so the handshake devices keep their one-field wrapper
+  records;
+- integers at least one bit wide: a one-word DMEM keeps its 1-bit address and the core's
+  guard for it;
+- the small workarounds for filed bugs: `result_src_t`'s member names
+  ([#358](https://github.com/JulianKemmerer/PipelineC/issues/358)), bit and nibble
+  selects through arrays ([#362](https://github.com/JulianKemmerer/PipelineC/issues/362)),
+  tables copied into typed locals
+  ([#402](https://github.com/JulianKemmerer/PipelineC/issues/402)), and the `values` and
+  `results` parameter names ([#423](https://github.com/JulianKemmerer/PipelineC/issues/423));
+- short aliases, such as the board tops' `cpu = soc.cpu_status`, where they make the code
+  clearer.
+
 ### The bench
 
 M5 tests on the two boards as they are wired for StreamSoC, without rewiring them:
@@ -1537,7 +1642,6 @@ M6 is done when:
   come from the same leaf walk.
 - A UART or JTAG bridge, so host Python reads and writes registers by memory-map name.
 - The table-driven decoder, extension plugins (M first), a custom-instruction plugin, the optimized decoder netlist and the single-cycle datapath review, in the [RISC-V guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work). A manual trial of the optimized netlist on a radix-2 divider step (sky130, `abc -fast`) measured cells and delay falling from 1,249 and 10.7 ns to 754 and 5.8 ns, against 449 and 5.3 ns for hand-written flat VHDL; the 32-step divider met its goal in 77 pipeline stages against 81 without the netlist. `--coarse` under-measured the trial badly, so judge fine-grained gate netlists with the planned sweep.
-- Compile-time `getattr` on hardware structs, until a design needs it.
 
 ## Open questions
 
