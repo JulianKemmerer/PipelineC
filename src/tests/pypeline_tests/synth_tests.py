@@ -278,6 +278,36 @@ def get_tests() -> list:
                 requires=[riscv_gcc],
             )
         )
+    # The Arty A7-100T board top of the CPU bench: the checksum demo with traps,
+    # the run report, its VGA digits and the board's pins, on the A7-100T's
+    # committed cache.
+    tests.append(
+        _synth_test(
+            "riscv_board_arty",
+            [EXAMPLES_PYPELINE_DIR / "arty/riscv/riscv_top.py", "--comb"],
+            VIVADO,
+            requires=[riscv_gcc],
+        )
+    )
+    # The pico-ice board top of the CPU bench with the run report: the README's
+    # rv32ui/lui build, placed on the UP5K with unconstrained pins.
+    tests.append(
+        _synth_test(
+            "riscv_board_pico_ice",
+            [
+                EXAMPLES_PYPELINE_DIR / "pico_ice/riscv/riscv_top.py",
+                "--comb",
+                "-D", "PLL_CLK_MHZ=16.0",
+                "-D", "WITH_TRAPS=0",
+                "-D", "ISA_TEST=rv32ui/lui",
+                "-D", "IMEM_SIZE=256",
+                "-D", "DMEM_SIZE=16",
+                "-D", "UART_CLKS_PER_BIT=138",
+            ],
+            OPEN_TOOLS,
+            requires=[riscv_gcc],
+        )
+    )
     # End-to-end combinational sky130 timing, including both initialized memories.
     # The trap build runs the traps demo, whose CSR accesses keep the trap unit.
     for name, extra_args in (

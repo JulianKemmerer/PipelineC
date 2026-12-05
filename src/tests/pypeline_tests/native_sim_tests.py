@@ -860,6 +860,67 @@ def get_tests() -> list:
             requires=[riscv_gcc],
         )
     )
+    # The board tops' VGA run report: every font pixel of 32 digits, the
+    # backgrounds and blanking, and one frame written to the out_dir as a PNG.
+    tests.append(
+        Test(
+            "riscv_report_vga_test",
+            "native_sim",
+            [INST_DIR / "riscv_report_vga_test.py"],
+            needs_out_dir=True,
+            requires=[riscv_gcc],
+        )
+    )
+    # The Arty board top's checksum demo to its tohost pass, with the run report
+    # and its VGA renderer, the board's pin modules and the simulation-only
+    # lock and switch drivers. Native only: the cocotb testbench drives just the
+    # clock and reset pins, so the top's pll_locked input would stay undriven.
+    tests.append(
+        Test(
+            "riscv_board_arty_sim",
+            "native_sim",
+            [
+                PYPELINEC,
+                EXAMPLES_PYPELINE_DIR / "arty/riscv/riscv_top.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+            ],
+            needs_out_dir=True,
+            requires=[riscv_gcc],
+        )
+    )
+    # The pico-ice board top's rv32ui/lui build to its tohost pass, with the run
+    # report and its UART line. Native only, for the same reason.
+    tests.append(
+        Test(
+            "riscv_board_pico_ice_sim",
+            "native_sim",
+            [
+                PYPELINEC,
+                EXAMPLES_PYPELINE_DIR / "pico_ice/riscv/riscv_top.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+                "-D",
+                "PLL_CLK_MHZ=16.0",
+                "-D",
+                "WITH_TRAPS=0",
+                "-D",
+                "ISA_TEST=rv32ui/lui",
+                "-D",
+                "IMEM_SIZE=256",
+                "-D",
+                "DMEM_SIZE=16",
+                "-D",
+                "UART_CLKS_PER_BIT=138",
+            ],
+            needs_out_dir=True,
+            requires=[riscv_gcc],
+        )
+    )
     # Check the hello and echo firmware at the UART pins in native simulation.
     for program in ("hello", "echo"):
         tests.append(

@@ -1252,6 +1252,11 @@ Every test that compiles firmware requires the RISC-V gcc and skips without it
 | `riscv_reset_test` | `native_vs_vhdl_sim` (`--comb`) | reset returns the PC to the relocated IMEM base on the next cycle. The checksum demo boots again using relocated DMEM and finishes at the configured mailbox |
 | `riscv_halt_test` | `native_vs_vhdl_sim` (`--comb`) | two instances of a core with an empty map start on different cycles and independently reach EBREAK. A relocated core with an output-only map halts on a store, returns to its reset vector and exposes the peripheral's tick count without repeating the transfer |
 | `riscv_trap_test` | `native_vs_vhdl_sim` (`--comb`) | directed assembly checks fetch, load and store access faults with the mailbox in the core's map, cancellation of writes, EBREAK and the MIE/MPIE stack, read-only and absent CSRs, WFI, and `mtvec`/`mepc` alignment |
+| `riscv_report_vga_test` | `native_sim` | the board tops' run report on VGA, through `sim_call` of its pixel function: every font pixel of 32 digits holding all 16 hex digits, the running, pass and fail backgrounds, blanking, and one frame written to the output directory as a PNG |
+| `riscv_report_uart_test` | `native_vs_vhdl_sim` (`--comb`) | the run report and its UART line without a CPU: a scripted core status halts with an exit code and PC holding all 16 hex digits, and a UART checker reads two repeated lines back and compares them with the text computed from the report's rule. Both simulators print the same report line and bytes |
+| `riscv_board_arty_sim`, `riscv_board_pico_ice_sim` | `native_sim` | the Arty top's checksum demo and the pico-ice top's `rv32ui/lui` build to their exit stores, with the run report, the board pin modules and the simulation-only lock driver. Native only: the cocotb testbench drives only the clock and reset pins, so the tops' `pll_locked` input would stay undriven |
+| `riscv_board_arty` | `synth_vivado` | the Arty A7-100T board top: the checksum demo with traps, the run report, its VGA digits and the board's pins, on the part's committed cache |
+| `riscv_board_pico_ice` | `synth_open_tools` | the pico-ice board top's `rv32ui/lui` build from its README, with the run report and its UART line, placed on the UP5K with unconstrained pins |
 | `riscv_fit_arty`, `riscv_fit_pico_ice` | `synth_vivado`, `synth_open_tools` | the shared top without traps running rv32ui/lui with a success pin on Arty A7-35T and pico-ice UP5K FPGA parts |
 | `example_riscv_top` | `synth_device_models` (`--comb`) | the checksum demo's top without traps, with a 1,024-byte IMEM and a 2,048-byte DMEM, through sky130 synthesis |
 | `example_riscv_top_with_traps` | `synth_device_models` (`--comb`) | the same top with the trap unit enabled, running the traps demo so the trap unit sees CSR instructions |
@@ -1265,7 +1270,8 @@ a change that needs GHDL runs only the comparison set.
 ## pico-ice example coverage
 
 The pico-ice designs in [examples/pypeline/pico_ice](../examples/pypeline/pico_ice/README.md)
-have no simulation of their own, as the old PipelineC demos had none. Their blocks
+have no simulation of their own, as the old PipelineC demos had none. The exception is the
+RISC-V board top, whose tests are under [RISC-V CPU coverage](#risc-v-cpu-coverage). Their blocks
 (`include/pypeline/i2s`, `include/pypeline/net`) are checked at the byte level instead,
 in native simulation on one clock, and the whole `i2s_rx_eth_tx` design is built:
 
@@ -1897,6 +1903,13 @@ real-parse counterpart of the package-merge cases above.
   (1, 2, 3, 3, 2 bits). Decrypt's declarations must stay byte-identical. GHDL
   must analyze the package and the isolated `pick` (dynamic lane mux) file
   list.
+
+**Renamed parameters.** `keyword_renamed_param_reserved_known_issue` and
+`keyword_renamed_param_underscore_known_issue` (`known_issues`) pass a keyword argument
+for a parameter that Pypeline renames: `report`, a VHDL reserved word, and `value_`, with a
+trailing underscore. Both XFAIL while elaboration stops with "unexpected keyword
+argument"
+([inventory](issues_inventory.md#46-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration)).
 
 ## Module prefix coverage
 

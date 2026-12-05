@@ -1,5 +1,5 @@
 /* Toggle the four LEDs every BLINK_CYCLES CPU cycles, forever.
- * BLINK_CYCLES is defined by top.py. */
+ * BLINK_CYCLES is defined by soc.py. */
 
 #include "mem_map.h"
 

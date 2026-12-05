@@ -5668,7 +5668,7 @@ called, so declare the `@MAIN` that finishes after those whose last-cycle checks
 > ⚠ A `Wire[T]` that only simulation-only `@MAIN`s read gets no port, so synthesis removes
 > the hardware that computes it, and one that only they drive stops the build. Declare
 > such a value `Output[T]` or `Input[T]` to make it a top-level port
-> ([#416](issues_inventory.md#58-416i416-a-wire-that-only-a-simulation-only-main-reads-or-drives-gets-no-top-level-port)).
+> ([#416](issues_inventory.md#59-416i416-a-wire-that-only-a-simulation-only-main-reads-or-drives-gets-no-top-level-port)).
 
 ### `sim_print` — printf-style console output
 
@@ -5927,7 +5927,10 @@ Python names used for locals, parameters, functions, struct fields, global `Wire
 and instances are converted to legal VHDL basic identifiers. Leading/trailing
 underscores are normalized, repeated underscores collapse, and reserved words gain a
 suffix. Because VHDL names are case-insensitive, two source names in the same scope
-that differ only by case, or that normalize to the same identifier, are rejected.
+that differ only by case, or that normalize to the same identifier, are rejected. A
+parameter that is renamed this way can't take a keyword argument: pass it by position,
+or give it a name that is already legal
+([known issue](issues_inventory.md#46-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration)).
 
 `Input[T]` and `Output[T]` are different: their bare source names become top-level
 ports exactly, without a module prefix or silent normalization, so they must already be

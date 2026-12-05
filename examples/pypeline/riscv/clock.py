@@ -1,14 +1,15 @@
-"""The reset pin of the CPU's clock, and a cycle counter the firmware reads.
+"""The reset of the CPU's clock, and a cycle counter the firmware reads.
 
-Every MAIN of the example runs on the default clock and resets with `rst`.
-stream_soc's clock device is the PipelineC counterpart of the counter.
+Every device MAIN resets with `rst`. Each top drives it: top.py from its reset
+pin, a board top from its PLL's lock. stream_soc's clock device is the
+PipelineC counterpart of the counter.
 """
 
 from typing import NamedTuple
 from pypeline import *
 
-# Synchronous reset of the core and its devices.
-rst: Input[uint1_t] = make_reset()
+# Synchronous reset of the core and its devices, driven by the top.
+rst: Wire[uint1_t] = make_reset()
 
 
 @struct

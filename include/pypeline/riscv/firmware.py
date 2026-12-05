@@ -281,8 +281,9 @@ def build(
     `sources` are C or assembly files. `includes` are header directories.
     `defines` are C preprocessor definitions ("NAME" or "NAME=VALUE") for the
     dependency scan and the build. `bootstrap` adds the C startup, which runs
-    main and stores its return value to `tohost`; ISA tests bring their own
-    `_start`. `with_traps` enables Zicsr and defines WITH_TRAPS=1 for the
+    main and stores its return value to `tohost`, and links only the code and
+    data that main reaches; ISA tests bring their own `_start` and link
+    whole. `with_traps` enables Zicsr and defines WITH_TRAPS=1 for the
     sources. `mem_map` adds its generated mem_map.h and its devices' C
     sources. `name` is the project's directory under the output's software/
     folder.
@@ -308,11 +309,25 @@ def build(
     includes = [Path(os.path.abspath(include)) for include in includes]
     entry = "_bootstrap" if bootstrap else "_start"
     # Code generation flags are shared by the build, its dependency scan and
-    # the exported project.
+    # the exported project. One section per function and object lets a C
+    # program's link drop what it never references (see link_flags).
     arch_flags = ["-march=rv32i"]
     if with_traps:
         arch_flags = ["-march=rv32i_zicsr", "-DWITH_TRAPS=1"]
-    cflags = arch_flags + ["-mabi=ilp32", "-O2"] + [f"-D{define}" for define in defines]
+    cflags = (
+        arch_flags
+        + ["-mabi=ilp32", "-O2", "-ffunction-sections", "-fdata-sections"]
+        + [f"-D{define}" for define in defines]
+    )
+
+    # A C program, started by the bootstrap, links only the sections its
+    # entry point reaches, so the unused functions and constants of a device
+    # library stay out of IMEM and DMEM. A program with its own _start (the
+    # ISA tests) links whole: the riscv-tests signature region holds data the
+    # code never names, which a test harness reads by symbol.
+    link_flags = ["-nostdlib", "-nostartfiles"]
+    if bootstrap:
+        link_flags.append("-Wl,--gc-sections")
 
     # Files written into the project rather than copied from sources.
     generated = {
@@ -397,7 +412,8 @@ def build(
             (
                 "gcc",
                 cflags
-                + ["-nostdlib", "-nostartfiles", "-T", "link.ld"]
+                + link_flags
+                + ["-T", "link.ld"]
                 + objects
                 + ["-lgcc", "-o", "fw.elf"],
             )

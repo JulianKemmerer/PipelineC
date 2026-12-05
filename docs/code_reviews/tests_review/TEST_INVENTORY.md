@@ -2137,6 +2137,14 @@ No direct Python entry registered; see caller/build registrations. Registration(
 |---|---|
 | [test_keyword_calls_sim](../../../src/tests/pypeline_tests/inst/keyword_call_test.py#L49) | Keyword calls sim. |
 
+### inst/keyword_renamed_param_design.py
+
+Known-issue fixture registered as `known_issues:keyword_renamed_param_reserved_known_issue`
+and `known_issues:keyword_renamed_param_underscore_known_issue` (`-D FORM=...`). A keyword
+argument for a parameter Pypeline renames (`report`, `value_`) stops elaboration.
+`keyword_call_test.py` covers keyword binding for plain names only; a fixed version of
+this case belongs there.
+
 ### inst/latency_memory_unit_test.py
 
 Python entry registered; custom entrypoint/manual calls. Registration(s): `unit:latency_memory_unit_test`.
@@ -2612,6 +2620,19 @@ Python wrapper registered as `native_sim:riscv_console_print_test`. It runs
 `riscv_console_lines_design.py` (console line breaks with no CPU) and the shared
 top's `DEMO=hello` natively, and compares the lines printed during the cycles
 with the expected text.
+
+### inst/riscv_report_uart_test.py
+
+Hardware fixture registered as `native_vs_vhdl_sim:riscv_report_uart_test`. A
+scripted core status drives the board tops' run report with no CPU, and a UART
+checker reads two of `report_uart.py`'s repeated lines back against the text
+computed from the report's rule.
+
+### inst/riscv_report_vga_test.py
+
+Python wrapper registered as `native_sim:riscv_report_vga_test`. It calls
+`report_vga.report_pixel` with `sim_call` to check every font pixel of 32 digits,
+the backgrounds and blanking, and writes one frame as a PNG.
 
 ### inst/self_timed_factory_test.py
 
@@ -3364,7 +3385,7 @@ Python entry registered; module auto-discovery. Registration(s): `elab_introspec
 
 ### Registry changes after the snapshot
 
-The snapshot's counts and rows describe `ddd87701`. Registrations changed since: `global_wire_unshared_readback_known_issue` and `top_level_reader_order_known_issue` were fixed and promoted (their rows say where); added are `elab_introspect:global_wire_access_test`, `native_vs_vhdl_sim:global_wire_unshared_readback_test_comb`, `native_vs_vhdl_sim:global_wire_nested_split_test_comb`, `build_report_device_models:top_level_reader_order_test`, `synth_device_models:auto_fsm_no_pins_test`, `known_issues:c_inst_array_order_known_issue`, `unit:module_prefix_unit_test`, `build_report_device_models:module_prefix_build_test`, `elab_introspect:conditional_global_decl_test`, `known_issues:reversed_bit_slice_known_issue`, `known_issues:verilator_run_all_known_issue`, `native_vs_vhdl_sim:sim_print_hex_signed_test_comb`, `native_vs_vhdl_sim:sim_print_decimal_test_comb`, `native_vs_vhdl_sim:sim_finish_print_test_comb`, `build_report_device_models:sim_assert_fail_print_test`, `known_issues:sim_statement_call_trim_known_issue`, `native_vs_vhdl_sim:bit_store_test_comb`, `native_sim:bit_store_test`, `elab_introspect:bit_store_error_test`, `native_vs_vhdl_sim:stateless_caller_sim_state_test_comb`, `native_sim:stateless_caller_sim_state_loose_test`, `known_issues:stateful_operator_known_issue`, `known_issues:raw_mode_compound_local_known_issue`, `native_sim:sim_only_reg_state_test` and `known_issues:sim_input_cache_key_known_issue`. `sim_finish_debug_print_race_test` was fixed and promoted (its row says where), as were two known issues added after the snapshot: `known_issues:hex_negative_known_issue`, now `native_vs_vhdl_sim:sim_print_hex_signed_test_comb`, and `known_issues:native_bit_store_known_issue`, now `native_vs_vhdl_sim:bit_store_test_comb` (its design, `inst/native_bit_store_design.py`, is removed). `stateless_caller_sim_state_known_issue` was fixed and promoted too (its row says where; its design was renamed to `inst/stateless_caller_sim_state_test.py`). `diagram_test`, `reset_sweep_path_test`, `native_sim:sim_print_test`, `cocotb_verdict_test` (a `sim_assert` failing on the `sim_finish()` cycle) and `reset_sim_timeline_test` (the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset) each gained a case, and `module_compound_const_known_issue`'s design gained a fifth form (a struct taken from a module-level table by a loop). [REVIEW_MANIFEST.json](REVIEW_MANIFEST.json) is not regenerated and still lists the promoted `global_wire_unshared_readback_known_issue`, `top_level_reader_order_known_issue` and `stateless_caller_sim_state_known_issue`.
+The snapshot's counts and rows describe `ddd87701`. Registrations changed since: `global_wire_unshared_readback_known_issue` and `top_level_reader_order_known_issue` were fixed and promoted (their rows say where); added are `elab_introspect:global_wire_access_test`, `native_vs_vhdl_sim:global_wire_unshared_readback_test_comb`, `native_vs_vhdl_sim:global_wire_nested_split_test_comb`, `build_report_device_models:top_level_reader_order_test`, `synth_device_models:auto_fsm_no_pins_test`, `known_issues:c_inst_array_order_known_issue`, `unit:module_prefix_unit_test`, `build_report_device_models:module_prefix_build_test`, `elab_introspect:conditional_global_decl_test`, `known_issues:reversed_bit_slice_known_issue`, `known_issues:verilator_run_all_known_issue`, `native_vs_vhdl_sim:sim_print_hex_signed_test_comb`, `native_vs_vhdl_sim:sim_print_decimal_test_comb`, `native_vs_vhdl_sim:sim_finish_print_test_comb`, `build_report_device_models:sim_assert_fail_print_test`, `known_issues:sim_statement_call_trim_known_issue`, `native_vs_vhdl_sim:bit_store_test_comb`, `native_sim:bit_store_test`, `elab_introspect:bit_store_error_test`, `native_vs_vhdl_sim:stateless_caller_sim_state_test_comb`, `native_sim:stateless_caller_sim_state_loose_test`, `known_issues:stateful_operator_known_issue`, `known_issues:raw_mode_compound_local_known_issue`, `native_sim:sim_only_reg_state_test`, `known_issues:sim_input_cache_key_known_issue`, `native_sim:riscv_report_vga_test`, `native_vs_vhdl_sim:riscv_report_uart_test`, `native_sim:riscv_board_arty_sim`, `native_sim:riscv_board_pico_ice_sim`, `synth_vivado:riscv_board_arty`, `synth_open_tools:riscv_board_pico_ice`, `known_issues:keyword_renamed_param_reserved_known_issue` and `known_issues:keyword_renamed_param_underscore_known_issue`. `sim_finish_debug_print_race_test` was fixed and promoted (its row says where), as were two known issues added after the snapshot: `known_issues:hex_negative_known_issue`, now `native_vs_vhdl_sim:sim_print_hex_signed_test_comb`, and `known_issues:native_bit_store_known_issue`, now `native_vs_vhdl_sim:bit_store_test_comb` (its design, `inst/native_bit_store_design.py`, is removed). `stateless_caller_sim_state_known_issue` was fixed and promoted too (its row says where; its design was renamed to `inst/stateless_caller_sim_state_test.py`). `diagram_test`, `reset_sweep_path_test`, `native_sim:sim_print_test`, `cocotb_verdict_test` (a `sim_assert` failing on the `sim_finish()` cycle) and `reset_sim_timeline_test` (the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset) each gained a case, and `module_compound_const_known_issue`'s design gained a fifth form (a struct taken from a module-level table by a loop). [REVIEW_MANIFEST.json](REVIEW_MANIFEST.json) is not regenerated and still lists the promoted `global_wire_unshared_readback_known_issue`, `top_level_reader_order_known_issue` and `stateless_caller_sim_state_known_issue`.
 
 ### Review provenance
 

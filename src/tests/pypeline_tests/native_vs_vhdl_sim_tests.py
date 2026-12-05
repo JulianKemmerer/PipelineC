@@ -617,6 +617,25 @@ def get_tests() -> list:
                 requires=requires,
             )
         )
+    # The board tops' run report sends its UART line after the halt, past the
+    # end of their runs: a scripted core status drives the report, and a UART
+    # checker reads two of its lines back in both simulators.
+    tests.append(
+        Test(
+            "riscv_report_uart_test",
+            "native_vs_vhdl_sim",
+            [
+                PYPELINE_SIM_DEBUG,
+                INST_DIR / "riscv_report_uart_test.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+            ],
+            needs_out_dir=True,
+            requires=["ghdl"],
+        )
+    )
     return tests
 
 

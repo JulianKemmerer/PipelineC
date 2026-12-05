@@ -12,6 +12,9 @@
 #    # I2S PMOD on PMOD1 to Ethernet (RMII PHY on PMOD0), the PLL makes the I2S
 #    # master clock, see i2s_rx_eth_tx/i2s_rx_eth_tx_top.py
 #    make clean all PYPELINE_TOP_FILE=i2s_rx_eth_tx/i2s_rx_eth_tx_top.py PLL_CLK_MHZ=22.579 NEXTPNR_ARGS="--pre-pack i2s_rx_eth_tx/i2s_rx_eth_tx_clocks.py"
+#    # The RISC-V core running blinky, see riscv/README.md for each program's
+#    # command. PYPELINEC_ARGS adds design parameters (-D ...).
+#    make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D DEMO=blinky -D WITH_TRAPS=0 -D IMEM_SIZE=128 -D DMEM_SIZE=4 -D UART_CLKS_PER_BIT=138"
 #    # Program the FPGA, applies to all designs
 #    make prog_pico
 #
@@ -35,6 +38,8 @@ PYPELINE_TOP_FILE ?= $(TOP_NAME).py
 SV_TOP_FILE ?= $(TOP_NAME).sv
 # Only for designs with a BOARD design parameter: PICO or PICO2
 BOARD ?=
+# More pypelinec arguments, such as design parameters: -D NAME=VALUE ...
+PYPELINEC_ARGS ?=
 
 # Only one PLL producing one clock in design for now...
 PLL_CLK_MHZ ?= 25.0
@@ -78,6 +83,6 @@ gateware.bin: $(SV_TOP_FILE)
 
 # Pypeline design -> VHDL files listed in pypeline_output/vhdl_files.txt
 pypeline:
-	$(PYPELINEC) $(PYPELINE_TOP_FILE) --top pypeline_top --out_dir pypeline_output --comb --no_synth -D PLL_CLK_MHZ=$(PLL_CLK_MHZ) $(if $(BOARD),-D BOARD=$(BOARD)) > pypelinec.log
+	$(PYPELINEC) $(PYPELINE_TOP_FILE) --top pypeline_top --out_dir pypeline_output --comb --no_synth -D PLL_CLK_MHZ=$(PLL_CLK_MHZ) $(if $(BOARD),-D BOARD=$(BOARD)) $(PYPELINEC_ARGS) > pypelinec.log
 
 .SUFFIXES: .v .sv .asc .bin .uf2

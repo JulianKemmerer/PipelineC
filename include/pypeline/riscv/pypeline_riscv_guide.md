@@ -303,7 +303,11 @@ example drives its `passed` pin when that code equals 1. The upper word at
 In simulation the device also prints the code at the exit store, fails the run
 for any code other than 1 or a partial store, and otherwise ends it there.
 These statements build no hardware. Without them a passing simulation would
-run on to its cycle limit.
+run on to its cycle limit. Native simulation stops at that call, so a `@MAIN`
+that prints in the exit cycle must be declared before the core's
+([`sim_finish`](../../../docs/pypeline_guide.md#sim_assert--sim_finish--simulation-control)):
+the example's board tops import the run report
+([`run_report.py`](../../../examples/pypeline/riscv/run_report.py)) before `soc`.
 
 ## Memory map
 
@@ -382,8 +386,8 @@ Each handshake register can hold one additional byte.
 
 The example's [`console.py`](../../../examples/pypeline/riscv/console.py)
 connects those stream halves over four wires to its `console_main` on the
-CPU's clock and reset. Its pins are `uart_txd` and
-`uart_rxd`. Set `-D UART_CLKS_PER_BIT=...` to choose the bit period. The
+CPU's clock and reset. Its `uart_txd` and `uart_rxd` wires go to the top's
+UART pins. Set `-D UART_CLKS_PER_BIT=...` to choose the bit period. The
 default of 2 is the minimum for simulation. For a board clock, compute the
 divisor with `uart_clks_per_bit(clock_mhz, baud=115200)`. RX waits for a high
 sample after synchronization. The shared top can therefore simulate with
@@ -495,8 +499,14 @@ under `/opt/riscv/bin`.
 
 GCC scans each translation unit for dependencies, then compiles and links in
 a temporary project using relative source and include paths. Compilation uses
-`-march=rv32i -mabi=ilp32 -O2`. Linking uses `-nostdlib -nostartfiles -T link.ld`
-and `-lgcc`. Fixed object filenames keep ELF bytes stable across repeated imports.
+`-march=rv32i -mabi=ilp32 -O2 -ffunction-sections -fdata-sections`. Linking uses
+`-nostdlib -nostartfiles -T link.ld` and `-lgcc`. A C program started by the
+bootstrap also links with `-Wl,--gc-sections`, so its image keeps only the
+functions and data that `main` reaches: a program that calls `getchar` and
+`putchar` leaves out the rest of the console library. A program with its own
+`_start` (`bootstrap=False`, as the ISA tests) links whole, since the
+riscv-tests signature region holds data that the code never names. Fixed
+object filenames keep ELF bytes stable across repeated imports.
 
 When the map contributes C sources, GCC scans and compiles them using the
 same flags and include search paths as the program. The build asks GCC for

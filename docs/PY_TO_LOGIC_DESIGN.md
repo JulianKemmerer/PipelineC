@@ -6660,6 +6660,9 @@ VHDL basic identifiers are more restrictive than Python identifiers:
 **Where sanitization is applied:**
 
 - **Function parameters** (`_setup_inputs`): `arg.arg` is passed through `_hw_name`.
+  `_elab_call` checks a keyword argument's Python name against these sanitized
+  input names, so a keyword argument for a renamed parameter stops elaboration
+  ([known issue](issues_inventory.md#46-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration)).
 - **Annotated local variables** (`_elab_ann_assign`): `stmt.target.id` is passed through `_hw_name`.
 - **Implicit local declarations** (`_elab_assign`): `base_var` from `_parse_ref_toks` is registered via `_hw_name`.
 - **All path reads/writes** (`_parse_ref_toks`): the base `ast.Name.id` is passed through `_hw_name`.

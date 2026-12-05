@@ -33,6 +33,7 @@ PipelineC repo.
 | [top.py](top.py) | `make clean all` | Blinks the red channel of the RGB LED once a second |
 | [vga_top.py](vga_top.py) | `make clean all PYPELINE_TOP_FILE=vga_top.py` | 640x480 VGA test pattern on a 12-bit VGA PMOD plugged into PMOD0+PMOD1 |
 | [i2s_rx_eth_tx/i2s_rx_eth_tx_top.py](i2s_rx_eth_tx/i2s_rx_eth_tx_top.py) | `make clean all PYPELINE_TOP_FILE=i2s_rx_eth_tx/i2s_rx_eth_tx_top.py PLL_CLK_MHZ=22.579 NEXTPNR_ARGS="--pre-pack i2s_rx_eth_tx/i2s_rx_eth_tx_clocks.py"` | Audio from an I2S PMOD on PMOD1 sent as Ethernet frames through an RMII PHY on PMOD0, see [I2S audio to Ethernet](#i2s-audio-to-ethernet) |
+| [riscv/riscv_top.py](riscv/riscv_top.py) | `make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="..."`, with each program's arguments in [riscv/README.md](riscv/README.md) | The single-cycle RISC-V CPU running a blinky, a UART echo or a short ISA test, which reports its result on the RGB LED and the USB serial port |
 
 ## What the Makefile does
 
@@ -40,6 +41,8 @@ PipelineC repo.
    `pypeline_output/vhdl_files.txt`. The generated top-level module is named
    `pypeline_top` (`--top pypeline_top`). The `--comb --no_synth` flags skip
    Pypeline's own timing-driven synthesis runs, which a blinking LED doesn't need.
+   `PYPELINEC_ARGS` adds more `pypelinec` arguments, such as `-D NAME=VALUE` design
+   parameters.
 2. `icepll` writes `pll.v`, a PLL that makes `PLL_CLK_MHZ` from the board's 12 MHz clock.
 3. GHDL (as a Yosys plugin) reads the VHDL, Yosys reads the [top.sv](top.sv) wrapper and
    `pll.v`, and `synth_ice40` writes a `.json` netlist.
@@ -61,7 +64,9 @@ The top-level IO has to match across three files:
 using another of those pins is usually just one `Input`/`Output` declaration named after
 the pin in the `.py` design. Pins not in that list need adding to all three files. The
 `board.pico_ice.vga_pmod01` module that [vga_top.py](vga_top.py) imports declares its
-PMOD pins this way.
+PMOD pins this way, as `board.pico_ice.rgb_led` does for the RGB LED and
+`board.pico_ice.uart` for the UART on `ICE_25` (TX) and `ICE_27` (RX), which the RP2040
+bridges to a USB serial port.
 
 ## Clocks
 

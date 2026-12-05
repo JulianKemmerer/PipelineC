@@ -1,20 +1,22 @@
 """The board's LEDs, buttons and switches, as one memory-mapped device.
 
 The CPU writes the LEDs through the control registers and reads the buttons
-and switches through the status registers.
+and switches through the status registers. The top connects the three wires
+to its pins.
 """
 
 from typing import NamedTuple
 from pypeline import *
 
-leds: Output[uint4_t]
-buttons: Input[uint4_t]
-switches: Input[uint4_t]
+# To the top's LED pins, and from its button and switch pins.
+leds: Wire[uint4_t]
+buttons: Wire[uint4_t]
+switches: Wire[uint4_t]
 
 
 @struct
 class gpio_ctrl_regs_t(NamedTuple):
-    led: uint4_t  # drives the leds pins
+    led: uint4_t  # drives the leds wire
     padding: uint8_t[3]
 
 

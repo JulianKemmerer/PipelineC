@@ -1,0 +1,118 @@
+# pico-ice RISC-V board top
+
+[riscv_top.py](riscv_top.py) runs the [single-cycle RISC-V core](../../riscv/README.md)
+on the pico-ice, built with the [pico-ice example](../README.md)'s
+[Makefile](../Makefile), [top.sv](../top.sv) and [ice40.pcf](../ice40.pcf). The PLL in
+`top.sv` runs the core at its lowest rate, 16 MHz (`icepll` achieves 15.938 MHz), and
+the PLL's lock releases the reset. No button resets the CPU: reprogram the board to run
+the program again.
+
+Each program is its own bitstream, because the firmware is in the memories' contents.
+The iCE40 UP5K holds only small programs, so each build turns traps off
+(`WITH_TRAPS=0`) and sizes the instruction and data memories (`IMEM_SIZE`, `DMEM_SIZE`,
+in bytes) to the program.
+
+- **The RGB LED** shows bits 0 to 2 of the `gpio` LED register: red, green and blue.
+- **The console's UART** is on `ICE_25` (TX) and `ICE_27` (RX). The pico-ice's RP2040
+  bridges them to its second USB serial port, "iCE40 UART", at 115,200 baud. On Linux,
+  with no other USB serial device plugged in, that is `/dev/ttyACM1` (`/dev/ttyACM0` is
+  the RP2040's own); `ls -l /dev/serial/by-id/` shows both. `UART_CLKS_PER_BIT=138`
+  gives that rate at 16 MHz. For another `PLL_CLK_MHZ`, the build stops with an error
+  that names the right value.
+- **An ISA test build** (`-D ISA_TEST=...`) carries the run report
+  ([run_report.py](../../riscv/run_report.py)) and gives it the RGB LED. The LED is blue
+  while the CPU runs, green after a pass (exit code 1) and red after any other halt.
+  After the halt, the TX pin sends the report as one text line, repeated about once a
+  second ([report_uart.py](../../riscv/report_uart.py)):
+
+  ```
+  exit=00000001 cycles=0000001D sig=047C7E0C pc=0000008C
+  ```
+
+  That is the exit code, the cycle count, the signature and the PC, eight hex digits
+  each. The cycle count is the number of executed cycles, the halt cycle included. The
+  signature folds in the PC of each of those cycles:
+  `sig = ((sig << 1) ^ (0x04C11DB7 if sig[31] else 0)) ^ pc`, starting from 0. Other
+  programs carry no report.
+
+## Commands
+
+From `examples/pypeline/pico_ice/`, with `OSS_CAD_SUITE` set as the
+[pico-ice example](../README.md#build-and-program) describes and the RISC-V GCC
+installed as the [RISC-V example](../../riscv/README.md) describes. Build one program,
+then program the board:
+
+```sh
+# Blink
+make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D DEMO=blinky -D WITH_TRAPS=0 -D IMEM_SIZE=128 -D DMEM_SIZE=4 -D UART_CLKS_PER_BIT=138"
+# UART echo
+make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D DEMO=echo_loop -D WITH_TRAPS=0 -D IMEM_SIZE=256 -D DMEM_SIZE=16 -D UART_CLKS_PER_BIT=138"
+# Run report of the rv32ui/lui ISA test
+make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D ISA_TEST=rv32ui/lui -D WITH_TRAPS=0 -D IMEM_SIZE=256 -D DMEM_SIZE=16 -D UART_CLKS_PER_BIT=138"
+
+make prog_pico
+```
+
+`--timing-allow-fail` lets `nextpnr` write the bitstream although its timing estimate
+for the core is below 16 MHz
+([CPU planning](../../../../docs/cpu_planning.md#clocks-reset-and-pins)); the bench
+shows whether the chip runs at 16 MHz. A clock too fast for the core shows as a hang,
+garbled serial text or a report line that differs from the one above.
+
+Each `make clean all` replaces the previous design's build in this directory,
+`gateware.bin` included.
+
+### Native simulation
+
+From the repository root, with `OUT` a scratch directory outside the source tree, the
+same build runs in native simulation:
+
+```sh
+./src/pypelinec examples/pypeline/pico_ice/riscv/riscv_top.py --sim --comb --run all --out_dir "$OUT/pico_lui" -D PLL_CLK_MHZ=16.0 -D ISA_TEST=rv32ui/lui -D WITH_TRAPS=0 -D IMEM_SIZE=256 -D DMEM_SIZE=16 -D UART_CLKS_PER_BIT=138
+```
+
+An ISA test prints its run report at the halt, which the board must send:
+
+```
+[SIM DEBUG PRINT: .../run_report.py:88]: exit=00000001 cycles=0000001D sig=047C7E0C pc=0000008C
+```
+
+Blink and the echo never halt. Run them for a set number of cycles, such as
+`--run 500` with `-D BLINK_CYCLES=100` for blink; each change of the RGB LED prints as
+`RGB LED <red><green><blue>`, 1 for a lit color. The first line, `RGB LED 111` in cycle
+0, is the power-up value of the LED pins' registers. The simulated RX pin stays idle, so
+the echo receives nothing.
+
+## Checklist
+
+| Program | Passes when |
+|---|---|
+| Blink | The RGB LED blinks white, toggling every 0.31 s (`BLINK_CYCLES`, 5,000,000 cycles at 15.938 MHz) |
+| UART echo | `python3 riscv/echo_check.py` prints `PASS`. It sends `Hello World` and a newline to `/dev/ttyACM1` (another port as its argument) and expects `hELLO wORLD` back; it needs pyserial (`pip3 install pyserial`). Typing in a serial terminal, such as `picocom -b 115200 /dev/ttyACM1`, checks the same by hand: each letter comes back with its case swapped |
+| Run report (`rv32ui/lui`) | The RGB LED is green, and a serial terminal on `/dev/ttyACM1` shows the line above about once a second |
+
+The line is the board top's native simulation's, with the firmware built by
+riscv32-unknown-elf-gcc 12.1.0. Another toolchain can produce other code, and so
+another cycle count and signature: then the board must match the line its own native
+simulation prints.
+
+## Afterwards: the audio design
+
+The bench's pico-ice normally runs the
+[I2S audio to Ethernet](../README.md#i2s-audio-to-ethernet) design. To put it back,
+rebuild and program it from `examples/pypeline/pico_ice/`:
+
+```sh
+make clean all PYPELINE_TOP_FILE=i2s_rx_eth_tx/i2s_rx_eth_tx_top.py PLL_CLK_MHZ=22.579 NEXTPNR_ARGS="--pre-pack i2s_rx_eth_tx/i2s_rx_eth_tx_clocks.py"
+make prog_pico
+```
+
+If `nextpnr` stops with `FAIL at 50.00 MHz`, another placement seed may meet timing
+([Timing](../README.md#i2s-audio-to-ethernet)). To skip the rebuild, copy the audio
+design's `gateware.bin` out of this directory before the first RISC-V build
+(`cp gateware.bin ~/pico_ice_audio.bin`) and program the copy afterwards with the
+`prog_pico` rule's command:
+
+```sh
+sudo $OSS_CAD_SUITE/bin/dfu-util -d 1209:b1c0 -a 1 -D ~/pico_ice_audio.bin -R
+```

@@ -336,9 +336,10 @@ there is no shared source, so the C side has to be generated:
 - **No general Arty board module.** `include/board/arty.h` lets each device pick pin
   directions with `#define JA_0_OUT` and friends, including `_o`/`_i`/`_t` triples for the
   camera's bidirectional SIO_D pin. Pypeline has `board.arty.part35t`/`part100t`,
-  `board.arty.clocks` (the 100 MHz pin as a named clock) and fixed modules for two VGA PMOD
-  pairs, plus `examples/pypeline/arty` (an MMCM in `board.vhd`, with the PLL lock made
-  into a reset). A device can declare its own `Input`/`Output` ports with the board pin
+  `board.arty.clocks` (the 100 MHz pin as a named clock), fixed modules for two VGA PMOD
+  pairs and for the on-board LEDs, RGB LED 0, switches and buttons (`board.arty.leds`,
+  `rgb_led0`, `switches`, `buttons`), plus `examples/pypeline/arty` (an MMCM in
+  `board.vhd`, with the PLL lock made into a reset). A device can declare its own `Input`/`Output` ports with the board pin
   names, but that ties the device to specific pins.
 - **Board tops can choose ports by condition.** Declare the selected pins inside a
   [module-level `if`](pypeline_guide.md#choosing-board-pins).

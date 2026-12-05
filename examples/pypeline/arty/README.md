@@ -5,6 +5,8 @@ Builds a Pypeline design into a bitstream for the
 (Xilinx Artix-7 FPGA) with Vivado. [top.py](top.py) blinks RGB LED 0 and draws a
 640x480 VGA test pattern on a 12-bit VGA PMOD plugged into PMOD headers JA and JB. It is
 the Pypeline version of the [PipelineC Arty examples](../../arty).
+[riscv/](riscv/README.md) runs the single-cycle RISC-V CPU on the Arty A7-100T, with its
+results on the LEDs and a VGA monitor.
 
 For the bigger picture see
 [Getting Started on a Dev Board](../../../docs/README.md#getting-started-on-a-dev-board).
