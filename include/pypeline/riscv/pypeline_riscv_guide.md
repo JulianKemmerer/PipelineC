@@ -581,7 +581,7 @@ The native and GHDL runs compare both lines cycle by cycle.
 
 These extensions are not built yet.
 
-- **Fix [#402](../../../docs/issues_inventory.md#35-402i402-a-module-level-struct-or-array-constant-used-directly-in-a-hardware-function-does-not-elaborate) first.** The decoder's rows hold
+- **Fix [#402](../../../docs/issues_inventory.md#37-402i402-a-module-level-struct-or-array-constant-used-directly-in-a-hardware-function-does-not-elaborate) first.** The decoder's rows hold
   control-struct constants, so `c = ctrl` from a module-level table must elaborate. The
   typed-local workaround (`k: ctrl_t = ctrl`) works, but the table should read the way the
   guide says module-level constants work.

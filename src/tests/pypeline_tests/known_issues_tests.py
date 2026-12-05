@@ -514,6 +514,98 @@ def get_tests() -> list:
             requires=["ghdl", "yosys", "verilator"],
         )
     )
+    # Vivado --comb builds of a MAIN whose registers are reached only through
+    # paths with no timing requirement: VIVADO.PARSE_EXTRA_PATHS stops with
+    # "could not convert string to float: ''" on the empty slack Vivado
+    # reports for them. One registration per form, since the first crash ends
+    # the run: async_wire (one register sampling an async wire from another
+    # clock) and mmcm (an MMCM in raw vhdl(), whose feedback path is
+    # unconstrained). Needs Vivado: without it the build also fails, so read
+    # the log for the ValueError. About 1.5 min each on the A7-100T part.
+    for form in ("async_wire", "mmcm"):
+        tests.append(
+            Test(
+                name=f"vivado_unconstrained_main_path_{form}_known_issue",
+                category="known_issues",
+                cmd=[
+                    PYPELINEC,
+                    INST_DIR / "vivado_unconstrained_main_path_design.py",
+                    "-D",
+                    f"FORM={form}",
+                    "--comb",
+                    "--part",
+                    "xc7a100tcsg324-1",
+                ]
+                + SYN_TOOL_ARGS["vivado"],
+                needs_out_dir=True,
+                expect_fail=True,
+                syn_tool="vivado",
+            )
+        )
+    # A Quartus build of three clocks: SYN.WRITE_CLK_CONSTRAINTS_FILE joins the
+    # three set_clock_groups commands on one line, Quartus ignores them, times
+    # the async crossing, and QUARTUS.PathReport stops with "Multiple clocks in
+    # path report?". Needs Quartus: read the log for that line. About 1.5 min.
+    tests.append(
+        Test(
+            name="quartus_three_clock_groups_known_issue",
+            category="known_issues",
+            cmd=[
+                PYPELINEC,
+                INST_DIR / "quartus_three_clock_groups_design.py",
+                "--comb",
+            ]
+            + SYN_TOOL_ARGS["quartus"],
+            needs_out_dir=True,
+            expect_fail=True,
+            syn_tool="quartus",
+        )
+    )
+    # A called function defined at an indented level (under a module-level
+    # if, or inside a factory) stops elaboration with "IndentationError:
+    # unexpected indent" when a multi-line string in its body (raw vhdl()
+    # text, a docstring) has lines further left than its def: the
+    # textwrap.dedent in _elaborate_live_func cannot remove the def's
+    # indentation. One registration per form: elaboration stops at the first
+    # error.
+    for form in ("if_block", "factory", "docstring"):
+        tests.append(
+            Test(
+                name=f"indented_func_string_{form}_known_issue",
+                category="known_issues",
+                cmd=[
+                    PYPELINEC,
+                    INST_DIR / "indented_func_string_design.py",
+                    "--comb",
+                    "--no_synth",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+            )
+        )
+    # The same function with Reg state in native simulation: the Reg rewrite's
+    # re-parse fails the same way, is skipped, and the untransformed body
+    # stops with an UnboundLocalError on its first register read.
+    tests.append(
+        Test(
+            name="indented_func_string_stateful_native_known_issue",
+            category="known_issues",
+            cmd=[
+                PYPELINEC,
+                INST_DIR / "indented_func_string_design.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "3",
+                "-D",
+                "FORM=stateful",
+            ],
+            needs_out_dir=True,
+            expect_fail=True,
+        )
+    )
     # (native_bit_store_known_issue was here while native sim raised on a
     # bit-slice assignment, x[hi:lo] = v (#408). Fixed: it is
     # native_vs_vhdl_sim's bit_store_test.py, which also covers the

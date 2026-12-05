@@ -344,8 +344,10 @@ there is no shared source, so the C side has to be generated:
   [module-level `if`](pypeline_guide.md#choosing-board-pins).
 - **No `FUNC_BLACKBOX`.** The TEMAC Ethernet IP is a `__vhdl__` component in C, marked
   `FUNC_BLACKBOX` so timing synthesis replaces it with IO registers. Pypeline has no such
-  marker, and what its timing synthesis does with an unresolved vendor component inside
-  `vhdl()` has not been tested. The workaround is the one the DDR3 already uses: instantiate
+  marker. Vendor primitives inside `vhdl()` (a PLL and its `BUFG`) resolve in Vivado and
+  nextpnr and are timed ([bitstream planning](bitstream_planning.md#spikes)), but what
+  timing synthesis does with an IP core whose files are not in the run has not been
+  tested. The workaround is the one the DDR3 already uses: instantiate
   the IP in the board's `board.vhd` and connect it through `@MAIN` ports.
 
 ## 11. Small language gaps and bugs

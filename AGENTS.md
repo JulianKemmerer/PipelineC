@@ -256,7 +256,7 @@ Test commands are under [Testing](#testing).
   `register`, `next`, `block`, `open`, `range`, `wait`, `file`, `label`, `null` or
   another reserved word. VHDL ignores case, so a member must not match a parameter of a
   function using it either: `READ_DATA` next to a `read_data` port fails GHDL
-  ([#358](docs/issues_inventory.md#28-358i358-enum-member-names-clash-with-other-vhdl-names)).
+  ([#358](docs/issues_inventory.md#30-358i358-enum-member-names-clash-with-other-vhdl-names)).
   Struct fields and locals are renamed instead (`next` becomes `next_v`); locals warn,
   so grep logs for `not a legal VHDL identifier` rather than trusting the exit code.
 - **Ternary branches must have identical types:** a bare literal gets its minimum width,

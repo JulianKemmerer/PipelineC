@@ -93,7 +93,9 @@ Principles:
 - **One command per run.** Every `pypelinec` run on a CPU top compiles the firmware
   during the design import, so one command builds the software and builds, simulates or
   synthesizes the hardware. For a board, that command ends at the final VHDL, and the
-  user runs the vendor flow by hand. Each milestone keeps this as more of the firmware's
+  user runs the vendor flow by hand until [M6](#m6-board-level-integration) adds
+  `--bit_gen` ([bitstream planning](bitstream_planning.md)). Each milestone keeps this
+  as more of the firmware's
   inputs come from the hardware
   ([One command and the build order](#one-command-and-the-build-order)).
 - **Standard tools.** The RISC-V GCC toolchain and the official
@@ -233,7 +235,7 @@ Run these commands from the example directory with `pypelinec` on PATH.
 | UART hello | `pypelinec top.py --sim --comb --run all -D DEMO=hello` |
 | M1's core, without traps | `pypelinec top.py --sim --comb --run all -D WITH_TRAPS=0` |
 | Prebuilt ELF | `pypelinec top.py --sim --comb --run all -D FIRMWARE=app.elf` |
-| Board VHDL, from M5 | `pypelinec board_top.py`; the vendor flow after it is manual ([M5](#m5-hardware-bring-up)), until [M6](#m6-board-level-integration) runs it |
+| Board VHDL, from M5 | `pypelinec board_top.py`; the vendor flow after it is manual ([M5](#m5-hardware-bring-up)), until [M6](#m6-board-level-integration) runs it with `--bit_gen` ([bitstream planning](bitstream_planning.md#command-line)) |
 
 Each of these compiles the firmware while it imports the design, and a run that imports
 the design twice compiles it twice ([Spikes](#spikes)). Only a project with its own
@@ -304,7 +306,8 @@ Four rules keep each run one command:
   alongside the other interface libraries.
 - `examples/pypeline/riscv/`: the top level, one file per device beside the core, and
   the demo firmware in `software/`; from M5, the board wrappers and Makefiles; from M6,
-  the board descriptions that replace them.
+  board tops that import the board modules of `include/pypeline/board/` instead
+  ([bitstream planning](bitstream_planning.md#pins-in-board-modules)).
 - Tests: fixtures in `src/tests/pypeline_tests/inst/`, registered as
   [RISC-V CPU coverage](pypeline_TESTS.md#risc-v-cpu-coverage) describes.
   Firmware tests use a callable `Test.requires` check that shares gcc discovery
@@ -326,7 +329,7 @@ Four rules keep each run one command:
 | [M3](#m3-memory-mapped-control-and-status-registers) | Memory map with struct registers for LEDs, buttons and a cycle counter; handshake registers (`MM_STREAM`) for FIFOs; C header export with the polling helpers | Nothing: [#382](https://github.com/JulianKemmerer/PipelineC/issues/382), which it needed, is fixed | Done. Firmware reads and writes every field of the mapped structs, checked field by field, and the FIFO loopback through handshake registers passes, in native simulation and GHDL |
 | [M4](#m4-console-and-uart) | Console MMIO device, UART and firmware library | Nothing (#382 is fixed) | Done. Hello prints in native simulation, and the hello and echo UART tests agree with GHDL cycle by cycle |
 | [M5](#m5-hardware-bring-up) | Arty bring-up with results on LEDs and a VGA monitor, then pico-ice blink and UART echo | Nothing ([#404](https://github.com/JulianKemmerer/PipelineC/issues/404) is fixed) | Programs on Arty show the cycle count and control-flow signature of their native simulation; blink and echo run on pico-ice ([M5 exit criteria](#m5-exit-criteria)) |
-| [M6](#m6-board-level-integration) | Board descriptions that supply the clock, reset, pins and constraints, and a board top generated from them; the vendor flow run through to a bitstream | M5 done, and a survey of existing board descriptions (such as LiteX's) that picks the source of the board data | One command per board builds the bitstream for the same firmware on Arty and on pico-ice, with no hand-written board top or constraint file |
+| [M6](#m6-board-level-integration) | RISC-V board tops built to bitstreams by one command, on the board modules, PLL clocks and vendor flows of [bitstream planning](bitstream_planning.md) | M5 done, and bitstream planning's phases 1 to 4 | One command per board builds the bitstream for the same firmware on Arty and on pico-ice, with no hand-written board top or constraint file |
 
 ## M0: Audit
 
@@ -440,7 +443,7 @@ runs the C demo, a selected ISA test or a prebuilt ELF. The core works around:
   array;
 - [#71](https://github.com/JulianKemmerer/PipelineC/issues/71): bind a call's result to a
   local before reading its fields;
-- [a local first assigned inside an `if`](issues_inventory.md#37-411i411-a-local-first-assigned-inside-a-runtime-if-is-unknown-after-the-if):
+- [a local first assigned inside an `if`](issues_inventory.md#39-411i411-a-local-first-assigned-inside-a-runtime-if-is-unknown-after-the-if):
   declare it before the `if` or ternary that assigns it.
 
 ### Core
@@ -1119,7 +1122,7 @@ M4 meets all four exit criteria.
 
 M5's board tops take every pin from the board modules in `include/pypeline/board/`.
 The modules can choose pins under a module-level `if`, as
-[M6](#m6-board-level-integration)'s board descriptions will. Watch Vivado's log for `TIMING LOOPS!`
+[M6](#m6-board-level-integration)'s board modules will. Watch Vivado's log for `TIMING LOOPS!`
 ([#318](https://github.com/JulianKemmerer/PipelineC/issues/318): Vivado removes logic it
 treats as a timing loop, cause unknown).
 
@@ -1147,8 +1150,10 @@ treats as a timing loop, cause unknown).
   button. The per-board clock and PLL setup is [M6](#m6-board-level-integration)'s.
 - **Board pins from the board library:** each board top imports every pin it uses from
   a module in `include/pypeline/board/`, and declares none itself. The ports keep the
-  names of the board's constraint file (Digilent's master `.xdc`, `ice40.pcf`), the names
-  [M6](#m6-board-level-integration)'s `--pins` build needs. M5 uses the existing
+  names of the board's constraint file (Digilent's master `.xdc`, `ice40.pcf`), which
+  M5's wrappers and constraint files connect by name. [M6](#m6-board-level-integration)
+  generates the constraints from pins the modules declare
+  ([bitstream planning](bitstream_planning.md#pins-in-board-modules)). M5 uses the existing
   `board.arty.part100t`, `board.arty.vga_pmod_ja_jb` and `board.pico_ice.rgb_led`, and
   adds the modules that are missing, in the same style:
   - Arty: the green LEDs (`led`), RGB LED 0 (`led0_r`, `led0_g`, `led0_b`), the
@@ -1160,14 +1165,14 @@ treats as a timing loop, cause unknown).
   `pll_locked` from `board.vhd`, `pll_clk` and `pll_locked` from `top.sv`.
 
   `board.arty.vga_pmod_ja_jb` names its ports `ja_0` to `jb_5`, where the `.xdc` has
-  `ja[0]` to `jb[5]`. `board.vhd`'s port map bridges the two in M5; M6 reconciles them
-  for `--pins`.
+  `ja[0]` to `jb[5]`. `board.vhd`'s port map bridges the two in M5; in M6 the generated
+  constraints place the module's own ports, so no names need to match.
 - **Final VHDL, then by hand:** the `pypelinec` command builds the firmware and writes
   the final VHDL. The vendor flow and programming then run as in the board examples
   ([Building and programming](#building-and-programming)). Rebuild the bitstream after
   every firmware edit, because the firmware is in the IMEM and DMEM contents.
-  [M6](#m6-board-level-integration) generates the wrapper and runs the vendor flow from
-  the build.
+  [M6](#m6-board-level-integration) runs the vendor flow from the build, with no
+  wrapper ([bitstream planning](bitstream_planning.md)).
 - **Simulation:** the bench checks need no simulation. The M5 session runs each
   checklist program's board top once in native simulation and records its
   [run report](#run-report) in the README, which the board's report must equal. Each new
@@ -1383,55 +1388,49 @@ Arty console with one small rewiring step. The tests above do not assume one.
 
 ## M6: Board-level integration
 
-**Before it starts:** M5 is done, so the hand-written board tops, constraint files and
-vendor flows exist for two boards and show what a generator has to write. Then a survey
-picks where per-board data comes from. It compares the following, and records the
-decision with its dependency and licence cost:
+**Before it starts:** M5 is done, so the hand-written board tops, wrappers and vendor
+flows exist for both boards and show what the one-command build must reproduce. And
+[bitstream planning](bitstream_planning.md)'s phases 1 to 4 have landed: pins in board
+modules, generated constraint files, `--bit_gen` with the iCE40 and Vivado flows, and
+PLL factories with board clock modules. The board-data survey this milestone asked for
+is in [bitstream planning](bitstream_planning.md#survey-of-other-hdls-board-layers):
+board data stays in Pypeline board modules.
 
-- **LiteX's [litex-boards](https://github.com/litex-hub/litex-boards):** one Python
-  platform file per board, listing the part, the default clock, the pins with their IO
-  standards, and the connectors. It could be read as data, with no LiteX dependency in
-  the generated design.
-- **This repository's own pin groups:** `include/pypeline/board/` already has
-  per-board pin and clock modules (`arty`, `pico_ice`, `pico2_ice`), and M5 adds every
-  pin its board tops use.
-- **A Pypeline-native description** that either of the above converts into.
+What M6 adds for the CPU:
 
-Pypeline supplies the whole board top. A board description gives the build what M5
-wrote by hand: the part and package, the clock pin and frequency, the PLL or MMCM
-parameters, the reset made from the lock signal, the pin names with IO standards, and
-the vendor flow. `pypelinec` writes the board top and the constraint file, and runs the
-flow through to a bitstream with `--pins`.
-
-- **Board description:** per board, a Python object with the part, clock, reset source,
-  PLL settings, pin groups and the vendor flow. The CPU top names the devices it
-  maps, and the board description says which pins back them (LEDs, buttons,
-  switches, UART). The top then holds no pin names.
-- **Generated board top and constraints:** the clock input, the PLL or MMCM, the reset
-  from its lock signal and the pin constraints, in the board's own format (`.xdc` for
-  Arty, `.pcf` for pico-ice). They replace the `board.vhd`, `top.sv` and constraint
-  files that M5 uses from the board examples.
-- **Vendor flow from the build:** `--pins` already runs the OpenXC7 and Gowin flows to
-  a bitstream. M6 extends the same path to the flows M5 used (Vivado for Arty and
-  nextpnr-ice40 for pico-ice), through the one decision point in `SYN.py` that every
-  backend already calls, not per backend. If per-backend work turns out to be needed,
-  the plan says so before the work starts.
+- **Board tops from board modules:** each RISC-V board top imports the shared CPU
+  module, the board's clock module and the pin modules of the devices it maps, and
+  declares no pins itself. The Arty runs on the 25 MHz clock of a `PLLE2_BASE`, still
+  shared by the CPU and the VGA pixel clock; the pico-ice on the 16 MHz clock (15.9375
+  MHz achieved). Each clock's reset comes from its PLL's lock through two registers, as
+  M5's does.
+- **Devices to pins:** the CPU top names the devices it maps (LEDs, switches, buttons,
+  the VGA PMOD, the UART), and the board's pin modules back them. The top then holds no
+  pin names.
 - **Firmware rebuilds:** an edit to the firmware reruns the one command, because the
   firmware is in the IMEM and DMEM contents. The up-to-date check already declares the
   firmware files.
-- **Second board as the test of generality:** a board added from its description alone,
-  with no new generator code.
+- **Timing:** `nextpnr` estimates the core below 16 MHz on the UP5K
+  ([Clocks, reset and pins](#clocks-reset-and-pins)), and a build that fails timing writes
+  no bitstream ([bitstream planning](bitstream_planning.md#command-line)). So the
+  pico-ice board top uses a clock whose estimate passes, chosen from M5's bench result:
+  the RP2040's 12 MHz on `ICE_35` without the PLL, or a faster core. M5's manual flow
+  keeps its `--timing-allow-fail`.
+- **Native simulation:** a board top with its PLL names two clocks, which native
+  simulation refuses ([bitstream planning](bitstream_planning.md#simulation)). Each
+  checklist program runs natively through the simulation top, which has the same logic
+  with the board's clocking left out. M5's board tops, which have no PLL in the design,
+  keep running as they do.
 
 M6 is done when:
 
 - one `pypelinec` command per board turns the firmware of M5's hardware tests into a
   bitstream for Arty and for pico-ice, and the result matches M5's
-  hand-built bitstreams in utilization and timing;
+  hand-built bitstreams in utilization, timing and the bench checks;
 - no board top, PLL wrapper or constraint file for those boards is written by hand;
-- a third board is added with a description only;
-- each generated board top has a registered synthesis test;
-- the guide documents the board description and the example README replaces its manual
-  steps with the one command.
+- each RISC-V board top has a registered synthesis test;
+- the READMEs of `examples/pypeline/arty/riscv/` and `examples/pypeline/pico_ice/riscv/`
+  replace their manual steps with the one command.
 
 ## Deferred
 
@@ -1461,4 +1460,5 @@ M6 is done when:
 
 ## Open questions
 
-There are no outstanding design questions for M1 to M5.
+There are no outstanding design questions for M1 to M5. M6's are in
+[bitstream planning](bitstream_planning.md#open-questions).

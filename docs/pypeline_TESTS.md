@@ -2026,8 +2026,8 @@ registration per way a value is produced.
 | `sim_print_char_array_line_buffer_comb` | `native_vs_vhdl_sim` (`--comb`) | a byte ROM drained through a character register, the console line printer's shape: short, CR LF, exactly full, overfull and empty lines |
 | `sim_assert_fail_print_test` | `build_report_device_models` | the failing assertion's message prints a padded character array without its NULs in both simulators |
 | `sim_print_test` | `native_sim` | without GHDL: native text after an element store, and after a whole assignment followed by element stores |
-| `sim_print_char_array_grid_known_issue` | `known_issues` | interpolating a whole `char_t[2][4]` produces VHDL that GHDL rejects ([inventory](issues_inventory.md#43-printing-a-whole-multidimensional-character-array-produces-invalid-vhdl)) |
-| `char_array_compound_literal_struct_known_issue`, `char_array_compound_literal_grid_known_issue` | `known_issues` | a string literal in a struct constructor or a list of rows stops elaboration ([inventory](issues_inventory.md#36-362i362-unsupported-python-constructs-crash-with-internal-errors)) |
+| `sim_print_char_array_grid_known_issue` | `known_issues` | interpolating a whole `char_t[2][4]` produces VHDL that GHDL rejects ([inventory](issues_inventory.md#45-printing-a-whole-multidimensional-character-array-produces-invalid-vhdl)) |
+| `char_array_compound_literal_struct_known_issue`, `char_array_compound_literal_grid_known_issue` | `known_issues` | a string literal in a struct constructor or a list of rows stops elaboration ([inventory](issues_inventory.md#38-362i362-unsupported-python-constructs-crash-with-internal-errors)) |
 
 ## `native_vs_vhdl_sim` probe rules
 

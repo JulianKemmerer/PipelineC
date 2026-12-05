@@ -91,7 +91,7 @@ class result_src_t(IntEnum):
     No member may share a name, in any case, with a port of a function that
     uses it: result_mux's `alu_result` and `read_data` ports would hide
     members named ALU_RESULT and READ_DATA in the generated VHDL. See
-    docs/issues_inventory.md#28-358i358-enum-member-names-clash-with-other-vhdl-names.
+    docs/issues_inventory.md#30-358i358-enum-member-names-clash-with-other-vhdl-names.
     """
 
     ALU = 0  # execute's result: arithmetic, LUI and AUIPC

@@ -662,7 +662,7 @@ def abs_val(x: int32_t) -> int32_t:
 > build stops with `Unknown name`. Native simulation accepts it. Write
 > `result: int32_t` (or `result: int32_t = x`, as above) first. A ternary that
 > introduces a name, `out = a if c else b`, needs its annotation for the same reason.
-> See [#411](issues_inventory.md#37-411i411-a-local-first-assigned-inside-a-runtime-if-is-unknown-after-the-if).
+> See [#411](issues_inventory.md#39-411i411-a-local-first-assigned-inside-a-runtime-if-is-unknown-after-the-if).
 
 #### `match` → `if`/`elif` chain
 
@@ -2198,7 +2198,7 @@ from pypeline import register_operator, register_left_operator, register_unary_o
 An implementation is combinational: one with `Reg` state stops the build with an internal
 `KeyError`, and native simulation gives all its uses one state. Call a stateful function
 directly instead of through an operator
-([known issue](issues_inventory.md#39-414i414-an-operator-implementation-with-reg-state-crashes-elaboration-and-native-simulation-gives-all-its-uses-one-state)).
+([known issue](issues_inventory.md#41-414i414-an-operator-implementation-with-reg-state-crashes-elaboration-and-native-simulation-gives-all-its-uses-one-state)).
 
 `lhs_t`/`rhs_t`/`operand_t` can also be a **type matcher** (`any_uint_t`, `any_int_t`,
 `any_integer_t`, `uint_upto(n)`, `int_upto(n)`), so that one registration covers every
@@ -5668,7 +5668,7 @@ called, so declare the `@MAIN` that finishes after those whose last-cycle checks
 > ⚠ A `Wire[T]` that only simulation-only `@MAIN`s read gets no port, so synthesis removes
 > the hardware that computes it, and one that only they drive stops the build. Declare
 > such a value `Output[T]` or `Input[T]` to make it a top-level port
-> ([#416](issues_inventory.md#55-416i416-a-wire-that-only-a-simulation-only-main-reads-or-drives-gets-no-top-level-port)).
+> ([#416](issues_inventory.md#58-416i416-a-wire-that-only-a-simulation-only-main-reads-or-drives-gets-no-top-level-port)).
 
 ### `sim_print` — printf-style console output
 
@@ -5935,7 +5935,7 @@ legal, globally unique VHDL identifiers. Imported `Wire[T]` names are module-pre
 import aliases do not change that prefix. Enum member names are also emitted verbatim,
 so a member must not be a VHDL reserved word. It must also differ, ignoring case, from
 every parameter of a function that uses it, and from `return_output`
-([known issue #358](issues_inventory.md#28-358i358-enum-member-names-clash-with-other-vhdl-names)).
+([known issue #358](issues_inventory.md#30-358i358-enum-member-names-clash-with-other-vhdl-names)).
 Struct field names are normalized.
 
 These source rules are the stable contract. Generated entity/type names and timing
@@ -5964,11 +5964,11 @@ notes give the workaround. The last column links the GitHub issue (a bug) or dis
 | Language | **Casting to an `@enum` or an array type** | Not supported | Scalar int/uint and `char_t` casting, and compound (struct/`@interface`-half) casting via `@cast`/`register_cast`, are supported (see [Casting](#casting)). An array destination is rejected with a clear error. Any `state_t(...)` call inside a hardware function currently crashes with an internal `TypeError`; use the members (`state_t.RUN`) directly | [#362](https://github.com/JulianKemmerer/PipelineC/issues/362) |
 | Language | **Assigning or returning an array of a different length** | Invalid VHDL | A `uint2_t[4]` value assigned to a `uint2_t[16]` local, or returned from a function declared `-> uint2_t[16]`, is accepted. Native simulation passes the 4-element value through, and GHDL rejects the generated VHDL. Keep array lengths equal | [#359](https://github.com/JulianKemmerer/PipelineC/issues/359) |
 | Language | **Arrays of `@enum` (`some_enum_t[N]`)** | Not supported | The subscript is `IntEnum` member lookup and raises `KeyError`. Wrap the enum in a `@struct` and make an array of that | [#362](https://github.com/JulianKemmerer/PipelineC/issues/362) |
-| Language | **`@enum` member names that are VHDL reserved words or port names** | Invalid VHDL | Member names are written into the VHDL unchanged (unlike locals and struct fields, which are renamed), so a member called `ON`, `OPEN`, `OUT`, `BUS`, `RELEASE`, `REGISTER`, `RANGE`, `NEXT`, `REM` or `SIGNAL` produces invalid VHDL. VHDL also ignores case, so in a function with a parameter `read_data` (or the implicit `return_output`), a member `READ_DATA` is hidden by the port. Rename the member or the parameter. Native simulation can't see this; a GHDL simulation or a synthesis run of the design can | [#358](issues_inventory.md#28-358i358-enum-member-names-clash-with-other-vhdl-names) |
+| Language | **`@enum` member names that are VHDL reserved words or port names** | Invalid VHDL | Member names are written into the VHDL unchanged (unlike locals and struct fields, which are renamed), so a member called `ON`, `OPEN`, `OUT`, `BUS`, `RELEASE`, `REGISTER`, `RANGE`, `NEXT`, `REM` or `SIGNAL` produces invalid VHDL. VHDL also ignores case, so in a function with a parameter `read_data` (or the implicit `return_output`), a member `READ_DATA` is hidden by the port. Rename the member or the parameter. Native simulation can't see this; a GHDL simulation or a synthesis run of the design can | [#358](issues_inventory.md#30-358i358-enum-member-names-clash-with-other-vhdl-names) |
 | Language | **Underscores in string literals** | Invalid VHDL | The literal is cut at the first `_` and loses its closing quote. The build and native simulation succeed; GHDL and synthesis tools reject the file. Use a string without `_`, or initialize the `char_t[N]` data numerically | [#356](https://github.com/JulianKemmerer/PipelineC/issues/356) |
 | Language | **An initializer on a `Reg[T]` whose element type is `char_t`** | Not supported | Rejected with a clear error; a zero-initialized char register works (see [Char arrays](#char-arrays-strings)) | [#357](https://github.com/JulianKemmerer/PipelineC/issues/357) |
-| Language | **A string literal inside a struct constructor or a list of rows** | Build error | `rec = record_t(name="ab")` or `grid = ["ab", "cd"]`, also as an annotated initializer or in a `return`, stops elaboration with `Unsupported constant value`; native simulation runs it. The constructor works as a call argument. Declare the value, then assign the literal to each field or row (see [Char arrays](#char-arrays-strings)) | [#362](issues_inventory.md#36-362i362-unsupported-python-constructs-crash-with-internal-errors) |
-| Language | **`sim_print` of a whole multidimensional `char_t` array** | Invalid VHDL | `{grid}` for a `char_t[2][4]` builds, and native simulation prints the list of rows, but GHDL rejects the generated print. Interpolate one row at a time, `{grid[0]}` | [inventory](issues_inventory.md#43-printing-a-whole-multidimensional-character-array-produces-invalid-vhdl) |
+| Language | **A string literal inside a struct constructor or a list of rows** | Build error | `rec = record_t(name="ab")` or `grid = ["ab", "cd"]`, also as an annotated initializer or in a `return`, stops elaboration with `Unsupported constant value`; native simulation runs it. The constructor works as a call argument. Declare the value, then assign the literal to each field or row (see [Char arrays](#char-arrays-strings)) | [#362](issues_inventory.md#38-362i362-unsupported-python-constructs-crash-with-internal-errors) |
+| Language | **`sim_print` of a whole multidimensional `char_t` array** | Invalid VHDL | `{grid}` for a `char_t[2][4]` builds, and native simulation prints the list of rows, but GHDL rejects the generated print. Interpolate one row at a time, `{grid[0]}` | [inventory](issues_inventory.md#45-printing-a-whole-multidimensional-character-array-produces-invalid-vhdl) |
 | Language | **Float literals as hardware values** | Not supported | Use `float_t.as_const(value)` at elaboration time | [#345](https://github.com/JulianKemmerer/PipelineC/discussions/345) |
 | Language | **Global wires through `from module import ...`** | Not supported | `from module import *` and `from module import name` work for functions, types and constants. A `Wire[T]` has no Python value to import, so use `import module` and `module.w` (see [Calling functions across files](#calling-functions-across-files)) | — |
 | Language | **Initializers on `Wire[T]` / `Input[T]` / `Output[T]`** | Not allowed | Assign inside `@MAIN` instead | — |
