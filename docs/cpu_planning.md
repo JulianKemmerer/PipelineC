@@ -84,7 +84,7 @@ Principles:
   plan only when a milestone's design needs it and no clean library workaround exists. It
   then goes through the [issues inventory](issues_inventory.md) like any other change.
   The memory map selects struct fields and hardware functions at elaboration
-  ([Before the bench](#before-the-bench)).
+  ([Memory map](#memory-map)).
 - **Fix blocking bugs first.** Where a known bug sits on a milestone's path, the
   milestone lists it under "Before it starts", and the bug is fixed before the
   milestone begins rather than worked around in library code.
@@ -148,7 +148,7 @@ on `PATH`; the legacy Makefiles say `export PATH=$PATH:/opt/riscv/bin`.
 | Gap | Status | Plan |
 |---|---|---|
 | Preparing RAM contents | Module-level Python runs on every design import | M1 compiles firmware in a private temporary directory and passes its words to the RAM factories ([Firmware build and RAM contents](#firmware-build-and-ram-contents)) |
-| Selecting a hardware struct field by string, or a hardware function by a Python value | Available for elaboration-time field names and callables | The map unrolls calls to its devices and connects their records by name ([Before the bench](#before-the-bench)) |
+| Selecting a hardware struct field by string, or a hardware function by a Python value | Available for elaboration-time field names and callables | The map unrolls calls to its devices and connects their records by name ([Memory map](#memory-map)) |
 | C header export | `pypeline_host.py` emits C typedefs alongside the Python host module support | The map generates `mem_map.h` during import, before GCC builds the RAM contents |
 | Packed C structs for MMIO | Pypeline's byte layout matches `-fpack-struct=1`, but packing changes how GCC accesses fields. With GCC 12.1 (`-march=rv32i -O2`, with or without `-mstrict-align`), a `uint32_t` field write through a pointer to a packed struct becomes four `lbu` + `sb` pairs. A write through a constant address stays one `sw`. A register with side effects, such as a UART TX, would see four byte writes and four reads | Mapped structs keep natural alignment, so the plain C layout equals Pypeline's. The header uses no packing and checks every offset with `_Static_assert` ([Struct layout shared with C](#struct-layout-shared-with-c)) |
 | Struct constants from a Python table | A `for` loop over a module-level list of `(mask, match, ctrl_t(...))` rows fails at `c = ctrl` with "Cannot emit non-int Python value as hardware". It is one of the forms of [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), whose inventory entry and reproducer include it. A typed local in the loop, `k: ctrl_t = ctrl`, elaborates | Fix #402 before the table decoder in the [RISC-V guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work) |
@@ -979,6 +979,19 @@ cells, including 18,019 sequential cells, on sky130, and 44.66 MHz with
 3,146 slice LUTs and 451 registers on Arty. For historical results with LUI
 and the checksum program, see [M2's fit measurements](#m2-machine-mode-traps-and-csrs).
 
+The memory map is an ordinary hardware function that connects each device's
+records by string subscripts. The standalone `mem_map_synth_top` comparison uses
+the sky130 HVL TT 25 °C, 3.30 V, v4 device model, on `787c89bc` (hardware
+closures) and on the function. Both synthesize to 2,832 cells, including 493
+sequential cells, and report 37.617 ns. The critical path ends in the receive
+handshake's register bank in both builds. Mapped area is 51,733.3 µm² for the
+baseline and 51,735.2 µm² for the function.
+
+For native simulation, `rv32ui/ld_st` takes 316.79 s wall time on `787c89bc` and
+298.96 s with the hardware-function map. Each build runs alone once from a fresh
+output directory, with Python 3.14 on a Core i5-750, and reaches TOHOST after
+1,005 cycles.
+
 ### M3 exit criteria
 
 - **Field coverage:** firmware writes and reads every field of a test set of structs with
@@ -1192,34 +1205,23 @@ the bench tests, each with its tests and docs. The board configurations keep the
 behavior. Their native runs print the report lines the READMEs give, and the board
 synthesis tests and pico-ice fits check the resulting hardware.
 
-1. **The memory map as an ordinary hardware function (done).** `make_mem_map` and
-   `_make_handshake_device` in `cpu/mem_map.py` define hardware closures. The map
-   elaborates one iteration per device and uses string subscripts to
-   connect its ports and store heterogeneous results in a typed record. The
-   handshake closures select the payload and valid fields by name. Native
-   simulation executes the same function bodies.
-2. **Both map structs always exist (done).** `MemoryMap.build()` requires design
-   inputs and outputs. A status register such as a cycle counter supplies an input,
-   and a control register such as LEDs supplies an output. The core has one
-   `mapped_core`, taking `mem_map_inputs` and returning `mem_map_outputs`.
-   `c_header()` validates and freezes the windows independently of the hardware build.
-3. **Interface halves by cast.** A half is rebuilt at each call, because it can't be a
+1. **Interface halves by cast.** A half is rebuilt at each call, because it can't be a
    local, a wire or a `Feedback`; that rule stays. The registered cast is shorter:
    `stream_if_t.fb_t(ready)` for `stream_if_t.fb_t(ready=ready)`, and `fwd_t(stream)`
    likewise ([Casting](pypeline_guide.md#casting)). It applies in `soc.py`'s `core_main`,
    the example's `console.py` and `fifo_loopback.py`, `cpu/console.py` and
    `report_uart.py`.
-4. **Simulation callbacks keep their state in `Reg[T]`.** `top.py`'s `blinky_check` and
+2. **Simulation callbacks keep their state in `Reg[T]`.** `top.py`'s `blinky_check` and
    both board tops' LED printers keep their state in module-level dictionaries, a
    pattern from before `@sim_output` took registers
    ([`@sim_output`](pypeline_guide.md#sim_output--side-effects-once-per-cycle)). Their
    state moves into registers, as the board tops' `@sim_input` already does.
-5. **One wire per stream.** `console.py` and `fifo_loopback.py` carry each stream as two
+3. **One wire per stream.** `console.py` and `fifo_loopback.py` carry each stream as two
    wires, the stream and its ready. One `Wire[stream_if_t]` holds both, written by
    different functions
    ([where halves may appear](pypeline_guide.md#where-fwd_tfb_t-may-appear--and-where-it-may-not)),
    so each file needs two wires instead of four.
-6. **The UART divisor comes from each top's clock.** `console.py` builds the console
+4. **The UART divisor comes from each top's clock.** `console.py` builds the console
    during import from its `UART_CLKS_PER_BIT` param, and a param has one default. So the
    pico-ice top can only check the divisor against `PLL_CLK_MHZ`, and every pico-ice
    command and test carries `-D UART_CLKS_PER_BIT=138`. Instead, `console.py` keeps its
@@ -1234,7 +1236,7 @@ synthesis tests and pico-ice fits check the resulting hardware.
    The pico-ice top's check goes, and so does the `-D UART_CLKS_PER_BIT=138` in its
    commands, tests and README. No Arty checklist program uses the console, so the Arty
    reports don't change.
-7. **No unused re-exports.** `rv32i.py` defines `OP_*` integers and imports funct3 and
+5. **No unused re-exports.** `rv32i.py` defines `OP_*` integers and imports funct3 and
    funct7 names for callers, and `traps.py` imports the CSR and funct3 names for
    callers; nothing imports any of them. Each module keeps only the names it uses, and
    the [legacy sources](#legacy-sources) row's "The module-level integer names remain
@@ -1255,18 +1257,6 @@ These stay as they are:
   `results` parameter names ([#423](https://github.com/JulianKemmerer/PipelineC/issues/423));
 - short aliases, such as the board tops' `cpu = soc.cpu_status`, where they make the code
   clearer.
-
-The standalone `mem_map_synth_top` comparison uses the sky130 HVL TT 25 °C,
-3.30 V, v4 device model on `787c89bc` and on the memory-map closure
-implementation. Both synthesize to 2,832 cells, including 493 sequential cells,
-and report 37.617 ns. The critical path ends in the receive handshake's
-register bank in both builds. Mapped area is 51,733.3 µm² for the baseline
-and 51,735.2 µm² for the closure implementation.
-
-For native simulation, `rv32ui/ld_st` takes 316.79 s wall time on
-`787c89bc` and 298.96 s with the hardware-function map and string subscripts.
-Each build runs alone once from a fresh output directory, with Python 3.14
-on a Core i5-750, and reaches TOHOST after 1,005 cycles.
 
 ### The bench
 
