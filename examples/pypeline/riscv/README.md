@@ -40,7 +40,7 @@ needs cocotb. See the repository's [tool setup](../../../docs/README.md#set-up-y
 - [`top.py`](top.py): the simulation top. It adds the `rst`, gpio and UART
   pins, the `passed` output and the simulation checkers.
 - One file per device beside the core. Each holds its registers, hardware
-  and `@MAIN`, and global wires that `core_main` connects to the memory map.
+  and global wires that `core_main` connects to the memory map.
   The device's pins are wires too, which each top connects to its own pins:
   - [`clock.py`](clock.py): the `rst` reset wire and the `cpu_clock` cycle
     counter;
@@ -49,6 +49,8 @@ needs cocotb. See the repository's [tool setup](../../../docs/README.md#set-up-y
   - [`fifo_loopback.py`](fifo_loopback.py): a FIFO between the `fifo_in` and
     `fifo_out` handshake registers;
   - [`console.py`](console.py): the UART console on `uart_txd` and `uart_rxd`.
+    Each top sets the bit period and calls the console device from its own
+    `@MAIN`. The other devices declare their `@MAIN`s in their own modules.
 - The board tops' run report: [`run_report.py`](run_report.py) counts the
   executed cycles and folds their PCs into a signature,
   [`report_vga.py`](report_vga.py) shows it on a VGA monitor and

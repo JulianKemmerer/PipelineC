@@ -52,7 +52,8 @@ import board.arty.switches as switch_pins
 # The clock rate, which names the clock port clk_25p0.
 CLK_MHZ = 25.0
 assert report_vga.vga_timing.pixel_clk_mhz == CLK_MHZ
-console.make_console_main(uart_clks_per_bit(CLK_MHZ))
+# The console's UART bit period at the board clock rate.
+uart_console = console.make_console_device(uart_clks_per_bit(CLK_MHZ))
 
 # The Clocking Wizard's lock: low until clk_25 is stable. It is not
 # synchronous to the clock (ASYNC), so lock_sync brings it in through two
@@ -60,6 +61,11 @@ console.make_console_main(uart_clks_per_bit(CLK_MHZ))
 pll_locked: Input[uint1_t, ASYNC]
 # The 25 MHz clock, with clock.rst as the reset of its @MAINs
 clk = make_clock(CLK_MHZ, reset=clock.rst)
+
+
+@MAIN(clk, name="console_console_main", reset_registers="all")
+def console_main():
+    uart_console()
 
 
 # Not reset: it drives the reset. Its registers start at 0, so the design is

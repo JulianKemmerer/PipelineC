@@ -50,13 +50,18 @@ PART("ICE40UP5K-SG48")  # iCE40 UltraPlus 5K, on both the pico-ice and pico2-ice
 PLL_CLK_MHZ = param("PLL_CLK_MHZ", 25.0, help="PLL output clock rate in MHz")
 # The RP2040's UART bridge runs at 115200 baud.
 UART_DIVISOR = uart_clks_per_bit(PLL_CLK_MHZ)
-console.make_console_main(UART_DIVISOR)
+uart_console = console.make_console_device(UART_DIVISOR)
 
 # PLL 'locked' signal: low until pll_clk is stable. It is not synchronous to
 # pll_clk (ASYNC), so lock_sync brings it in through two registers.
 pll_locked: Input[uint1_t, ASYNC]
 # Clock input from the PLL in top.sv, with clock.rst as the reset of its @MAINs
 pll_clk: Input[uint1_t] = make_clock(PLL_CLK_MHZ, reset=clock.rst)
+
+
+@MAIN(pll_clk, name="console_console_main", reset_registers="all")
+def console_main():
+    uart_console()
 
 
 # Not reset: it drives the reset. Its registers start at 0, so the design is

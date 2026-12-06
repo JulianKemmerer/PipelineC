@@ -389,9 +389,10 @@ Each handshake register can hold one additional byte.
 
 The example's [`console.py`](../../../examples/pypeline/riscv/console.py)
 uses one `Wire[stream_if_t]` for TX and one for RX between the memory map
-and its `console_main`. Each top calls `make_console_main(clks_per_bit)`
-once to register that MAIN on the CPU's clock and reset. The simulation
-and pico-ice tops connect `uart_txd` and `uart_rxd` to pins. Set
+and the console device. Each top configures the device with
+`make_console_device(clks_per_bit)` and calls it from its own module-level
+`console_main`, decorated with `@MAIN` and running on the CPU's clock and
+reset. The simulation and pico-ice tops connect `uart_txd` and `uart_rxd` to pins. Set
 `-D UART_CLKS_PER_BIT=...` on the simulation top to choose the bit period.
 It defaults to the MAC's minimum of 2. The board tops compute their
 divisors with `uart_clks_per_bit(clock_mhz, baud=115200)`. RX waits for a high

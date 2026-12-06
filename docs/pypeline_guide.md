@@ -447,6 +447,10 @@ on the latencies that build chose, without building anything itself
 `@MAIN` marks a function as a top-level entry point: the generated top level holds one
 instance of it, and it and everything it calls run on one clock.
 
+Declare design entry points as module-level functions with `@MAIN`. To configure
+the hardware they call, pass [build parameters](#build-parameters-param-and--d)
+or values derived from them to factories at module level.
+
 ```python
 from pypeline import MAIN, Reg, uint1_t, uint32_t
 
@@ -488,13 +492,15 @@ timing-driven build meets ([What the Tool Does](README.md#what-the-tool-does)).
 
 ### MAINs made in code: `MAIN(fn, name=...)`
 
-`MAIN` can also be called on a function. Code can then make `@MAIN`s: one per lane or
-port in a loop, one returned by a factory, or one whose source was generated.
+`MAIN` can also be called on a function. This form is mainly for libraries and
+generators that create entry points themselves. For example, a build parameter
+can select how many separate lane MAINs the design generates.
 
 ```python
-from pypeline import MAIN, Reg, Wire, hw_func, uint8_t
+from pypeline import MAIN, Reg, Wire, hw_func, param, uint8_t
 
-counts: Wire[uint8_t[4]]
+LANES = param("LANES", 4, choices=(1, 2, 4, 8))
+counts: Wire[uint8_t[LANES]]
 
 def make_lane(i):
     @hw_func
@@ -504,10 +510,10 @@ def make_lane(i):
         n += i + 1
     return lane
 
-lanes = [MAIN(make_lane(i), name=f"lane{i}") for i in range(4)]
+lanes = [MAIN(make_lane(i), name=f"lane{i}") for i in range(LANES)]
 ```
 
-Each call makes one `@MAIN`: four entities here, `lane0` to `lane3`, each with its own
+Each call makes one `@MAIN`: four entities by default, `lane0` to `lane3`, each with its own
 counter. `MAIN(fn, name="rx", mhz=100.0)` also gives a rate, and
 `MAIN(fn, name="rx", clock=eth_clk)` a [clock](#declaring-a-clock-make_clock). The decorator takes `name=`
 too: `@MAIN(name="top0")`, `@MAIN(100.0, name="top0")`.
@@ -4949,8 +4955,6 @@ def eth_tx(): ...
 
 @MAIN(125.0)                                   # the same clock as dsp_clk: rate 125, no name
 def filt(): ...
-
-lanes = [MAIN(make_lane(i), clock=rx_clk, name=f"lane{i}") for i in range(4)]
 ```
 
 - The name becomes part of the clock's name, and of its port unless a pin is bound to it:

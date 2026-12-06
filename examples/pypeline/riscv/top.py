@@ -20,7 +20,7 @@ import soc
 MAX_CYCLES = param(name="MAX_CYCLES", default=4020)
 # The MAC's minimum bit period keeps UART frames short in simulation.
 UART_CLKS_PER_BIT = param(name="UART_CLKS_PER_BIT", default=2)
-console.make_console_main(UART_CLKS_PER_BIT)
+uart_console = console.make_console_device(UART_CLKS_PER_BIT)
 
 # Synchronous reset of the core and its devices, pulsed in cycle 0 by both
 # simulators and copied to clock.rst.
@@ -34,6 +34,11 @@ uart_txd: Output[uint1_t]
 uart_rxd: Input[uint1_t]
 # High once the program stores the success code 1 to tohost, until reset.
 passed: Output[uint1_t]
+
+
+@MAIN(name="console_console_main", reset=clock.rst, reset_registers="all")
+def console_main():
+    uart_console()
 
 
 # Not reset: it drives the reset. Connect the pins to the device wires.
@@ -57,19 +62,20 @@ def simulation_deadline():
 
 
 # A native checker ends the blinky simulation after four visible LED changes.
-@sim_output
-def blinky_check():
-    previous: Reg[uint4_t]
-    changes: Reg[uint3_t]
-    led = int(leds)
-    if led != previous:
-        assert led == (previous ^ 15), f"unexpected LED transition {previous} to {led}"
-        previous = led
-        changes += 1
-        if changes == 4:
-            print("Blinky observed four LED transitions")
-            sim_finish()
-
-
 if soc.DEMO == "blinky":
-    MAIN(blinky_check)
+
+    @MAIN
+    @sim_output
+    def blinky_check():
+        previous: Reg[uint4_t]
+        changes: Reg[uint3_t]
+        led = int(leds)
+        if led != previous:
+            assert led == (
+                previous ^ 15
+            ), f"unexpected LED transition {previous} to {led}"
+            previous = led
+            changes += 1
+            if changes == 4:
+                print("Blinky observed four LED transitions")
+                sim_finish()

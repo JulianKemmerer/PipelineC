@@ -3,7 +3,7 @@
 The simulation top, top.py, and the board tops in examples/pypeline/arty/riscv
 and examples/pypeline/pico_ice/riscv import this module. It holds the build
 parameters, the memory map, the firmware selection and the core's MAIN. Each
-device beside the core is its own file with its registers, hardware and MAIN,
+device beside the core has its own file with its registers and hardware,
 joined to the core's MAIN through global wires:
 
     clock.py          the reset wire and a cycle counter
@@ -14,9 +14,10 @@ joined to the core's MAIN through global wires:
 
 The core's MAIN drives `cpu_status` for the tops. The devices' pins and the
 reset are wires too. Each top drives `clock.rst` from a `@MAIN(reset=None)`
-and connects the device wires to its own pins. It also calls
-`console.make_console_main` with its UART bit period. The device MAINs are
-bare, so they take the clock of the top's MAINs that share those wires.
+and connects the device wires to its own pins. It configures the UART bit
+period with `console.make_console_device` and gives the console its own
+`@MAIN`. The MAINs in the shared device modules take the clock of the top's
+MAINs that share those wires.
 
 The core is in include/pypeline/riscv/single_cycle.py. Its docstring maps each
 part of the core to the textbook single-cycle datapath. WITH_TRAPS, on by
