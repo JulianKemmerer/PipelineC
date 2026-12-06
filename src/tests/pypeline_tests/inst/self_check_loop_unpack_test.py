@@ -24,6 +24,8 @@ their sum. Exercises, in one accumulation chain:
     unblock) and the hardware-RHS swap case (`sx, sy = sy, sx`).
   - an indexed/expression call target (`ADDERS[j](acc)`), previously
     "'Subscript' object has no attribute 'id'".
+  - stateful calls through a loop name, tuple element and bundle attribute.
+  - inline constructor arguments of different types, including omitted fields.
   - make_soft_mult_carry_save (include/pypeline/operators/soft_mult.py):
     previously exercised only via sim_call (soft_ops_test.py, native_sim
     category), which never runs the elaborator at all -- this closes that
@@ -51,7 +53,21 @@ sys.path.insert(
     ),
 )
 
-from pypeline import hw_func, Input, MAIN, make_reset, Reg, sim_assert, sim_finish, sim_print, uint1_t, uint32_t, uint8_t
+from pypeline import (
+    hw_func,
+    Input,
+    MAIN,
+    make_reset,
+    Reg,
+    NamedTuple,
+    struct,
+    sim_assert,
+    sim_finish,
+    sim_print,
+    uint1_t,
+    uint32_t,
+    uint8_t,
+)
 from operators.soft_mult import make_soft_mult_carry_save
 
 NUM_COUNTS = 4
@@ -82,6 +98,46 @@ mult4 = make_soft_mult_carry_save(uint8_t, uint8_t, max_width=4)
 #   + dict (6) + str (2) + negative-nested (54) + swap (4) + const-unpack
 #   (210) + indexed-call (6) + carry-save mult 6*7 (42) = 549
 EXPECTED_ACC = 549
+
+
+@hw_func
+def count(step: uint8_t) -> uint8_t:
+    ticks: Reg[uint8_t]
+    before = ticks
+    ticks += step
+    return before
+
+
+class Device(NamedTuple):
+    step: int
+    hardware: object
+
+
+DEVICES = (Device(1, count), Device(2, count))
+
+
+@struct
+class pair_t(NamedTuple):
+    value: uint8_t
+    pad: uint8_t = 0
+
+
+@struct
+class single_t(NamedTuple):
+    value: uint8_t
+
+
+@hw_func
+def read_pair(arg: pair_t) -> uint8_t:
+    return arg.value + arg.pad
+
+
+@hw_func
+def read_single(arg: single_t) -> uint8_t:
+    return arg.value
+
+
+READERS = ((read_pair, pair_t), (read_single, single_t))
 
 
 # Synchronous reset pin (pulsed in cycle 0 by the simulators): every @MAIN
@@ -129,6 +185,19 @@ def self_check_loop_unpack():
     ma: uint8_t = 6
     mb: uint8_t = 7
     acc = acc + mult4(ma, mb)
+
+    ticks: uint8_t = 0
+    for step, fn in DEVICES:
+        ticks += fn(uint8_t(step))
+    for pair in DEVICES:
+        ticks += pair[1](uint8_t(pair[0]))
+        ticks += pair.hardware(uint8_t(pair.step))
+    sim_assert(ticks == (n << 3) + n, f"loop calls shared state: {ticks} at {n}")
+
+    total: uint8_t = 0
+    for reader, input_t in READERS:
+        total += reader(arg=input_t(value=n))
+    sim_assert(total == 2 * n, f"inline constructor: {total} at {n}")
 
     sim_assert(
         acc == EXPECTED_ACC,

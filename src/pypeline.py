@@ -2150,6 +2150,19 @@ def _struct(cls, name, frame):
 
     cls.__new__ = staticmethod(_typed_new)
 
+    # Instance subscripts by field name are the bracket spelling of getattr.
+    # Keep the original positional and slicing behavior for Python callers.
+    original_getitem = cls.__getitem__
+
+    def _field_getitem(self, key):
+        if isinstance(key, str):
+            if key not in self._fields:
+                raise KeyError(key)
+            return getattr(self, key)
+        return original_getitem(self, key)
+
+    cls.__getitem__ = _field_getitem
+
     # Operator overloading for registered struct types (e.g. floating-point
     # add/sub/mul/div): consult the same registries the hardware elaborator
     # uses, so `a + b` also works during plain Python/native simulation, not
@@ -9788,6 +9801,25 @@ def _sim_ctype_at_path(ctype, path):
     return ctype
 
 
+def _sim_cast_at_path(value, root_ctype, path):
+    """Cast value to the leaf type that the runtime path selects in root_ctype,
+    or return it unchanged when that type is unknown."""
+    leaf_ctype = _sim_ctype_at_path(root_ctype, path)
+    return _sim_cast_deep(value, leaf_ctype) if leaf_ctype is not None else value
+
+
+def _sim_typed_lens_set(obj, path, value, root_ctype):
+    """_sim_lens_set for a path with a field named at run time (Rule 8)."""
+    return _sim_lens_set(obj, path, _sim_cast_at_path(value, root_ctype, path))
+
+
+def _sim_wire_typed_lens_write(name, path, value, claim_key, root_ctype):
+    """_sim_wire_lens_write for a path with a field named at run time."""
+    _sim_wire_lens_write(
+        name, path, _sim_cast_at_path(value, root_ctype, path), claim_key
+    )
+
+
 def _sim_wire_reset_claims(claim_key) -> None:
     """Zero every (wire, path) this function has ever written, at the start of
     each invocation -- the sim-side equivalent of elaboration's implicit
@@ -10164,6 +10196,37 @@ def _bit_store_key_node(subscript):
     return slc
 
 
+def _sim_store_path_step(node):
+    """One step of a store target: (inner node, path node, kind), or None.
+
+    A string-literal subscript is a field step like an attribute."""
+    if isinstance(node, _ast.Attribute):
+        return node.value, _ast.Constant(value=node.attr), ("attr", node.attr)
+    if isinstance(node, _ast.Subscript):
+        key = node.slice
+        if isinstance(key, _ast.Constant) and isinstance(key.value, str):
+            return node.value, key, ("attr", key.value)
+        return node.value, key, ("idx", None)
+    return None
+
+
+def _sim_store_leaf_ctype(ctype, kinds):
+    """Return (leaf type, needs runtime lookup) for a typed store path."""
+    for kind, field_name in kinds:
+        is_struct = hasattr(ctype, "_fields")
+        if is_struct and field_name is None:
+            # A subscript into a record supplies its field name at runtime
+            # in native simulation, even when hardware unrolls the loop.
+            return None, True
+        if kind == "attr":
+            ctype = ctype.__annotations__.get(field_name) if is_struct else None
+        else:
+            ctype = _array_elem_ctype(ctype)
+        if ctype is None:
+            break
+    return ctype, False
+
+
 class _GlobalWireRewriter(_ast.NodeTransformer):
     """AST transformer that rewrites global wire reads/writes in hw_func bodies.
 
@@ -10177,6 +10240,7 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
       - wire[hi:lo] = expr, wire[i] = expr on a scalar integer wire
                                        →  _sim_wire_bit_store('<mod>.wire', key, expr)
                                           (a whole-wire write; key as _bit_store_key_node)
+      - wire[name] = expr            →  a claimed lens write at the named field
 
     cast(...) is `_sim_cast_deep(value, <the written leaf's ctype>)` (_cast_to_wire_type):
     every write stores a value of the wire's type, as the hardware wire does, so a
@@ -10243,7 +10307,7 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
     def _record_whole_write(self, wire_name, ctype):
         self.written_wire_names.add(wire_name)
 
-    def _record_field_write(self, wire_name, path_nodes, leaf_ctype, root_ctype):
+    def _record_field_write(self, wire_name):
         self.written_wire_names.add(wire_name)
 
     def _claim_key_const(self):
@@ -10315,72 +10379,45 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
         return None
 
     def _wire_chain_to_path(self, target):
-        """Walk a Store-context Attribute/Subscript chain down to its base and, if
-        the base is a global wire (bare name or module.wire), return
-        (qualified_sim_key, path_nodes, leaf_ctype, root_ctype). path_nodes are AST
-        nodes (Constant(field_name) for attribute steps, the raw slice for subscript
-        steps), root-to-leaf order, mirroring _TypedAnnAssignRewriter._chain_to_path.
-        Returns (None, None, None, None) if the chain isn't rooted at a wire (e.g. a
-        plain local compound variable -- left untouched for _TypedAnnAssignRewriter
-        to handle in the pass that runs after this one).
-        """
+        """Find the wire root, root-to-leaf path and path kinds of a store."""
         path = []
         kinds = []
         node = target
-        while isinstance(node, (_ast.Attribute, _ast.Subscript)):
-            root = self._wire_root(node.value)
-            if root is not None:
-                if isinstance(node, _ast.Attribute):
-                    path.append(_ast.Constant(value=node.attr))
-                    kinds.append(("attr", node.attr))
-                else:
-                    slc = node.slice
-                    path.append(slc)
-                    kinds.append(("idx", None))
-                path.reverse()
-                kinds.reverse()
-                leaf_ctype = root[1]
-                for kind, field_name in kinds:
-                    if leaf_ctype is None:
-                        break
-                    if kind == "attr":
-                        leaf_ctype = (
-                            leaf_ctype.__annotations__.get(field_name)
-                            if hasattr(leaf_ctype, "_fields")
-                            else None
-                        )
-                    else:
-                        leaf_ctype = _array_elem_ctype(leaf_ctype)
-                return root[0], path, leaf_ctype, root[1]
-            if isinstance(node, _ast.Attribute):
-                path.append(_ast.Constant(value=node.attr))
-                kinds.append(("attr", node.attr))
-                node = node.value
-            else:
-                slc = node.slice
-                path.append(slc)
-                kinds.append(("idx", None))
-                node = node.value
-        return None, None, None, None
+        while (root := self._wire_root(node)) is None:
+            step = _sim_store_path_step(node)
+            if step is None:
+                return None, None, None
+            node, index, kind = step
+            path.append(index)
+            kinds.append(kind)
+        path.reverse()
+        kinds.reverse()
+        return root, path, kinds
 
-    def _build_lens_write(self, wire_name, path_nodes, leaf_ctype, value_node):
-        """Build `_sim_wire_lens_write(wire_name, [path...], value)` (value cast to
-        the leaf's type, _cast_to_wire_type), (re-)visiting path_nodes/value_node
-        from scratch so nested wire reads are rewritten and no AST node is shared
-        between call sites.
-        """
-        visited_path = [self.visit(_copy.deepcopy(p)) for p in path_nodes]
-        visited_value = self._cast_to_wire_type(self.visit(value_node), leaf_ctype)
+    def _build_lens_write(self, root, path, kinds, value, *, visited=False):
+        """Write and claim a wire path, casting static and named fields alike."""
+        wire_name, root_ctype = root
+        self.modified = True
+        self._record_field_write(wire_name)
+        visited_path = [self.visit(_copy.deepcopy(p)) for p in path]
+        value = value if visited else self.visit(value)
+        fn = "_sim_wire_lens_write"
+        args = [
+            _ast.Constant(value=wire_name),
+            _ast.List(elts=visited_path, ctx=_ast.Load()),
+        ]
+        leaf_ctype, runtime_type = _sim_store_leaf_ctype(root_ctype, kinds)
+        if runtime_type:
+            fn = "_sim_wire_typed_lens_write"
+            args += [value, self._claim_key_const(), self._leaf_ctype_name(root_ctype)]
+        else:
+            args += [
+                self._cast_to_wire_type(value, leaf_ctype),
+                self._claim_key_const(),
+            ]
         return _ast.Expr(
             value=_ast.Call(
-                func=_ast.Name(id="_sim_wire_lens_write", ctx=_ast.Load()),
-                args=[
-                    _ast.Constant(value=wire_name),
-                    _ast.List(elts=visited_path, ctx=_ast.Load()),
-                    visited_value,
-                    self._claim_key_const(),
-                ],
-                keywords=[],
+                func=_ast.Name(id=fn, ctx=_ast.Load()), args=args, keywords=[]
             )
         )
 
@@ -10505,22 +10542,10 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
                     )
                     return _ast.copy_location(new_node, node)
             if isinstance(target, (_ast.Attribute, _ast.Subscript)):
-                wire_name, path_nodes, leaf_ctype, root_ctype = (
-                    self._wire_chain_to_path(target)
-                )
-                if wire_name is not None:
-                    # Field/index write on a global wire: wire.x = expr, wire.arr[i] = expr,
-                    # module.wire.field = expr, ... -- flattened-leaf lens write, preserving
-                    # every other leaf (own earlier writes or another writer's leaves).
-                    self.modified = True
-                    self._record_field_write(
-                        wire_name, path_nodes, leaf_ctype, root_ctype
-                    )
+                root, path, kinds = self._wire_chain_to_path(target)
+                if root is not None:
                     return _ast.copy_location(
-                        self._build_lens_write(
-                            wire_name, path_nodes, leaf_ctype, node.value
-                        ),
-                        node,
+                        self._build_lens_write(root, path, kinds, node.value), node
                     )
         return self.generic_visit(node)
 
@@ -10554,35 +10579,13 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
             )
             return _ast.copy_location(new_node, node)
         if isinstance(target, (_ast.Attribute, _ast.Subscript)):
-            wire_name, path_nodes, leaf_ctype, root_ctype = self._wire_chain_to_path(
-                target
-            )
-            if wire_name is not None:
-                self.modified = True
-                self._record_field_write(wire_name, path_nodes, leaf_ctype, root_ctype)
-                read_call = self._build_lens_read(wire_name, path_nodes)
-                new_val = _ast.BinOp(
-                    left=read_call, op=node.op, right=self.visit(node.value)
+            root, path, kinds = self._wire_chain_to_path(target)
+            if root is not None:
+                read = self._build_lens_read(root[0], path)
+                value = _ast.BinOp(left=read, op=node.op, right=self.visit(node.value))
+                return _ast.copy_location(
+                    self._build_lens_write(root, path, kinds, value, visited=True), node
                 )
-                # new_val already fully built (embeds a lens-read call, not a raw
-                # source expr) -- build the write directly instead of routing through
-                # _build_lens_write's self.visit(value_node), which is only meant for
-                # unvisited source expressions.
-                visited_path = [self.visit(_copy.deepcopy(p)) for p in path_nodes]
-                cast_val = self._cast_to_wire_type(new_val, leaf_ctype)
-                new_node = _ast.Expr(
-                    value=_ast.Call(
-                        func=_ast.Name(id="_sim_wire_lens_write", ctx=_ast.Load()),
-                        args=[
-                            _ast.Constant(value=wire_name),
-                            _ast.List(elts=visited_path, ctx=_ast.Load()),
-                            cast_val,
-                            self._claim_key_const(),
-                        ],
-                        keywords=[],
-                    )
-                )
-                return _ast.copy_location(new_node, node)
         return self.generic_visit(node)
 
 
@@ -10636,6 +10639,9 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
        earlier in the same function binds, unless the function declares it
        `global` or `nonlocal`; _sim_bit_store stores into a non-integer value
        (a Python list) in place, as Python would.
+    8. `var[name] = expr` uses the rule-4 lens write on a tracked
+       compound target. Resolve the type from the executed path when the
+       name is a Python expression (for example, a loop variable).
     """
 
     def __init__(self, eval_ns, ann_ctypes_out):
@@ -10727,52 +10733,51 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
         )
 
     def _chain_to_path(self, target):
-        """Walk an Attribute/Subscript chain to (root_name, [path_node, ...], [kind, ...]),
-        root-to-leaf order. path nodes are ast.Constant(field_name) for attribute
-        access or the raw slice node for subscript access -- used to build the runtime
-        _sim_lens_set path list. kinds is a parallel list of ('attr', field_name_str) or
-        ('idx', None), used at rewrite time (not runtime) to statically resolve the leaf
-        ctype, since an array's elements all share one declared ctype regardless of the
-        (possibly dynamic) index expression. Returns (None, None, None) if the chain
-        doesn't bottom out in a plain Name."""
+        """Find a local root, root-to-leaf path and path kinds of a store."""
         path = []
         kinds = []
         node = target
-        while isinstance(node, (_ast.Attribute, _ast.Subscript)):
-            if isinstance(node, _ast.Attribute):
-                path.append(_ast.Constant(value=node.attr))
-                kinds.append(("attr", node.attr))
-                node = node.value
-            else:
-                slc = node.slice
-                path.append(slc)
-                kinds.append(("idx", None))
-                node = node.value
+        while not isinstance(node, _ast.Name):
+            step = _sim_store_path_step(node)
+            if step is None:
+                return None, None, None
+            node, index, kind = step
+            path.append(index)
+            kinds.append(kind)
         path.reverse()
         kinds.reverse()
-        if isinstance(node, _ast.Name):
-            return node.id, path, kinds
-        return None, None, None
+        return node.id, path, kinds
 
-    def _resolve_leaf_ctype(self, root_ctype, kinds):
-        """Walk root_ctype through a _chain_to_path 'kinds' list to the statically-known
-        leaf ctype, or None if it can't be resolved (defensive -- callers fall back to
-        today's uncast behavior rather than erroring)."""
-        ctype = root_ctype
-        for kind, field_name in kinds:
-            if kind == "attr":
-                if not hasattr(ctype, "_fields"):
-                    return None
-                ann = ctype.__annotations__.get(field_name)
-                if ann is None:
-                    return None
-                ctype = ann
-            else:
-                elem_ctype = _array_elem_ctype(ctype)
-                if elem_ctype is None:
-                    return None
-                ctype = elem_ctype
-        return ctype
+    def _build_lens_write(self, root, path, kinds, value, node):
+        self.modified = True
+        root_ctype = self._compound_declared[root]
+        fn = "_sim_lens_set"
+        args = [
+            _ast.Name(id=root, ctx=_ast.Load()),
+            _ast.List(elts=path, ctx=_ast.Load()),
+        ]
+        leaf_ctype, runtime_type = _sim_store_leaf_ctype(root_ctype, kinds)
+        if runtime_type:
+            fn = "_sim_typed_lens_set"
+            key = f"__sim_ann_{node.lineno}_{node.col_offset}__root__"
+            self._ann_ctypes_out[key] = root_ctype
+            args += [value, _ast.Name(id=key, ctx=_ast.Load())]
+        else:
+            # Deep casts also accept strings written to char or byte arrays.
+            args.append(
+                self._make_deep_cast(value, leaf_ctype, node)
+                if leaf_ctype is not None
+                else value
+            )
+        return _ast.copy_location(
+            _ast.Assign(
+                targets=[_ast.Name(id=root, ctx=_ast.Store())],
+                value=_ast.Call(
+                    func=_ast.Name(id=fn, ctx=_ast.Load()), args=args, keywords=[]
+                ),
+            ),
+            node,
+        )
 
     def visit_AnnAssign(self, node):
         self.generic_visit(node)
@@ -10910,32 +10915,8 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
                 return self.visit_Assign(synth)
         if isinstance(target, (_ast.Attribute, _ast.Subscript)):
             root, path, kinds = self._chain_to_path(target)
-            if root is not None and root in self._compound_declared:
-                self.modified = True
-                leaf_ctype = self._resolve_leaf_ctype(
-                    self._compound_declared[root], kinds
-                )
-                value_node = node.value
-                if leaf_ctype is not None:
-                    # _sim_cast_deep accepts a str RHS directly for a char/uint8_t
-                    # array leaf type, so a string-literal write like `n.name = "id"`
-                    # is handled by the same deep-cast call as every other write.
-                    value_node = self._make_deep_cast(value_node, leaf_ctype, node)
-                path_list = _ast.List(elts=path, ctx=_ast.Load())
-                lens_call = _ast.Call(
-                    func=_ast.Name(id="_sim_lens_set", ctx=_ast.Load()),
-                    args=[
-                        _ast.Name(id=root, ctx=_ast.Load()),
-                        path_list,
-                        value_node,
-                    ],
-                    keywords=[],
-                )
-                new_node = _ast.Assign(
-                    targets=[_ast.Name(id=root, ctx=_ast.Store())],
-                    value=lens_call,
-                )
-                return _ast.copy_location(new_node, node)
+            if root in self._compound_declared:
+                return self._build_lens_write(root, path, kinds, node.value, node)
         return node
 
     def visit_AugAssign(self, node):
@@ -11645,6 +11626,8 @@ def _build_reg_sim_func(fn):
         _sim_cast_deep=_sim_cast_deep,
         _make_sim_zero=_make_sim_zero,
         _sim_lens_set=_sim_lens_set,
+        _sim_typed_lens_set=_sim_typed_lens_set,
+        _sim_wire_typed_lens_write=_sim_wire_typed_lens_write,
         _sim_bit_store=_sim_bit_store,
         _sim_current_inst_path=_sim_current_inst_path,
         _sim_loop_enter=_sim_loop_enter,

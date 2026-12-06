@@ -390,6 +390,89 @@ def m1(x: uint32_t) -> uint32_t:
     )
 
 
+def test_bare_calls_use_the_loop_binding_before_the_module_function():
+    src = """
+@hw_func
+def operation(x: uint32_t) -> uint32_t:
+    return x + 9
+
+@hw_func
+def increment(x: uint32_t) -> uint32_t:
+    return x + 1
+
+STEPS = (("first", increment),)
+
+@MAIN
+def bare_call(x: uint32_t) -> uint32_t:
+    for label, fn in STEPS:
+        x = fn(x)
+    return x
+
+@MAIN
+def shadowed_call(x: uint32_t) -> uint32_t:
+    for label, operation in STEPS:
+        x = operation(x)
+    return x
+"""
+    state = _parse(src, "bare_loop_call.py")
+    for caller in ("bare_call", "shadowed_call"):
+        instances = state.FuncLogicLookupTable[caller].submodule_instances
+        assert any("increment" in callee for callee in instances.values()), instances
+        assert not any(
+            "operation" in callee for callee in instances.values()
+        ), instances
+
+
+def test_non_callable_loop_binding_error_names_the_binding():
+    from unittest import TestCase
+
+    with TestCase().assertRaisesRegex(
+        PY_TO_LOGIC.ElaborationError, "step.*non-callable int"
+    ):
+        _parse(
+            """
+@MAIN
+def top(x: uint32_t) -> uint32_t:
+    for step in (3,):
+        x = step(x)
+    return x
+""",
+            "non_callable_loop_value.py",
+        )
+
+
+def test_inline_constructor_names_include_the_loop_ordinal():
+    state = _parse(
+        """
+from pypeline import NamedTuple, struct
+
+@struct
+class record_t(NamedTuple):
+    value: uint32_t
+    omitted: uint32_t
+
+@hw_func
+def take(arg: record_t) -> uint32_t:
+    return arg.value + arg.omitted
+
+DEVS = (take, take)
+
+@MAIN
+def top(x: uint32_t) -> uint32_t:
+    result: uint32_t = 0
+    for i, fn in enumerate(DEVS):
+        result += fn(arg=record_t(value=x + i))
+    return result
+""",
+        "inline_ctor_loop.py",
+    )
+    logic = state.FuncLogicLookupTable["top"]
+    for i in range(2):
+        assert any(
+            f"INLINE_CTOR_FOR_i_fn_ITER_{i}_" in wire for wire in logic.wire_to_c_type
+        )
+
+
 if __name__ == "__main__":
     from _test_main import run_module_tests
 

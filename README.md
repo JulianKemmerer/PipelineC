@@ -102,6 +102,7 @@ uint1_t blink()
 | Multiple clock domains / Clock domain crossings | [Yes](docs/pypeline_guide.md#part-iv--multiple-clock-domains) | Yes |
 | Synchronous resets of registers, pipelines and library blocks | [Yes](docs/pypeline_guide.md#resets) | No (manual reset logic) |
 | Parameterized/Template Functions+Types | [Yes](docs/pypeline_guide.md#parametric-hardware-with-factory-functions) | No |
+| Struct field names selected at elaboration | [Yes](docs/pypeline_guide.md#struct-types) | C preprocessor macros |
 | Operator overloading | [Yes](docs/pypeline_guide.md#custom-operators) | Yes (hacky) |
 | User-visible automatic pipeline latency | [Yes](docs/pypeline_guide.md#latency-reading-back-the-discovered-pipeline-depth) | No |
 | Multi-cycle path constraints | [Yes](docs/pypeline_guide.md#multi-cycle-paths-multi_cycle) | Yes |
@@ -175,7 +176,8 @@ RTL with compact Python syntax and reusable abstractions:
   [instantiates a module](docs/pypeline_guide.md#calling-functions); types and return
   values carry connections through a hierarchy using normal function composition.
 * **A real elaboration language.** Compile-time Python supports loops, constants, type
-  introspection, user-defined factories, and [custom
+  introspection, [struct fields selected by name](docs/pypeline_guide.md#struct-types),
+  user-defined factories, and [custom
   operators](docs/pypeline_guide.md#custom-operators), enabling libraries to express
   higher-level hardware patterns rather than repeatedly manipulating individual wires.
 * **Automation with conventional HDL output.** Pure functions can use

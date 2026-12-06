@@ -465,6 +465,13 @@ def get_tests() -> list:
             cmd=[INST_DIR / "loop_iter_naming_test.py"],
         )
     )
+    tests.append(
+        Test(
+            name="field_by_name_test",
+            category="elab_introspect",
+            cmd=[INST_DIR / "field_by_name_test.py"],
+        )
+    )
     return tests
 
 

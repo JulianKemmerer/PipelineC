@@ -293,14 +293,10 @@ byte-addressed read and byte-enabled write of the whole struct), and
 Pypeline has the pieces: `struct(NamedTuple(name, fields))` builds a struct from a field list
 collected from device modules (the library already does this in `ram.py` and
 `interface.py`), `make_type_to_bytes`/`make_type_from_bytes` give the byte view, and
-variable array indexing does the byte offsets. Missing is the library that ties them
-together. One limitation shapes it: a hardware body cannot pick a struct field by a Python
-string. `getattr(regs, "gpu_cmd")` and `setattr(...)` on a hardware value are rejected with
-"only supported with compile-time constant arguments" (rechecked at `b88f7600`). So the
-generic handshake helpers must either generate source text, as `interface_func.py` and
-`stream.py` already do with `exec`, or each device writes its few lines out by hand. The
-CPU plan avoids the question by giving each device its own structs, mapped whole through
-bytes, instead of one `mm_regs_t` of every device.
+variable array indexing does the byte offsets. The [RISC-V memory map](../include/pypeline/riscv/pypeline_riscv_guide.md#memory-map)
+gives each device its own structs and maps its register banks through bytes.
+The map and its handshake devices use string subscripts to select fields
+whose names are known at elaboration.
 
 ## 9. Exporting the hardware interface to C software
 
@@ -362,7 +358,7 @@ there is no shared source, so the C side has to be generated:
 | `Output[T]` or another global declaration inside a module-level `if` | **Fixed ([#404](https://github.com/JulianKemmerer/PipelineC/issues/404)).** Elaboration and native simulation include the declarations from the branch that runs | — |
 | Reversed bit slice `x[0:7]`, which FFT `rev()` uses in C as `v(0, 31)` | **Bug ([#405](https://github.com/JulianKemmerer/PipelineC/issues/405)):** hardware silently emits `x(7 downto 0)`, not reversed; native simulation raises `ValueError: negative shift count` | Split to bits with `uint_to_array_le`, reverse them in a loop, rejoin with `array_to_uint_le` (native simulation and GHDL agree). A `bit_reverse()` helper would be better |
 | `limited_while(cond, i, N)` loops with a hardware condition (`fixed_sqrt`) | Not supported, as documented | `for i in range(N):` with an exit flag |
-| Selecting a struct field by name string in hardware | Not supported (`getattr` rejected) | Generate source text, or write fields out (gap 8) |
+| Selecting a struct field by name string in hardware | Supported with `record[name]` when the name is known at elaboration | — |
 
 ## Suggested order of work
 

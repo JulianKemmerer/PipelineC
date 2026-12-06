@@ -122,22 +122,23 @@ Within each group, bugs that affect both front ends come first, problems in the 
 | 42 | [#415][i415] | Python | `--mode raw` native simulation crashes on struct and array locals | Yes |
 | 43 | TBD | Python | A hyphen in the source filename breaks VHDL generation for simulation-control calls | Yes |
 | 44 | TBD | Python | A field store to an inferred struct local crashes native simulation | Yes, native and GHDL |
-| 45 | TBD | Python | Printing a whole multidimensional character array produces invalid VHDL | Yes, GHDL |
-| 46 | [#423][i423] | Python | A keyword argument for a parameter that Pypeline renames (a VHDL reserved word, a trailing underscore) stops elaboration | Yes |
-| 47 | [#421][i421] | Python | A called function defined at an indented level fails when a multi-line string in it starts further left | Yes |
-| 48 | [#388][i388] | C | Any C float `+` or `*` stops the build at `GET_RAW_HDL_WIRES_DECL_TEXT` | Yes |
-| 49 | [#398][i398] | Python | No formal equivalence check of generated HDL against the source or another build (feature request) | No, from the issue |
-| 50 | [#365][i365] | Both | `--coarse --sweep` may crash on narrow leaves | Not reproduced |
-| 51 | [#372][i372] | Python | `AUTO_PIPELINE(latency=N)` adds N cuts when `@pipeline_latency` calls already supply N cycles | Yes |
-| 52 | [#366][i366] | Python | AUTO_FSM deeply opened schedules may fail to elaborate | No, needs a long AUTO_FSM search |
-| 53 | [#389][i389] | Python | A path inside an imported helper is blamed on the function around it | Yes, in process |
-| 54 | [#381][i381] | Both | After the sweep meets timing, a failed trim trial is kept and the build ends TIMING NOT MET | Yes |
-| 55 | [#397][i397] | Both | The sweep resynthesizes every MAIN together on each pass, so whole-design synthesis dominates a multi-MAIN build (feature request) | No, from the issue |
-| 56 | [#390][i390] | Both | A hierarchy with inferred multiplies is sliced as if its DSP leaves shrank with it: a Karatsuba body needs 10–34 stages where ~5 would do | Yes, Vivado |
-| 57 | [#396][i396] | Both | AUTO_PIPELINE does not know DSP48 boundaries, so its registers land in the fabric (feature request) | No, from the issue |
-| 58 | [#393][i393] | Both | sky130 area estimates leave out primitives whose delay is modeled from measured widths | Yes |
-| 59 | [#416][i416] | Python | A wire that only a simulation-only `@MAIN` reads gets no port, so synthesis drops the hardware that computes it; one that only such a `@MAIN` drives stops elaboration | Yes |
-| 60 | [#403][i403] | C | The top level's `#pragma INST_ARRAY` connections come out in a hash-dependent order, so `top.vhd` changes between builds | Yes |
+| 45 | [#425][i425] | Python | A local declared again does not start fresh, and a binding of another type is not rejected | Yes, native and GHDL |
+| 46 | TBD | Python | Printing a whole multidimensional character array produces invalid VHDL | Yes, GHDL |
+| 47 | [#423][i423] | Python | A keyword argument for a parameter that Pypeline renames (a VHDL reserved word, a trailing underscore) stops elaboration | Yes |
+| 48 | [#421][i421] | Python | A called function defined at an indented level fails when a multi-line string in it starts further left | Yes |
+| 49 | [#388][i388] | C | Any C float `+` or `*` stops the build at `GET_RAW_HDL_WIRES_DECL_TEXT` | Yes |
+| 50 | [#398][i398] | Python | No formal equivalence check of generated HDL against the source or another build (feature request) | No, from the issue |
+| 51 | [#365][i365] | Both | `--coarse --sweep` may crash on narrow leaves | Not reproduced |
+| 52 | [#372][i372] | Python | `AUTO_PIPELINE(latency=N)` adds N cuts when `@pipeline_latency` calls already supply N cycles | Yes |
+| 53 | [#366][i366] | Python | AUTO_FSM deeply opened schedules may fail to elaborate | No, needs a long AUTO_FSM search |
+| 54 | [#389][i389] | Python | A path inside an imported helper is blamed on the function around it | Yes, in process |
+| 55 | [#381][i381] | Both | After the sweep meets timing, a failed trim trial is kept and the build ends TIMING NOT MET | Yes |
+| 56 | [#397][i397] | Both | The sweep resynthesizes every MAIN together on each pass, so whole-design synthesis dominates a multi-MAIN build (feature request) | No, from the issue |
+| 57 | [#390][i390] | Both | A hierarchy with inferred multiplies is sliced as if its DSP leaves shrank with it: a Karatsuba body needs 10–34 stages where ~5 would do | Yes, Vivado |
+| 58 | [#396][i396] | Both | AUTO_PIPELINE does not know DSP48 boundaries, so its registers land in the fabric (feature request) | No, from the issue |
+| 59 | [#393][i393] | Both | sky130 area estimates leave out primitives whose delay is modeled from measured widths | Yes |
+| 60 | [#416][i416] | Python | A wire that only a simulation-only `@MAIN` reads gets no port, so synthesis drops the hardware that computes it; one that only such a `@MAIN` drives stops elaboration | Yes |
+| 61 | [#403][i403] | C | The top level's `#pragma INST_ARRAY` connections come out in a hash-dependent order, so `top.vhd` changes between builds | Yes |
 
 ## Wrong hardware, or simulation disagrees with hardware
 
@@ -771,9 +772,10 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Front ends:** Python, native simulation only, and only `--mode raw`.
 - **What happens:** raw mode (`SIM_RAW_INTS`) skips `_TypedAnnAssignRewriter`, which zero-initializes a bare struct or array declaration and turns a field or element write into an update of the whole value. Without it:
   - `o: pair_t` or `arr: uint8_t[4]` binds no name, so the first `o.lo = x`, `arr[1] = x` or `return o` raises `UnboundLocalError`;
-  - `o: pair_t = pair_t(lo=1, hi=2)` then `o.lo = x` raises `AttributeError: can't set attribute`, because a `NamedTuple` field can't be assigned.
+  - `o: pair_t = pair_t(lo=1, hi=2)` then `o.lo = x` raises `AttributeError: can't set attribute`, because a `NamedTuple` field can't be assigned. A string-subscript store such as
+    `o['lo'] = x` raises `TypeError` for the same immutable record.
 
-  Strict and loose modes run all three. Library code uses the first form, so raw mode can't run a design that calls `make_stream_fifo` (`stream_fifo` declares `o: stream_fifo_t`).
+  Strict and loose modes run all four. Library code uses the first form, so raw mode can't run a design that calls `make_stream_fifo` (`stream_fifo` declares `o: stream_fifo_t`).
 - **Where to look:** `_build_reg_sim_func` in `src/pypeline.py` (`if not SIM_RAW_INTS:` around `_TypedAnnAssignRewriter`) and [Raw Mode Detail](pypeline_sim_DESIGN.md#raw-mode-detail). Keeping the rewriter's zero-initialization and whole-value field and element writes in raw mode, and skipping only its casts, is the likely fix.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t raw_mode_compound_local_known_issue -j 1` (XFAIL while the bug is present). `inst/raw_mode_compound_local_test.py` has one test per form. Once it passes, also add `"raw"` to the `stateless_caller_sim_state` modes in `native_sim_tests.py`.
 - **Workaround:** `--mode loose`, which keeps the rewriter and skips only the width masking.
@@ -799,15 +801,76 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **What happens:** binding a typed struct to a plain local (`changed = initial`)
   and then assigning `changed.value = 7` elaborates with value semantics.
   Strict native simulation attempts to write the field on an immutable
-  NamedTuple and raises `AttributeError: can't set attribute`.
+  NamedTuple and raises `AttributeError: can't set attribute`. A named field write
+  such as `changed['value'] = 7` raises `TypeError` because the inferred
+  local stays an immutable tuple.
 - **Where to look:** `pypeline._TypedAnnAssignRewriter` tracks compound arguments
   and annotated locals for field stores. It leaves a plain binding out of
   `_compound_declared`, even when its assigned value carries a known struct type.
 - **Reproduce:** `run_all.py --category known_issues -t native_untyped_struct_store_known_issue -j 1`.
+  Use `native_untyped_struct_named_store_known_issue` for the string-subscript form.
 - **Workaround:** explicitly annotate the local before assigning its fields
   or construct the desired struct directly from its field values.
 
-### 45. Printing a whole multidimensional character array produces invalid VHDL
+### 45. [#425][i425]: a local declared again does not start fresh, and a binding of another type is not rejected
+
+- **Front end:** Python.
+- **Intended behavior:** a local has one type, set by its annotation or, without one, by
+  the value first bound to it. A declaration executed again, in a later iteration of an
+  unrolled loop or as a second annotation of the same name, must repeat that type, and it
+  starts the local fresh: zero, or its initializer, as the first declaration did. Nothing
+  from the earlier binding stays visible. A later binding without an annotation keeps the
+  type, so an integer value is truncated to it, as for any typed local. A declaration with
+  another type, or a binding of a struct or array value of another type, is an
+  elaboration error naming the local and both types.
+- **What happens:** each form below differs from that. A declaration with an initializer
+  and the same type starts fresh in both simulators.
+  - `record: pair_t` with no initializer in each iteration of an unrolled loop: the
+    hardware still sees the field the previous iteration wrote (GHDL reads 128, native
+    simulation reads zero).
+  - `count: uint8_t` with no initializer in each iteration: native simulation keeps the
+    previous iteration's value (128), while the hardware reads zero. A second annotation
+    in straight-line code does the same.
+  - `value = data` then `value = value + 128`, with no annotation and no loop: the
+    hardware truncates the sum to `uint8_t` (0), and native simulation keeps the 9-bit
+    sum (256). Any unannotated local bound to a wider value differs this way.
+  - `result = pair_t(...)` then `result = other_t(...)`: elaboration stops at the next
+    field read with `'pair_t_lo_uint8_t_hi_uint8_t' has no field 'another'`, which names
+    neither `result` nor `other_t`. Native simulation runs it.
+  - `count: uint4_t = ...` then `count: uint8_t = ...`: accepted in both simulators, and
+    the hardware uses the new type.
+  - `record: pair_t = ...` then `record: other_t = ...`: elaboration passes. In an
+    unrolled loop, VHDL generation then exits with `Cant support this assignment in
+    vhdl?`, because the first declaration's `pair_t` zero constant still drives the
+    `other_t` wire. Native simulation runs it.
+- **Where to look:** `FuncElaborator._declare_var` in `src/PY_TO_LOGIC.py` adds the base
+  wire and a new zero driver, but keeps the earlier write aliases and descendant `env`
+  entries, so `record.hi` resolves to the previous iteration's write. It never compares
+  the new type with an existing declaration's. `_write_ref` types each alias from the base
+  wire's type and doesn't check a struct value's type. In native simulation,
+  `_TypedAnnAssignRewriter.visit_AnnAssign` in `src/pypeline.py` leaves a scalar
+  annotation without a value unchanged, so it binds nothing and the old value stays.
+  Rule 2's cast applies only to names that have an annotation, so an unannotated local is
+  never cast to the type of its first value.
+- **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -k local_one_type -j 4`
+  (all XFAIL while the bug is present).
+  - `local_one_type_fresh_struct_known_issue`, `local_one_type_fresh_scalar_known_issue`
+    and `local_one_type_wider_value_known_issue` compare native simulation with GHDL on
+    [`inst/local_one_type_design.py`](../src/tests/pypeline_tests/inst/local_one_type_design.py),
+    one `-D FORM=` each, and assert the intended value.
+  - `local_one_type_errors_known_issue` runs
+    [`inst/local_one_type_test.py`](../src/tests/pypeline_tests/inst/local_one_type_test.py),
+    which parses the three type-change forms in process and checks that each error names
+    the local and both types.
+- **Workaround:**
+  - Give a declaration that runs again an initializer (`record: pair_t = pair_t(lo=0,
+    hi=0)`, `count: uint8_t = 0`).
+  - Annotate a local whose value can grow (`value: uint8_t = data`), so that both
+    simulators truncate.
+  - For a value of another type, use another name or a field of a declared results
+    struct. The memory map keeps each device's result this way.
+
+### 46. Printing a whole multidimensional character array produces invalid VHDL
 
 - **Front end:** Python. Native simulation prints the list of rows for
   `sim_print(f"grid=<{grid}>")` on a `char_t[2][4]`. GHDL rejects the generated
@@ -821,7 +884,7 @@ Within each group, bugs that affect both front ends come first, problems in the 
   comparison reports XFAIL while GHDL rejects the module.
 - **Workaround:** interpolate one row, for example `sim_print(f"row=<{grid[0]}>")`.
 
-### 46. [#423][i423]: a keyword argument for a parameter that Pypeline renames stops elaboration
+### 47. [#423][i423]: a keyword argument for a parameter that Pypeline renames stops elaboration
 
 - **Front end:** Python. Native simulation runs these calls.
 - **What happens:** Pypeline renames a function parameter whose name is not a legal
@@ -844,7 +907,7 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Workaround:** pass the argument by position, or give the parameter a name that is a
   legal VHDL identifier.
 
-### 47. [#421][i421]: a called function defined at an indented level fails when a multi-line string in it starts further left
+### 48. [#421][i421]: a called function defined at an indented level fails when a multi-line string in it starts further left
 
 - **Front end:** Python.
 - **What happens:** elaborating a call re-parses the callee from `inspect.getsource()` after `textwrap.dedent()`, which removes only the whitespace common to every line, the lines of multi-line strings included. When the callee is defined at an indented level (under a module-level `if`, or inside a factory function) and a multi-line string in its body has lines further left than its `def`, the `def` stays indented and elaboration stops with `IndentationError: unexpected indent`. Raw `vhdl()` text written from column 0 is the usual case, for example in a module that picks a part's PLL primitive under an `if`; a docstring continued at column 0 fails the same way. Native simulation re-parses a function with `Reg` state the same way, gives up on the `SyntaxError`, and runs the untransformed body, which stops with a misleading `UnboundLocalError` on the first register read.
@@ -852,7 +915,7 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `run_all.py --category known_issues -t indented_func_string_if_block_known_issue -j 1`; the `factory` and `docstring` forms have registrations of the same pattern, and `indented_func_string_stateful_native_known_issue` runs native simulation.
 - **Workaround:** indent every line of the string at least as far as the `def` (VHDL ignores the extra whitespace), or define the function at module level.
 
-### 48. [#388][i388]: any float `+` or `*` in C stops the build at `GET_RAW_HDL_WIRES_DECL_TEXT`
+### 49. [#388][i388]: any float `+` or `*` in C stops the build at `GET_RAW_HDL_WIRES_DECL_TEXT`
 
 - **Front ends:** C only. Python floats are library code under `include/pypeline/`.
 - **What happens:** the design parses, then the build exits with status 255 while writing the zero-added-clocks VHDL, after printing `GET_RAW_HDL_WIRES_DECL_TEXT for float_uint8_uint23 ?`. `float_uint8_uint23` is the bit-manipulation helper that the generated C for the float operators (`BIN_OP_PLUS_float_float` and the multiply) calls to pack sign, exponent and mantissa. Any C `float` `+` or `*` reaches it, with or without synthesis, and on the baseline commit too. `examples/tool_tests/open_tools.c` is one such design. It is the second command of `src/tests/c_tests/test_builds.sh "--comb --no_synth"`, which runs with `set -e` and stops there. The examples the script builds first (blink, pipeline_and_fsm, global_fifo, clock_crossing, async_clock_crossing, internal_clocks, user_func_latency) build.
@@ -862,7 +925,7 @@ Within each group, bugs that affect both front ends come first, problems in the 
 
 ## Missing features that block designs
 
-### 49. [#398][i398]: no formal equivalence check of generated HDL against the source or another build
+### 50. [#398][i398]: no formal equivalence check of generated HDL against the source or another build
 
 - **Front ends:** Python is the requested scope; HDL-to-HDL comparison could also serve the shared backend.
 - **What happens:** this is a verification feature request, not a reproduced wrong result. Builds and simulation do not formally prove that generated HDL preserves the Python design's behavior. WireGuard's existing RTL equivalence script treats the generated ChaCha20-Poly1305 cores as black boxes, leaving their implementation outside that proof. The request proposes a combinational reference generated from the same source, compared against pipelined outputs after their known latency; AUTO_FSM needs transaction alignment at its valid/ready handshake. Suggested proof tools are Yosys equivalence passes or a SymbiYosys miter. Comparing two generated builds, such as compiler versions or equal-latency builds with and without `--latency_hints`, is the proposed smaller first step.
@@ -872,7 +935,7 @@ Within each group, bugs that affect both front ends come first, problems in the 
 
 ## Slower builds, extra hardware, and reports not yet reproduced
 
-### 50. [#365][i365]: `--coarse --sweep` may crash on narrow leaves
+### 51. [#365][i365]: `--coarse --sweep` may crash on narrow leaves
 
 - **Front ends:** both (shared pipelining code).
 - **What happens (from the docs):** on a design with many 1-3 bit leaves at a high cut count, `--coarse --sweep` can raise `GET_BITS_PER_STAGE_DICT: interior zero-bit stage … for a 2-bit op`. The planned sweep caps legal cuts at the leaf's width minus one (`SWEEP.SliceLandscape.finalize()`); the coarse path uses `RAW_VHDL.LEAF_MAX_SPLIT_SLICES`, which returns no cap for bit-split leaves.
@@ -880,7 +943,7 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** not reproduced yet. A chain of four `uint2_t` adds built with `--syn_tool pyrtl --coarse --start 12 --stop 12` completed normally.
 - **Workaround:** use the default planned sweep.
 
-### 51. [#372][i372]: `AUTO_PIPELINE(func, latency=N)` adds cuts its `@pipeline_latency` calls make unnecessary
+### 52. [#372][i372]: `AUTO_PIPELINE(func, latency=N)` adds cuts its `@pipeline_latency` calls make unnecessary
 
 - **Front ends:** Python. The planner is shared; C's `#pragma AUTOPIPELINE N` was not checked.
 - **What happens:** when `func`'s `@pipeline_latency` calls already supply the N cycles, the planner still places N cuts. They survive only where they add no latency: in logic running parallel to those calls. That branch gets registers it does not need, and anything leaving it before the return value (a `VOLATILE` or C global write) appears later. The hardware meets the declared latency, but it is larger than it needs to be.
@@ -888,14 +951,14 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** in the issue, or `python3 src/tests/pypeline_tests/known_issues_tests.py -k fixed_auto_pipeline_extra_cuts` (XFAIL while the bug is present).
 - **Workaround:** leave `latency=` off when the calls already supply it, or move the parallel logic out of the tagged function.
 
-### 52. [#366][i366]: AUTO_FSM deeply opened schedules may fail to elaborate
+### 53. [#366][i366]: AUTO_FSM deeply opened schedules may fail to elaborate
 
 - **Front ends:** Python (AUTO_FSM is Python-only and experimental).
 - **What happens (from the docs):** rescheduling the donut design (`examples/pypeline/vga_donut.py`) under a tightened budget produced a 412-operation, 131-state plan whose generated source failed to elaborate with "Bit index [14:14] out of range for uint9_t". The default control path avoids it only by meeting timing before the search opens the schedule that far.
 - **Where to look:** AUTO_FSM's source generation for opened operations in `src/AUTO_FSM.py`; `docs/AUTO_FSM_DESIGN.md` §6.
 - **Reproduce:** not re-run here; it needs a long AUTO_FSM search.
 
-### 53. [#389][i389]: a path inside an imported helper is blamed on the function around it
+### 54. [#389][i389]: a path inside an imported helper is blamed on the function around it
 
 - **Front ends:** Python.
 - **What happens:** a call's instance is labeled with the name it is called by. An imported function called by its bare name (`square`, or an alias such as WireGuard's `feedback_mul_add_mod` for `poly1305_math_residue_mul_add_mod_inferred`) has a module-prefixed function name that is in no register name, and the sweep attributes a critical path by finding function names inside register names. A path inside the helper goes to the nearest enclosing function found by name, or to the AUTO_PIPELINE region root around it, which is also found by its instance's label path. The sweep then mini-sweeps that whole function or region instead of the repeated helper, which can take more registers or more syntheses.
@@ -903,7 +966,7 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** the two-module design is in the issue. `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t imported_helper_attribution_known_issue -j 1` (XFAIL while the bug is present) runs it in process, with no synthesis tool (`inst/imported_helper_attribution_test.py`).
 - **Workaround:** call the helper from a function in its own module: a same-module call is labeled with the module-prefixed name.
 
-### 54. [#381][i381]: after the sweep meets timing, a failed trim trial is kept
+### 55. [#381][i381]: after the sweep meets timing, a failed trim trial is kept
 
 - **Front ends:** both (the sweep is shared). Seen with Python.
 - **What happens:** once timing is met, the sweep retries with fewer cuts to show the stage count is minimal (a trim). In `sweep_failed_trim_design.py` on `device_models` at 80 MHz, the first measured implementation meets timing at 88.7 MHz, with `lane0` at 2 cuts and `lane1` at 1. The trim then builds both lanes at 0 cuts. `lane0` was announced as "retrying at ~1 cuts", but is built at 0 too. That trial fails at 47.7 MHz. Its critical path ends at the `digest` output port, which has no end register, so the report is applied to every MAIN of the clock ("Assuming all clock domains had critical paths"). The verdict names only `counter` and `check`, which nothing can pipeline (`nothing_auto_pipelinable`). The build then ends TIMING NOT MET on the failed trial instead of restoring the passing implementation, although [`SWEEP_DESIGN.md`](SWEEP_DESIGN.md) says a failed zero-cut probe restores it. The same happens when `check` registers the output: the failing path then starts and ends in `check`'s registers (Yosys appears to merge the two equal counters into one), runs through the unregistered lanes, and is attributed to `check` alone. The trigger is a failed trim whose critical path is attributed only to MAINs that cannot be pipelined.
@@ -911,7 +974,7 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -k sweep_failed_trim` (about 75 seconds, XFAIL while the bug is present).
 - **Workaround:** none verified. The sweep log's `action=met` lines show the passing cut counts.
 
-### 55. [#397][i397]: the sweep resynthesizes every MAIN together on each pass, so whole-design synthesis dominates a multi-MAIN build
+### 56. [#397][i397]: the sweep resynthesizes every MAIN together on each pass, so whole-design synthesis dominates a multi-MAIN build
 
 - **Front ends:** both (the sweep and the backends are shared). Seen with Python.
 - **What happens:** this is a feature request about build time, not a wrong result. Each sweep pass synthesizes all MAINs in one run, even a MAIN that already met timing and whose netlist did not change. In the WireGuard ChaCha20-Poly1305 build from the issue (three MAINs, Vivado 2026.1, xc7a200t, `-j 8`) 7 whole-design runs of about 7.7 minutes take 54 of the 115 minutes. `chacha20_pipeline_shared` meets timing at pass 3 and is resynthesized in passes 4 to 7. Pass 6 repeats pass 5's 71.56 MHz. The issue's suggestions, biggest first: reuse a finished MAIN's last result while its netlist is unchanged; one Vivado run per MAIN, in parallel under `-j` (MAINs connect only through global wires, and twins with equal keys could share one run), with one whole-design run to confirm; incremental synthesis from the previous pass's checkpoint; a cheaper synthesis directive while exploring; a bigger step or a bisection after a pass with no gain.
@@ -919,7 +982,7 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** build the WireGuard Pypeline design in the issue and read the "Total elapsed time" and "Time by build phase" lines the build prints. Not in `known_issues_tests.py`: the cost shows only in a vendor-tool run of a multi-MAIN design.
 - **Workaround:** `--syn_cache DIR` reuses whole-design logs between output directories when the inputs are identical, which helps repeat builds but not the passes of one sweep.
 
-### 56. [#390][i390]: a hierarchy with inferred multiplies is sliced as if its DSP leaves shrank with it
+### 57. [#390][i390]: a hierarchy with inferred multiplies is sliced as if its DSP leaves shrank with it
 
 - **Front ends:** both (the landscape and the coarse slicer are shared). Seen with Python.
 - **What happens:** a hierarchy measured as a whole is shorter than its children chained, and
@@ -940,7 +1003,7 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Workaround:** a single inferred product (`make_inferred_mult`) for a body whose depth matters.
   WireGuard's `inferred_body` choice takes the feedback body from 10 stages to 3, at more DSPs.
 
-### 57. [#396][i396]: AUTO_PIPELINE does not know DSP48 boundaries, so its registers land in the fabric
+### 58. [#396][i396]: AUTO_PIPELINE does not know DSP48 boundaries, so its registers land in the fabric
 
 - **Front ends:** both (the planner is shared). Seen with Python.
 - **What happens:** this is a feature request, not a wrong result. The planner places cuts by the delay landscape and does not know a DSP48 can absorb registers at its inputs (`AREG`/`BREG`/`CREG`/`DREG`), after its multiplier (`MREG`) and at its output (`PREG`), nor that it has a pre-adder and a post-adder with a `PCIN`/`PCOUT` cascade. The cuts it adds land in fabric flip-flops while the DSP48s run combinationally. In WireGuard's Poly1305 pair coefficient (130-bit Karatsuba, 34-bit inferred leaves, 36 DSP48E1, Vivado 2026.1, xc7a200t) the worst path at 80 MHz falls from 37.4 ns at 0 stages to 11.4 ns at 8, always through two DSP48E1 levels with no internal register used and 19 or more CARRY4 levels around them.
@@ -948,7 +1011,7 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** the manual Vivado probe `src/tests/pypeline_tests/qor/poly1305/body.py` from [#390][i390], or the table in the issue. Not in `known_issues_tests.py`: only vendor synthesis shows the stage count.
 - **Workaround:** a single inferred product (`make_inferred_mult`) lets Vivado place the DSP registers itself, at more DSPs. See [#390][i390].
 
-### 58. [#393][i393]: sky130 area estimates leave out primitives whose delay is modeled from measured widths
+### 59. [#393][i393]: sky130 area estimates leave out primitives whose delay is modeled from measured widths
 
 - **Front ends:** both (the `device_models` backend).
 - **What happens:** a primitive operator whose delay comes from the width model (`Function: BIN_OP_AND_uint32_t_uint32_t modeled path delay: ... from measured widths`) is never synthesized on its own, so its leaf area is never measured or cached. The build's area estimate then reports `N leaf area(s) not yet cached` and leaves those operators out, and the `_area.json` sidecar lists them in `missing_leaf_area_funcs`. This holds even in the mode the area estimate exists for (`--no_hier_syn --no_sweep`), which measures every uncached leaf on the spot. The estimate is low for any design that uses such operators, and the warning never goes away.
@@ -956,7 +1019,7 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t area_estimate_build_report_test -j 1` (XFAIL while the bug is present; needs yosys and GHDL; mode 1 builds `inst/leaf_1ll_cap_design.py`) fails with "mode-1 build left leaf areas uncached after its own forced remeasure pass", on commit `deac5d21` too. The test stops there, so its modes 2 and 3 do not run while the bug is present. It is registered in `known_issues`; once fixed, it moves back to `build_report_device_models`.
 - **Workaround:** none known. The estimate reports how many leaf areas it is missing.
 
-### 59. [#416][i416]: a wire that only a simulation-only `@MAIN` reads or drives gets no top-level port
+### 60. [#416][i416]: a wire that only a simulation-only `@MAIN` reads or drives gets no top-level port
 
 - **Front end:** Python; simulation-only `@MAIN`s are Python-only. Verified on the working
   tree based on `fc2fd4d5`.
@@ -987,7 +1050,7 @@ Within each group, bugs that affect both front ends come first, problems in the 
   it, or `Input[T]` when the stimulus drives it. A `@sim_output` body reads an `Output[T]`
   by name, and a `@sim_input` drives an `Input[T]`.
 
-### 60. [#403][i403]: the top level's `#pragma INST_ARRAY` connections come out in a hash-dependent order
+### 61. [#403][i403]: the top level's `#pragma INST_ARRAY` connections come out in a hash-dependent order
 
 - **Front ends:** C only (`#pragma INST_ARRAY` is C-only). Only the order of concurrent assignments and of one comment changes, so the hardware is the same.
 - **What happens:** with two or more `INST_ARRAY` globals on one side, or an `INST_ARRAY` read array read by two or more MAINs, the instance-array connection blocks in `top/top.vhd` come out in a different order from one `PYTHONHASHSEED` to the next, and the comment above them prints a Python set (`{'a_global', 'b_global'}`). `inst/c_inst_array_order_design.c` (two write-side globals, each read by two MAINs) writes different `top.vhd` files with `PYTHONHASHSEED=0` and `=1`; sorted, they differ only in that comment. A generated file should depend only on the design, and any cache keyed by its text (`--syn_cache`) misses. `examples/instance_array.c` has one global per side and one reader, so it is not affected. Some C instance names (loop iterations, for example) carry `id()`-derived suffixes that change between runs on their own; the fixture's `top.vhd` has none.
@@ -1054,6 +1117,7 @@ Within each group, bugs that affect both front ends come first, problems in the 
 [i421]: https://github.com/JulianKemmerer/PipelineC/issues/421
 [i422]: https://github.com/JulianKemmerer/PipelineC/issues/422
 [i423]: https://github.com/JulianKemmerer/PipelineC/issues/423
+[i425]: https://github.com/JulianKemmerer/PipelineC/issues/425
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

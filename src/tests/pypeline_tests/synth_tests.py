@@ -85,7 +85,7 @@ SYNTH_TEST_FILES = [
     ("vga_test_pattern.py", EXAMPLES_PYPELINE_DIR, ["--comb"], VIVADO),
     ("float32_add_test.py", INST_DIR, ["--comb"], DM),
     ("float_ops_test.py", INST_DIR, ["--comb"], DM),
-    # Every register device kind and the generated map.
+    # Every register device kind in the composed map.
     ("mem_map_synth_top.py", INST_DIR, ["--comb"], DM),
     # Serial pins and backpressured byte ports at a board-rate UART divisor.
     ("uart_synth_top.py", INST_DIR, ["--comb"], DM),

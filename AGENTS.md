@@ -42,7 +42,8 @@ Test commands are under [Testing](#testing).
 ## Ground rules
 
 - **Scratch goes outside the repo:** build output (`--out_dir`), harness scripts, A/B
-  copies, handoff notes.
+  copies, handoff notes, issue drafts. Use the directory the human or the plan names, not
+  the system temporary directory.
 - **Keep the human's uncommitted edits.** The working tree often holds the human's own
   unfinished changes. Run `git diff` on a file before you edit it and again after, and
   restore any of their hunks your edit removed, whitespace included.
@@ -498,10 +499,20 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   ([Find the trigger in the code](#write-tests)) and try the other forms that reach it. A
   ternary that introduces a local was once filed alone, but it lowers to an `if`, and
   every runtime `if` that introduces a local fails the same way: that is the entry, with
-  both forms in its reproducer. Run each form; when the first failure stops the run (an
-  elaboration error), give each form its own registration (selected by a `-D` parameter).
+  both forms in its reproducer. Also try the form without the construct you found it in:
+  a bug filed for locals declared again in an unrolled loop showed up in straight-line
+  code too. Run each form; when the first failure stops the run (an elaboration error),
+  give each form its own registration (selected by a `-D` parameter).
+- **State the intended behavior** in the entry. Take it from the guides, or ask the
+  human when the guides don't settle it, never from one simulator's output: native
+  simulation follows Python where the hardware rule differs. The reproducer asserts that
+  behavior. When the fix is a new or clearer error, assert the message, since the exit
+  status fails both before and after the fix. (One entry asserted Python's result for a
+  local assigned a wider value, but a local keeps the type of its first value, so the
+  hardware's truncation was right and native simulation was wrong.)
 - **Keep ranks whole numbers:** insert at the rank, renumber the entries below in the
-  table and headings, and fix links to renumbered anchors. No `38a`.
+  table and headings, and fix links to renumbered anchors in every file, code comments
+  included: the link test checks only Markdown. No `38a`.
 - **Cite a known issue by its inventory entry:** the guide gives the workaround and the
   design doc the code rule, both linking the entry, which alone holds the trigger,
   reproducer and fix plan.

@@ -67,27 +67,32 @@ def test_placement_uses_device_window_and_c_alignment():
     assert built.devices["rx"].base == 0x80000028
 
 
-def test_core_exposes_only_configured_map_ports():
+def test_build_requires_both_map_port_directions():
+    mm = MemoryMap()
+    with TestCase().assertRaisesRegex(ValueError, "design inputs"):
+        mm.build()
+    mm.add("status", status_regs_t=word_t)
+    with TestCase().assertRaisesRegex(ValueError, "design outputs"):
+        mm.build()
+
+
+def test_core_exposes_both_map_ports():
     layout = AddressMap(imem_size=4, dmem_size=4)
-    status_fields = {"pc", "halt", "illegal_instruction", "mem_out_of_range"}
-    for ctrl, status in (
-        (None, None),
-        (word_t, None),
-        (None, word_t),
-        (word_t, word_t),
-    ):
-        mm = MemoryMap(layout=layout)
-        if ctrl or status:
-            mm.add("gpio", ctrl_regs_t=ctrl, status_regs_t=status)
-        built = mm.build()
-        core = make_rv32i_single_cycle_core(
-            imem_init=[0x00100073], dmem_init=[0], layout=layout, mem_map=built
-        )
-        assert hw_arg_types(core) == ((built.inputs_t,) if status else ())
-        expected_fields = status_fields | ({"mem_map_outputs"} if ctrl else set())
-        assert set(core.return_t._fields) == expected_fields
-        if ctrl:
-            assert core.return_t.typeof("mem_map_outputs") is built.outputs_t
+    mm = MemoryMap(layout=layout)
+    mm.add("gpio", ctrl_regs_t=word_t, status_regs_t=word_t)
+    built = mm.build()
+    core = make_rv32i_single_cycle_core(
+        imem_init=[0x00100073], dmem_init=[0], layout=layout, mem_map=built
+    )
+    assert hw_arg_types(core) == (built.inputs_t,)
+    assert set(core.return_t._fields) == {
+        "pc",
+        "halt",
+        "illegal_instruction",
+        "mem_out_of_range",
+        "mem_map_outputs",
+    }
+    assert core.return_t.typeof("mem_map_outputs") is built.outputs_t
 
 
 def test_invalid_windows_are_named():
@@ -141,6 +146,15 @@ def test_unsupported_leaf_width_is_named():
         check_c_layout(has_24_bit_t)
 
 
+def test_c_header_freezes_a_header_only_map():
+    mm = MemoryMap()
+    assert "#define MEM_MAP_BASE_ADDR" in mm.c_header()
+    with TestCase().assertRaisesRegex(ValueError, "built memory map"):
+        mm.add("status", status_regs_t=word_t)
+    with TestCase().assertRaisesRegex(ValueError, "design inputs"):
+        mm.build()
+
+
 def test_missing_device_c_source_is_named():
     with tempfile.TemporaryDirectory() as tmp:
         missing = Path(tmp) / "missing_device.c"
@@ -153,6 +167,7 @@ def test_built_map_cannot_add_device_c_sources():
         source = Path(tmp) / "device.c"
         source.touch()
         mm = MemoryMap()
+        mm.add("gpio", ctrl_regs_t=word_t, status_regs_t=word_t)
         mm.build()
         with TestCase().assertRaisesRegex(ValueError, "built memory map"):
             mm.add_c_sources((source,))

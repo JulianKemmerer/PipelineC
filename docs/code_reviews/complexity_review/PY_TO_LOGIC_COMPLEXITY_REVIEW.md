@@ -32,6 +32,14 @@ CCN is a branch-count heuristic, not a defect count. File hash and reproducible 
 
 ## Duplication and simplification
 
+On the working tree based on `787c89bc`, a store's AST shape is interpreted by
+`_prescan_written_globals`, `_elab_stmt` and both native rewriters. A missed
+pre-scan branch can leave a wire on the read-only path when a read precedes the
+store. A missed native rewrite attempts to mutate an immutable record. String
+subscripts reuse the existing subscript branches. The pre-scan identifies the
+wire root while `_parse_ref_toks` resolves the string into a field token. The
+native rewriters share the path-step parser and the leaf type resolver.
+
 In `69be5ff8`, `_elab_constant` and `_elab_python_value` independently serialize constants into wire names. The VHDL writer parses those names as numeric literals. Python boolean spelling violates that implicit contract when the constant reaches a hardware operand ([reproducer and workaround](../../issues_inventory.md#40-412i412-a-python-boolean-used-as-a-hardware-constant-breaks-vhdl-generation)). A shared numeric encoder would cover both literal and evaluated constants.
 
 Registered binary/comparison dispatch is repeated in `_elab_binop` and `_elab_compare`; variable-index read/write builders share dimension and condition construction; branch clock-enable mux construction is mirrored. Interface-half diagnostics and global-instance path collectors repeat too. Consolidate typed operations and traversal helpers before changing syntax semantics.
@@ -61,7 +69,7 @@ A parameter's Python name and its port name have no shared mapping (working tree
 stores each input under `_hw_name(arg.arg)`, the sanitized name, and `_elab_call` matches a
 keyword argument's Python name, `kw.arg`, against those names, so a keyword argument for a
 renamed parameter stops elaboration
-([inventory](../../issues_inventory.md#46-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration)).
+([inventory](../../issues_inventory.md#47-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration)).
 Native simulation binds keywords by Python name and runs the same call. `FuncDef` keeps no
 table from Python names to ports, so each consumer that starts from a Python name has to
 re-apply `_sanitize_vhdl_name` itself.

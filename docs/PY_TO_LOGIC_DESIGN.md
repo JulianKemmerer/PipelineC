@@ -47,6 +47,7 @@ Python design files into PypelineC's internal `Logic()` graph representation. Fo
 - [`match` Statements — Lowered to `if` Chains](#match-statements--lowered-to-if-chains)
 - [For and While Loop Unrolling](#for-and-while-loop-unrolling)
   - [For Loops](#for-loops)
+    - [Struct fields named at elaboration](#struct-fields-named-at-elaboration)
   - [While Loops](#while-loops)
   - [Why Naming Stays Unique Across Iterations](#why-naming-stays-unique-across-iterations)
 - [Closure Factory Pattern](#closure-factory-pattern)
@@ -494,14 +495,18 @@ tag object (detected by value, via `_try_eval_const(expr.func)` — the callee n
 literal direct-call expression for these), a cast (`dst_t(x)`), a statically
 resolved callable attribute (`ops.add(x, y)`, including nested factory bundles),
 a module-qualified `ast.Attribute` (`module.func(x)`), then a bare `ast.Name` (`func(x)`, the common case,
-resolved against `FuncLogicLookupTable` / `module_globals`). Anything else — an indexed or
-otherwise computed expression, e.g. `LEAF_FNS[j](x)` selecting one closure from a
-closure-planned list inside an unrolled loop — falls to a final branch: if the same
+resolved against `FuncLogicLookupTable` / `module_globals` when the name is absent from
+`const_env`). An elaboration-time binding such as a loop variable shadows a module
+function of the same name. Bare loop bindings and other shapes, an indexed or otherwise
+computed expression such as `LEAF_FNS[j](x)` selecting one closure from a closure-planned
+list inside an unrolled loop, reach the final branch. If the same
 `_try_eval_const(expr.func)` probe already computed for the tag checks above resolved to a
 live callable, it is elaborated exactly like a bare-name call (`_elaborate_live_func`,
 labeled with the resolved callable's own `__name__` since the call-site expression has no
-useful name of its own); otherwise elaboration raises `NotImplementedError("Unsupported
-call form: ...")`, naming the AST shape. This is what lets a per-iteration closure list
+useful name of its own). A non-callable bare loop binding raises an `ElaborationError`
+naming the variable and its Python type; any other non-callable expression raises
+`NotImplementedError("Unsupported call form: ...")`, naming the AST shape. This is what
+lets a per-iteration closure list
 built at elaboration time (`ADDERS = [make_adder(1), make_adder(2), ...]`, each call site
 indexed by an unrolled loop's ordinal) be called directly, without funneling every op
 through one shared bare-named entity the way `include/pypeline/operators/soft_cmp.py`'s
@@ -517,7 +522,8 @@ unrelated Python-global operation bundle.
 ### Bare (Void) Call Statements
 
 `_elab_stmt`'s `ast.Expr(ast.Call(...))` branch recognizes a fixed whitelist of special
-markers (`_is_sim_output`, `_is_sim_input`, `_is_sim_print`, bare-name `vhdl`) and, for
+markers (`_is_sim_output`, `_is_sim_input`, `_is_sim_print`, `sim_assert`,
+`sim_finish` and bare-name `vhdl`) and, for
 everything else, falls through to `self._elab_call(stmt.value)`, discarding the result:
 
 ```python
@@ -581,7 +587,8 @@ _ref_toks_to_ctype(ref_toks, base_type, ps)  # C type at the path end
 ```
 
 `_parse_ref_toks(ast_node)` converts an AST expression to ref_toks: constant subscripts
-and `const_env` values become concrete `int`/`str` tokens; anything else becomes the raw
+and `const_env` values become concrete array-index (`int`) or struct-field (`str`)
+tokens. A variable array subscript becomes the raw
 AST sub-expression node, preserving variable indices for later wildcard matching.
 
 ---
@@ -1198,14 +1205,21 @@ Supported iterables: anything Python can iterate over a plain value returned by
 order is `PYTHONHASHSEED`-dependent, not a pure function of the design source, which the
 canonical-naming determinism contract (`_stable_val_repr`, above) requires; `_elab_for`
 rejects them with an `ElaborationError` naming the fix (`sorted(...)` the set first).
-String field iteration (`for f in point_t._fields:`) works the same way — `f` becomes a
-string in `const_env` and subscript access `rv[f]` resolves to a struct field via
-`_parse_ref_toks`.
+A loop over `point_t._fields` binds each field name in `const_env`.
 
 The target may be a bare `Name` or a nested `Tuple`/`List` (module-level
 `_const_target_names` walks the target tree; `FuncElaborator._bind_const_target` does the
 per-iteration binding) — a starred target (`a, *rest = ...`) is not supported
 (`NotImplementedError`, naming the target).
+
+#### Struct fields named at elaboration
+
+`_parse_ref_toks` resolves `record[name]` to the same path as an attribute
+when `name` evaluates to a string in the elaboration environment. The existing
+path logic handles reads, stores, augmented stores and nested paths, including
+wire access records and branch muxes. `_check_struct_subscript` reports a field
+name requirement if a struct index is numeric or hardware-dependent.
+`_ref_toks_to_ctype` identifies the type and field when a field is missing.
 
 ### While Loops
 
@@ -1230,11 +1244,13 @@ colliding wire/instance names. The primary mechanism is `loop_instance_prefix`:
 **`loop_instance_prefix`** (the general solution) — `_elab_for` accumulates a string prefix
 like `"FOR_i_ITER_0_"` (or `"FOR_i_ITER_0_FOR_j_ITER_2_"` when nested) that is prepended
 to **every** alias wire name and submodule instance name emitted inside the loop body.
-This prefix is applied in three places:
+The prefix is applied when emitting:
 
 - `_write_ref` — all assignment aliases (`result`, `bits[0]`, struct fields, etc.)
 - `_elab_if` — MUX output aliases produced by if-statements inside the loop
 - `_emit_var_ref_assign` — VAR_REF_ASSIGN output aliases
+- `_inline_ctor_name` and `_declare_var` — inline compound-constructor temporaries
+  and their zero-initializer wires. Each iteration can pass a distinct port type.
 
 When `loop_instance_prefix` is `""` (outside any loop), the names are identical to before.
 
@@ -4257,12 +4273,13 @@ no other padding — a packed, unpadded layout, not C's natural alignment. Enum 
 raise `NotImplementedError`, checked recursively (including through struct fields and
 array elements).
 
-**Codegen strategy — flat exec'd source, not a lexically-nested closure.** Struct field
-access in Pypeline is literal `x.field_name` `ast.Attribute` syntax; there is no
-elaborator code path for dynamic/positional struct field access (any integer subscript
-token is routed to array-only handling by `_ref_toks_to_ctype`/`_array_elem_type`), so
-the packing/unpacking body must be generated as literal source text naming each
-concrete struct's fields, per `(type, direction, endian)` combination.
+**Codegen strategy — flat exec'd source, not a lexically-nested closure.** The factory
+generates the packing/unpacking body as literal source text naming each concrete struct's
+fields, per `(type, direction, endian)` combination, with its bit slices and field paths
+resolved recursively. It predates
+[struct field names known at elaboration](#struct-fields-named-at-elaboration); integer
+subscript tokens still go only through the array path in `_ref_toks_to_ctype` and
+`_array_elem_type`.
 
 `_exec_generated_func` builds this source as a `def <canonical_name>(...): ...`
 string and `exec()`s it, after patching `linecache.cache[fake_file]` with the source
@@ -6662,7 +6679,7 @@ VHDL basic identifiers are more restrictive than Python identifiers:
 - **Function parameters** (`_setup_inputs`): `arg.arg` is passed through `_hw_name`.
   `_elab_call` checks a keyword argument's Python name against these sanitized
   input names, so a keyword argument for a renamed parameter stops elaboration
-  ([known issue](issues_inventory.md#46-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration)).
+  ([known issue](issues_inventory.md#47-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration)).
 - **Annotated local variables** (`_elab_ann_assign`): `stmt.target.id` is passed through `_hw_name`.
 - **Implicit local declarations** (`_elab_assign`): `base_var` from `_parse_ref_toks` is registered via `_hw_name`.
 - **All path reads/writes** (`_parse_ref_toks`): the base `ast.Name.id` is passed through `_hw_name`.
@@ -6880,7 +6897,9 @@ category breakdown: [pypeline_TESTS.md](pypeline_TESTS.md). The two most relevan
   synthesis toolchain installed. Exit code is the entire verdict; see
   `elab_introspect_tests.py` for tests that instead call `PY_TO_LOGIC.PARSE_FILE`
   in-process and assert on `parser_state`/`FuncLogicLookupTable`/a raised
-  `ElaborationError`'s type and message.
+  `ElaborationError`'s type and message. `field_by_name_test` checks diagnostics and
+  write-only ownership. `loop_iter_naming_test` checks loop-bound callables and
+  inline constructor names. The self-checking HDL tests also compare their values.
 - **`synth_tests.py`** — runs `pipelinec` (with or without `--comb`, but without
   `--no_synth`) on the remaining design files, exercising the full pipeline: elaboration →
   `SWEEP.DO_THROUGHPUT_SWEEP` auto-pipelining → synthesis. Each entry names its synthesis

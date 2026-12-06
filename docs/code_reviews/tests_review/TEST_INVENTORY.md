@@ -2255,6 +2255,15 @@ Python entry registered; module auto-discovery. Registration(s): `unit:long_file
 | [test_cocotb_makefile_recipe_under_max_arg_strlen](../../../src/tests/pypeline_tests/inst/long_file_list_arg_len_test.py#L67) | Cocotb makefile recipe under max arg strlen. |
 | [test_yosys_script_argv_under_max_arg_strlen](../../../src/tests/pypeline_tests/inst/long_file_list_arg_len_test.py#L108) | Yosys script argv under max arg strlen. |
 
+### Field names and loop calls
+
+| Test | Category | What it covers |
+|---|---|---|
+| [field_by_name_test](../../../src/tests/pypeline_tests/inst/field_by_name_test.py) | `elab_introspect` | Field-call diagnostics and wire access records |
+| [self_check_field_by_name_test](../../../src/tests/pypeline_tests/inst/self_check_field_by_name_test.py) | `native_sim`, `native_vs_vhdl_sim` | Nested, conditional, and augmented writes across compound storage classes in both simulators |
+| [loop_iter_naming_test](../../../src/tests/pypeline_tests/inst/loop_iter_naming_test.py) | `elab_introspect` | Loop-bound hardware calls, module-function shadowing, non-callable binding errors and inline constructor wire names |
+| [self_check_loop_unpack_test](../../../src/tests/pypeline_tests/inst/self_check_loop_unpack_test.py) | `native_sim`, `native_vs_vhdl_sim` | Stateful loop call sites through names, tuple elements and attributes, and mixed constructor shapes |
+
 ### inst/loop_iter_naming_test.py
 
 Python entry registered; module auto-discovery. Registration(s): `elab_introspect:loop_iter_naming_test`.

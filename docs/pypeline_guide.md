@@ -258,6 +258,7 @@ For readers coming from a traditional HDL (or the PipelineC C front end):
 | `for range(N)` | Unrolled N times at compile time | `N` must be a compile-time constant ([#344](https://github.com/JulianKemmerer/PipelineC/discussions/344)) |
 | `while` | Unrolled at compile time | Condition must be compile-time evaluable ([#344](https://github.com/JulianKemmerer/PipelineC/discussions/344)) |
 | Function call | Instantiates a hardware submodule | Each call site is a distinct instance |
+| `record[name]`, `record[name] = value` | Reads or writes a [struct field](#struct-types) | The field name must be known at elaboration |
 | Assignment | Drives a wire/register | — |
 | Ternary (`a if c else b`) | Same MUX as `if`/`else`, as an expression | — |
 | `return` | Declares the module's output port(s) | At most one, as the final top-level statement ([#343](https://github.com/JulianKemmerer/PipelineC/discussions/343)) |
@@ -636,6 +637,18 @@ def saturate(x: uint8_t, limit: uint8_t) -> uint8_t:
 Annotating a local variable (`result: uint8_t`) declares it with an explicit type.
 The annotation is optional if the type can be inferred from the right-hand side.
 
+A local has one type: its annotation, or the type of the first value assigned to it. A
+later integer value is truncated to that type, so `total = a` then `total = total + b`
+keeps `a`'s width. A declaration that runs again, such as one inside an unrolled loop,
+repeats the type and starts the local again at zero or at its initializer.
+
+> ⚠ **Not everywhere yet:** an unannotated local assigned a wider value, a repeated
+> declaration with no initializer, and a local assigned a value of another struct type
+> behave differently in native simulation and in hardware. Annotate a local whose value
+> can grow, give a repeated declaration an initializer, and use a new name for a value of
+> another type. See
+> [#425](issues_inventory.md#45-425i425-a-local-declared-again-does-not-start-fresh-and-a-binding-of-another-type-is-not-rejected).
+
 ### Control flow
 
 #### `if` / `else` → hardware MUX
@@ -816,13 +829,17 @@ add(a=x, b=y)
 add(x, b=y)
 ```
 
-A call may also select a callable from a compile-time tuple or list. This is useful in
-an unrolled loop because the index is a Python constant for each elaborated iteration:
+An unrolled loop can pick the hardware function to call from a tuple or list.
+Both the loop variable and an indexed element can provide the callable.
+Each iteration instantiates its own hardware:
 
 ```python
 ADDERS = (make_adder(1), make_adder(2), make_adder(4))
 for i in range(3):
     values[i] = ADDERS[i](values[i])
+
+for i, adder in enumerate(ADDERS):
+    values[i] = adder(values[i])
 ```
 
 A void function can be called as a bare statement. A non-void function may also be
@@ -1353,6 +1370,19 @@ Access fields with the usual dot notation:
 ```python
 def add_points(a: point_t, b: point_t) -> point_t:
     return point_t(x=a.x + b.x, y=a.y + b.y)
+```
+
+Use a string subscript to select a field by name, as in `record["x"]` or
+`record[name] = value`. In hardware code the name must be known at elaboration.
+The same syntax works on typed locals, parameters, registers, feedback and wires,
+and can be combined with dot notation and array indices for nested fields.
+
+```python
+def add_points_by_field(a: point_t, b: point_t) -> point_t:
+    result: point_t
+    for name in point_t._fields:
+        result[name] = a[name] + b[name]
+    return result
 ```
 
 ### Enum types
@@ -5670,7 +5700,7 @@ Only native simulation runs simulation-only `@MAIN`s.
 > ⚠ A `Wire[T]` that only simulation-only `@MAIN`s read gets no port, so synthesis removes
 > the hardware that computes it, and one that only they drive stops the build. Declare
 > such a value `Output[T]` or `Input[T]` to make it a top-level port
-> ([#416](issues_inventory.md#59-416i416-a-wire-that-only-a-simulation-only-main-reads-or-drives-gets-no-top-level-port)).
+> ([#416](issues_inventory.md#60-416i416-a-wire-that-only-a-simulation-only-main-reads-or-drives-gets-no-top-level-port)).
 
 ### `sim_print` — printf-style console output
 
@@ -5933,7 +5963,7 @@ suffix. Because VHDL names are case-insensitive, two source names in the same sc
 that differ only by case, or that normalize to the same identifier, are rejected. A
 parameter that is renamed this way can't take a keyword argument: pass it by position,
 or give it a name that is already legal
-([known issue](issues_inventory.md#46-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration)).
+([known issue](issues_inventory.md#47-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration)).
 
 `Input[T]` and `Output[T]` are different: their bare source names become top-level
 ports exactly, without a module prefix or silent normalization, so they must already be
@@ -5974,7 +6004,7 @@ notes give the workaround. The last column links the GitHub issue (a bug) or dis
 | Language | **Underscores in string literals** | Invalid VHDL | The literal is cut at the first `_` and loses its closing quote. The build and native simulation succeed; GHDL and synthesis tools reject the file. Use a string without `_`, or initialize the `char_t[N]` data numerically | [#356](https://github.com/JulianKemmerer/PipelineC/issues/356) |
 | Language | **An initializer on a `Reg[T]` whose element type is `char_t`** | Not supported | Rejected with a clear error; a zero-initialized char register works (see [Char arrays](#char-arrays-strings)) | [#357](https://github.com/JulianKemmerer/PipelineC/issues/357) |
 | Language | **A string literal inside a struct constructor or a list of rows** | Build error | `rec = record_t(name="ab")` or `grid = ["ab", "cd"]`, also as an annotated initializer or in a `return`, stops elaboration with `Unsupported constant value`; native simulation runs it. The constructor works as a call argument. Declare the value, then assign the literal to each field or row (see [Char arrays](#char-arrays-strings)) | [#362](issues_inventory.md#38-362i362-unsupported-python-constructs-crash-with-internal-errors) |
-| Language | **`sim_print` of a whole multidimensional `char_t` array** | Invalid VHDL | `{grid}` for a `char_t[2][4]` builds, and native simulation prints the list of rows, but GHDL rejects the generated print. Interpolate one row at a time, `{grid[0]}` | [inventory](issues_inventory.md#45-printing-a-whole-multidimensional-character-array-produces-invalid-vhdl) |
+| Language | **`sim_print` of a whole multidimensional `char_t` array** | Invalid VHDL | `{grid}` for a `char_t[2][4]` builds, and native simulation prints the list of rows, but GHDL rejects the generated print. Interpolate one row at a time, `{grid[0]}` | [inventory](issues_inventory.md#46-printing-a-whole-multidimensional-character-array-produces-invalid-vhdl) |
 | Language | **Float literals as hardware values** | Not supported | Use `float_t.as_const(value)` at elaboration time | [#345](https://github.com/JulianKemmerer/PipelineC/discussions/345) |
 | Language | **Global wires through `from module import ...`** | Not supported | `from module import *` and `from module import name` work for functions, types and constants. A `Wire[T]` has no Python value to import, so use `import module` and `module.w` (see [Calling functions across files](#calling-functions-across-files)) | — |
 | Language | **Initializers on `Wire[T]` / `Input[T]` / `Output[T]`** | Not allowed | Assign inside `@MAIN` instead | — |

@@ -211,9 +211,9 @@ reaches the PC. This adds no clock cycle.
 
 The core's `mem_map_inputs` argument has type `mem_map.inputs_t`. Its result
 field `mem_map_outputs` has type `mem_map.outputs_t`. Each type contains
-only the devices with signals in that direction. Call `core()` when the map
-has no design inputs. When it has no design outputs the result contains
-only CPU status. Use `core.return_t` to annotate the full result.
+only the devices with signals in that direction. A hardware map needs at least
+one device with design inputs and one with design outputs. Use `core.return_t`
+to annotate the full result.
 
 ```python
 from typing import NamedTuple
@@ -312,9 +312,11 @@ The board's `@MAIN` still runs in that cycle when the core calls
 
 Build a `MemoryMap(layout=layout)` and add devices by name before calling
 `build()`. The built map is a hardware function with a `req` argument
-and an optional `mem_map_inputs` struct. Each field of that struct is named
+and a `mem_map_inputs` struct. Each field of that struct is named
 for the device it drives. The result carries the bus `rsp`, the OR of the
-devices' halt requests, and `mem_map_outputs` when devices expose outputs.
+devices' halt requests, and `mem_map_outputs`. A status register can supply a
+design input, and a control register can supply a design output. Firmware can
+generate the C header from a map with any combination of ports.
 A core built with the map consumes `rsp` and `halt` and passes the
 design-side outputs through its result, including on idle and halted cycles.
 

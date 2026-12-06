@@ -58,6 +58,18 @@ def bare_array_element_write(x: uint8_t) -> uint8_t:
     return arr[1] + arr[0]
 
 
+@hw_func
+def valued_struct_named_field_write(x: uint8_t) -> pair_t:
+    o: pair_t = pair_t(lo=1, hi=2)
+    o["lo"] = x
+    return o
+
+
+def test_struct_local_named_field_write_updates_the_value():
+    r = sim_call(valued_struct_named_field_write, 3)
+    assert (int(r.lo), int(r.hi)) == (3, 2), r
+
+
 def test_bare_struct_local_is_zero_initialized():
     r = sim_call(bare_struct_field_write, 3)
     assert (int(r.lo), int(r.hi)) == (3, 0), r

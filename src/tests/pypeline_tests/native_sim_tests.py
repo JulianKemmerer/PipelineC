@@ -965,6 +965,22 @@ def get_tests() -> list:
             requires=[riscv_gcc, "make"],
         )
     )
+    # Native-only check of named field casts and partial wire writes.
+    tests.append(
+        Test(
+            "self_check_field_by_name_test",
+            "native_sim",
+            [
+                PYPELINEC,
+                INST_DIR / "self_check_field_by_name_test.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+            ],
+            needs_out_dir=True,
+        )
+    )
     return tests
 
 

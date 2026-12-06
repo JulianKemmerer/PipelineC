@@ -35,6 +35,13 @@ CCN is a branch-count heuristic, not a defect count. File hash and reproducible 
 
 ## Duplication and simplification
 
+On the working tree based on `787c89bc`, store syntax reaches both native
+rewriters and the elaborator's pre-scan. String subscripts reuse the same
+AST shape as array indexing. The shared `_sim_store_path_step` and
+`_sim_store_leaf_ctype` interpret that path in both native passes. The
+[elaborator review](PY_TO_LOGIC_COMPLEXITY_REVIEW.md#duplication-and-simplification)
+describes what fails when the pre-scan misses a store.
+
 **Confirmed defect: scoped registrations can attach to unrelated functions.** Registrations store `id(scope)` without retaining or weakly tracking the scope object. After collection, CPython reused that address for an unrelated function; pushing its scope installed the old NEGATE implementation. The [experiment](REVIEW_EXPERIMENTS.md#scoped-operator-identity-reuse) reproduced this in the current tree. The address reuse is allocator-dependent, but the ownership error is concrete. Re-parsing and generated helper factories make short-lived callables relevant. No end-to-end miscompiled user design was demonstrated. A test symptom (tree after commit `70922c58`): `auto_comb_delay_opt_test` failed once in a parallel `--category unit --category elab_introspect --category elab -j 4` run, its mux case's second `PARSE_FILE` reporting "scoped operator implementations retained" where the first did not, and passed in five runs alone. `AUTO_COMB_OPT`'s purity gate tests `id(callable) in pypeline._scoped_funcs`, and AUTO registers operators with `scope=fn` for generated constant wrappers (`AUTO.py`, the `primitive` branch) that a later case's parse frees, so a reused address is the likely cause (suspected; not reproduced on demand). On an intermediate working tree of the native bit-store change (based on `06a65bc7`), the same assertion failed on every run, alone or in the runner, when the script was run by absolute path as `run_all.py` runs it: 4 of 4 runs from the repository checkout. A byte-identical copy of that tree at another path passed, as did `06a65bc7` itself. Whether it fails depends on where the source sits, not on what it does, which fits address reuse.
 
 Use one `OperatorRegistry` with operator-kind data, explicit precedence and a scope context manager. Key scope entries by callable identity with a deliberate ownership policy: weak keys if values cannot retain their keys, or strong keys owned by a build session. Preserve library defaults separately from per-design registrations; indiscriminately clearing all registries would break cached imports. Consolidate the near-identical left/unary registration functions and generic resolvers first.

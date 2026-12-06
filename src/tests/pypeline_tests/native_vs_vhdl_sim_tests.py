@@ -168,6 +168,8 @@ COMB_TEST_FILES = [
     # negative loop value, an indexed call target, and the rewritten
     # make_soft_mult_carry_save (soft_mult.py) all in one accumulation
     # chain -- see the design file's own docstring for the full list.
+    # Named compound stores and wire ownership in both simulators.
+    ("self_check_field_by_name_test.py", INST_DIR, []),
     ("self_check_loop_unpack_test.py", INST_DIR, []),
     # Karatsuba hybrid (inferred leaves) registered for a plain 130-bit `*`,
     # direct 64x64 / 37x20 hybrids and a soft-leaf Karatsuba, each checked

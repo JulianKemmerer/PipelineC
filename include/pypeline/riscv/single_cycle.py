@@ -501,7 +501,6 @@ def make_rv32i_single_cycle_core(
     # decodes MEM's request and answers in the same cycle, and its halt
     # request reaches the PC. The result carries the map's design-side
     # outputs in place of the bus request.
-    has_outputs = mem_map.outputs_t is not None
 
     @struct
     class riscv_mapped_out_t(NamedTuple):
@@ -509,30 +508,7 @@ def make_rv32i_single_cycle_core(
         pc: uint32_t
         illegal_instruction: uint1_t
         mem_out_of_range: uint1_t
-        if has_outputs:
-            mem_map_outputs: mem_map.outputs_t
-
-    # The two forms differ only in whether the map takes design inputs.
-    if mem_map.inputs_t is None:
-
-        @hw_func
-        def mapped_core() -> riscv_mapped_out_t:
-            mem_map_rsp: Feedback[mem_map_rsp_t]
-            device_halt: Feedback[uint1_t]
-            cpu = single_cycle_core(mem_map_rsp=mem_map_rsp, device_halt=device_halt)
-            mapped = mem_map(req=cpu.mem_map_req)
-            mem_map_rsp = mapped.rsp
-            device_halt = mapped.halt
-            rv: riscv_mapped_out_t
-            rv.halt = cpu.halt
-            rv.pc = cpu.pc
-            rv.illegal_instruction = cpu.illegal_instruction
-            rv.mem_out_of_range = cpu.mem_out_of_range
-            if has_outputs:
-                rv.mem_map_outputs = mapped.mem_map_outputs
-            return rv
-
-        return mapped_core
+        mem_map_outputs: mem_map.outputs_t
 
     @hw_func
     def mapped_core(mem_map_inputs: mem_map.inputs_t) -> riscv_mapped_out_t:
@@ -547,8 +523,7 @@ def make_rv32i_single_cycle_core(
         rv.pc = cpu.pc
         rv.illegal_instruction = cpu.illegal_instruction
         rv.mem_out_of_range = cpu.mem_out_of_range
-        if has_outputs:
-            rv.mem_map_outputs = mapped.mem_map_outputs
+        rv.mem_map_outputs = mapped.mem_map_outputs
         return rv
 
     return mapped_core

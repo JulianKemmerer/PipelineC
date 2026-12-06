@@ -611,7 +611,7 @@ def get_tests() -> list:
     # stops elaboration with "got an unexpected keyword argument":
     # _elab_call matches the Python name against the callee's renamed ports.
     # One registration per form: elaboration stops at the first error
-    # (issues_inventory.md#46-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration).
+    # (issues_inventory.md#47-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration).
     for form in ("reserved", "underscore"):
         tests.append(
             Test(
@@ -663,6 +663,64 @@ def get_tests() -> list:
                 expect_fail=True,
             )
         )
+    # Untyped compound locals are not tracked by the native field-store rewriter.
+    tests.append(
+        Test(
+            "native_untyped_struct_named_store_known_issue",
+            "known_issues",
+            [
+                PYPELINE_SIM_DEBUG,
+                INST_DIR / "native_untyped_struct_store_design.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+                "-D",
+                "NAMED_FIELD=1",
+            ],
+            needs_out_dir=True,
+            expect_fail=True,
+            requires=["ghdl"],
+        )
+    )
+    # A local has one type, and a declaration executed again starts it fresh
+    # (issues_inventory.md#45-425i425-a-local-declared-again-does-not-start-fresh-and-a-binding-of-another-type-is-not-rejected).
+    # A struct declared again in an unrolled loop keeps the previous iteration's
+    # fields in hardware; a scalar declared again keeps its value in native
+    # simulation; an unannotated local bound to a wider value keeps the wider
+    # value in native simulation. One native/GHDL comparison per form, each
+    # asserting the intended answer.
+    for form in ("fresh_struct", "fresh_scalar", "wider_value"):
+        tests.append(
+            Test(
+                f"local_one_type_{form}_known_issue",
+                "known_issues",
+                [
+                    PYPELINE_SIM_DEBUG,
+                    INST_DIR / "local_one_type_design.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+                requires=["ghdl"],
+            )
+        )
+    # The same entry's forms that should stop elaboration with an error naming
+    # the local and both types. The fix is an error, so exit status can't tell
+    # it from the bug: the module asserts each message in process.
+    tests.append(
+        Test(
+            "local_one_type_errors_known_issue",
+            "known_issues",
+            [INST_DIR / "local_one_type_test.py"],
+            expect_fail=True,
+        )
+    )
     return tests
 
 

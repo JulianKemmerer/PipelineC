@@ -1216,6 +1216,17 @@ constants of a function writing two compound wires:
 
 The global FIFO tests above also cover the generic instance code on its FIFO kind.
 
+## Field names and loop calls coverage
+
+| Test | Category | What it covers |
+|---|---|---|
+| `field_by_name_test` | `elab_introspect` | Diagnostics for invalid field calls and write-only ownership for a named wire store |
+| `self_check_field_by_name_test` | `native_sim`, `native_vs_vhdl_sim` (`_comb`) | Named fields on typed locals, parameters, registers, feedback and wires. Checks nested and augmented stores, width conversion, conditional writes and readback |
+| `local_one_type_{fresh_struct,fresh_scalar,wider_value}_known_issue` | `known_issues` (needs GHDL) | Native simulation against GHDL, asserting the intended value: a struct declared again in an unrolled loop keeps the previous iteration's field in hardware; a scalar declared again keeps its value in native simulation; an unannotated local bound to a wider value keeps it in native simulation ([inventory](issues_inventory.md#45-425i425-a-local-declared-again-does-not-start-fresh-and-a-binding-of-another-type-is-not-rejected)) |
+| `local_one_type_errors_known_issue` | `known_issues` | In process: binding another struct type, or declaring a scalar or struct again with another type, gives no error naming the local and both types |
+| `loop_iter_naming_test` | `elab_introspect` | Loop-bound function calls, shadowing, non-callable errors and inline constructor names by iteration, alongside loop unrolling and naming |
+| `self_check_loop_unpack_test` | `native_sim`, `native_vs_vhdl_sim` (`_comb`) | Independent state for calls through loop variables, tuples and attributes, plus two inline constructor types and an omitted field |
+
 ## RISC-V CPU coverage
 
 The single-cycle RV32I core has two ISA configurations. The replacement
@@ -1232,9 +1243,9 @@ Every test that compiles firmware requires the RISC-V gcc and skips without it
 | `riscv_decode_legality_test` | `native_sim` | raw opcode values, function fields of OP and OP-IMM, valid and reserved load/store/branch/JALR/FENCE encodings and exact SYSTEM words. Rejected words leave the base decoder's write, memory and PC controls idle, before the trap unit can mask them. Runs without firmware |
 | `riscv_elf_test` | `unit` | the ELF loader on synthetic images, without a toolchain: placement by virtual address, zero fill past a segment's file bytes, a segment with no file bytes outside the windows skipped, a segment outside the windows or overflowing one named in the error, non-ELF, ELF64, big-endian, wrong-machine and truncated input rejected |
 | `riscv_firmware_test` | `unit` | both ISA configurations build and load at the default reset vector. Repeated builds give identical words and every translation unit declares its inputs, including trap-enabled headers. The test checks relocated ELF sections and symbols, the upstream mailbox's alignment and NOLOAD segment, the exported trap flags, the registry's name collision check and the relative Makefile paths. Invalid windows and an entry different from the reset vector are rejected. Device library sources and headers are tracked and mirrored, referenced members link, and an unused archive leaves the ELF byte-identical |
-| `riscv_mem_map_test` | `unit` | map placement, alignment, names and overlap, plus GCC validation of every C field offset and rejection of a corrupted declaration. Missing device C sources and registration after `build()` are rejected. A control and status pair shares one window and one C pointer. The core exposes exactly the map's design-side ports for empty, input-only, output-only and bidirectional maps |
+| `riscv_mem_map_test` | `unit` | map placement, alignment, names and overlap, plus GCC validation of every C field offset and rejection of a corrupted declaration. Missing device C sources and registration after `build()` are rejected. A control and status pair shares one window and one C pointer. Hardware maps require design inputs and outputs, and the mapped core exposes both records. A header-only map exports C and freezes its device list |
 | `riscv_mmio_fields_test` | `native_sim`, `native_vs_vhdl_sim` | firmware reads and writes byte, halfword and word lanes of control/status registers, including arrays, nested and 64-bit fields. At exit, the fixture checks each control value against Python |
-| `mem_map_synth_top` | `synth_device_models` | the generated map with a control bank, a status bank, a device with both, and both stream handshake devices |
+| `mem_map_synth_top` | `synth_device_models` | the composed map with a control bank, a status bank, a device with both, and both stream handshake devices |
 | `riscv_isa_rv32ui_<name>` (40 tests) | `native_sim` | one ISA program each, through `top.py --run all -D WITH_TRAPS=0` in the replacement environment: it stores 1 to `TOHOST` before the `MAX_CYCLES` deadline |
 | `riscv_isa_rv32ui_<name>_comb` (40 tests) | `native_vs_vhdl_sim` (`--comb`) | the same programs with `RISCV_TRACE=1`: native simulation and GHDL print the same PC, instruction, register write, store and exit code every cycle |
 | `riscv_isa_rv32ui_p_<name>`, `riscv_isa_rv32mi_p_<name>` | `native_sim` | the RV32I and machine-mode programs exit successfully in the upstream `p` environment |
@@ -1250,7 +1261,7 @@ Every test that compiles firmware requires the RISC-V gcc and skips without it
 | `riscv_console_echo_sim`, `riscv_console_echo_comb` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | a ROM-fed UART sends input over RX. Another UART checks the banner and case-swapped response on TX. The comparison registrations diff the received bytes and CPU traces cycle by cycle |
 | `riscv_firmware_makefile_test` | `native_sim` | copies the exported native-run firmware projects for the C demo and an upstream `p` ISA test, rebuilds with `make`, compares the RAM images and boots both copied ELFs with `-D FIRMWARE`. A project that references a device library rebuilds to a byte-identical ELF |
 | `riscv_reset_test` | `native_vs_vhdl_sim` (`--comb`) | reset returns the PC to the relocated IMEM base on the next cycle. The checksum demo boots again using relocated DMEM and finishes at the configured mailbox |
-| `riscv_halt_test` | `native_vs_vhdl_sim` (`--comb`) | two instances of a core with an empty map start on different cycles and independently reach EBREAK. A relocated core with an output-only map halts on a store, returns to its reset vector and exposes the peripheral's tick count without repeating the transfer |
+| `riscv_halt_test` | `native_vs_vhdl_sim` (`--comb`) | two instances of a mapped core start on different cycles and independently reach EBREAK. A relocated core halts on a store, returns to its reset vector and exposes the peripheral's tick count without repeating the transfer |
 | `riscv_trap_test` | `native_vs_vhdl_sim` (`--comb`) | directed assembly checks fetch, load and store access faults with the mailbox in the core's map, cancellation of writes, EBREAK and the MIE/MPIE stack, read-only and absent CSRs, WFI, and `mtvec`/`mepc` alignment |
 | `riscv_report_vga_test` | `native_sim` | the Arty run report on VGA, through `sim_call` of its pixel function on test records: every font pixel of 32 digits holding all 16 hex digits, the running, pass and fail backgrounds, blanking, and one frame written to the output directory as a PNG. Runs without firmware or a RISC-V compiler |
 | `riscv_report_uart_test` | `native_vs_vhdl_sim` (`--comb`) | the run report and its UART line without a CPU: a stand-in core calls the report function with scripted status that halts with an exit code and PC holding all 16 hex digits. A UART checker reads two repeated lines back and compares them with the text computed from the report's rule. Both simulators print the same report line and bytes |
@@ -1910,7 +1921,7 @@ real-parse counterpart of the package-merge cases above.
 for a parameter that Pypeline renames: `report`, a VHDL reserved word, and `value_`, with a
 trailing underscore. Both XFAIL while elaboration stops with "unexpected keyword
 argument"
-([inventory](issues_inventory.md#46-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration)).
+([inventory](issues_inventory.md#47-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration)).
 
 ## Module prefix coverage
 
@@ -2040,7 +2051,7 @@ registration per way a value is produced.
 | `sim_print_char_array_line_buffer_comb` | `native_vs_vhdl_sim` (`--comb`) | a byte ROM drained through a character register, the console line printer's shape: short, CR LF, exactly full, overfull and empty lines |
 | `sim_assert_fail_print_test` | `build_report_device_models` | the failing assertion's message prints a padded character array without its NULs in both simulators |
 | `sim_print_test` | `native_sim` | without GHDL: native text after an element store, and after a whole assignment followed by element stores |
-| `sim_print_char_array_grid_known_issue` | `known_issues` | interpolating a whole `char_t[2][4]` produces VHDL that GHDL rejects ([inventory](issues_inventory.md#45-printing-a-whole-multidimensional-character-array-produces-invalid-vhdl)) |
+| `sim_print_char_array_grid_known_issue` | `known_issues` | interpolating a whole `char_t[2][4]` produces VHDL that GHDL rejects ([inventory](issues_inventory.md#46-printing-a-whole-multidimensional-character-array-produces-invalid-vhdl)) |
 | `char_array_compound_literal_struct_known_issue`, `char_array_compound_literal_grid_known_issue` | `known_issues` | a string literal in a struct constructor or a list of rows stops elaboration ([inventory](issues_inventory.md#38-362i362-unsupported-python-constructs-crash-with-internal-errors)) |
 
 ## `native_vs_vhdl_sim` probe rules

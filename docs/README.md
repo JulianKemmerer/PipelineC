@@ -281,6 +281,8 @@ tables, and create specialized hardware. [Factory
 functions](pypeline_guide.md#parametric-hardware-with-factory-functions) parameterize
 functions and compound types by widths, element types, counts, or configuration values;
 each specialized hardware function receives its own correctly typed VHDL entity.
+Unrolled loops can select [hardware functions](pypeline_guide.md#functions-call-functions)
+and [struct fields](pypeline_guide.md#struct-types) using elaboration-time values.
 Libraries can also define [custom operators](pypeline_guide.md#custom-operators), allowing
 a reusable type to carry an implementation rather than forcing every design to
 reconstruct it from low-level wires.

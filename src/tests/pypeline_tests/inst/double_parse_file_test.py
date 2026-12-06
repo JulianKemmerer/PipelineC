@@ -104,7 +104,7 @@ def test_module_interface_design_reparses():
     parse_twice_and_compare(os.path.join(INST_DIR, "diagram_interfaces_design.py"))
 
 
-def test_generated_memory_map_reparses():
+def test_memory_map_reparses():
     # The frozen map, stream handshakes and port structs have stable names.
     parse_twice_and_compare(os.path.join(INST_DIR, "mem_map_synth_top.py"))
 
@@ -297,7 +297,7 @@ if __name__ == "__main__":
     test_multi_file_design_reparses()
     test_stream_auto_pipeline_design_reparses()
     test_module_interface_design_reparses()
-    test_generated_memory_map_reparses()
+    test_memory_map_reparses()
     test_fir_design_reparses()
     test_auto_fsm_design_reparses()
     test_auto_goal_split_design_reparses()

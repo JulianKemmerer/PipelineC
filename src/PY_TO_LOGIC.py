@@ -194,14 +194,30 @@ def _select_type_for_dim(dim_size):
     return f"uint{INDEX_BIT_WIDTH(dim_size)}_t"
 
 
+def _check_struct_subscript(c_type, tok, parser_state):
+    """Reject an integer or hardware subscript into a struct: its field must be
+    named by an elaboration-time string."""
+    if _is_struct(c_type, parser_state):
+        name = ast.unparse(tok) if _is_var_tok(tok) else repr(tok)
+        raise ElaborationError(
+            f"Struct '{c_type}' requires a field name known at elaboration "
+            f"as a string, got `{name}`"
+        )
+
+
 def _ref_toks_to_ctype(ref_toks, base_type, parser_state):
     """Traverse type according to ref_toks. Handles int, str, and AST (variable) tokens."""
     c_type = base_type
     for tok in ref_toks[1:]:
         if isinstance(tok, int) or _is_var_tok(tok):
+            _check_struct_subscript(c_type, tok, parser_state)
             c_type = _array_elem_type(c_type)
         elif isinstance(tok, str):
-            c_type = parser_state.struct_to_field_type_dict[c_type][tok]
+            fields = parser_state.struct_to_field_type_dict.get(c_type, {})
+            try:
+                c_type = fields[tok]
+            except KeyError:
+                raise ElaborationError(f"'{c_type}' has no field '{tok}'") from None
         else:
             raise NotImplementedError(f"Unknown ref tok type: {type(tok)} {tok!r}")
     return c_type
@@ -345,6 +361,7 @@ def _var_ref_assign_output_type(ref_toks, base_type, parser_state):
     var_dims = []
     for tok in ref_toks[1:]:
         if _is_var_tok(tok):
+            _check_struct_subscript(current_type, tok, parser_state)
             var_dims.append(_array_first_dim(current_type))
             current_type = _array_elem_type(current_type)
         elif isinstance(tok, int):
@@ -2195,6 +2212,13 @@ class FuncElaborator:
     def _inst(self, op_full_name, node):
         """Build a unique submodule instance name, prepending any active loop prefix."""
         return self.loop_instance_prefix + _inst_name(op_full_name, self.src_file, node)
+
+    def _inline_ctor_name(self, node):
+        return (
+            INLINE_CTOR_PREFIX
+            + self.loop_instance_prefix
+            + _loc_str(self.src_file, node)
+        )
 
     def _make_eval_ns(self):
         """Merged namespace for eval(): module globals + current const_env."""
@@ -4685,7 +4709,7 @@ class FuncElaborator:
         (falls through to _elab_ref_read for normal array/struct access).
         Both the bit index and slice bounds must be compile-time constants
         (_bit_bounds); a hardware index falls through too.
-        Supports bare names (x[bit]) and struct-field access (s.field[bit]).
+        Supports bare names and struct fields accessed by attribute or name.
         """
         base_node = expr.value
         if isinstance(base_node, ast.Name):
@@ -4694,8 +4718,11 @@ class FuncElaborator:
                 return None
             base_wire, base_type = self.env[base_name]
             base_desc = base_name
-        elif isinstance(base_node, ast.Attribute):
-            # struct.field[bit] — elaborate the field access to get wire + type
+        elif isinstance(base_node, ast.Attribute) or (
+            isinstance(base_node, ast.Subscript)
+            and isinstance(self._try_eval_const(base_node.slice), str)
+        ):
+            # struct.field[bit] or struct[name][bit] — elaborate the field access to get wire + type
             try:
                 base_wire, base_type = self._elab_expr(base_node)
             except Exception:
@@ -5357,7 +5384,7 @@ class FuncElaborator:
             callee_def = self.parser_state.FuncLogicLookupTable.get(callee_name)
             if callee_def is None:
                 callee_def = self._elaborate_live_func(callee_name, live_func)
-        elif isinstance(expr.func, ast.Name):
+        elif isinstance(expr.func, ast.Name) and expr.func.id not in self.const_env:
             # Simple name call: abs_int32(a)
             callee_name = expr.func.id
             if callee_name == "strlen":
@@ -5421,6 +5448,12 @@ class FuncElaborator:
             # never as a lookup key, so a generic fallback name is safe.
             callee_name = getattr(tag_probe, "__name__", "func")
             callee_def = self._elaborate_live_func(callee_name, tag_probe)
+        elif isinstance(expr.func, ast.Name):
+            raise ElaborationError(
+                f"Cannot call '{expr.func.id}': its elaboration-time value is "
+                f"a non-callable {type(tag_probe).__name__}",
+                expr,
+            )
         else:
             raise NotImplementedError(f"Unsupported call form: {ast.dump(expr.func)}")
         input_ports = []
@@ -5473,7 +5506,7 @@ class FuncElaborator:
                 # LOGIC.CONST_PREFIX is special-cased elsewhere as a literal
                 # constant value wire (its suffix is parsed as the literal's text),
                 # which this synthetic variable name is not.
-                synth_name = INLINE_CTOR_PREFIX + _loc_str(self.src_file, arg_expr)
+                synth_name = self._inline_ctor_name(arg_expr)
                 self._declare_var(synth_name, port_typ, arg_expr)
                 self._elab_compound_init(synth_name, arg_expr, arg_expr)
                 # Compound (non-scalar) values are stored as a base wire plus
@@ -5655,7 +5688,7 @@ class FuncElaborator:
             # mirrors _elab_call's own inline-ctor-as-argument handling
             # (bound_args loop, above), since _elab_expr alone has no case
             # for a bare struct-ctor Call node.
-            synth_name = INLINE_CTOR_PREFIX + _loc_str(self.src_file, arg_node)
+            synth_name = self._inline_ctor_name(arg_node)
             src_str = (
                 getattr(arg_callee, "_pypeline_ctype_name", None) or arg_callee.__name__
             )
@@ -5692,7 +5725,7 @@ class FuncElaborator:
             )
         if hasattr(dst_t, "_fields") and len(dst_t._fields) == 1:
             fname = dst_t._fields[0]
-            synth_name = INLINE_CTOR_PREFIX + _loc_str(self.src_file, expr)
+            synth_name = self._inline_ctor_name(expr)
             self._declare_var(synth_name, dst_str, expr)
             self._write_ref((synth_name, fname), arg_wire, src_str, expr)
             return self._read_ref((synth_name,), dst_str, expr)
@@ -6229,8 +6262,9 @@ class FuncElaborator:
 
     def _parse_ref_toks(self, node):
         """Parse AST node into ref_toks.
-        Constant subscript indices and const_env values -> int tokens.
-        Everything else -> AST node token (variable index -> VAR_REF path).
+        Constant integer subscripts become array indices. Constant strings
+        become struct field tokens, just like attribute names. A variable
+        array index keeps its AST node for the VAR_REF path.
         """
         if isinstance(node, ast.Name):
             return (self._hw_name(node.id),)
@@ -6675,6 +6709,9 @@ class FuncElaborator:
                 raw=node,
             ),
         )
+        if self.loop_instance_prefix:
+            # One declaration site can initialize different constructor types.
+            zeros_wire += "_" + self.loop_instance_prefix.rstrip("_")
         _add_wire(self.logic, zeros_wire, typ)
         _connect(self.logic, zeros_wire, var_name)
         self.env[var_name] = (var_name, typ)

@@ -88,6 +88,7 @@ import PY_TO_LOGIC as P
 
 context = SimpleNamespace(
     _refs_hw_local=lambda node: False,
+    _refs_bound_wire=lambda node: False,
     _make_eval_ns=lambda: {},
 )
 for text in ["1/0", "missing_name", "None", "2+3"]:

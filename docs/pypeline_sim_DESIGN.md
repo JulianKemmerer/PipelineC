@@ -31,6 +31,7 @@ For the shared pypeline.py type system and `SimVal` foundations, see
   - [`_TypedAnnAssignRewriter` — Truncation at Every Typed Assignment](#_typedannassignrewriter--truncation-at-every-typed-assignment)
   - [`_sim_cast_deep(value, ctype)` — Typed Casting Through Arrays](#_sim_cast_deepvalue-ctype--typed-casting-through-arrays)
   - [Char Arrays — `CharArray` and Unified Deep Casting](#char-arrays--chararray-and-unified-deep-casting)
+  - [Named field writes in native simulation](#named-field-writes-in-native-simulation)
   - [`_sim_lens_set(obj, path, value)` — Immutable-Aware Deep Set](#_sim_lens_setobj-path-value--immutable-aware-deep-set)
 - [`_build_reg_sim_func` — AST Transformation at Decoration Time](#_build_reg_sim_func--ast-transformation-at-decoration-time)
   - [Transformed Function Body Pattern](#transformed-function-body-pattern)
@@ -447,8 +448,8 @@ Regression test: `src/tests/pypeline_tests/inst/struct_ctor_narrow_test.py`.
 
 An `ast.NodeTransformer` applied by `_build_reg_sim_func` to the function body AST.
 Rules 1–2 cast typed writes, Rules 3–4 handle struct/array locals and registers, Rule 5
-lowers augmented assignment onto Rules 2/4, Rule 6 tracks typed parameters like locals, and
-Rule 7 turns a bit store into an integer into a rebinding:
+lowers augmented assignment onto Rules 2/4 and Rule 6 tracks typed parameters like locals.
+Rule 7 rewrites integer bit stores. Rule 8 handles field names supplied by an expression.
 
 **Rule 1 — Annotated assignment** (`AnnAssign` with value, scalar int type):
 ```python
@@ -574,13 +575,15 @@ attribute assignment, so arbitrary non-Pypeline objects used as locals are unaff
 *ctype*, not just a membership flag, specifically so Rule 4 can resolve the statically-known
 type of the leaf being written. `_chain_to_path` returns a parallel `kinds` list alongside the
 runtime path nodes — `('attr', field_name)` for each `.field` step (the name is already a
-plain Python string on the AST node, no eval needed) and `('idx', None)` for each `[i]` step
-(the index value is irrelevant to the type, since every element of an array shares one
-declared ctype). `_resolve_leaf_ctype(root_ctype, kinds)` walks `root_ctype` through `kinds` —
+plain Python string on the AST node, no eval needed). A string literal subscript
+also encodes a field. Other subscripts use `('idx', None)`. The value of an array
+index is irrelevant to the type because every element shares the same declared ctype.
+`_sim_store_leaf_ctype(root_ctype, kinds)` walks `root_ctype` through `kinds` —
 `'attr'` steps look up `ctype.__annotations__[field_name]`; `'idx'` steps move to
 `_array_elem_ctype(ctype)` (the same `_elem_ctype`-preferred / leftmost-`[N]`-stripping
-helper `_make_sim_zero` uses below) — returning `None` if it can't resolve (defensive: falls
-back to the old uncast behavior rather than erroring). When a leaf ctype *is* resolved, the
+helper `_make_sim_zero` uses below). Its result includes the leaf ctype and a flag
+for whether it needs the name from the runtime path. An unresolved type falls back
+to the uncast behavior. When a leaf ctype *is* resolved, the
 rewriter wraps `node.value` in `_sim_cast_deep(value, leaf_ctype)` before it reaches
 `_sim_lens_set`:
 
@@ -823,6 +826,20 @@ deliberate, documented sim/hardware asymmetry, not an oversight — useful for p
 prototyping of a design before its register-init strategy is finalized, but such a
 function cannot be elaborated to hardware as written.
 
+### Named field writes in native simulation
+
+Rule 8 rewrites `record[name] = value` into the same copy-on-write
+operation as Rule 4 for a tracked compound parameter, local, register or feedback
+value. Both native rewriters use `_sim_store_path_step` for attribute and
+subscript steps. A literal string gives the same static leaf type as an
+attribute. If the path indexes a record with an expression such as a loop
+variable, `_sim_typed_lens_set` resolves the concrete leaf through
+`_sim_ctype_at_path` and casts with `_sim_cast_at_path` before updating the value.
+Ordinary array indices still share one leaf type.
+
+Reads use the struct class's `__getitem__`. A global wire read first goes
+through `_sim_wire_read`, which tracks the reader.
+
 ### `_sim_lens_set(obj, path, value)` — Immutable-Aware Deep Set
 
 A small free function (not part of the rewriter class) used by the code Rule 4 generates:
@@ -921,7 +938,7 @@ function body and compiles it via `exec`. Returns `(transformed_fn_or_None, has_
    `False` (Rule 3/4 compound zero-init/lens rewrites — tracked separately since Rule 4 lens
    rewrites don't add to `ann_ctypes_out`, having no ctype to inject). Otherwise build the
    **transformed function body** (see below), compile via `exec` into a new globals dict
-   (which must also expose `_make_sim_zero`/`_sim_lens_set` alongside `_sim_cast` and the
+   (which must also expose `_make_sim_zero`/`_sim_lens_set` and the typed lens helpers alongside `_sim_cast` and the
    register/wire helpers for Rule 3/4's generated calls to resolve), and return
    `(sim_body_fn, has_state)`.
 
@@ -1001,12 +1018,14 @@ to module-level `Wire[T]`/`Input[T]`/`Output[T]` names to call the sim wire stat
 | `module_alias.wire` (Attribute, Load) | `_sim_wire_read('wire')` |
 | `module_alias.wire = expr` (Attribute, Store, whole-wire) | `_sim_wire_write('wire', _sim_cast_deep(expr, <wire ctype>))` |
 | `wire.field = expr` / `wire[i] = expr` (any nesting, incl. `module_alias.wire.field = expr`) | `_sim_wire_lens_write('wire', [path...], _sim_cast_deep(expr, <leaf ctype>))` |
+| `wire[name] = expr` (including a nested wire field) | Claimed lens write. An expression in the path uses `_sim_wire_typed_lens_write` to cast the value using the resolved field type |
 | `wire[hi:lo] = expr` / `wire[i] = expr` on a scalar integer wire (incl. `module_alias.wire[hi:lo]`) | `_sim_wire_bit_store('wire', slice(hi, lo) or i, expr)` (Expr stmt, a whole-wire write) |
 | `wire += expr` (AugAssign, whole-wire) | `_sim_wire_write('wire', _sim_cast_deep(_sim_wire_read('wire') + expr, <wire ctype>))` |
 | `wire.field += expr` (AugAssign, field/index) | `_sim_wire_lens_write('wire', [path...], _sim_cast_deep(_sim_wire_lens_read('wire', [path...]) + expr, <leaf ctype>))` |
 
 **Every write is cast to the type it stores into** (`_cast_to_wire_type`): the wire's type for
-a whole-wire write, the statically-resolved leaf type for a field/index write. The hardware
+a whole-wire write, the leaf type for a field/index write. A named field expression
+uses the concrete path supplied to `_sim_cast_at_path`. The hardware
 wire has that width, so a comparison written to a `Wire[uint1_t]` is a one-bit value (`~q` is
 the one-bit NOT, not `~True == -2`), a list of ints written to a `Wire[uint8_t[2]]` packs at
 8 bits per element (`array_to_uint_le` gives `0x0201`, not `5`), and a value wider than the
@@ -1068,12 +1087,16 @@ build a typed zero value for a compound wire before any whole-wire write has eve
 
 A target chain rooted at a wire (`wire.field`, `wire[i].field`, `module.wire.field`, at any
 nesting depth) is detected by `_wire_chain_to_path`, which walks the `Attribute`/`Subscript`
-chain down to its base and — if the base resolves to a global wire — returns the qualified
-sim key, the root-to-leaf path (as AST nodes: `Constant(field_name)` for attribute steps, the
-raw slice node for subscript steps, so a dynamic index expression is evaluated at sim runtime
-exactly as written), and the statically-resolved leaf ctype (walking the wire's declared
-struct/array type through the path). This mirrors `_TypedAnnAssignRewriter._chain_to_path`
-exactly, except the root is resolved against `wire_names`/`module_wire_attrs` instead of a
+chain down to its base and — if the base resolves to a global wire — returns the root (the
+qualified sim key and the wire's declared ctype), the root-to-leaf path (as AST nodes:
+`Constant(field_name)` for attribute and string-literal subscript steps, the raw slice node
+for other subscript steps, so a dynamic index expression is evaluated at sim runtime exactly
+as written), and the parallel `kinds` list. `_build_lens_write` resolves the leaf ctype from
+them with the same `_sim_store_leaf_ctype` as Rule 4: statically, or at run time through
+`_sim_wire_typed_lens_write` when a subscript names a struct field by a Python expression.
+Both walkers take their steps from `_sim_store_path_step`. This mirrors
+`_TypedAnnAssignRewriter._chain_to_path`, except the root is resolved against
+`wire_names`/`module_wire_attrs` instead of a
 local `_compound_declared` map — the two rewriters compose in sequence (`_GlobalWireRewriter`
 runs first) without conflict, since each only ever rewrites chains rooted in its own kind of
 name.
@@ -3164,6 +3187,10 @@ called twice. Its checker asserts each instance's own values. It runs through th
 `native_vs_vhdl_sim` GHDL comparison and through the multi-MAIN runner in loose mode. It
 can't run raw yet
 ([known issue](issues_inventory.md#42-415i415---mode-raw-native-simulation-crashes-on-struct-and-array-locals)).
+
+`inst/self_check_field_by_name_test.py` compares native and GHDL values for
+named field writes on parameters, locals, registers, feedback and wires. It
+exercises nested paths, a field cast, conditional drivers and wire readback.
 
 `inst/bit_store_test.py` covers bit stores (Rule 7 and the scalar wire bit store). Its
 `@MAIN`s store into a typed, a signed and an untyped local, a parameter, a `Reg` and a wire,

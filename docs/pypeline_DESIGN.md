@@ -549,7 +549,7 @@ class point_t(NamedTuple):
 
 ### `@struct` Decorator
 
-The `@struct` decorator does three things at decoration time:
+The `@struct` decorator sets up type identity, indexing and construction:
 
 **1. Stamps logical type identity and source metadata.** `_pypeline_ctype_name`
 is the backend's C type key, derived from the class name, field types, and captured
@@ -593,12 +593,18 @@ turned into a `struct_to_field_type_dict` key or ref_toks token. See
 [PY_TO_LOGIC_DESIGN.md's VHDL Identifier Safety section](PY_TO_LOGIC_DESIGN.md#vhdl-identifier-safety--name-sanitization)
 for the full list of call sites.
 
-**2. Adds `__class_getitem__`** via `_struct_class_getitem` so that `point_t[10]`
-produces `_make_ctype("point_t_x_uint32_t_y_uint32_t[10]")` — a valid array C type usable
+**2. Adds type and instance indexing.** `__class_getitem__` delegates to
+`_struct_class_getitem`. For example, `point_t[10]` produces `_make_ctype("point_t_x_uint32_t_y_uint32_t[10]")` — a valid array C type usable
 in further annotations. The canonical name is used as the base. As with `_CTypeMeta.__getitem__`
 above, the returned array class also gets `_elem_ctype = point_t` set, so the simulator can
 zero-initialize `point_t[10]` arrays as a list of zero-valued `point_t` instances rather than
 a list of bare `0`s.
+
+On an instance, `__getitem__` resolves a string to a declared field. Integer
+and slice keys use the class's original indexing behavior. In a hardware body,
+a struct subscript requires an elaboration-time string. The
+[native store rewriter](pypeline_sim_DESIGN.md#named-field-writes-in-native-simulation)
+handles assignment through a field subscript.
 
 **3. Overrides `__new__`** with `_typed_new` to wrap scalar integer fields — and scalar
 *array* fields, element-wise — in typed simulation values when constructing struct

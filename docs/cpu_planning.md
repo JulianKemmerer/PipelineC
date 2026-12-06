@@ -83,9 +83,8 @@ Principles:
   `include/pypeline/`: Pypeline hardware plus host Python. A compiler change enters the
   plan only when a milestone's design needs it and no clean library workaround exists. It
   then goes through the [issues inventory](issues_inventory.md) like any other change.
-  The memory map needs two: a struct field named by a string known at elaboration, and a
-  call to a hardware function held in a loop variable. They land before M5's bench,
-  without inventory entries ([Before the bench](#before-the-bench)).
+  The memory map selects struct fields and hardware functions at elaboration
+  ([Before the bench](#before-the-bench)).
 - **Fix blocking bugs first.** Where a known bug sits on a milestone's path, the
   milestone lists it under "Before it starts", and the bug is fixed before the
   milestone begins rather than worked around in library code.
@@ -149,7 +148,7 @@ on `PATH`; the legacy Makefiles say `export PATH=$PATH:/opt/riscv/bin`.
 | Gap | Status | Plan |
 |---|---|---|
 | Preparing RAM contents | Module-level Python runs on every design import | M1 compiles firmware in a private temporary directory and passes its words to the RAM factories ([Firmware build and RAM contents](#firmware-build-and-ram-contents)) |
-| Selecting a hardware struct field by string, or a hardware function by a Python value | In a hardware body, `getattr(regs, "led")` and `setattr(o, "led", v)` both fail: "only supported with compile-time constant arguments". A call through a loop variable, `for name, dev in devices:` then `dev(v=v)`, stops with `Call to unknown function 'dev'` (working tree based on `5d10c24b`) | Needed: without them the memory map writes its hardware functions as Python source text. Both are added before M5's bench, and the map becomes an ordinary hardware function ([Before the bench](#before-the-bench)) |
+| Selecting a hardware struct field by string, or a hardware function by a Python value | Available for elaboration-time field names and callables | The map unrolls calls to its devices and connects their records by name ([Before the bench](#before-the-bench)) |
 | C header export | `pypeline_host.py` emits C typedefs alongside the Python host module support | The map generates `mem_map.h` during import, before GCC builds the RAM contents |
 | Packed C structs for MMIO | Pypeline's byte layout matches `-fpack-struct=1`, but packing changes how GCC accesses fields. With GCC 12.1 (`-march=rv32i -O2`, with or without `-mstrict-align`), a `uint32_t` field write through a pointer to a packed struct becomes four `lbu` + `sb` pairs. A write through a constant address stays one `sw`. A register with side effects, such as a UART TX, would see four byte writes and four reads | Mapped structs keep natural alignment, so the plain C layout equals Pypeline's. The header uses no packing and checks every offset with `_Static_assert` ([Struct layout shared with C](#struct-layout-shared-with-c)) |
 | Struct constants from a Python table | A `for` loop over a module-level list of `(mask, match, ctrl_t(...))` rows fails at `c = ctrl` with "Cannot emit non-int Python value as hardware". It is one of the forms of [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), whose inventory entry and reproducer include it. A typed local in the loop, `k: ctrl_t = ctrl`, elaborates | Fix #402 before the table decoder in the [RISC-V guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work) |
@@ -854,20 +853,18 @@ mem_map = mm.build()
   and constant word indices, as the legacy `STRUCT_MM_ENTRY_NEW` does. No generic code names a
   field.
 - **Per-device structs:** the legacy cores use one `mm_regs_t` holding every device's
-  registers. Here each device has its own structs. The map then never selects a field by
-  string, and each device can bring its own hardware.
-- **Ports present only as needed:** the built map's `mem_map_inputs` argument and
-  `mem_map_outputs` result field, and their structs `mem_map_inputs_t` and
-  `mem_map_outputs_t`, have one field per device with design inputs or outputs.
-  They are left out when no device has any, so the map never declares a struct with no
-  fields. A core built with the map takes and returns them under the same rule, so the
-  core factory defines its map wrapper with and without the `mem_map_inputs` argument.
+  registers. Each Pypeline device has its own structs and can bring its own hardware.
+  The map connects the device to the corresponding fields in its port records.
+- **Map ports:** the built map and its core take `mem_map_inputs` and return
+  `mem_map_outputs`. Each record has one field per device with signals in that
+  direction. A hardware map requires at least one device with design inputs and
+  one with design outputs. Firmware headers only require valid windows.
 
 The fixed bus follows the CPU-side pattern in VexRiscv's dBus adapters,
 LiteX CPU wrappers and Rocket Chip's TileLink nodes. Rocket's regmap,
 SpinalHDL's BusSlaveFactory and RegIf, and PeakRDL-regblock keep register banks
-separate from the bus interface. The optional port structs follow PeakRDL's
-hardware interface structs and Chisel's optional ports. LiteX also keeps
+separate from the bus interface. The port structs follow PeakRDL's
+hardware interface structs. LiteX also keeps
 its exported software beside the gateware.
 
 ### Struct layout shared with C
@@ -1191,34 +1188,21 @@ treats as a timing loop, cause unknown).
 
 The M5 code builds and its board tops simulate, but parts of it are shaped around
 compiler limits or keep patterns that are no longer needed. These changes land before
-the bench tests, each with its tests and docs. None of them changes what the hardware
-does: afterwards the board tops' native runs print the report lines the READMEs give,
-and the board synthesis tests and pico-ice fits run again, with any number that moves
-recorded here.
+the bench tests, each with its tests and docs. The board configurations keep their
+behavior. Their native runs print the report lines the READMEs give, and the board
+synthesis tests and pico-ice fits check the resulting hardware.
 
-1. **The memory map as an ordinary hardware function.** `make_mem_map` and
-   `_make_handshake_device` (`cpu/mem_map.py`) write their hardware functions as Python
-   source text and run it with `_exec_generated_func`, through four private `pypeline`
-   helpers. Two compiler features are missing
-   ([Gaps](#gaps-and-how-the-plan-handles-them)):
-   - reading and writing a struct field whose name is a string known at elaboration:
-     `getattr(mem_map_inputs, name)` and `setattr(rv.mem_map_outputs, name, value)`, on
-     locals, registers, parameters and wires;
-   - calling a hardware function held in a loop variable or a tuple element, as in
-     `for name, dev in devices:` then `dev.hardware(req=request)`.
-
-   Both go into `PY_TO_LOGIC.py` before the bench, with no inventory entries, and
-   native simulation runs the same code. The map then loops over its devices during
-   elaboration, choosing each call's arguments with `if`s on the device's Python
-   properties (inputs, outputs, halt), and the handshake device reads and writes its
-   fields with `getattr` and `setattr`.
-2. **Both map structs always exist.** A struct with no fields elaborates but stops VHDL
-   writing with `Unknown VHDL type for C type` (working tree based on `5d10c24b`). So the
-   map leaves out `mem_map_inputs_t` or `mem_map_outputs_t` when no device uses that
-   direction, and the core has a second `mapped_core` and a conditional result field for
-   those maps. Pypeline needs no empty structs: a direction with no device gets one
-   unused 1-bit field, under a name `MemoryMap.add` reserves. The core then has one
-   `mapped_core`, which always takes `mem_map_inputs` and returns `mem_map_outputs`.
+1. **The memory map as an ordinary hardware function (done).** `make_mem_map` and
+   `_make_handshake_device` in `cpu/mem_map.py` define hardware closures. The map
+   elaborates one iteration per device and uses string subscripts to
+   connect its ports and store heterogeneous results in a typed record. The
+   handshake closures select the payload and valid fields by name. Native
+   simulation executes the same function bodies.
+2. **Both map structs always exist (done).** `MemoryMap.build()` requires design
+   inputs and outputs. A status register such as a cycle counter supplies an input,
+   and a control register such as LEDs supplies an output. The core has one
+   `mapped_core`, taking `mem_map_inputs` and returning `mem_map_outputs`.
+   `c_header()` validates and freezes the windows independently of the hardware build.
 3. **Interface halves by cast.** A half is rebuilt at each call, because it can't be a
    local, a wire or a `Feedback`; that rule stays. The registered cast is shorter:
    `stream_if_t.fb_t(ready)` for `stream_if_t.fb_t(ready=ready)`, and `fwd_t(stream)`
@@ -1271,6 +1255,18 @@ These stay as they are:
   `results` parameter names ([#423](https://github.com/JulianKemmerer/PipelineC/issues/423));
 - short aliases, such as the board tops' `cpu = soc.cpu_status`, where they make the code
   clearer.
+
+The standalone `mem_map_synth_top` comparison uses the sky130 HVL TT 25 °C,
+3.30 V, v4 device model on `787c89bc` and on the memory-map closure
+implementation. Both synthesize to 2,832 cells, including 493 sequential cells,
+and report 37.617 ns. The critical path ends in the receive handshake's
+register bank in both builds. Mapped area is 51,733.3 µm² for the baseline
+and 51,735.2 µm² for the closure implementation.
+
+For native simulation, `rv32ui/ld_st` takes 316.79 s wall time on
+`787c89bc` and 298.96 s with the hardware-function map and string subscripts.
+Each build runs alone once from a fresh output directory, with Python 3.14
+on a Core i5-750, and reaches TOHOST after 1,005 cycles.
 
 ### The bench
 
@@ -1349,7 +1345,9 @@ rebuilt and programmed with the command in the pico-ice README.
   report and its VGA digits), estimates 44.82 MHz on the A7-100T, `xc7a100tcsg324-1`,
   in 3,294 LUTs (336 of them distributed RAM), 789 registers and no block RAM or DSPs,
   with no `TIMING LOOPS!` message (Vivado 2019.2 out-of-context synthesis, working
-  tree based on `953a493a`). The wizard's lock, `clks_ready`, comes in as `pll_locked` and becomes the reset through
+  tree based on `953a493a`). The `787c89bc` baseline and the hardware-function map
+  reproduce those figures. The wizard's lock, `clks_ready`, comes in as
+  `pll_locked` and becomes the reset through
   two registers, as `lock_sync` does in `examples/pypeline/arty/top.py`. No button
   resets the CPU.
 - **pico-ice clock and reset:** the example's PLL in `top.sv` at its lowest output,
@@ -1511,6 +1509,14 @@ unconstrained pins and seed 1. With the report called by the board top
 after Yosys optimization. The networks entering ABC have the same input and
 output counts and differ by one AND gate. The mapped netlist grows from 1,787
 to 1,839 LUTs.
+
+With the same toolchain and unconstrained-pin registration, the
+`787c89bc` baseline reproduces 2,387 cells at 10.67 MHz. The hardware-function
+map places in 2,378 cells at 10.56 MHz. Both netlists have 667 flip-flops (19
+`SB_DFF`, 329 `SB_DFFE`, 95 `SB_DFFESR` and 224 `SB_DFFSR`) and one block
+RAM. The networks entering ABC have 2,054 inputs and 2,928 outputs, with
+19,566 AND gates in the baseline and 19,570 in the hardware-function map.
+Mapped LUTs fall from 1,839 to 1,813.
 
 These cell counts move by several percent with changes that keep the logic. M4's
 `riscv_fit_pico_ice` build gives 1,722 cells (12.27 MHz) before M5 moved the shared
