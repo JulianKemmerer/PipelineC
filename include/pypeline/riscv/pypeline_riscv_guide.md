@@ -303,11 +303,10 @@ example drives its `passed` pin when that code equals 1. The upper word at
 In simulation the device also prints the code at the exit store, fails the run
 for any code other than 1 or a partial store, and otherwise ends it there.
 These statements build no hardware. Without them a passing simulation would
-run on to its cycle limit. Native simulation stops at that call, so a `@MAIN`
-that prints in the exit cycle must be declared before the core's
-([`sim_finish`](../../../docs/pypeline_guide.md#sim_assert--sim_finish--simulation-control)):
-the example's board tops import the run report
-([`run_report.py`](../../../examples/pypeline/riscv/run_report.py)) before `soc`.
+run on to its cycle limit. The example's board tops can print the
+[run report](../../../examples/pypeline/riscv/run_report.py) in the exit cycle.
+The board's `@MAIN` still runs in that cycle when the core calls
+[`sim_finish`](../../../docs/pypeline_guide.md#sim_assert--sim_finish--simulation-control).
 
 ## Memory map
 
@@ -580,8 +579,8 @@ runs to its exit store. The top asserts a `MAX_CYCLES` deadline.
 `-D RISCV_TRACE=1` prints, for each instruction, the PC and
 instruction word, the register write (`reg_write`, `rd` and the data), and
 the memory access (`mem_write`, the address, rs2's value and the unshifted
-byte mask). The datapath prints before its map calls the tohost device, so an
-exit store still appears in the trace. With traps enabled, a second line appears for trap
+byte mask). In native logs the instruction line comes before any messages
+from its device. With traps enabled, a second line appears for trap
 entry, MRET and CSR writes. It includes the cause for trap entry, the final
 next PC, and the CSR address and write operand when a CSR write is enabled.
 The native and GHDL runs compare both lines cycle by cycle.

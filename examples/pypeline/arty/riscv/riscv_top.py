@@ -32,13 +32,11 @@ from pypeline import *
 RISCV_EXAMPLE_DIR = str(Path(__file__).resolve().parents[2] / "riscv")
 if RISCV_EXAMPLE_DIR not in sys.path:
     sys.path.insert(0, RISCV_EXAMPLE_DIR)
-# Before soc: the run report's MAIN must be declared before the core's, whose
-# tohost device ends native simulation in the halt cycle (run_report.py).
-import run_report
 import clock
 import console
 import gpio
 import report_vga
+import run_report
 import soc
 
 # Sets PART for the Arty A7-100T
@@ -74,13 +72,15 @@ def lock_sync():
 
 
 # The board's pins to the devices, and the run report to RGB LED 0.
-@MAIN(clk)
+@MAIN(clk, reset_registers="all")
 def board_main():
     led_pins.leds = gpio.leds
     gpio.switches = switch_pins.switches
     gpio.buttons = button_pins.buttons
     console.uart_rxd = 1
-    results = run_report.results
+    cpu = soc.cpu_status
+    results = run_report.run_report(halt=cpu.halt, pc=cpu.pc, exit_code=cpu.exit_code)
+    report_vga.results = results
     rgb_led_pins.led_r = results.halted & (results.exit_code != 1)
     rgb_led_pins.led_g = results.halted & (results.exit_code == 1)
     rgb_led_pins.led_b = results.running

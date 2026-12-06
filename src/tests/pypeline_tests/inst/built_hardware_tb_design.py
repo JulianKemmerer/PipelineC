@@ -45,7 +45,7 @@ print(f"built_hardware_tb: SPARE.latency {core.SPARE_LATENCY}")
 
 # A simulation-only @MAIN: stateless Python the build never held. Replay accepts
 # it without a built latency, which it would refuse a stateless hardware @MAIN.
-# Registered before the testbench, whose sim_finish() ends its last final pass.
+# It records the final cycle too, when the testbench calls sim_finish().
 _sim_only_runs = []  # one entry per cycle the simulation-only @MAIN ran
 
 

@@ -371,11 +371,11 @@ the edaplayground.com link to drag them into. Nothing is simulated locally.
   `START_NATIVE_WAVES(path, patterns, mains, design_wires)`, which makes a `WaveRecorder`
   and installs it as `pypeline._sim_wave_recorder` (`pypeline.SET_SIM_WAVE_RECORDER`;
   `pypeline` never imports `SIM`). In each cycle's final pass, `_run_clock_cycle` hands
-  the recorder every MAIN's return (`main_return`) and `pypeline.sim_wave` hands it its
-  values (`tap`); after the pass, also when a `sim_finish()` ends it, `end_cycle(cycle)`
-  samples the ports and selected Wires from `pypeline._sim_wire_state` and writes the
-  cycle. `STOP_NATIVE_WAVES()` closes the file in `run_sim`'s `finally`, after the
-  `@final(sim)` hooks, however the run ended.
+  the recorder each MAIN's return (`main_return`) and `pypeline.sim_wave` hands it
+  its values (`tap`). After the pass, including on the finishing cycle,
+  `end_cycle(cycle)` samples the ports and selected Wires from `pypeline._sim_wire_state`
+  and writes the cycle. `STOP_NATIVE_WAVES()` closes the file in `run_sim`'s `finally`,
+  after the `@final(sim)` hooks, however the run ended.
 
 ### What a native waveform holds
 
@@ -427,8 +427,8 @@ The timescale is 1 ps and one cycle is one clock period, `P = round(1e6 / MHz)` 
 - cycle N's values are written at time N·P, and a value changes exactly there;
 - the clock rises at N·P for N ≥ 1, the commit that ends cycle N−1, falls half a period
   later, and is low through cycle 0;
-- the file ends at (cycles written)·P. A `sim_finish()` cycle is written, but a MAIN after
-  the finishing one in the final pass has no return and no `sim_wave` values that cycle.
+- the file ends at (cycles written)·P. The `sim_finish()` cycle includes all
+  MAIN returns and taps, including those after the finish request.
   An error drops its incomplete cycle, so a failing run still leaves a valid file.
 
 The cocotb testbench's first rising edge is at 1 ps, and then one per P, so GHDL's cycle N

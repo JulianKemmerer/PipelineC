@@ -4897,12 +4897,12 @@ failed every Quartus build.
 
 ### Native simulation: `SimFinish` and the CLI run loop
 
-`sim_assert`'s native-sim body is a plain Python `assert cond, msg`; `sim_finish`'s is `raise
-SimFinish()`, a dedicated exception (`pypeline.py`) rather than `sys.exit` — this lets test code
-catch it and lets the CLI run loop distinguish "simulation asked to stop" from a crash.
-`src/pypeline_sim.py`'s `run_sim()` wraps its per-cycle `_run_clock_cycle(...)` call in `try:
-... except pypeline.SimFinish:`, breaking out of the `for cycle in range(num_cycles):` loop with
-an early-stop message instead of propagating the exception as an error.
+`sim_assert` raises `AssertionError` immediately in native simulation. `sim_finish()`
+records a finish request and returns. Once all MAINs have completed their final pass,
+`_run_clock_cycle` raises `SimFinish` before committing the cycle's register writes.
+`run_sim()` catches it and prints an early-stop message. Standalone `sim_call()` reports
+the same exception at its outermost call boundary. See the
+[native simulation control builtins](pypeline_sim_DESIGN.md#sim_assert--sim_finish--simulation-control-builtins).
 
 ---
 

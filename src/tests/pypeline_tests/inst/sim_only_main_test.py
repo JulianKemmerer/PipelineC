@@ -8,8 +8,8 @@ Checks, every cycle:
 - the stimulus runs once, before its cycle converges, and the hardware
   @MAIN's output the checker reads is computed from that cycle's stimulus;
 - the checker runs once, in the final pass only, never in a convergence pass;
-- the finisher runs after the checker (registration order), so the last
-  cycle's checks run before sim_finish() ends the run.
+- the finisher, registered after the checker so that it reads the count the
+  checker updated this final pass, runs on after its sim_finish() call.
 An @final(sim) hook checks both ran every cycle, so a run in which the sim-only
 @MAINs never ran does not pass.
 """
@@ -38,7 +38,7 @@ out0: Output[uint8_t]
 
 # Runs of each sim-only body. A mutable container, not rebound module names:
 # sim-only bodies run against a detached snapshot of this module's globals.
-_runs = {"drive": 0, "check": 0}
+_runs = {"drive": 0, "check": 0, "finish": 0}
 
 
 @MAIN
@@ -71,6 +71,7 @@ def check():
 def finish_when_checked():
     if _runs["check"] == CYCLES:
         sim_finish()
+        _runs["finish"] += 1
 
 
 MAIN(finish_when_checked, name="finisher")
@@ -78,5 +79,5 @@ MAIN(finish_when_checked, name="finisher")
 
 @final(sim=True)
 def all_cycles_ran():
-    assert _runs == {"drive": CYCLES, "check": CYCLES}, _runs
+    assert _runs == {"drive": CYCLES, "check": CYCLES, "finish": 1}, _runs
     print(f"sim_only_main_test: {CYCLES} cycles, every sim-only @MAIN ran once each")

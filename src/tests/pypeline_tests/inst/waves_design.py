@@ -13,8 +13,7 @@ holds every kind of signal, with values the test computes per cycle.
 - Stream perf probes: the handshake beat and the state probe fsm.
 
 n counts from reset: 0 in cycles 0 and 1 (the reset edge ends cycle 0), then
-k - 1 in cycle k. The run ends with sim_finish() in cycle FINISH_CYCLE, before
-the MAIN returns.
+k - 1 in cycle k. The MAIN returns on the sim_finish() cycle (FINISH_CYCLE).
 """
 
 from enum import auto

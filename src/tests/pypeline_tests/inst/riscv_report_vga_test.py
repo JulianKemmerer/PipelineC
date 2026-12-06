@@ -11,8 +11,7 @@ eight hex digits. This test calls its pure pixel function with sim_call:
 - one frame, sampled at every second pixel in each direction (each font pixel
   still shows as 2x2), goes to <out_dir>/report_vga_frame.png to look at.
 
-Importing report_vga imports the run report and soc, which builds the default
-firmware, so the test needs the RISC-V gcc.
+The test supplies its own run report records and renders them without a CPU.
 """
 
 import argparse
@@ -52,7 +51,7 @@ def report(halted=0, exit_code=VALUES[0]):
 
 def pixel(x, y, rep, active=1):
     rv = sim_call(
-        report_vga.report_pixel, pos=vga_pos_t(x=x, y=y), active=active, results=rep
+        report_vga.report_pixel, pos=vga_pos_t(x=x, y=y), active=active, values=rep
     )
     return (int(rv.r), int(rv.g), int(rv.b))
 

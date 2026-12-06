@@ -1,10 +1,9 @@
 # pyright: reportInvalidTypeForm=none
 """Fixture for cocotb_verdict_test.py: a sim_assert that fails on the cycle
-another @MAIN calls sim_finish(). `finisher` is registered first, so native
-simulation stops at its sim_finish() call before `checker` runs, and passes.
-VHDL simulation completes the cycle, so the failure must fail the run. A
-finish in the clock edge's own postponed phase would let GHDL, which runs
-`finisher`'s postponed process first, end the run with exit 0.
+another @MAIN calls sim_finish(). Both simulators report the failure
+from `checker`, which runs on the finishing cycle. A finish in the clock
+edge's own postponed phase would let GHDL,
+which runs `finisher`'s postponed process first, end the run with exit 0.
 """
 
 import os

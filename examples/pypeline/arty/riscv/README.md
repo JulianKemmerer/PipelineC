@@ -52,7 +52,7 @@ simulation. A program with an exit code prints its run report at the halt, which
 board must show:
 
 ```
-[SIM DEBUG PRINT: .../run_report.py:88]: exit=00000001 cycles=000002AD sig=D8638AC7 pc=00000038
+[SIM DEBUG PRINT: .../run_report.py:74]: exit=00000001 cycles=000002AD sig=D8638AC7 pc=00000038
 ```
 
 Blinky and the switches program never halt. Run them for a set number of cycles, such

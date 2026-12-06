@@ -21,6 +21,9 @@ from vga.timing import make_vga_timing, VGA_640_480
 import board.arty.vga_pmod_ja_jb as board_vga
 import run_report
 
+# From the Arty board top to the VGA renderer.
+results: Wire[run_report.run_report_t]
+
 # Each glyph is 5x7 pixels, drawn in columns 1 to 5 and rows 0 to 6 of its
 # 8x8 cell, so neighboring digits and rows keep a gap.
 _GLYPHS = (
@@ -84,7 +87,7 @@ class rgb_t(NamedTuple):
 
 @hw_func
 def report_pixel(
-    pos: vga_pos_t, active: uint1_t, results: run_report.run_report_t
+    pos: vga_pos_t, active: uint1_t, values: run_report.run_report_t
 ) -> rgb_t:
     """The color of the screen pixel at pos, black outside the active area.
 
@@ -93,8 +96,8 @@ def report_pixel(
     (docs/issues_inventory.md#46-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration).
     """
     rv: rgb_t
-    if results.halted:
-        if results.exit_code == 1:
+    if values.halted:
+        if values.exit_code == 1:
             rv.g = PASS_GREEN
         else:
             rv.r = FAIL_RED
@@ -112,13 +115,13 @@ def report_pixel(
     dy: uint8_t = pos.y - TEXT_Y
     # Bits 7:6 of dy pick the row, and bit 5 is 0 on the glyphs, 1 in the gap.
     row: uint2_t = dy[7:6]
-    value: uint32_t = results.pc
+    value: uint32_t = values.pc
     if row == 0:
-        value = results.exit_code
+        value = values.exit_code
     elif row == 1:
-        value = results.cycles
+        value = values.cycles
     elif row == 2:
-        value = results.signature
+        value = values.signature
     # Bits 7:5 of dx pick the digit, the most significant on the left.
     nibbles: uint4_t[8] = uint_to_array_le(value, 4)
     nibble_index: uint3_t = 7 - dx[7:5]
@@ -145,7 +148,7 @@ vga_timing = make_vga_timing(VGA_640_480)
 @MAIN
 def report_vga_main():
     sig = vga_timing()
-    pixel = report_pixel(pos=sig.pos, active=sig.active, results=run_report.results)
+    pixel = report_pixel(pos=sig.pos, active=sig.active, values=results)
     board_vga.vga_pmod = vga_12bpp_t(
         r=pixel.r, g=pixel.g, b=pixel.b, hs=sig.hsync, vs=sig.vsync
     )

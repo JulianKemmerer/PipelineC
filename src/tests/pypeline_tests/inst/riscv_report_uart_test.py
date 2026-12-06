@@ -22,7 +22,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "examples/pypeline/
 import clock
 import report_uart
 import run_report
-import status
 from uart_text_design import make_text_check
 
 # The UART divisor and the gap between lines, both short for simulation.
@@ -70,22 +69,17 @@ def pins():
 @MAIN(reset=clock.rst, reset_registers="all")
 def stand_in_core():
     cycle: Reg[uint32_t]
-    cpu: status.cpu_status_t
-    cpu.pc = BASE_PC + (cycle << 2)
-    if cycle == HALT_CYCLE:
-        cpu.halt = 1
-        cpu.exit_code = EXIT_CODE
+    pc: uint32_t = BASE_PC + (cycle << 2)
+    halt: uint1_t = cycle == HALT_CYCLE
+    exit_code: uint32_t = 0
+    if halt:
+        exit_code = EXIT_CODE
     else:
         cycle += 1
-    status.cpu_status = cpu
+    results = run_report.run_report(halt=halt, pc=pc, exit_code=exit_code)
+    uart_txd = report_tx(results=results)
 
 
-@MAIN(reset=clock.rst, reset_registers="all")
-def send_report():
-    uart_txd = report_tx(results=run_report.results)
-
-
-# Native sim stops at sim_finish, so the checker is declared last.
 @MAIN
 def check_report_line():
     cycle: Reg[uint32_t]

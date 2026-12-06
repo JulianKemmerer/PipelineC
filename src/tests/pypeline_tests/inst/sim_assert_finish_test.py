@@ -1,3 +1,5 @@
+"""Simulation controls, including a finish reported by the outermost sim_call."""
+
 import contextlib
 import io
 import os

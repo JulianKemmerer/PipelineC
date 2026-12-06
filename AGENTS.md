@@ -185,12 +185,21 @@ Test commands are under [Testing](#testing).
   you touch code relying on it.
 - **Retire what you replace:** delete code that can no longer run, grep `src/` and
   `docs/` for the old function and rule names and fix every comment and doc citing them,
-  and re-read the comments next to code whose behavior you change.
+  and re-read the comments next to code whose behavior you change. When you change when
+  a module global is set or reset, grep its name and re-read its declaration comment and
+  every comment that names it; re-copy any design-doc listing of code you edited.
+  (Restoring `_sim_active` when a run ends left a neighboring comment saying that only
+  the other flag is reset, and a listing quoted a docstring the source no longer had.)
 - **Edit comments and docs, don't compress them.** When behavior changes, rewrite the
   sentences it makes false and keep the rest: why a step is non-fatal, which re-imports
-  clear a registry, cross-references, advice to users. (A rewrite of
+  clear a registry, cross-references, advice to users. Before reporting, diff each
+  docstring, comment and test header you rewrote against its old text: every fact the
+  old one stated is kept, or is false now. (A rewrite of
   `pypeline_sim_DESIGN.md`'s note on Rule 2's scope kept the new case and dropped which
-  writes stay uncast, why, and what a soft-operator author should do.)
+  writes stay uncast, why, and what a soft-operator author should do. A `sim_finish`
+  change cut its docstring to one line, dropping what the call elaborates to, and a
+  test header lost which bug the test catches and the registration order its check
+  still relies on.)
 - **Check every consumer of a changed contract.** Before changing what a value means or
   when it may be read (a `.latency`, an identity hash, a cache key, a record format),
   check each reader in `src/`, `include/`, `examples/`, the tests and named downstream
@@ -409,8 +418,9 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   and stopped runners are not passes. Say why, and give the commands that complete the
   coverage.
 - **Report departures from the plan:** each step or test case you skipped, changed or
-  added, with the reason. (One fix dropped the plan's test of its own new error without
-  saying so.)
+  added, with the reason, and each behavior you changed beyond the plan, however small
+  (a flag now reset at the end of a run). (One fix dropped the plan's test of its own new
+  error without saying so.)
 
 ## Documentation
 
@@ -439,6 +449,11 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   paragraphs or trailing notes.
 - **Re-read what a scripted edit wrote:** a literal `\n`, a sentence run onto a list item,
   or a docstring replaced by an import passes every test, the link test included.
+- **Document a limit by the condition the code branches on,** and name every call that
+  condition affects, without "usually" where the code decides. (A guide note said
+  `sim_finish()` is ignored during convergence, "when a `@sim_input` MAIN usually
+  runs". That body always ran then, and the same `_sim_converging` test silenced its
+  `sim_print` and `sim_assert` too: one general fix, not a note.)
 - **Check what you write about generated HDL in a generated file,** not in the generator
   or a plan. (A design doc justified a rule by VHDL enumeration types holding only their
   members; the generated VHDL carries an enum as an `unsigned` vector.)

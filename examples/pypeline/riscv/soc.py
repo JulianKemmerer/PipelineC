@@ -11,9 +11,9 @@ joined to the core's MAIN through global wires:
     compute.py        a population count
     fifo_loopback.py  a FIFO between two handshake registers
     console.py        the UART console
-    status.py         the core's halt, PC and exit code, for the tops
 
-The devices' pins and the reset are wires too. Each top drives `clock.rst`
+The core's MAIN drives `cpu_status` for the tops. The devices' pins and the
+reset are wires too. Each top drives `clock.rst`
 from a `@MAIN(reset=None)` and connects the device wires to its own pins. The
 device MAINs are bare, so they take the clock of the top's MAINs that share
 those wires.
@@ -29,6 +29,8 @@ The C programs are in software/.
 """
 
 from pathlib import Path
+from typing import NamedTuple
+
 from pypeline import *
 from cpu.console import add_console
 from cpu.mem_map import AddressMap, MemoryMap
@@ -47,7 +49,17 @@ import compute
 import console
 import fifo_loopback
 import gpio
-import status
+
+
+@struct
+class cpu_status_t(NamedTuple):
+    halt: uint1_t  # the core has halted, or halts at the end of this cycle
+    pc: uint32_t  # the address of this cycle's instruction
+    exit_code: uint32_t  # the last full-word store to tohost, 0 before it
+
+
+# From the core's MAIN, to the tops' checkers and run reports.
+cpu_status: Wire[cpu_status_t]
 
 # Select one program. The ISA assembly supplies its own entry point.
 DEMO = param(
@@ -175,6 +187,6 @@ def core_main():
     fifo_loopback.out_ready = mem_map_outputs.fifo_out.ready
     console.tx_stream = mem_map_outputs.uart_tx.stream
     console.rx_ready = mem_map_outputs.uart_rx.ready
-    status.cpu_status = status.cpu_status_t(
+    cpu_status = cpu_status_t(
         halt=cpu.halt, pc=cpu.pc, exit_code=mem_map_outputs.tohost.exit_code
     )

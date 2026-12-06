@@ -423,8 +423,8 @@ def make_rv32i_single_cycle_core(
         )
         ex_out = ex_stage(pc=if_out.pc, pc_plus4=if_out.pc_plus4, id_out=id_out)
         # Use the settled register-write feedback for the instruction trace.
-        # It prints before the bus request reaches a device, which can finish
-        # simulation on this instruction.
+        # Printed before the memory stage, so a native log shows the
+        # instruction before any message its device prints (TOHOST, console).
         if RISCV_TRACE:
             if pc_out.running:
                 sim_print(

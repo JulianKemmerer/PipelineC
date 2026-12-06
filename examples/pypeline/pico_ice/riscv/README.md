@@ -74,7 +74,7 @@ same build runs in native simulation:
 An ISA test prints its run report at the halt, which the board must send:
 
 ```
-[SIM DEBUG PRINT: .../run_report.py:88]: exit=00000001 cycles=0000001D sig=047C7E0C pc=0000008C
+[SIM DEBUG PRINT: .../run_report.py:74]: exit=00000001 cycles=0000001D sig=047C7E0C pc=0000008C
 ```
 
 Blink and the echo never halt. Run them for a set number of cycles, such as

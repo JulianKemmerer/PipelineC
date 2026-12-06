@@ -1196,25 +1196,7 @@ does: afterwards the board tops' native runs print the report lines the READMEs 
 and the board synthesis tests and pico-ice fits run again, with any number that moves
 recorded here.
 
-1. **`sim_finish()` ends the whole cycle in native simulation.** GHDL runs every
-   statement of the finishing cycle. Native simulation raises `SimFinish` from
-   `sim_finish()` in the cycle's final pass, which stops the rest of that `@MAIN`.
-   `_run_clock_cycle` (`src/pypeline_sim.py`) then runs the other MAINs, after restoring
-   the wires the finishing one had not written yet from a copy of the wire state that it
-   takes before every MAIN, every cycle. The CPU is shaped around this:
-   - the core prints its `RISCV_TRACE` line before the memory stage, ahead of the tohost
-     device's `sim_finish()` (`riscv/single_cycle.py`; the RISC-V guide's trace
-     paragraph states the order);
-   - `core_main`'s write of `cpu_status`, after the core call, does not run in that
-     pass.
-
-   Fix: in the final pass, `sim_finish()` records the request and returns, and the run
-   stops when the pass ends, without the register update, as now. The per-MAIN wire copy
-   and the trace print's placement are then unneeded. A regression test checks that a
-   statement after `sim_finish()` in the same `@MAIN` runs natively as it does in GHDL,
-   and the guide's and `pypeline_sim_DESIGN.md`'s sentences about the stopped MAIN are
-   rewritten.
-2. **The memory map as an ordinary hardware function.** `make_mem_map` and
+1. **The memory map as an ordinary hardware function.** `make_mem_map` and
    `_make_handshake_device` (`cpu/mem_map.py`) write their hardware functions as Python
    source text and run it with `_exec_generated_func`, through four private `pypeline`
    helpers. Two compiler features are missing
@@ -1230,30 +1212,30 @@ recorded here.
    elaboration, choosing each call's arguments with `if`s on the device's Python
    properties (inputs, outputs, halt), and the handshake device reads and writes its
    fields with `getattr` and `setattr`.
-3. **Both map structs always exist.** A struct with no fields elaborates but stops VHDL
+2. **Both map structs always exist.** A struct with no fields elaborates but stops VHDL
    writing with `Unknown VHDL type for C type` (working tree based on `5d10c24b`). So the
    map leaves out `mem_map_inputs_t` or `mem_map_outputs_t` when no device uses that
    direction, and the core has a second `mapped_core` and a conditional result field for
    those maps. Pypeline needs no empty structs: a direction with no device gets one
    unused 1-bit field, under a name `MemoryMap.add` reserves. The core then has one
    `mapped_core`, which always takes `mem_map_inputs` and returns `mem_map_outputs`.
-4. **Interface halves by cast.** A half is rebuilt at each call, because it can't be a
+3. **Interface halves by cast.** A half is rebuilt at each call, because it can't be a
    local, a wire or a `Feedback`; that rule stays. The registered cast is shorter:
    `stream_if_t.fb_t(ready)` for `stream_if_t.fb_t(ready=ready)`, and `fwd_t(stream)`
    likewise ([Casting](pypeline_guide.md#casting)). It applies in `soc.py`'s `core_main`,
    the example's `console.py` and `fifo_loopback.py`, `cpu/console.py` and
    `report_uart.py`.
-5. **Simulation callbacks keep their state in `Reg[T]`.** `top.py`'s `blinky_check` and
+4. **Simulation callbacks keep their state in `Reg[T]`.** `top.py`'s `blinky_check` and
    both board tops' LED printers keep their state in module-level dictionaries, a
    pattern from before `@sim_output` took registers
    ([`@sim_output`](pypeline_guide.md#sim_output--side-effects-once-per-cycle)). Their
    state moves into registers, as the board tops' `@sim_input` already does.
-6. **One wire per stream.** `console.py` and `fifo_loopback.py` carry each stream as two
+5. **One wire per stream.** `console.py` and `fifo_loopback.py` carry each stream as two
    wires, the stream and its ready. One `Wire[stream_if_t]` holds both, written by
    different functions
    ([where halves may appear](pypeline_guide.md#where-fwd_tfb_t-may-appear--and-where-it-may-not)),
    so each file needs two wires instead of four.
-7. **The UART divisor comes from each top's clock.** `console.py` builds the console
+6. **The UART divisor comes from each top's clock.** `console.py` builds the console
    during import from its `UART_CLKS_PER_BIT` param, and a param has one default. So the
    pico-ice top can only check the divisor against `PLL_CLK_MHZ`, and every pico-ice
    command and test carries `-D UART_CLKS_PER_BIT=138`. Instead, `console.py` keeps its
@@ -1268,7 +1250,7 @@ recorded here.
    The pico-ice top's check goes, and so does the `-D UART_CLKS_PER_BIT=138` in its
    commands, tests and README. No Arty checklist program uses the console, so the Arty
    reports don't change.
-8. **No unused re-exports.** `rv32i.py` defines `OP_*` integers and imports funct3 and
+7. **No unused re-exports.** `rv32i.py` defines `OP_*` integers and imports funct3 and
    funct7 names for callers, and `traps.py` imports the CSR and funct3 names for
    callers; nothing imports any of them. Each module keeps only the names it uses, and
    the [legacy sources](#legacy-sources) row's "The module-level integer names remain

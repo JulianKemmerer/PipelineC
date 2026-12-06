@@ -1718,6 +1718,7 @@ def check_done():
     deadline = 2 * (TOTAL_CYCLES + DSP_LAT + GATE_LAT + 1024)
     if ST["cycle"] >= TOTAL_CYCLES and _all_done():
         sim_finish()
+        return
     assert ST["cycle"] < deadline, (
         f"pdw_tb: not done after {ST['cycle']} cycles "
         f"({ST['n_pdw_done']}/{len(expected_pdws)} candidates, "

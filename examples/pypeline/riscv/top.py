@@ -15,7 +15,6 @@ import clock
 import console
 import gpio
 import soc
-import status
 
 # Simulation watchdog shared by native and generated HDL runs.
 MAX_CYCLES = param(name="MAX_CYCLES", default=4020)
@@ -43,7 +42,7 @@ def pins():
     gpio.switches = switches
     uart_txd = console.uart_txd
     console.uart_rxd = uart_rxd
-    passed = status.cpu_status.exit_code == 1
+    passed = soc.cpu_status.exit_code == 1
 
 
 # A hardware-language checker also runs in generated VHDL simulation.

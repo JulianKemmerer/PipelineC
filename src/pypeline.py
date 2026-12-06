@@ -2767,6 +2767,10 @@ def sim_input(fn):
     counter, a queue pop), calling it more than once per cycle would make its
     wire look like it keeps changing.
 
+    Since the body runs once per cycle, it runs with _sim_converging cleared,
+    even from a convergence pass: its sim_print, sim_assert, sim_finish() and
+    @sim_output calls take effect, though it reads wires before they settle.
+
     The cache is reset once per cycle -- see pypeline_sim.py's _run_clock_cycle
     (Layer 2) and this module's sim_call() (Layer 1, where each top-level
     sim_call() invocation is itself one cycle).
@@ -2800,9 +2804,17 @@ def sim_input(fn):
         key = id(wrapper)
         if key in _sim_input_cache:
             return _sim_input_cache[key]
-        # Called directly: hw_fn reads its call site two frames out
-        # (_sim_type_wrap's _call_site_depth)
-        result = hw_fn(*args, **kwargs)
+        # The body runs once per cycle, and in a pypeline_sim cycle that first
+        # call comes in a convergence pass. A once-per-cycle body needs no
+        # convergence gating: clear it so its sim_print, sim_assert,
+        # sim_finish() and @sim_output calls take effect.
+        prev_converging = _sim_set_converging(False)
+        try:
+            # Called directly: hw_fn reads its call site two frames out
+            # (_sim_type_wrap's _call_site_depth)
+            result = hw_fn(*args, **kwargs)
+        finally:
+            _sim_set_converging(prev_converging)
         _sim_input_cache[key] = result
         return result
 
@@ -8935,17 +8947,30 @@ sim_assert._is_sim_assert = True
 
 
 class SimFinish(Exception):
-    """Raised by sim_finish() to signal that simulation should stop now."""
+    """Ends a native simulation: raised once the cycle (or outermost sim_call())
+    in which sim_finish() was called has run to its end, or at the call outside
+    a cycle."""
 
 
 def sim_finish():
-    """Simulation-only stop signal: raises SimFinish during simulation (caught by the
-    native-sim run loop to end the run cleanly) and elaborates to a real VHDL
-    `std.env.finish;` statement in hardware, halting GHDL simulation.
+    """Simulation-only stop at the end of this cycle. Elaborates to VHDL
+    `std.env.finish;`, from a postponed process, so GHDL completes the cycle.
+
+    Native simulation records the request in the cycle's final pass and
+    returns, so the rest of the cycle runs: later statements here and in the
+    callers, and every other @MAIN. pypeline_sim.py's _run_clock_cycle then
+    raises SimFinish before the register update, and run_sim catches it; an
+    outermost sim_call() raises it after its call returns. Convergence passes
+    ignore the call, apart from a @sim_input body, which runs once per cycle
+    with the gating cleared. Outside a cycle (an @initial or @final hook) it
+    raises SimFinish at the call.
     """
-    if _sim_converging:
-        return SimVal(0)
-    raise SimFinish()
+    global _sim_finish_requested
+    if not _sim_converging:
+        if _sim_finish_requested is None:
+            raise SimFinish()
+        _sim_finish_requested = True
+    return SimVal(0)
 
 
 sim_finish._is_sim_finish = True
@@ -9055,6 +9080,9 @@ _sim_wire_claims: dict = {}
 # a qualified name but write their own leaves
 _wire_claim_serial = _itertools.count()
 _sim_converging: bool = False  # True during delta-cycle convergence passes
+# Whether this cycle's final pass called sim_finish(); None outside a cycle,
+# where sim_finish() raises SimFinish at the call
+_sim_finish_requested: bool | None = None
 
 
 def _sim_set_converging(value: bool) -> bool:
@@ -9064,7 +9092,8 @@ def _sim_set_converging(value: bool) -> bool:
     not reach this module's real flag) to suppress sim_print/sim_assert/
     sim_finish/@sim_output during the loop's non-final internal iterations,
     matching the top-level per-cycle driver's own convergence-then-final-pass
-    behavior one level deeper.
+    behavior one level deeper. The @sim_input wrapper uses it the other way,
+    clearing the flag for its once-per-cycle body.
     """
     global _sim_converging
     old = _sim_converging
@@ -9189,10 +9218,11 @@ def _sim_apply_ap_delayed_writes() -> None:
         pending = _sim_reg_read(inst_path, _SIM_AP_WRITES_KEY, None)
         if pending:
             _sim_apply_delayed_writes(pending[0])
-_sim_active: bool = False  # True only while pypeline_sim.py is driving a simulation run
+_sim_active: bool = False  # True during a pypeline_sim run or a sim_call()
 # True from a pypeline_sim run's @initial(sim) hooks to the end of its
 # @final(sim) hooks, when its @MAINs are already collected (MAIN() refuses).
-# Unlike _sim_active, it is reset when the run ends.
+# Unlike _sim_active, which every outermost sim_call() also sets, it marks a
+# pypeline_sim run only. run_sim resets both when the run ends.
 _sim_run_in_progress: bool = False
 _sim_input_cache: dict = {}  # id(@sim_input wrapper) → cached result for the current cycle
 # True only while an expression is being evaluated as a constant: HDL
@@ -12390,8 +12420,13 @@ def sim_call(func, *args, **kwargs):
     loop and never resets it per-MAIN-call, so prev_active is already True by
     the time it calls sim_call(main_fn), and this branch is skipped there --
     pypeline_sim.py's own per-cycle begin/flush bracket already covers it.
+
+    The outermost call is also the cycle a sim_finish() request belongs to:
+    the whole call tree runs, then the buffered register writes are dropped
+    (the cycle never reaches its clock edge, as in pypeline_sim.py) and
+    SimFinish is raised in place of the return value.
     """
-    global _sim_active
+    global _sim_active, _sim_finish_requested, _sim_reg_write_buffer
     prev_active = _sim_active
     if not prev_active:
         if _pipeline_latency_declared:
@@ -12401,10 +12436,19 @@ def sim_call(func, *args, **kwargs):
         _sim_reg_begin_buffer()
     _sim_active = True
     saved = _push_scoped_registrations(func)
+    if not prev_active:
+        _sim_finish_requested = False
     try:
-        return func(*args, **kwargs)
+        result = func(*args, **kwargs)
+        if not prev_active and _sim_finish_requested:
+            raise SimFinish()
+        return result
     finally:
         _pop_scoped_registrations(saved)
         _sim_active = prev_active
         if not prev_active:
-            _sim_reg_flush_buffer()
+            if _sim_finish_requested:
+                _sim_reg_write_buffer = None
+            else:
+                _sim_reg_flush_buffer()
+            _sim_finish_requested = None

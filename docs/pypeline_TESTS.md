@@ -1252,8 +1252,8 @@ Every test that compiles firmware requires the RISC-V gcc and skips without it
 | `riscv_reset_test` | `native_vs_vhdl_sim` (`--comb`) | reset returns the PC to the relocated IMEM base on the next cycle. The checksum demo boots again using relocated DMEM and finishes at the configured mailbox |
 | `riscv_halt_test` | `native_vs_vhdl_sim` (`--comb`) | two instances of a core with an empty map start on different cycles and independently reach EBREAK. A relocated core with an output-only map halts on a store, returns to its reset vector and exposes the peripheral's tick count without repeating the transfer |
 | `riscv_trap_test` | `native_vs_vhdl_sim` (`--comb`) | directed assembly checks fetch, load and store access faults with the mailbox in the core's map, cancellation of writes, EBREAK and the MIE/MPIE stack, read-only and absent CSRs, WFI, and `mtvec`/`mepc` alignment |
-| `riscv_report_vga_test` | `native_sim` | the board tops' run report on VGA, through `sim_call` of its pixel function: every font pixel of 32 digits holding all 16 hex digits, the running, pass and fail backgrounds, blanking, and one frame written to the output directory as a PNG |
-| `riscv_report_uart_test` | `native_vs_vhdl_sim` (`--comb`) | the run report and its UART line without a CPU: a scripted core status halts with an exit code and PC holding all 16 hex digits, and a UART checker reads two repeated lines back and compares them with the text computed from the report's rule. Both simulators print the same report line and bytes |
+| `riscv_report_vga_test` | `native_sim` | the Arty run report on VGA, through `sim_call` of its pixel function on test records: every font pixel of 32 digits holding all 16 hex digits, the running, pass and fail backgrounds, blanking, and one frame written to the output directory as a PNG. Runs without firmware or a RISC-V compiler |
+| `riscv_report_uart_test` | `native_vs_vhdl_sim` (`--comb`) | the run report and its UART line without a CPU: a stand-in core calls the report function with scripted status that halts with an exit code and PC holding all 16 hex digits. A UART checker reads two repeated lines back and compares them with the text computed from the report's rule. Both simulators print the same report line and bytes |
 | `riscv_board_arty_sim`, `riscv_board_pico_ice_sim` | `native_sim` | the Arty top's checksum demo and the pico-ice top's `rv32ui/lui` build to their exit stores, with the run report, the board pin modules and the simulation-only lock driver. Native only: the cocotb testbench drives only the clock and reset pins, so the tops' `pll_locked` input would stay undriven |
 | `riscv_board_arty` | `synth_vivado` | the Arty A7-100T board top: the checksum demo with traps, the run report, its VGA digits and the board's pins, on the part's committed cache |
 | `riscv_board_pico_ice` | `synth_open_tools` | the pico-ice board top's `rv32ui/lui` build from its README, with the run report and its UART line, placed on the UP5K with unconstrained pins |
@@ -1332,7 +1332,8 @@ covered:
   `nested_truncate_test`, `struct_ctor_positional_test`, `cast_interface_test`,
   `char_array_test`, `enum_test`, `enum_int_compare_test`, `match_test`, `bit_math_test`,
   `bit_store_test`), the `sim_*` APIs
-  (`sim_input_test`, `sim_output_direct_wire_test`, `sim_only_main_test`, `sim_print_test`,
+  (`sim_input_test`, `sim_input_sim_statements_test`, `sim_output_direct_wire_test`,
+  `sim_only_main_test`, `sim_print_test`,
   `sim_assert_finish_test`,
   `sim_print_hex_signed_test`, `sim_print_decimal_test`, `sim_print_char_array_test`,
   `sim_finish_print_test`,
@@ -2048,10 +2049,9 @@ A design registered in `native_vs_vhdl_sim_tests.py` must:
 
 - Emit at least one `sim_print(..., debug=True)` probe covering the values its
   `sim_assert`s already check.
-- On the `sim_finish()` cycle, print before the `sim_finish()` call. Native
-  simulation stops at the call, so a print it would run afterwards (later in the
-  function, or in a `@MAIN` registered after it) appears only in the VHDL log, and
-  the diff flags it. `sim_finish_print_test.py` prints on the finishing cycle.
+- Include probes on the finishing cycle when it has values to check. The
+  `sim_finish_print_test.py` probes run after the request in the helper and its
+  caller, and in MAINs on either side of the finisher.
 - For a non-`--comb` (pipelined) entry: put every probe inside a stateful (0-latency)
   MAIN, and valid-/count-gate it, since VHDL's undefined (`'U'`) warm-up registers
   can't be compared against native's typed zeros.

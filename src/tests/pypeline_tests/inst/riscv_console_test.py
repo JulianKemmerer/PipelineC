@@ -117,7 +117,7 @@ def riscv():
     firmware_exit = mem_map_outputs.tohost.exit_code
 
 
-# Native sim stops at sim_finish, so run the final checker after the CPU.
+# Finish once the UART text is checked and, for hello, the firmware has passed.
 @MAIN
 def check_console():
     cycle: Reg[uint32_t]

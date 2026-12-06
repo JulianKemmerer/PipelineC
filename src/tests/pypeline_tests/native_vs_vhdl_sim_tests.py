@@ -205,7 +205,7 @@ COMB_TEST_FILES = [
     # Decimal sim_print/sim_assert values past VHDL integer's 32-bit range
     # (issue #360), and a literal "%".
     ("sim_print_decimal_test.py", INST_DIR, []),
-    # A sim_print on the sim_finish() cycle reaches the GHDL log (issue #361).
+    # Finishing-cycle prints inside and after a helper that finishes (#361).
     ("sim_finish_print_test.py", INST_DIR, []),
     # Integer bit stores, x[hi:lo] = v and x[i] = v, into a typed, signed and
     # untyped local, a parameter, a Reg and a scalar wire (issue #408, and

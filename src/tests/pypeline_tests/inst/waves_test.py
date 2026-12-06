@@ -506,8 +506,7 @@ def check_design_waveform(path):
             "top/s_axis_tvalid": 1,
             "top/s_axis_tready": n >> 1 & 1,
         }
-        if k < FINISH_CYCLE:  # sim_finish() stops the MAIN before it returns
-            expect["top/counter_return_output"] = n + 1
+        expect["top/counter_return_output"] = n + 1
         for name, value in expect.items():
             got = value_at(signals, name, t)
             assert (

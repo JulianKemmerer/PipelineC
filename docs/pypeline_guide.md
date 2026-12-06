@@ -5616,7 +5616,8 @@ def tb_inputs():
 
 `@sim_input` calls are also invisible to the hardware compiler. The body runs at most
 once per cycle, so a value that changes on each call (a counter, a random sample, a queue
-pop) advances exactly once per cycle.
+pop) advances exactly once per cycle, and a `sim_print`, `sim_assert` or `sim_finish()` in
+it runs once per cycle too.
 
 A return-value call must be the whole right-hand side of an assignment to a module-level
 `Wire[T]`/`Input[T]`/`Output[T]` (or a field or element of one, also `module.wire.field`).
@@ -5661,9 +5662,10 @@ with that clock's primary reset (`make_clock(..., reset=rst)`). Without one, a
 `Reg[T, RESET]` there is an error.
 
 Keep stimulus and checks in separate `@MAIN`s: a `@sim_input` body runs before its cycle's
-wires settle, so a check there reads stale values. Native simulation runs a cycle's
-`@MAIN`s in the order they were declared, and `sim_finish()` ends the cycle where it is
-called, so declare the `@MAIN` that finishes after those whose last-cycle checks matter.
+wires settle, so a check there reads stale values. `sim_print`, `sim_assert` and
+`sim_finish()` work in either kind of body, and `sim_finish()` anywhere in a body still
+lets the cycle run to its end ([`sim_finish`](#sim_assert--sim_finish--simulation-control)).
+Only native simulation runs simulation-only `@MAIN`s.
 
 > ⚠ A `Wire[T]` that only simulation-only `@MAIN`s read gets no port, so synthesis removes
 > the hardware that computes it, and one that only they drive stops the build. Declare
@@ -5718,13 +5720,14 @@ if n >= 3:
 `sim_assert(cond, msg=None)` checks `cond` in every cycle it runs (while its call is
 enabled). A failure raises `AssertionError` in native simulation, and stops a VHDL
 simulation at the end of the failing cycle. `msg` is formatted like `sim_print`'s
-argument, with the failing cycle's values. `sim_finish()` stops the simulation.
+argument, with the failing cycle's values. `sim_finish()` stops the simulation at the end
+of the cycle that calls it.
 
-The prints of the last cycle appear in both simulations, with one difference: native
-simulation stops right at the failing `sim_assert` or the `sim_finish()` call, so a print
-or check after it in that cycle (later in the function, or in a `@MAIN` declared later)
-happens only in VHDL simulation. GHDL reports the finish time one femtosecond after the
-last clock edge (`simulation finished @10001001fs`).
+Both simulators run the rest of that cycle first: later statements in the same function
+and its callers, and the other `@MAIN`s, so the cycle's prints and checks appear in both
+logs. The registers don't update at the end of the cycle. A failing `sim_assert` still
+stops native simulation immediately, including on the finishing cycle. GHDL reports the
+finish time one femtosecond after the last clock edge (`simulation finished @10001001fs`).
 
 ### `@initial` / `@final` — start/end-of-run hooks
 

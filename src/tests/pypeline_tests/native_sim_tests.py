@@ -364,6 +364,21 @@ def get_tests() -> list:
     )
     tests.append(
         Test(
+            # sim_print, a failing sim_assert, a @sim_output call and
+            # sim_finish() in a @sim_input body all take effect, though the
+            # body runs from a convergence pass.
+            name="sim_input_sim_statements_test",
+            category="native_sim",
+            cmd=[
+                PYPELINE_SIM,
+                INST_DIR / "sim_input_sim_statements_test.py",
+                "--run",
+                "20",
+            ],
+        )
+    )
+    tests.append(
+        Test(
             # Reg state in @sim_output/@sim_input bodies: per call site, @hw_func
             # instance and loop iteration, once per cycle, held when a call is
             # skipped, and reset by the calling MAIN's policy.
@@ -868,7 +883,6 @@ def get_tests() -> list:
             "native_sim",
             [INST_DIR / "riscv_report_vga_test.py"],
             needs_out_dir=True,
-            requires=[riscv_gcc],
         )
     )
     # The Arty board top's checksum demo to its tohost pass, with the run report

@@ -281,21 +281,31 @@ from it are not in `self.env`.
 ## `sim_call(func, *args)` — Simulation Entry Point
 
 ```python
+# sim_call(), omitting fixed-pipeline preparation
 def sim_call(func, *args, **kwargs):
-    global _sim_active
+    global _sim_active, _sim_finish_requested, _sim_reg_write_buffer
     prev_active = _sim_active
     if not prev_active:
         _sim_input_cache.clear()
         _sim_reg_begin_buffer()
     _sim_active = True
     saved = _push_scoped_registrations(func)
+    if not prev_active:
+        _sim_finish_requested = False
     try:
-        return func(*args, **kwargs)
+        result = func(*args, **kwargs)
+        if not prev_active and _sim_finish_requested:
+            raise SimFinish()
+        return result
     finally:
         _pop_scoped_registrations(saved)
         _sim_active = prev_active
         if not prev_active:
-            _sim_reg_flush_buffer()
+            if _sim_finish_requested:
+                _sim_reg_write_buffer = None
+            else:
+                _sim_reg_flush_buffer()
+            _sim_finish_requested = None
 ```
 
 Sets `_sim_active = True` so `@hw_func` wrappers with `has_state=True` run their sim bodies
@@ -315,7 +325,8 @@ power-on reset that applies VHDL signal initial values.
 **Outermost-call register buffer.** `prev_active` (already used to
 gate the once-per-cycle `_sim_input_cache` reset) also gates a register-write buffer: the
 outermost `sim_call()` opens one via `_sim_reg_begin_buffer()` before running `func`, and
-flushes it via `_sim_reg_flush_buffer()` in `finally` — the same buffered-commit machinery
+flushes it via `_sim_reg_flush_buffer()` in `finally` unless the call requested a finish.
+This is the same buffered-commit machinery
 `pypeline_sim.py` opens once per clock cycle (see below). This makes one top-level
 `sim_call()` behave like one atomic hardware clock edge for every `Reg[T]`/`@sim_model`
 write in the whole call tree, no matter how deep: without it, a `Feedback[T]` convergence
@@ -1756,8 +1767,8 @@ however the run ended: the `@final(sim)` hooks. See
 3. _sim_converging = False
    all MAINs run once more — the **final pass**:
      @sim_output functions fire; print/side-effects execute with converged wire values
-     with --wave: each MAIN's return goes to the waveform recorder, then end_cycle()
-     writes the cycle (also when a sim_finish() ends the pass)
+     with --wave: MAIN returns go to the waveform recorder, then end_cycle() writes the cycle
+     if a finish was requested, raise SimFinish and skip step 4
 4. _sim_reg_flush_buffer()           ← simulated clock edge: all flip-flops update
 ```
 
@@ -1979,8 +1990,19 @@ decides what the call does:
   the cycle's wires have converged, and a check belongs in a `@sim_output` MAIN (a
   testbench with both writes its stimulus in one and its checks in the other).
 
-Because the final pass runs MAINs in registration order and `sim_finish()` ends the pass
-where it is called, the MAIN that finishes is registered after the checkers.
+Either kind may call `sim_finish()` anywhere in its body: the body runs to its end, and
+so do the cycle's other MAINs
+([`sim_assert` / `sim_finish`](#sim_assert--sim_finish--simulation-control-builtins)).
+`_sim_converging` would silence `sim_print`, `sim_assert`, `sim_finish()` and
+`@sim_output` calls in a `@sim_input` body, which runs from a convergence pass, so the
+`sim_input` wrapper clears the flag (`_sim_set_converging(False)`) while the body runs:
+the body runs once per cycle, so nothing in it needs the gating
+(`inst/sim_input_sim_statements_test.py`). The HDL build omits both kinds of MAIN, so
+only native simulation runs them.
+
+The final pass still runs the MAINs in `_main_registry` order, so a `@sim_output` MAIN
+that reads a count another one updates in the same final pass (`sim_only_main_test.py`'s
+finisher reads the checker's) is registered after it.
 
 Its reset comes from `pypeline_sim._sim_reset_table` as a bare hardware MAIN's does:
 `_resolve_main_reset` with no `MAIN(reset=)` and the `"requested"` policy, since
@@ -2136,33 +2158,39 @@ sim_assert._is_sim_assert = True
 
 
 class SimFinish(Exception):
-    """Raised by sim_finish() to signal that simulation should stop now."""
+    """Ends a native simulation: raised once the cycle (or outermost sim_call())
+    in which sim_finish() was called has run to its end, or at the call outside
+    a cycle."""
 
 
 def sim_finish():
-    if _sim_converging:
-        return SimVal(0)
-    raise SimFinish()
+    global _sim_finish_requested
+    if not _sim_converging:
+        if _sim_finish_requested is None:
+            raise SimFinish()
+        _sim_finish_requested = True
+    return SimVal(0)
 
 sim_finish._is_sim_finish = True
 ```
 
-`sim_assert` is just a gated Python `assert` — a failing condition raises `AssertionError`
-exactly like it would outside simulation, with the same optional message. `sim_finish` can't
-"just return" the way `sim_print`/`sim_assert` do, since stopping simulation is a control-flow
-event, not a value or side effect the caller can react to — it raises `SimFinish`, a dedicated
-exception (not `sys.exit`) so callers can catch it deliberately. `src/pypeline_sim.py`'s
-`run_sim()` CLI driver catches `SimFinish` around its per-cycle `_run_clock_cycle(...)` call and
-breaks out of the run loop cleanly (prints an early-stop message, still prints the final
-elapsed-time summary) instead of treating it as a crash; `sim_call()`-based tests instead
-typically assert `SimFinish` is raised directly (see
-`src/tests/pypeline_tests/inst/sim_assert_finish_test.py`).
+A failing `sim_assert` raises `AssertionError` immediately, with its optional
+message. In the final pass, `sim_finish()` records the request in
+`_sim_finish_requested` and returns `SimVal(0)`. Convergence calls leave it unset, apart
+from a `@sim_input` body's, which runs with the gating cleared
+([Simulation-only `@MAIN`s](#simulation-only-mains)). The request is shared across the
+cycle's MAINs and nested calls.
 
-Because `SimFinish` propagates out of the final pass, a `sim_finish()` call ends the cycle
-right there: MAINs later in `_main_registry` order skip their final pass (and their
-`@sim_output` calls) that cycle, and the cycle's buffered register writes are never
-flushed. A testbench whose last cycle's checks matter registers the finishing MAIN last,
-and puts end-of-run checking in an `@final(sim=True)` hook, which runs after all of that.
+After the final pass and waveform sample, `_run_clock_cycle` raises
+`SimFinish` before flushing registers, applying resets or queuing delayed
+writes. `run_sim` catches it and prints the early-stop message and timing
+summary. An outermost `sim_call()` likewise raises after its call tree returns
+and drops the buffered writes. `SimFinish` is a dedicated exception, not `sys.exit`, so
+`run_sim` tells a requested stop from a crash and `sim_call()` tests can catch it
+(`inst/sim_assert_finish_test.py`). Other exceptions propagate immediately, including
+a failing assertion after a finish request. Outside a cycle, `_sim_finish_requested` is
+None and `sim_finish()` raises at the call, which lets `_call_hook` report it as a hook
+error.
 
 ### `@initial` / `@final` — start/end-of-run hooks
 
@@ -2666,17 +2694,15 @@ refused rather than silently mis-simulated); the rest are constraints on how you
   object on one physical source line share one delay line (identical `_sim_inst_stack` key)
   unless `SIM_TRACE_LOCATIONS=True` restores column-level call identity — the same pre-existing
   limitation multi-instance `Reg[T]` designs already carry ([#353](https://github.com/JulianKemmerer/PipelineC/issues/353)).
-- **Prints and checks around a simulation stop.** `SimFinish` and `AssertionError` end native
-  simulation at the call, so a print or `sim_assert` that would run after it in that cycle (later
-  in the same function, or in a `@MAIN` registered after it) does not run. In VHDL the whole
-  clock edge runs: a failing `sim_assert` and `sim_finish()` stop the simulation from postponed
-  processes, after the edge's other processes, and every failing assertion of the finishing
-  cycle reports before the finish
+- **Prints and checks around a simulation stop.** Native simulation completes the
+  final pass after `sim_finish()`, including the prints after the finish request in
+  `inst/sim_finish_print_test.py`. A failing `sim_assert` stops native simulation at
+  the call, as exercised by `inst/sim_assert_fail_print_test.py`. In VHDL both stops
+  come from postponed processes after the edge's other processes. A failing
+  assertion on the finishing cycle fails either simulator, as in
+  `inst/sim_assert_on_finish_cycle_design.py`. Every failing assertion of the
+  finishing cycle in VHDL reports before the finish
   ([PY_TO_LOGIC_DESIGN.md](PY_TO_LOGIC_DESIGN.md#vhdl-codegen-get_sim_assert_module_text--get_sim_finish_module_text)).
-  So a stopping cycle diffs clean when its prints run before the call that stops native
-  simulation, as in `src/tests/pypeline_tests/inst/sim_finish_print_test.py` and
-  `inst/sim_assert_fail_print_test.py`. A `sim_assert` that fails after the `sim_finish()` call
-  fails the VHDL run only, as in `inst/sim_assert_on_finish_cycle_design.py`.
 - **cocotb verdicts and long file lists.** How cocotb's PASS/FAIL is read from
   `results.xml` after `sim_finish()` and why `VHDL_SOURCES` is a GHDL `@file` response file
   are in [`SIM_DESIGN.md`](SIM_DESIGN.md#cocotb-cocotbpy).

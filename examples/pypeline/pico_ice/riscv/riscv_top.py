@@ -32,14 +32,11 @@ from uart.uart_mac import uart_clks_per_bit
 RISCV_EXAMPLE_DIR = str(Path(__file__).resolve().parents[2] / "riscv")
 if RISCV_EXAMPLE_DIR not in sys.path:
     sys.path.insert(0, RISCV_EXAMPLE_DIR)
-# Before soc: the run report's MAIN must be declared before the core's, whose
-# tohost device ends native simulation in the halt cycle (run_report.py).
-# Only an ISA test build reads the report; otherwise synthesis removes it.
-import run_report
 import clock
 import console
 import gpio
 import report_uart
+import run_report
 import soc
 
 # The board's pins.
@@ -95,7 +92,10 @@ if soc.ISA_TEST:
     # state on the RGB LED, whose pins are active low.
     @MAIN(pll_clk, reset_registers="all")
     def report_outputs():
-        results = run_report.results
+        cpu = soc.cpu_status
+        results = run_report.run_report(
+            halt=cpu.halt, pc=cpu.pc, exit_code=cpu.exit_code
+        )
         line_tx = report_tx(results=results)
         uart_pins.tx = console.uart_txd
         if results.halted:

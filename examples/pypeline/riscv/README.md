@@ -32,7 +32,8 @@ needs cocotb. See the repository's [tool setup](../../../docs/README.md#set-up-y
 ## Files
 
 - [`soc.py`](soc.py): the build parameters, the memory map, the firmware
-  selection and the core's `core_main`, shared by every top. The core
+  selection and the core's `core_main`, shared by every top. The `cpu_status`
+  wire carries halt, PC and exit code to the tops. The core
   factory takes the built map, so `core_main` passes device status and
   incoming stream signals as `core(mem_map_inputs=...)` and connects the
   controls and outgoing stream signals from `cpu.mem_map_outputs`.
@@ -48,8 +49,6 @@ needs cocotb. See the repository's [tool setup](../../../docs/README.md#set-up-y
   - [`fifo_loopback.py`](fifo_loopback.py): a FIFO between the `fifo_in` and
     `fifo_out` handshake registers;
   - [`console.py`](console.py): the UART console on `uart_txd` and `uart_rxd`.
-- [`status.py`](status.py): the core's halt, PC and exit code, which `top.py`
-  reads for `passed`.
 - The board tops' run report: [`run_report.py`](run_report.py) counts the
   executed cycles and folds their PCs into a signature,
   [`report_vga.py`](report_vga.py) shows it on a VGA monitor and

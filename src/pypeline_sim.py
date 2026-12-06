@@ -11,11 +11,12 @@ and global Wire[T]/Input[T]/Output[T] signals with delta-cycle convergence.
 Each clock cycle:
   1. All MAINs are queued and run; wires that change cause dependent MAINs to
      be re-queued until a global fixed point is reached (like VHDL delta cycles).
-  2. All registers commit simultaneously after convergence (mimicking clock edge).
-  3. A final pass runs all MAINs with _sim_converging=False so that @sim_output
-     functions fire exactly once per cycle with the correct converged values.
+  2. A final pass runs all MAINs with _sim_converging=False so that @sim_output
+     functions fire once with converged wire values.
+  3. Record the waveform, then stop if sim_finish() was requested. Otherwise,
+     commit registers, apply resets and queue delayed writes.
 
-Global wires persist their values across cycles; registers commit at end of each.
+Global wires persist their values across cycles.
 
 A @MAIN's arguments are top-level input ports that nothing drives here, so every call
 passes a fresh typed zero for each (like an undriven Input[T]) and drops the return
@@ -345,7 +346,9 @@ def run_sim(
     # Activate simulation mode so @hw_func wrappers use sim bodies instead of
     # falling through to raw functions (which the elaborator relies on for its
     # exception-based hardware-function detection via _try_eval_const).
+    prev_active = pypeline._sim_active
     pypeline._sim_active = True
+    pypeline._sim_finish_requested = None
     # @initial(sim) hooks run before cycle 0 (so before any @sim_input);
     # @final(sim) hooks run however the run ends -- sim_finish(), --run N
     # reaching N, or an error, which stays the error that propagates.
@@ -354,6 +357,7 @@ def run_sim(
     pypeline._sim_run_in_progress = True
     try:
         pypeline.RUN_INITIAL_HOOKS()
+        pypeline._sim_finish_requested = False
         t0 = time.perf_counter()
         run_all = num_cycles == RUN_ALL
         cycle_iter = itertools.count() if run_all else range(num_cycles)
@@ -402,9 +406,11 @@ def run_sim(
         # register writes that never reached its clock edge.
         pypeline._sim_converging = False
         pypeline._sim_reg_write_buffer = None
+        pypeline._sim_finish_requested = None
         try:
             pypeline.RUN_FINAL_HOOKS(pending_exc=pending_exc)
         finally:
+            pypeline._sim_active = prev_active
             pypeline._sim_run_in_progress = False
             if wave is not None:
                 SIM.STOP_NATIVE_WAVES()
@@ -566,23 +572,22 @@ def _run_clock_cycle(mains: list, main_arg_types: dict, cycle: int) -> None:
     # _sim_current_main is set like in the convergence loop so pipelined
     # MAINs' write diversion (and reader tracking) sees the executing MAIN.
     # A waveform (--wave) gets each MAIN's return and, once the pass ends, the
-    # cycle's converged wires -- also when a sim_finish() ends the pass.
+    # cycle's converged wires, including on the finishing cycle.
     waves = pypeline._sim_wave_recorder
-    try:
-        for main_fn in mains:
-            pypeline._sim_current_main = main_fn
-            try:
-                returned = _call_main(main_fn, main_arg_types[main_fn])
-            finally:
-                pypeline._sim_current_main = None
-            if waves is not None:
-                waves.main_return(main_fn, returned)
-    except pypeline.SimFinish:
+    for main_fn in mains:
+        pypeline._sim_current_main = main_fn
+        try:
+            returned = _call_main(main_fn, main_arg_types[main_fn])
+        finally:
+            pypeline._sim_current_main = None
         if waves is not None:
-            waves.end_cycle(cycle)
-        raise
+            waves.main_return(main_fn, returned)
     if waves is not None:
         waves.end_cycle(cycle)
+    # A sim_finish() in this pass ends the run before the clock edge, as GHDL's
+    # postponed std.env.finish does: no register commit, reset or delayed write.
+    if pypeline._sim_finish_requested:
+        raise pypeline.SimFinish()
 
     # Commit all register writes simultaneously — the simulated clock edge —
     # then the synchronous resets of that edge.
