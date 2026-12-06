@@ -47,7 +47,6 @@ cycle diff) where a row says so, and the GCC toolchain described under
   - [M3 exit criteria](#m3-exit-criteria)
 - [M4: Console and UART](#m4-console-and-uart)
 - [M5: Hardware bring-up](#m5-hardware-bring-up)
-  - [Before the bench](#before-the-bench)
   - [The bench](#the-bench)
   - [Building and programming](#building-and-programming)
   - [Clocks, reset and pins](#clocks-reset-and-pins)
@@ -329,7 +328,7 @@ Four rules keep each run one command:
 | [M2](#m2-machine-mode-traps-and-csrs) | Optional machine-mode CSRs, ECALL, EBREAK, MRET and exception traps | Diagram layout for a two-way pair with Feedback | Done. The unmodified riscv-tests `p` environment passes with `rv32ui` and the supported `rv32mi` set in native simulation and GHDL |
 | [M3](#m3-memory-mapped-control-and-status-registers) | Memory map with struct registers for LEDs, buttons and a cycle counter; handshake registers (`MM_STREAM`) for FIFOs; C header export with the polling helpers | Nothing: [#382](https://github.com/JulianKemmerer/PipelineC/issues/382), which it needed, is fixed | Done. Firmware reads and writes every field of the mapped structs, checked field by field, and the FIFO loopback through handshake registers passes, in native simulation and GHDL |
 | [M4](#m4-console-and-uart) | Console MMIO device, UART and firmware library | Nothing (#382 is fixed) | Done. Hello prints in native simulation, and the hello and echo UART tests agree with GHDL cycle by cycle |
-| [M5](#m5-hardware-bring-up) | Arty bring-up with results on LEDs and a VGA monitor, then pico-ice blink and UART echo | Nothing ([#404](https://github.com/JulianKemmerer/PipelineC/issues/404) is fixed). The bench tests wait for the [fixes before the bench](#before-the-bench) | Programs on Arty show the cycle count and control-flow signature of their native simulation; blink and echo run on pico-ice ([M5 exit criteria](#m5-exit-criteria)) |
+| [M5](#m5-hardware-bring-up) | Arty bring-up with results on LEDs and a VGA monitor, then pico-ice blink and UART echo | Nothing ([#404](https://github.com/JulianKemmerer/PipelineC/issues/404) is fixed) | Programs on Arty show the cycle count and control-flow signature of their native simulation; blink and echo run on pico-ice ([M5 exit criteria](#m5-exit-criteria)) |
 | [M6](#m6-board-level-integration) | RISC-V board tops built to bitstreams by one command, on the board modules, PLL clocks and vendor flows of [bitstream planning](bitstream_planning.md) | M5 done, and bitstream planning's phases 1 to 4 | One command per board builds the bitstream for the same firmware on Arty and on pico-ice, with no hand-written board top or constraint file |
 
 ## M0: Audit
@@ -367,7 +366,7 @@ store are fixed. #402 is a prerequisite for the table decoder in the
 
 | Source | Decision | Notes |
 |---|---|---|
-| `include/risc-v/risc-v.h`: opcode and funct constants | Port, renamed | The opcode patterns use `opcode_t` members. The module-level integer names remain available. The funct3 and funct7 names lose their M-extension halves (`FUNCT3_ADD_SUB_MUL` becomes `FUNCT3_ADD_SUB`), and OP and OP-IMM share one name per ALU code, so the core reads like the RV32I tables |
+| `include/risc-v/risc-v.h`: opcode and funct constants | Port, renamed | The opcode patterns use `opcode_t` members. The funct3 and funct7 names lose their M-extension halves (`FUNCT3_ADD_SUB_MUL` becomes `FUNCT3_ADD_SUB`), and OP and OP-IMM share one name per ALU code, so the core reads like the RV32I tables |
 | `risc-v.h`: `decode()` | Port, renamed | A `match` on the raw opcode selects the family. Nested `funct3` matches select its operations. The per-instruction `printf`s become M1's `RISCV_TRACE` prints. Dropped: `print_rs1_read`/`print_rs2_read`, which only steer those prints, and `is_rv32i`/`is_rv32_mul`/`is_rv32_div`, autopipeline split flags that the plugins in the [RISC-V guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work) replace. The immediate moves to its own `imm_gen`, where each chain of `int13_uint1_12(...)` helpers becomes one `concat`. The fields and control signals take the textbook names (`src1` becomes `rs1`, `reg_wr` becomes `reg_write`, `mem_to_reg` and `pc_plus4_to_reg` become `result_src`). Added for M1: FENCE as a no-op, ECALL and EBREAK as halt |
 | `risc-v.h`: `execute()` | Port | JALR's `int32_uint1_0(result, 0)` becomes the single-bit store `result[0] = 0`. The M extension's `execute_rv32_mul` and `execute_rv32_div` move to the M plugin in the [RISC-V guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work) |
 | `risc-v.h`: `select_reg_wr_data()`, `select_next_pc()` | Port as `result_mux` and `next_pc_mux` | Legacy load handling is split three ways: `decode()` sets byte enables, the DMEM wrapper shifts and truncates, and `select_reg_wr_data()` sign-extends. M1 joins them in the memory stage, `data_memory` |
@@ -1197,67 +1196,6 @@ treats as a timing loop, cause unknown).
   has that native run before its first bitstream. M1 to M4 simulated the core and the
   devices, not these, and a bitstream build is a slow way to find a bug.
 
-### Before the bench
-
-The M5 code builds and its board tops simulate, but parts of it are shaped around
-compiler limits or keep patterns that are no longer needed. These changes land before
-the bench tests, each with its tests and docs. The board configurations keep their
-behavior. Their native runs print the report lines the READMEs give, and the board
-synthesis tests and pico-ice fits check the resulting hardware.
-
-1. **Interface halves by cast.** A half is rebuilt at each call, because it can't be a
-   local, a wire or a `Feedback`; that rule stays. The registered cast is shorter:
-   `stream_if_t.fb_t(ready)` for `stream_if_t.fb_t(ready=ready)`, and `fwd_t(stream)`
-   likewise ([Casting](pypeline_guide.md#casting)). It applies in `soc.py`'s `core_main`,
-   the example's `console.py` and `fifo_loopback.py`, `cpu/console.py` and
-   `report_uart.py`.
-2. **Simulation callbacks keep their state in `Reg[T]`.** `top.py`'s `blinky_check` and
-   both board tops' LED printers keep their state in module-level dictionaries, a
-   pattern from before `@sim_output` took registers
-   ([`@sim_output`](pypeline_guide.md#sim_output--side-effects-once-per-cycle)). Their
-   state moves into registers, as the board tops' `@sim_input` already does.
-3. **One wire per stream.** `console.py` and `fifo_loopback.py` carry each stream as two
-   wires, the stream and its ready. One `Wire[stream_if_t]` holds both, written by
-   different functions
-   ([where halves may appear](pypeline_guide.md#where-fwd_tfb_t-may-appear--and-where-it-may-not)),
-   so each file needs two wires instead of four.
-4. **The UART divisor comes from each top's clock.** `console.py` builds the console
-   during import from its `UART_CLKS_PER_BIT` param, and a param has one default. So the
-   pico-ice top can only check the divisor against `PLL_CLK_MHZ`, and every pico-ice
-   command and test carries `-D UART_CLKS_PER_BIT=138`. Instead, `console.py` keeps its
-   wires and gains `make_console_main(clks_per_bit)`, which builds the console and makes
-   its `@MAIN` with `MAIN(fn, ...)`. A `@MAIN` made in `console.py` reaches that module's
-   wires ([MAINs made in code](pypeline_guide.md#mains-made-in-code-mainfn-name)). Each
-   top calls it once:
-   - the simulation top with its own `UART_CLKS_PER_BIT` param, default 2;
-   - the pico-ice top with `uart_clks_per_bit(PLL_CLK_MHZ)`;
-   - the Arty top with its 25 MHz rate.
-
-   The pico-ice top's check goes, and so does the `-D UART_CLKS_PER_BIT=138` in its
-   commands, tests and README. No Arty checklist program uses the console, so the Arty
-   reports don't change.
-5. **No unused re-exports.** `rv32i.py` defines `OP_*` integers and imports funct3 and
-   funct7 names for callers, and `traps.py` imports the CSR and funct3 names for
-   callers; nothing imports any of them. Each module keeps only the names it uses, and
-   the [legacy sources](#legacy-sources) row's "The module-level integer names remain
-   available" goes.
-
-These stay as they are:
-
-- the rules for interface halves: where a half may appear, and two halves of one
-  interface sharing a port name, so the handshake devices keep their one-field wrapper
-  records;
-- integers at least one bit wide: a one-word DMEM keeps its 1-bit address and the core's
-  guard for it;
-- the small workarounds for filed bugs: `result_src_t`'s member names
-  ([#358](https://github.com/JulianKemmerer/PipelineC/issues/358)), bit and nibble
-  selects through arrays ([#362](https://github.com/JulianKemmerer/PipelineC/issues/362)),
-  tables copied into typed locals
-  ([#402](https://github.com/JulianKemmerer/PipelineC/issues/402)), and the `values` and
-  `results` parameter names ([#423](https://github.com/JulianKemmerer/PipelineC/issues/423));
-- short aliases, such as the board tops' `cpu = soc.cpu_status`, where they make the code
-  clearer.
-
 ### The bench
 
 M5 tests on the two boards as they are wired for StreamSoC, without rewiring them:
@@ -1312,16 +1250,16 @@ The top imports `board.arty.part100t`, so the build writes `<dir>/read_vhdl.tcl`
 **pico-ice.** From `examples/pypeline/pico_ice/`:
 
 ```
-make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D DEMO=blinky -D WITH_TRAPS=0 -D IMEM_SIZE=128 -D DMEM_SIZE=4 -D UART_CLKS_PER_BIT=138"
+make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D DEMO=blinky -D WITH_TRAPS=0 -D IMEM_SIZE=128 -D DMEM_SIZE=4"
 make prog_pico
 ```
 
 `top.sv`, `ice40.pcf` and the PLL step are the example's own. M5 adds one Makefile
 variable, `PYPELINEC_ARGS`, appended to the `pypelinec` command. It carries the
-program, `WITH_TRAPS=0`, the image sizes ([pico-ice tests](#pico-ice-tests)) and the
-UART divisor for 115,200 baud at 16 MHz; the top stops with an error naming the right
-divisor when it doesn't match `PLL_CLK_MHZ`. `--timing-allow-fail`
-lets `nextpnr` write a bitstream although its estimate for the core is below 16 MHz
+program, `WITH_TRAPS=0` and the image sizes ([pico-ice tests](#pico-ice-tests)).
+The top derives the UART divisor for 115,200 baud from `PLL_CLK_MHZ`.
+`--timing-allow-fail` lets `nextpnr` write a bitstream although its estimate for the
+core is below 16 MHz
 ([Clocks, reset and pins](#clocks-reset-and-pins)). After the tests, the audio design is
 rebuilt and programmed with the command in the pico-ice README.
 
@@ -1336,7 +1274,10 @@ rebuilt and programmed with the command in the pico-ice README.
   in 3,294 LUTs (336 of them distributed RAM), 789 registers and no block RAM or DSPs,
   with no `TIMING LOOPS!` message (Vivado 2019.2 out-of-context synthesis, working
   tree based on `953a493a`). The `787c89bc` baseline and the hardware-function map
-  reproduce those figures. The wizard's lock, `clks_ready`, comes in as
+  reproduce those figures. Its current build
+  estimates 44.82 MHz with 3,306 LUTs (336 distributed RAM), 796 registers,
+  no block RAM or DSPs and no timing-loop diagnostic (Vivado 2019.2, working tree
+  based on `2efc69b4`). The wizard's lock, `clks_ready`, comes in as
   `pll_locked` and becomes the reset through
   two registers, as `lock_sync` does in `examples/pypeline/arty/top.py`. No button
   resets the CPU.
@@ -1346,8 +1287,9 @@ rebuilt and programmed with the command in the pico-ice README.
   is the PLL's lock, `pll_locked`, through two registers, as `lock_sync` does in the
   example's `top.py`. No button resets the CPU.
   - **Timing:** `nextpnr` estimates the core below 16 MHz on the UP5K: 11.77 MHz in the
-    [M4 fit build](#m4-console-and-uart), 9.63 MHz with the UART echo below, and 9.67
-    to 10.88 MHz for M5's programs ([pico-ice tests](#pico-ice-tests)). The
+    [M4 fit build](#m4-console-and-uart), 9.63 MHz with the shared-top UART echo
+    below, and 9.69 to 10.36 MHz for M5's pin-constrained builds
+    ([pico-ice tests](#pico-ice-tests)). The
     build passes `--timing-allow-fail`, and the bench shows whether this chip runs
     faster than the estimate. A clock too fast for the core shows as a hang, garbled
     serial text or a report that differs from simulation. Then a slower clock is the
@@ -1477,10 +1419,20 @@ echo's build carries none.
 **Fits.** Each pico-ice program, built with the commands of
 [Building and programming](#building-and-programming) to `gateware.bin`, places on the
 UP5K. None meets 16 MHz in `nextpnr`'s estimate; the bench shows whether the chip does.
-The builds used Yosys 0.48+51 and nextpnr-ice40 0.7-142 from the OSS CAD Suite, seed 0,
-the pins of `ice40.pcf` and the PLL at 15.938 MHz. The blink and UART echo builds use
-the working tree based on `953a493a`. The run report build uses the working tree
-based on `13ecc13c`.
+The builds use Yosys 0.48+51 and nextpnr-ice40 0.7-142 from the OSS CAD Suite, seed 0,
+the pins of `ice40.pcf` and the PLL at 15.938 MHz. The
+current figures are as follows (working tree
+based on `2efc69b4`).
+
+| Program | Logic cells | Block RAMs | Estimate |
+|---|---|---|---|
+| Blink | 3,969 of 5,280 (75%) | 2 of 30 | 9.80 MHz |
+| UART echo | 4,156 of 5,280 (79%) | 2 of 30 | 9.69 MHz |
+| Run report, `rv32ui/lui` | 2,287 of 5,280 (43%) | 1 of 30 | 10.36 MHz |
+
+The original fits below use the same tool, placement and pin settings. The blink
+and UART echo builds use the working tree based on `953a493a`. The run report build
+uses the working tree based on `13ecc13c`.
 
 | Program | Logic cells | Block RAMs | Estimate |
 |---|---|---|---|
@@ -1506,7 +1458,9 @@ map places in 2,378 cells at 10.56 MHz. Both netlists have 667 flip-flops (19
 `SB_DFF`, 329 `SB_DFFE`, 95 `SB_DFFESR` and 224 `SB_DFFSR`) and one block
 RAM. The networks entering ABC have 2,054 inputs and 2,928 outputs, with
 19,566 AND gates in the baseline and 19,570 in the hardware-function map.
-Mapped LUTs fall from 1,839 to 1,813.
+Mapped LUTs fall from 1,839 to 1,813. Currently, the same unconstrained registration
+places in 2,362 cells with one block RAM at 10.48 MHz (working tree based on
+`2efc69b4`).
 
 These cell counts move by several percent with changes that keep the logic. M4's
 `riscv_fit_pico_ice` build gives 1,722 cells (12.27 MHz) before M5 moved the shared

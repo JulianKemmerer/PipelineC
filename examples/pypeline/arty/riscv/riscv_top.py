@@ -20,13 +20,14 @@ README.md for the build and the bench checklist.
   (exit code 1) and red after any other halt. The VGA PMOD on JA and JB shows
   the report's values as hex digits (report_vga.py).
 - The console's UART has no pins: the Arty's USB-UART is not used, and its RX
-  input idles high.
+  input idles high. Its bit period is derived from the board clock.
 """
 
 import sys
 from pathlib import Path
 
 from pypeline import *
+from uart.uart_mac import uart_clks_per_bit
 
 # The shared RISC-V example modules.
 RISCV_EXAMPLE_DIR = str(Path(__file__).resolve().parents[2] / "riscv")
@@ -51,6 +52,7 @@ import board.arty.switches as switch_pins
 # The clock rate, which names the clock port clk_25p0.
 CLK_MHZ = 25.0
 assert report_vga.vga_timing.pixel_clk_mhz == CLK_MHZ
+console.make_console_main(uart_clks_per_bit(CLK_MHZ))
 
 # The Clocking Wizard's lock: low until clk_25 is stable. It is not
 # synchronous to the clock (ASYNC), so lock_sync brings it in through two
@@ -103,13 +105,11 @@ def drive_board_inputs():
 
 
 # Simulation only: print each change of the green LEDs.
-_led_state = {"led": 0}
-
-
 @MAIN
 @sim_output
 def print_leds():
+    previous: Reg[uint4_t]
     led = int(led_pins.led)
-    if led != _led_state["led"]:
-        _led_state["led"] = led
+    if led != previous:
+        previous = led
         print(f"LEDs {led:04b}")

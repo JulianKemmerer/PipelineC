@@ -90,11 +90,8 @@ def make_report_uart(clks_per_bit, repeat_cycles):
         index: Reg[index_t]
         countdown: Reg[countdown_t]
         char = report_char(index=index, results=results)
-        sender = tx_mac(
-            in_stream_if=byte_stream_if_t.fwd_t(
-                stream=byte_stream_if_t.stream_t(data=char, valid=sending)
-            )
-        )
+        stream = byte_stream_if_t.stream_t(data=char, valid=sending)
+        sender = tx_mac(in_stream_if=byte_stream_if_t.fwd_t(stream))
         if sending:
             if sender.in_stream_if.ready:
                 if index == LINE_CHARS - 1:

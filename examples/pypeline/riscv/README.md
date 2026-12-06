@@ -86,10 +86,10 @@ the same loop without the banner, for small memories. With no traffic on
 The [pin-level test](../../../src/tests/pypeline_tests/inst/riscv_console_test.py)
 drives input and checks the resulting UART bytes in both simulators.
 
-The console uses the `uart_txd` and `uart_rxd` pins. In simulation, the
+The console uses the `uart_txd` and `uart_rxd` pins. The simulation top's
 default `UART_CLKS_PER_BIT=2` keeps serial frames short. Set
-`-D UART_CLKS_PER_BIT=...` to choose another bit period. Board tops can
-compute the divisor with `uart_clks_per_bit(clock_mhz, baud)`.
+`-D UART_CLKS_PER_BIT=...` on that top to choose another bit period. The
+board tops derive their divisors from their clock rates for 115,200 baud.
 
 To rebuild or disassemble the firmware, copy the exported project and run
 its Makefile. Put the cross compiler on PATH or set `RISCV_GCC` for `make`.

@@ -16,19 +16,16 @@ stream_if_t = fifo.stream_if_t
 # Words the loopback holds: the FIFO's, plus one in each handshake register.
 CAPACITY = fifo.capacity_beats + 2
 
-# The fifo_in register's stream and the FIFO's ready for it, then the FIFO's
-# output stream and the fifo_out register's ready for it.
-in_stream: Wire[stream_if_t.stream_t]
-in_ready: Wire[uint1_t]
-out_stream: Wire[stream_if_t.stream_t]
-out_ready: Wire[uint1_t]
+# The CPU sends on in_if; the FIFO sends on out_if. Each receiver drives ready.
+in_if: Wire[stream_if_t]
+out_if: Wire[stream_if_t]
 
 
 @MAIN(reset=clock.rst, reset_registers="all")
 def fifo_loopback_main():
     ports = fifo(
-        in_stream_if=stream_if_t.fwd_t(stream=in_stream),
-        out_stream_if=stream_if_t.fb_t(ready=out_ready),
+        in_stream_if=stream_if_t.fwd_t(in_if.stream),
+        out_stream_if=stream_if_t.fb_t(out_if.ready),
     )
-    in_ready = ports.in_stream_if.ready
-    out_stream = ports.out_stream_if.stream
+    in_if.ready = ports.in_stream_if.ready
+    out_if.stream = ports.out_stream_if.stream

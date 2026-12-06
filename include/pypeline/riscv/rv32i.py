@@ -28,49 +28,15 @@ from typing import NamedTuple
 from pypeline import *
 from riscv import encoding as enc
 
-# Re-export the integer encodings used by callers to assemble instructions.
 from riscv.encoding import (
-    opcode_t,
-    FUNCT3_ADD_SUB,
-    FUNCT3_SLL,
-    FUNCT3_SLT,
-    FUNCT3_SLTU,
-    FUNCT3_XOR,
-    FUNCT3_SRL_SRA,
-    FUNCT3_OR,
-    FUNCT3_AND,
-    FUNCT7_ADD,
-    FUNCT7_SUB,
-    FUNCT7_SRL,
-    FUNCT7_SRA,
-    FUNCT3_BEQ,
-    FUNCT3_BNE,
-    FUNCT3_BLT,
-    FUNCT3_BGE,
-    FUNCT3_BLTU,
-    FUNCT3_BGEU,
     FUNCT3_LB,
     FUNCT3_LH,
-    FUNCT3_LW,
-    FUNCT3_LBU,
-    FUNCT3_LHU,
-    FUNCT3_SB,
-    FUNCT3_SH,
-    FUNCT3_SW,
+    FUNCT7_ADD,
+    FUNCT7_SRA,
+    FUNCT7_SRL,
+    FUNCT7_SUB,
+    opcode_t,
 )
-
-# Integer opcode names exported for callers that assemble instruction words.
-OP_LUI = opcode_t.LUI.value
-OP_AUIPC = opcode_t.AUIPC.value
-OP_JAL = opcode_t.JAL.value
-OP_JALR = opcode_t.JALR.value
-OP_BRANCH = opcode_t.BRANCH.value
-OP_LOAD = opcode_t.LOAD.value
-OP_STORE = opcode_t.STORE.value
-OP_IMM = opcode_t.OP_IMM.value
-OP_OP = opcode_t.OP.value
-OP_MISC_MEM = opcode_t.MISC_MEM.value
-OP_SYSTEM = opcode_t.SYSTEM.value
 
 # The two SYSTEM instructions a core without CSRs recognizes, as whole words.
 INST_ECALL = 0x00000073

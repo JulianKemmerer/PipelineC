@@ -358,8 +358,10 @@ and its `mem_map_inputs` field takes the half that comes back. For
 argument, and the input is the `fb_t` the FIFO returns as `in_stream_if`.
 For `handshake_mm_read`, the output is an `fb_t` for the FIFO's
 `out_stream_if` argument, and the input is the `fwd_t` it returns. The
-example passes them over wires to the FIFO `@MAIN` in its
+example uses one `Wire[stream_if_t]` per FIFO port in
 [`fifo_loopback.py`](../../../examples/pypeline/riscv/fifo_loopback.py).
+The sender drives `.stream` and the receiver drives `.ready`. Each MAIN
+casts the value it reads to the corresponding port half.
 
 Each handshake register holds one transfer. The CPU's addressed byte lanes win when it writes
 the valid flag in the same cycle the device updates it. The device's stream
@@ -386,11 +388,13 @@ function also takes an `rx` pin and returns `tx` and `rx_overflow`.
 Each handshake register can hold one additional byte.
 
 The example's [`console.py`](../../../examples/pypeline/riscv/console.py)
-connects those stream halves over four wires to its `console_main` on the
-CPU's clock and reset. Its `uart_txd` and `uart_rxd` wires go to the top's
-UART pins. Set `-D UART_CLKS_PER_BIT=...` to choose the bit period. The
-default of 2 is the minimum for simulation. For a board clock, compute the
-divisor with `uart_clks_per_bit(clock_mhz, baud=115200)`. RX waits for a high
+uses one `Wire[stream_if_t]` for TX and one for RX between the memory map
+and its `console_main`. Each top calls `make_console_main(clks_per_bit)`
+once to register that MAIN on the CPU's clock and reset. The simulation
+and pico-ice tops connect `uart_txd` and `uart_rxd` to pins. Set
+`-D UART_CLKS_PER_BIT=...` on the simulation top to choose the bit period.
+It defaults to the MAC's minimum of 2. The board tops compute their
+divisors with `uart_clks_per_bit(clock_mhz, baud=115200)`. RX waits for a high
 sample after synchronization. The shared top can therefore simulate with
 its receive pin undriven, which reads as zero natively and `'U'` in GHDL.
 

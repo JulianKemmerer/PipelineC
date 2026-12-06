@@ -78,12 +78,11 @@ else:
         banner + "-2147483648 0 1234567890 DEADBEEF\n", CLKS_PER_BIT
     )
 
-# Use the same plain stream halves as the example's console MAIN.
+# One wire per stream, as in the example's console.py: the CPU sends on
+# uart_tx and the console on uart_rx; each receiver drives ready.
 uart_if = console.stream_if_t
-uart_tx_stream: Wire[uart_if.stream_t]
-uart_tx_ready: Wire[uint1_t]
-uart_rx_stream: Wire[uart_if.stream_t]
-uart_rx_ready: Wire[uint1_t]
+uart_tx: Wire[uart_if]
+uart_rx: Wire[uart_if]
 uart_txd: Wire[uint1_t]
 firmware_exit: Wire[uint32_t]
 
@@ -94,26 +93,26 @@ def console_main():
     if PROGRAM == "echo":
         rx = send_text()
     ports = console(
-        uart_tx_if=uart_if.fwd_t(stream=uart_tx_stream),
-        uart_rx_if=uart_if.fb_t(ready=uart_rx_ready),
+        uart_tx_if=uart_if.fwd_t(uart_tx.stream),
+        uart_rx_if=uart_if.fb_t(uart_rx.ready),
         rx=rx,
     )
     sim_assert(ports.rx_overflow == 0, "console RX overflow")
-    uart_tx_ready = ports.uart_tx_if.ready
-    uart_rx_stream = ports.uart_rx_if.stream
+    uart_tx.ready = ports.uart_tx_if.ready
+    uart_rx.stream = ports.uart_rx_if.stream
     uart_txd = ports.tx
 
 
 @MAIN
 def riscv():
     mem_map_inputs = mem_map.inputs_t(
-        uart_tx=uart_if.fb_t(ready=uart_tx_ready),
-        uart_rx=uart_if.fwd_t(stream=uart_rx_stream),
+        uart_tx=uart_if.fb_t(uart_tx.ready),
+        uart_rx=uart_if.fwd_t(uart_rx.stream),
     )
     cpu = core(mem_map_inputs=mem_map_inputs)
     mem_map_outputs = cpu.mem_map_outputs
-    uart_tx_stream = mem_map_outputs.uart_tx.stream
-    uart_rx_ready = mem_map_outputs.uart_rx.ready
+    uart_tx.stream = mem_map_outputs.uart_tx.stream
+    uart_rx.ready = mem_map_outputs.uart_rx.ready
     firmware_exit = mem_map_outputs.tohost.exit_code
 
 

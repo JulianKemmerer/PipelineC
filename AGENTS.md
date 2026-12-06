@@ -189,6 +189,9 @@ Test commands are under [Testing](#testing).
   and re-read the comments next to code whose behavior you change. When you change when
   a module global is set or reset, grep its name and re-read its declaration comment and
   every comment that names it; re-copy any design-doc listing of code you edited.
+  Code that says it mirrors what you changed (a test fixture copying an example's
+  wiring) changes with it: convert it, or say why not; don't reword the comment to
+  drop the claim.
   (Restoring `_sim_active` when a run ends left a neighboring comment saying that only
   the other flag is reset, and a listing quoted a docstring the source no longer had.)
 - **Edit comments and docs, don't compress them.** When behavior changes, rewrite the
@@ -448,6 +451,10 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   ([conventions](docs/pypeline_DESIGN.md#documentation-conventions)).
 - **Edit in place:** change the section that covers the subject; never append summary
   paragraphs or trailing notes.
+- **Finished plan items leave the plan:** when you complete a plan's to-do list, delete
+  the done items (or the section) and every status line or link saying work waits on
+  them; don't rewrite them as a description of the new code, and don't name
+  measurements after the work ("with the cleanup"): give their conditions.
 - **Re-read what a scripted edit wrote:** a literal `\n`, a sentence run onto a list item,
   or a docstring replaced by an import passes every test, the link test included.
 - **Document a limit by the condition the code branches on,** and name every call that

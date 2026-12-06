@@ -13,10 +13,10 @@ joined to the core's MAIN through global wires:
     console.py        the UART console
 
 The core's MAIN drives `cpu_status` for the tops. The devices' pins and the
-reset are wires too. Each top drives `clock.rst`
-from a `@MAIN(reset=None)` and connects the device wires to its own pins. The
-device MAINs are bare, so they take the clock of the top's MAINs that share
-those wires.
+reset are wires too. Each top drives `clock.rst` from a `@MAIN(reset=None)`
+and connects the device wires to its own pins. It also calls
+`console.make_console_main` with its UART bit period. The device MAINs are
+bare, so they take the clock of the top's MAINs that share those wires.
 
 The core is in include/pypeline/riscv/single_cycle.py. Its docstring maps each
 part of the core to the textbook single-cycle datapath. WITH_TRAPS, on by
@@ -174,19 +174,19 @@ def core_main():
         clock=clock.status,
         gpio=gpio.status,
         compute=compute.status,
-        fifo_in=fifo_loopback.stream_if_t.fb_t(ready=fifo_loopback.in_ready),
-        fifo_out=fifo_loopback.stream_if_t.fwd_t(stream=fifo_loopback.out_stream),
-        uart_tx=console.stream_if_t.fb_t(ready=console.tx_ready),
-        uart_rx=console.stream_if_t.fwd_t(stream=console.rx_stream),
+        fifo_in=fifo_loopback.stream_if_t.fb_t(fifo_loopback.in_if.ready),
+        fifo_out=fifo_loopback.stream_if_t.fwd_t(fifo_loopback.out_if.stream),
+        uart_tx=console.stream_if_t.fb_t(console.tx_if.ready),
+        uart_rx=console.stream_if_t.fwd_t(console.rx_if.stream),
     )
     cpu = core(mem_map_inputs=mem_map_inputs)
     mem_map_outputs = cpu.mem_map_outputs
     gpio.control = mem_map_outputs.gpio
     compute.control = mem_map_outputs.compute
-    fifo_loopback.in_stream = mem_map_outputs.fifo_in.stream
-    fifo_loopback.out_ready = mem_map_outputs.fifo_out.ready
-    console.tx_stream = mem_map_outputs.uart_tx.stream
-    console.rx_ready = mem_map_outputs.uart_rx.ready
+    fifo_loopback.in_if.stream = mem_map_outputs.fifo_in.stream
+    fifo_loopback.out_if.ready = mem_map_outputs.fifo_out.ready
+    console.tx_if.stream = mem_map_outputs.uart_tx.stream
+    console.rx_if.ready = mem_map_outputs.uart_rx.ready
     cpu_status = cpu_status_t(
         halt=cpu.halt, pc=cpu.pc, exit_code=mem_map_outputs.tohost.exit_code
     )

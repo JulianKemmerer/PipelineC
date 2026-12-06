@@ -12,8 +12,8 @@ and the bench checklist.
 - Reset: the PLL's lock comes in as `pll_locked` and passes through two
   registers into `clock.rst`.
 - The console's UART is on ICE_25 (TX) and ICE_27 (RX), which the RP2040
-  bridges to a USB serial port at 115200 baud. The build checks that
-  UART_CLKS_PER_BIT gives that rate at PLL_CLK_MHZ.
+  bridges to a USB serial port at 115200 baud. The console and run report
+  use the same bit period derived from PLL_CLK_MHZ.
 - The RGB LED shows gpio LED bits 0 to 2 (red, green, blue). Buttons and
   switches read 0.
 - With `-D ISA_TEST=...`, the run report (run_report.py) takes over both: the
@@ -50,11 +50,7 @@ PART("ICE40UP5K-SG48")  # iCE40 UltraPlus 5K, on both the pico-ice and pico2-ice
 PLL_CLK_MHZ = param("PLL_CLK_MHZ", 25.0, help="PLL output clock rate in MHz")
 # The RP2040's UART bridge runs at 115200 baud.
 UART_DIVISOR = uart_clks_per_bit(PLL_CLK_MHZ)
-if console.UART_CLKS_PER_BIT != UART_DIVISOR:
-    raise ValueError(
-        f"the pico-ice UART runs at 115200 baud: build with "
-        f"-D UART_CLKS_PER_BIT={UART_DIVISOR} for PLL_CLK_MHZ={PLL_CLK_MHZ}"
-    )
+console.make_console_main(UART_DIVISOR)
 
 # PLL 'locked' signal: low until pll_clk is stable. It is not synchronous to
 # pll_clk (ASYNC), so lock_sync brings it in through two registers.
@@ -123,15 +119,14 @@ def drive_board_inputs():
 
 
 # Simulation only: print each change of the RGB LED, 1 for a lit color.
-_led_state = {"rgb": "000"}
-
-
 @MAIN
 @sim_output
 def print_led():
-    rgb = "".join(
-        str(1 - int(pin)) for pin in (led_pins.ICE_41, led_pins.ICE_39, led_pins.ICE_40)
+    previous: Reg[uint3_t]
+    pins = (
+        (int(led_pins.ICE_41) << 2) | (int(led_pins.ICE_39) << 1) | int(led_pins.ICE_40)
     )
-    if rgb != _led_state["rgb"]:
-        _led_state["rgb"] = rgb
-        print(f"RGB LED {rgb}")
+    rgb = pins ^ 0b111
+    if rgb != previous:
+        previous = rgb
+        print(f"RGB LED {rgb:03b}")

@@ -31,31 +31,8 @@ from typing import NamedTuple
 
 from pypeline import *
 from riscv import encoding as enc
-from riscv.rv32i import decoded_t, opcode_t, reg_write_t
-
-# Keep the CSR address and instruction constants available to callers.
-from riscv.encoding import (
-    FUNCT3_CSRRW,
-    FUNCT3_CSRRS,
-    FUNCT3_CSRRC,
-    FUNCT3_CSRRWI,
-    FUNCT3_CSRRSI,
-    FUNCT3_CSRRCI,
-    CSR_MVENDORID,
-    CSR_MARCHID,
-    CSR_MIMPID,
-    CSR_MHARTID,
-    CSR_MSTATUS,
-    CSR_MISA,
-    CSR_MIE,
-    CSR_MTVEC,
-    CSR_MSTATUSH,
-    CSR_MSCRATCH,
-    CSR_MEPC,
-    CSR_MCAUSE,
-    CSR_MTVAL,
-    CSR_MIP,
-)
+from riscv.encoding import opcode_t
+from riscv.rv32i import decoded_t, reg_write_t
 
 # SYSTEM instructions distinguished by their full encoding.
 INST_MRET = 0x30200073

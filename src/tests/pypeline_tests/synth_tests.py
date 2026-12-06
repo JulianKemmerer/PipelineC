@@ -302,7 +302,6 @@ def get_tests() -> list:
                 "-D", "ISA_TEST=rv32ui/lui",
                 "-D", "IMEM_SIZE=256",
                 "-D", "DMEM_SIZE=16",
-                "-D", "UART_CLKS_PER_BIT=138",
             ],
             OPEN_TOOLS,
             requires=[riscv_gcc],

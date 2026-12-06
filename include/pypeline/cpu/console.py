@@ -80,12 +80,12 @@ def make_console(clks_per_bit, tx_depth=16, rx_depth=16, line_chars=80):
         rx_ready: Feedback[uint1_t]
 
         tx_queue = tx_fifo(
-            in_stream_if=uart_tx_if, out_stream_if=stream_if_t.fb_t(ready=tx_ready)
+            in_stream_if=uart_tx_if, out_stream_if=stream_if_t.fb_t(tx_ready)
         )
         sender = tx_mac(in_stream_if=tx_queue.out_stream_if)
         tx_ready = sender.in_stream_if.ready
 
-        receiver = rx_mac(rx=rx, out_stream_if=stream_if_t.fb_t(ready=rx_ready))
+        receiver = rx_mac(rx=rx, out_stream_if=stream_if_t.fb_t(rx_ready))
         rx_queue = rx_fifo(
             in_stream_if=receiver.out_stream_if, out_stream_if=uart_rx_if
         )

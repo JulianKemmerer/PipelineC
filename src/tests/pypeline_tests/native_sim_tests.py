@@ -928,8 +928,6 @@ def get_tests() -> list:
                 "IMEM_SIZE=256",
                 "-D",
                 "DMEM_SIZE=16",
-                "-D",
-                "UART_CLKS_PER_BIT=138",
             ],
             needs_out_dir=True,
             requires=[riscv_gcc],

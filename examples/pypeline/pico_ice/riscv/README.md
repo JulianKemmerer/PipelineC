@@ -16,9 +16,8 @@ in bytes) to the program.
 - **The console's UART** is on `ICE_25` (TX) and `ICE_27` (RX). The pico-ice's RP2040
   bridges them to its second USB serial port, "iCE40 UART", at 115,200 baud. On Linux,
   with no other USB serial device plugged in, that is `/dev/ttyACM1` (`/dev/ttyACM0` is
-  the RP2040's own); `ls -l /dev/serial/by-id/` shows both. `UART_CLKS_PER_BIT=138`
-  gives that rate at 16 MHz. For another `PLL_CLK_MHZ`, the build stops with an error
-  that names the right value.
+  the RP2040's own). `ls -l /dev/serial/by-id/` shows both. The top derives the
+  bit period from `PLL_CLK_MHZ`, giving 138 clocks per bit at 16 MHz.
 - **An ISA test build** (`-D ISA_TEST=...`) carries the run report
   ([run_report.py](../../riscv/run_report.py)) and gives it the RGB LED. The LED is blue
   while the CPU runs, green after a pass (exit code 1) and red after any other halt.
@@ -44,11 +43,11 @@ then program the board:
 
 ```sh
 # Blink
-make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D DEMO=blinky -D WITH_TRAPS=0 -D IMEM_SIZE=128 -D DMEM_SIZE=4 -D UART_CLKS_PER_BIT=138"
+make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D DEMO=blinky -D WITH_TRAPS=0 -D IMEM_SIZE=128 -D DMEM_SIZE=4"
 # UART echo
-make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D DEMO=echo_loop -D WITH_TRAPS=0 -D IMEM_SIZE=256 -D DMEM_SIZE=16 -D UART_CLKS_PER_BIT=138"
+make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D DEMO=echo_loop -D WITH_TRAPS=0 -D IMEM_SIZE=256 -D DMEM_SIZE=16"
 # Run report of the rv32ui/lui ISA test
-make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D ISA_TEST=rv32ui/lui -D WITH_TRAPS=0 -D IMEM_SIZE=256 -D DMEM_SIZE=16 -D UART_CLKS_PER_BIT=138"
+make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D ISA_TEST=rv32ui/lui -D WITH_TRAPS=0 -D IMEM_SIZE=256 -D DMEM_SIZE=16"
 
 make prog_pico
 ```
@@ -68,7 +67,7 @@ From the repository root, with `OUT` a scratch directory outside the source tree
 same build runs in native simulation:
 
 ```sh
-./src/pypelinec examples/pypeline/pico_ice/riscv/riscv_top.py --sim --comb --run all --out_dir "$OUT/pico_lui" -D PLL_CLK_MHZ=16.0 -D ISA_TEST=rv32ui/lui -D WITH_TRAPS=0 -D IMEM_SIZE=256 -D DMEM_SIZE=16 -D UART_CLKS_PER_BIT=138
+./src/pypelinec examples/pypeline/pico_ice/riscv/riscv_top.py --sim --comb --run all --out_dir "$OUT/pico_lui" -D PLL_CLK_MHZ=16.0 -D ISA_TEST=rv32ui/lui -D WITH_TRAPS=0 -D IMEM_SIZE=256 -D DMEM_SIZE=16
 ```
 
 An ISA test prints its run report at the halt, which the board must send:

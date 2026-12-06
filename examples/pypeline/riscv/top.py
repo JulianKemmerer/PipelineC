@@ -18,6 +18,9 @@ import soc
 
 # Simulation watchdog shared by native and generated HDL runs.
 MAX_CYCLES = param(name="MAX_CYCLES", default=4020)
+# The MAC's minimum bit period keeps UART frames short in simulation.
+UART_CLKS_PER_BIT = param(name="UART_CLKS_PER_BIT", default=2)
+console.make_console_main(UART_CLKS_PER_BIT)
 
 # Synchronous reset of the core and its devices, pulsed in cycle 0 by both
 # simulators and copied to clock.rst.
@@ -54,18 +57,16 @@ def simulation_deadline():
 
 
 # A native checker ends the blinky simulation after four visible LED changes.
-_blinky_progress = {"led": 0, "changes": 0}
-
-
 @sim_output
 def blinky_check():
+    previous: Reg[uint4_t]
+    changes: Reg[uint3_t]
     led = int(leds)
-    previous = _blinky_progress["led"]
     if led != previous:
         assert led == (previous ^ 15), f"unexpected LED transition {previous} to {led}"
-        _blinky_progress["led"] = led
-        _blinky_progress["changes"] += 1
-        if _blinky_progress["changes"] == 4:
+        previous = led
+        changes += 1
+        if changes == 4:
             print("Blinky observed four LED transitions")
             sim_finish()
 

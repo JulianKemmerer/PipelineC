@@ -39,7 +39,7 @@ FUNCT7_SUB = 0b0100000
 FUNCT7_SRL = 0b0000000
 FUNCT7_SRA = 0b0100000
 
-# Branch comparisons, funct3 of OP_BRANCH. Codes 010 and 011 are unused.
+# Branch comparisons, funct3 of BRANCH. Codes 010 and 011 are unused.
 FUNCT3_BEQ = 0b000
 FUNCT3_BNE = 0b001
 FUNCT3_BLT = 0b100
@@ -47,7 +47,7 @@ FUNCT3_BGE = 0b101
 FUNCT3_BLTU = 0b110
 FUNCT3_BGEU = 0b111
 
-# Access widths, funct3 of OP_LOAD and OP_STORE. Bit 2 set means a load
+# Access widths, funct3 of LOAD and STORE. Bit 2 set means a load
 # zero-extends its result instead of sign-extending it.
 FUNCT3_LB = 0b000
 FUNCT3_LH = 0b001
