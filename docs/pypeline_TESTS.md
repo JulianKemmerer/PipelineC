@@ -1222,7 +1222,7 @@ The global FIFO tests above also cover the generic instance code on its FIFO kin
 |---|---|---|
 | `field_by_name_test` | `elab_introspect` | Diagnostics for invalid field calls and write-only ownership for a named wire store |
 | `self_check_field_by_name_test` | `native_sim`, `native_vs_vhdl_sim` (`_comb`) | Named fields on typed locals, parameters, registers, feedback and wires. Checks nested and augmented stores, width conversion, conditional writes and readback |
-| `local_one_type_{fresh_struct,fresh_scalar,wider_value}_known_issue` | `known_issues` (needs GHDL) | Native simulation against GHDL, asserting the intended value: a struct declared again in an unrolled loop keeps the previous iteration's field in hardware; a scalar declared again keeps its value in native simulation; an unannotated local bound to a wider value keeps it in native simulation ([inventory](issues_inventory.md#45-425i425-a-local-declared-again-does-not-start-fresh-and-a-binding-of-another-type-is-not-rejected)) |
+| `local_one_type_{fresh_struct,fresh_scalar,wider_value}_known_issue` | `known_issues` (needs GHDL) | Native simulation against GHDL, asserting the intended value: a struct declared again in an unrolled loop keeps the previous iteration's field in hardware; a scalar declared again keeps its value in native simulation; an unannotated local bound to a wider value keeps it in native simulation ([#425](issues_inventory.md#issue-425)) |
 | `local_one_type_errors_known_issue` | `known_issues` | In process: binding another struct type, or declaring a scalar or struct again with another type, gives no error naming the local and both types |
 | `loop_iter_naming_test` | `elab_introspect` | Loop-bound function calls, shadowing, non-callable errors and inline constructor names by iteration, alongside loop unrolling and naming |
 | `self_check_loop_unpack_test` | `native_sim`, `native_vs_vhdl_sim` (`_comb`) | Independent state for calls through loop variables, tuples and attributes, plus two inline constructor types and an omitted field |
@@ -1625,7 +1625,7 @@ The design diagram (`diagram.html`, [DIAGRAM_DESIGN.md](DIAGRAM_DESIGN.md)):
 | Test | Category | What it covers |
 |---|---|---|
 | `sim_only_reg_state_test` | `native_sim` | one design under `pypeline_sim.py`, every check an `assert` in a simulation-only body: a `@sim_output`'s registers are per call site (two sites in one body), per `@hw_func` instance and per loop iteration, start from their initial values, update once per cycle and hold in a cycle the call is skipped; a `@sim_input` simulation-only `@MAIN` counts cycles in a register and drives the reset pin; the registers reset by the calling `@MAIN`'s policy (`"all"`, `Reg[T, RESET]` under the default, a simulation-only `@MAIN`'s `Reg[T, RESET]` on its clock's reset); an `@final` hook checks each register was checked in the expected cycles |
-| `sim_input_cache_key_known_issue` | `known_issues` | the once-per-cycle `@sim_input` cache keyed by the function: two calls with different arguments get the first one's result, and a stateful `@sim_input` called at two sites advances only the site that ran; both forms are reported in one run ([inventory](issues_inventory.md#15-355i355-sim_input-ignores-its-arguments-and-call-site-within-a-cycle)) |
+| `sim_input_cache_key_known_issue` | `known_issues` | the once-per-cycle `@sim_input` cache keyed by the function: two calls with different arguments get the first one's result, and a stateful `@sim_input` called at two sites advances only the site that ran; both forms are reported in one run ([#355](issues_inventory.md#issue-355)) |
 
 The `Reg[T, RESET]` error for a simulation-only `@MAIN` without a reset is a case of
 `reset_sim_timeline_test` ([Reset coverage](#reset-coverage)).
@@ -1921,7 +1921,7 @@ real-parse counterpart of the package-merge cases above.
 for a parameter that Pypeline renames: `report`, a VHDL reserved word, and `value_`, with a
 trailing underscore. Both XFAIL while elaboration stops with "unexpected keyword
 argument"
-([inventory](issues_inventory.md#47-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration)).
+([#423](issues_inventory.md#issue-423)).
 
 ## Module prefix coverage
 
@@ -2051,8 +2051,8 @@ registration per way a value is produced.
 | `sim_print_char_array_line_buffer_comb` | `native_vs_vhdl_sim` (`--comb`) | a byte ROM drained through a character register, the console line printer's shape: short, CR LF, exactly full, overfull and empty lines |
 | `sim_assert_fail_print_test` | `build_report_device_models` | the failing assertion's message prints a padded character array without its NULs in both simulators |
 | `sim_print_test` | `native_sim` | without GHDL: native text after an element store, and after a whole assignment followed by element stores |
-| `sim_print_char_array_grid_known_issue` | `known_issues` | interpolating a whole `char_t[2][4]` produces VHDL that GHDL rejects ([inventory](issues_inventory.md#46-printing-a-whole-multidimensional-character-array-produces-invalid-vhdl)) |
-| `char_array_compound_literal_struct_known_issue`, `char_array_compound_literal_grid_known_issue` | `known_issues` | a string literal in a struct constructor or a list of rows stops elaboration ([inventory](issues_inventory.md#38-362i362-unsupported-python-constructs-crash-with-internal-errors)) |
+| `sim_print_char_array_grid_known_issue` | `known_issues` | interpolating a whole `char_t[2][4]` produces VHDL that GHDL rejects ([reproducer](../src/tests/pypeline_tests/inst/sim_print_char_array_grid_design.py)) |
+| `char_array_compound_literal_struct_known_issue`, `char_array_compound_literal_grid_known_issue` | `known_issues` | a string literal in a struct constructor or a list of rows stops elaboration ([#362](issues_inventory.md#issue-362)) |
 
 ## `native_vs_vhdl_sim` probe rules
 

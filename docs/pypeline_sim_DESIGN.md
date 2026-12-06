@@ -196,7 +196,7 @@ captures only `(filename, lineno)`, which tells apart calls on different source 
 `SIM_TRACE_LOCATIONS=True` also captures column offsets with `frame.f_code.co_positions()`
 (Python 3.11+), which tells apart two calls on one line. The `co_positions()` call is
 expensive (it allocates per-bytecode tuples), so it is off by default, and two calls on one
-line share state ([#353](issues_inventory.md#14-353i353-two-calls-to-one-stateful-function-on-one-line-share-state-in-native-simulation)).
+line share state ([#353](issues_inventory.md#issue-353)).
 The frame costs every hardware-function call a `sys._getframe` and a push and pop
 ([5. One Wrapper per Mode](#5-one-wrapper-per-mode)).
 
@@ -492,7 +492,7 @@ are not cast. The separate Rule 3/3b/4 lens machinery below (`_sim_lens_set` +
 `_sim_cast_deep`) casts only the specific *leaf* ctype it can statically resolve. Neither
 path resizes a whole compound value to a differently-shaped declared type: a list of
 another length keeps its length
-([#359](issues_inventory.md#31-359i359-an-array-of-a-different-length-is-accepted-and-produces-invalid-vhdl)).
+([#359](issues_inventory.md#issue-359)).
 A soft-operator author relying on "reassign a differently-sized value, the
 runtime/backend will reconcile it" — as `include/pypeline/operators/soft_mult.py`'s
 carry-save multiplier does throughout its per-level reduction loop — should keep that
@@ -1193,7 +1193,7 @@ The call site is the **immediate Python caller**, which is not always the user's
 A call made from pypeline's own code takes that code's line: every registered operator
 implementation is called from the same line of `SimVal._dispatch_binary`, so all uses of a
 stateful implementation share one state
-([known issue](issues_inventory.md#41-414i414-an-operator-implementation-with-reg-state-crashes-elaboration-and-native-simulation-gives-all-its-uses-one-state)).
+([#414](issues_inventory.md#issue-414)).
 Library hardware functions are unaffected: their calls come from their callers' own
 lines, and the frames above them tell their instances apart. The `@sim_output` and
 `@sim_input` decorators put a wrapper of their own between the user's call and the
@@ -1987,7 +1987,7 @@ call-site awareness) — a `@sim_input` function called with different arguments
 same cycle returns the first call's cached result regardless of the later call's own
 arguments, and a stateful one called from several sites advances each site's registers
 only in the cycles that site's call comes first
-([#355](issues_inventory.md#15-355i355-sim_input-ignores-its-arguments-and-call-site-within-a-cycle)).
+([#355](issues_inventory.md#issue-355)).
 
 ### Simulation-only `@MAIN`s
 
@@ -2872,7 +2872,7 @@ When `SIM_RAW_INTS=True`, three decoration-time changes are made:
    Python assignments. The rewriter also zero-initializes bare struct and array
    declarations (Rule 3) and turns their field and element writes into whole-value updates,
    so in raw mode `o: pair_t` binds no name and `o.lo = x` fails
-   ([known issue](issues_inventory.md#42-415i415---mode-raw-native-simulation-crashes-on-struct-and-array-locals)).
+   ([#415](issues_inventory.md#issue-415)).
 
 3. **`SimVal` arithmetic returns plain `int`** — all arithmetic dunder methods return a plain
    Python `int` immediately. After the first arithmetic on a struct-field `SimVal`, all
@@ -3186,7 +3186,7 @@ two `make_stream_fifo` FIFOs, whose `make_fifo` models are called from one line 
 called twice. Its checker asserts each instance's own values. It runs through the strict
 `native_vs_vhdl_sim` GHDL comparison and through the multi-MAIN runner in loose mode. It
 can't run raw yet
-([known issue](issues_inventory.md#42-415i415---mode-raw-native-simulation-crashes-on-struct-and-array-locals)).
+([#415](issues_inventory.md#issue-415)).
 
 `inst/self_check_field_by_name_test.py` compares native and GHDL values for
 named field writes on parameters, locals, registers, feedback and wires. It

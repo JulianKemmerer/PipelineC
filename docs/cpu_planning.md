@@ -444,7 +444,7 @@ runs the C demo, a selected ISA test or a prebuilt ELF. The core works around:
   array;
 - [#71](https://github.com/JulianKemmerer/PipelineC/issues/71): bind a call's result to a
   local before reading its fields;
-- [a local first assigned inside an `if`](issues_inventory.md#39-411i411-a-local-first-assigned-inside-a-runtime-if-is-unknown-after-the-if):
+- [a local first assigned inside an `if` (#411)](issues_inventory.md#issue-411):
   declare it before the `if` or ternary that assigns it.
 
 ### Core

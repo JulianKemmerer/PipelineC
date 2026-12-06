@@ -49,7 +49,7 @@ Please read this short section before making changes. **LLMs must also read [AGE
 * **Keep changes focused.** Reuse existing mechanisms, and clean up the code and comments your change replaces. Format only the lines you change with Ruff ([ruff.toml](ruff.toml)).
 * **Keep docs in step with the code**, including the [README](README.md) feature table and [docs/README.md](docs/README.md). Docs describe the code as it is now, not its history, and implementation details go in the design docs, not the user guides. If something in the code confused you, add it to that module's review.
 * **Test what you changed** ([test-suite guide](docs/pypeline_TESTS.md)), and add a regression test for a bug fix. Native simulation writes no VHDL, so new hardware also needs a synthesis test. If an existing test fails, find out why before changing it. In your PR, say what you ran and what you couldn't check.
-* **Found a separate bug?** Add a small reproducer to the [issues inventory](docs/issues_inventory.md).
+* **Found a separate bug?** Draft a GitHub issue with a small reproducer. Add it to the [issues inventory](docs/issues_inventory.md) once you have a confirmed GitHub issue number.
 
 This list is short on purpose, so it leaves things out. For the details behind any point, ask an LLM to explain it from [AGENTS.md](AGENTS.md), which holds the full working rules. Or ask a person; we're happy to help: [PipelineC Discord](https://discord.gg/Aupm3DDrK2), [Discussions](https://github.com/JulianKemmerer/PipelineC/discussions).
 

@@ -54,7 +54,7 @@ Test commands are under [Testing](#testing).
 - **One `pypelinec` process per output directory.** Copy a warm directory to reuse it in
   parallel; don't add locking. A C build reusing an output directory silently builds
   the old source
-  ([#82](docs/issues_inventory.md#10-82i82-reusing---out_dir-silently-builds-the-old-c-code)):
+  ([#82](docs/issues_inventory.md#issue-82)):
   use a fresh one after editing C.
 - **Python 3.10 through the newest release are supported:** use no syntax or standard
   library newer than 3.10 unguarded. From 3.14, annotations are evaluated only when read:
@@ -127,10 +127,10 @@ Test commands are under [Testing](#testing).
   before editing, with the alternative.
 - **Library features stay pure Pypeline:** raw `vhdl()`, `@pipeline_latency`,
   `@sim_model` and generated functions in `include/pypeline/`, with no `src/` changes and
-  no old C front-end machinery. When you find a compiler bug, file it right away,
-  unasked: an inventory entry and a known-issue reproducer ([Issues](#issues)). Then work
-  around it in the library if that's clean, and write a handoff for the fix. A workaround
-  with no entry hides the bug from the next design that hits it.
+  no old C front-end machinery. When you find a compiler bug, draft a GitHub issue and
+  add a known-issue reproducer right away ([Issues](#issues)). Then work around it in the
+  library if that's clean, and write a handoff for the fix. Describe the workaround in
+  the draft so the next design to hit the bug can find it.
 
 ### Scope the design
 
@@ -266,7 +266,7 @@ Test commands are under [Testing](#testing).
   `register`, `next`, `block`, `open`, `range`, `wait`, `file`, `label`, `null` or
   another reserved word. VHDL ignores case, so a member must not match a parameter of a
   function using it either: `READ_DATA` next to a `read_data` port fails GHDL
-  ([#358](docs/issues_inventory.md#30-358i358-enum-member-names-clash-with-other-vhdl-names)).
+  ([#358](docs/issues_inventory.md#issue-358)).
   Struct fields and locals are renamed instead (`next` becomes `next_v`); locals warn,
   so grep logs for `not a legal VHDL identifier` rather than trusting the exit code.
 - **Ternary branches must have identical types:** a bare literal gets its minimum width,
@@ -491,10 +491,12 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   already solves, saying so. Open-ended discussions stay open.
 - **When you find a bug to address later,** draft a GitHub issue: a title, what happens
   with a minimal reproducing snippet, the observed effect and any workaround. If an issue
-  and reproducer already cover the same bug, extend them; otherwise add an entry to
-  [`docs/issues_inventory.md`](docs/issues_inventory.md) at its
-  [rank](docs/issues_inventory.md#ranking) and register a
-  reproducer in `known_issues_tests.py`. The number can stay TBD until the issue exists.
+  and reproducer already cover the same bug, extend them. Otherwise register a
+  reproducer in `known_issues_tests.py` and wait for the human to confirm that the GitHub
+  issue exists and provide its number before adding an entry to
+  [`docs/issues_inventory.md`](docs/issues_inventory.md). Use `### Issue #<number>` as
+  the entry heading and place the entry and its table row according to the
+  [priority rules](docs/issues_inventory.md#ranking).
 - **File the general case:** find the condition the code branches on
   ([Find the trigger in the code](#write-tests)) and try the other forms that reach it. A
   ternary that introduces a local was once filed alone, but it lowers to an `if`, and
@@ -510,12 +512,12 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   status fails both before and after the fix. (One entry asserted Python's result for a
   local assigned a wider value, but a local keeps the type of its first value, so the
   hardware's truncation was right and native simulation was wrong.)
-- **Keep ranks whole numbers:** insert at the rank, renumber the entries below in the
-  table and headings, and fix links to renumbered anchors in every file, code comments
-  included: the link test checks only Markdown. No `38a`.
-- **Cite a known issue by its inventory entry:** the guide gives the workaround and the
-  design doc the code rule, both linking the entry, which alone holds the trigger,
-  reproducer and fix plan.
+- **Cite known issues by GitHub issue number.** Use that number as the sole identifier
+  in docs and code comments. Link to the inventory entry using its `#issue-<number>`
+  anchor, for example [#82](docs/issues_inventory.md#issue-82). The guide gives the
+  workaround and the design doc gives the code rule. The inventory entry holds the
+  trigger, reproducer and fix plan. Priority determines where an entry appears and can
+  change independently of its links.
 
 ### Handoffs
 

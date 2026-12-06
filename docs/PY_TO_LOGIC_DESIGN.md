@@ -379,7 +379,7 @@ variable being assigned to is already a hardware wire in `self.env`.
 
 A Python boolean that survives as a hardware operand retains its Python spelling in
 the constant wire name. VHDL emission expects a numeric literal there. See the
-[boolean constant reproducer](issues_inventory.md#40-412i412-a-python-boolean-used-as-a-hardware-constant-breaks-vhdl-generation).
+[boolean constant reproducer (#412)](issues_inventory.md#issue-412).
 
 **Value-context subscript/attribute reads:** bare-name reads (`_elab_name`) resolve a
 name that isn't a declared hardware variable by checking `const_env`, then
@@ -1037,7 +1037,7 @@ name first assigned inside the `if`, and step 11's restore drops it. Such a name
 therefore local to its arm, as a C block variable is. That holds even when both arms
 assign it, with the same annotated type, which Python and native simulation accept.
 A later read stops with `Unknown name`, which does not say why. This is a
-[#411](issues_inventory.md#39-411i411-a-local-first-assigned-inside-a-runtime-if-is-unknown-after-the-if).
+[#411](issues_inventory.md#issue-411).
 A name declared before the `if` (`value: uint8_t`) is muxed normally.
 
 ### Clock Enable Propagation Through `if`
@@ -1722,7 +1722,7 @@ Member names are stored unchanged, and `VHDL.WRITE_C_DEFINED_VHDL_STRUCTS_PACKAG
 them as the bare literals of the VHDL enumeration type. Nothing checks them against VHDL
 reserved words, or against the port names of the functions that use them (VHDL names
 ignore case), so either clash gives invalid VHDL
-([known issue #358](issues_inventory.md#30-358i358-enum-member-names-clash-with-other-vhdl-names)).
+([known issue #358](issues_inventory.md#issue-358)).
 
 **`_discover_enums_from_module(module, parser_state)`** — walks `vars(module)` and registers
 every object with `_pypeline_is_enum = True`. Called immediately after
@@ -6679,7 +6679,7 @@ VHDL basic identifiers are more restrictive than Python identifiers:
 - **Function parameters** (`_setup_inputs`): `arg.arg` is passed through `_hw_name`.
   `_elab_call` checks a keyword argument's Python name against these sanitized
   input names, so a keyword argument for a renamed parameter stops elaboration
-  ([known issue](issues_inventory.md#47-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration)).
+  ([#423](issues_inventory.md#issue-423)).
 - **Annotated local variables** (`_elab_ann_assign`): `stmt.target.id` is passed through `_hw_name`.
 - **Implicit local declarations** (`_elab_assign`): `base_var` from `_parse_ref_toks` is registered via `_hw_name`.
 - **All path reads/writes** (`_parse_ref_toks`): the base `ast.Name.id` is passed through `_hw_name`.

@@ -611,7 +611,7 @@ def get_tests() -> list:
     # stops elaboration with "got an unexpected keyword argument":
     # _elab_call matches the Python name against the callee's renamed ports.
     # One registration per form: elaboration stops at the first error
-    # (issues_inventory.md#47-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration).
+    # (issues_inventory.md#issue-423).
     for form in ("reserved", "underscore"):
         tests.append(
             Test(
@@ -684,7 +684,7 @@ def get_tests() -> list:
         )
     )
     # A local has one type, and a declaration executed again starts it fresh
-    # (issues_inventory.md#45-425i425-a-local-declared-again-does-not-start-fresh-and-a-binding-of-another-type-is-not-rejected).
+    # (issues_inventory.md#issue-425).
     # A struct declared again in an unrolled loop keeps the previous iteration's
     # fields in hardware; a scalar declared again keeps its value in native
     # simulation; an unannotated local bound to a wider value keeps the wider

@@ -2,6 +2,10 @@
 
 This lists every open [PipelineC issue][issues], most serious first, for contributors looking for something to fix. Each entry says which front end it affects (C, Python, or both), what goes wrong, where the relevant code is, how to reproduce it, and a workaround where one exists.
 
+Cite entries by GitHub issue number, as in [#82](#issue-82). Add an entry once a
+maintainer confirms the GitHub issue and provides its number. Use `### Issue #<number>`
+as the heading to give it a stable `#issue-<number>` anchor.
+
 Feature ideas and design questions live in [Discussions][discussions]. Requests for new C front end features (language constructs, platforms) are not listed: the C front end only gets bug fixes, and Pypeline is where new features go. Before starting on code, read [`CONTRIBUTING.md`](../CONTRIBUTING.md): changes usually start with a discussion.
 
 - **Baseline:** commit `5d2a9ca62616932aa401c8a3b07973afbb357ce5`. Every `file:line` reference points into that commit, except references into `src/C_TO_LOGIC.py`, `src/LOGIC.py` and `src/RAW_VHDL.py`, which point into commit `5f81adf4` (`LOGIC.py` was split out of `C_TO_LOGIC.py` before it). The entries for [#353][i353], [#358][i358], [#369][i369], [#370][i370], [#371][i371], [#372][i372], [#379][i379], [#381][i381], [#383][i383], [#385][i385], [#386][i386], [#389][i389] to [#391][i391] and [#393][i393] to [#402][i402], [#405][i405] and [#406][i406], [#410][i410], [#411][i411] and [#416][i416] cite code newer than the baseline, so they name functions instead. [#390][i390] was verified on commit `16f70fd2`.
@@ -76,73 +80,77 @@ Issues are ordered by what goes wrong:
 
 Within each group, bugs that affect both front ends come first, problems in the hardware come before problems only in simulation, and Python-only bugs come before C-only ones.
 
-| Rank | Issue | Front ends | Problem | Verified |
-|---|---|---|---|---|
-| 1 | [#202][i202] | Both | Signed `%` gives the wrong sign when the divisor is negative | Yes, GHDL |
-| 2 | [#318][i318] | Unknown | Vivado removes logic it treats as a timing loop | No, needs Vivado |
-| 3 | [#60][i60] | Both | `a = b = x`: C crashes; Python drives only `a` | Yes |
-| 4 | [#122][i122] | Both | Clock enables and FEEDBACK ready signals are pipelined like data | No |
-| 5 | [#370][i370] | Python | Factory calls that differ only inside a numpy array of over 1000 elements elaborate as one function | Yes |
-| 6 | [#369][i369] | Python | A top-level function that folds a `.latency` constant can keep its pass-1 VHDL in pass 2 | Yes, in-process |
-| 7 | [#405][i405] | Python | A low-index-first bit slice `x[0:7]` is built as `x[7:0]`, and native simulation raises | Yes, GHDL |
-| 8 | [#367][i367] | C | An explicit cast that narrows a signed value gives the wrong result | Yes, GHDL |
-| 9 | [#376][i376] | C | A conversion between float formats wraps out-of-range values, and no timing sees its logic | Yes, GHDL |
-| 10 | [#82][i82] | C | Reusing `--out_dir` silently builds the old code | Yes |
-| 11 | [#192][i192] | Both | A feedback variable with no default assignment becomes an undriven net | Yes, GHDL for Python |
-| 12 | [#146][i146] | C | A `static` declared inside an `if` never updates | Yes, GHDL |
-| 13 | [#410][i410] | Both | A `sim_print` or `sim_assert` inside a called function is dropped from the VHDL when the call's result is unused, and printed once for two calls with the same inputs | Python yes, GHDL; C from the code |
-| 14 | [#353][i353] | Python | Two calls to one stateful function on one line share state in native simulation | Yes, GHDL |
-| 15 | [#355][i355] | Python | `@sim_input` ignores its arguments and call site within a cycle | Yes |
-| 16 | [#379][i379] | Python | Native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module | Yes, in process |
-| 17 | [#401][i401] | Python | Native simulation keeps the Python values of a struct built with `_replace()` or `_make()` | Yes |
-| 18 | [#356][i356] | Both | String literals containing `_` produce invalid VHDL | Yes, GHDL |
-| 19 | [#357][i357] | Both | A `char` register with an integer initial value: invalid VHDL in C, rejected in Python | Yes, GHDL |
-| 20 | [#371][i371] | Both | `@pipeline_latency`/`FUNC_LATENCY` on a wire-only body produces invalid VHDL | Yes, GHDL |
-| 21 | [#175][i175] | Both | IO registers on functions that touch global wires break the build (Python fixed) | No |
-| 22 | [#288][i288] | Both | A function with no timing path stops vendor-tool builds (constant-only functions fixed) | No |
-| 23 | [#420][i420] | Both | A Vivado build crashes when a `@MAIN`'s registers are reached only through paths with no timing requirement | Python yes, Vivado; C from the code |
-| 24 | [#137][i137] | Both | Internal user clocks are left unconstrained in Quartus | No |
-| 25 | [#422][i422] | Both | A Quartus build of a design with three or more clocks ignores its clock groups and stops at a clock crossing | Python yes, Quartus; C from the code |
-| 26 | [#168][i168] | Both | Enum literals shared by two enum types can produce invalid VHDL | No |
-| 27 | [#71][i71] | Both | `f().x` crashes the elaborator | Yes |
-| 28 | [#304][i304] | Both | A missing input file gives an unhelpful error | Yes |
-| 29 | [#406][i406] | Both | `--verilator --run all` crashes, and the Verilator model ignores `sim_finish()` | Yes, Python design |
-| 30 | [#358][i358] | Python | `@enum` members named like a VHDL reserved word, or like a port of a function that uses them, produce invalid VHDL | Yes, GHDL |
-| 31 | [#359][i359] | Python | An array of a different length is accepted and produces invalid VHDL | Yes, GHDL |
-| 32 | [#378][i378] | Python | Library factories build the wrong array shape when the element type is an array | Yes |
-| 33 | [#383][i383] | Python | A `@struct` whose name starts with `signed` is converted as a VHDL `signed`, giving invalid VHDL | Yes, GHDL |
-| 34 | [#385][i385] | Python | `scope=` operator registrations are ignored on top-level functions and leak through shared callees | Yes, in process |
-| 35 | [#386][i386] | Python | Omitting an `@hw_func` argument that has a default crashes the build | Yes |
-| 36 | [#391][i391] | Python | `AUTO_PIPELINE(f, latency=2)` of a function with a variable multiply cannot realize 2 clocks | Yes |
-| 37 | [#402][i402] | Python | A module-level struct or array constant used directly in a hardware function does not elaborate | Yes |
-| 38 | [#362][i362] | Python | Unsupported constructs crash with internal errors | Yes |
-| 39 | [#411][i411] | Python | A local first assigned inside a runtime `if` (or by a ternary) is unknown after the `if`; native simulation runs it | Yes |
-| 40 | [#412][i412] | Python | A boolean used as a hardware constant breaks VHDL generation | Yes |
-| 41 | [#414][i414] | Python | An operator implementation with `Reg` state crashes elaboration, and native simulation gives all its uses one state | Yes |
-| 42 | [#415][i415] | Python | `--mode raw` native simulation crashes on struct and array locals | Yes |
-| 43 | TBD | Python | A hyphen in the source filename breaks VHDL generation for simulation-control calls | Yes |
-| 44 | TBD | Python | A field store to an inferred struct local crashes native simulation | Yes, native and GHDL |
-| 45 | [#425][i425] | Python | A local declared again does not start fresh, and a binding of another type is not rejected | Yes, native and GHDL |
-| 46 | TBD | Python | Printing a whole multidimensional character array produces invalid VHDL | Yes, GHDL |
-| 47 | [#423][i423] | Python | A keyword argument for a parameter that Pypeline renames (a VHDL reserved word, a trailing underscore) stops elaboration | Yes |
-| 48 | [#421][i421] | Python | A called function defined at an indented level fails when a multi-line string in it starts further left | Yes |
-| 49 | [#388][i388] | C | Any C float `+` or `*` stops the build at `GET_RAW_HDL_WIRES_DECL_TEXT` | Yes |
-| 50 | [#398][i398] | Python | No formal equivalence check of generated HDL against the source or another build (feature request) | No, from the issue |
-| 51 | [#365][i365] | Both | `--coarse --sweep` may crash on narrow leaves | Not reproduced |
-| 52 | [#372][i372] | Python | `AUTO_PIPELINE(latency=N)` adds N cuts when `@pipeline_latency` calls already supply N cycles | Yes |
-| 53 | [#366][i366] | Python | AUTO_FSM deeply opened schedules may fail to elaborate | No, needs a long AUTO_FSM search |
-| 54 | [#389][i389] | Python | A path inside an imported helper is blamed on the function around it | Yes, in process |
-| 55 | [#381][i381] | Both | After the sweep meets timing, a failed trim trial is kept and the build ends TIMING NOT MET | Yes |
-| 56 | [#397][i397] | Both | The sweep resynthesizes every MAIN together on each pass, so whole-design synthesis dominates a multi-MAIN build (feature request) | No, from the issue |
-| 57 | [#390][i390] | Both | A hierarchy with inferred multiplies is sliced as if its DSP leaves shrank with it: a Karatsuba body needs 10–34 stages where ~5 would do | Yes, Vivado |
-| 58 | [#396][i396] | Both | AUTO_PIPELINE does not know DSP48 boundaries, so its registers land in the fabric (feature request) | No, from the issue |
-| 59 | [#393][i393] | Both | sky130 area estimates leave out primitives whose delay is modeled from measured widths | Yes |
-| 60 | [#416][i416] | Python | A wire that only a simulation-only `@MAIN` reads gets no port, so synthesis drops the hardware that computes it; one that only such a `@MAIN` drives stops elaboration | Yes |
-| 61 | [#403][i403] | C | The top level's `#pragma INST_ARRAY` connections come out in a hash-dependent order, so `top.vhd` changes between builds | Yes |
+Existing reports marked TBD are awaiting GitHub issue numbers.
+
+| Issue | Front ends | Problem | Verified |
+|---|---|---|---|
+| [#202](#issue-202) | Both | Signed `%` gives the wrong sign when the divisor is negative | Yes, GHDL |
+| [#318](#issue-318) | Unknown | Vivado removes logic it treats as a timing loop | No, needs Vivado |
+| [#60](#issue-60) | Both | `a = b = x`: C crashes; Python drives only `a` | Yes |
+| [#122](#issue-122) | Both | Clock enables and FEEDBACK ready signals are pipelined like data | No |
+| [#370](#issue-370) | Python | Factory calls that differ only inside a numpy array of over 1000 elements elaborate as one function | Yes |
+| [#369](#issue-369) | Python | A top-level function that folds a `.latency` constant can keep its pass-1 VHDL in pass 2 | Yes, in-process |
+| [#405](#issue-405) | Python | A low-index-first bit slice `x[0:7]` is built as `x[7:0]`, and native simulation raises | Yes, GHDL |
+| [#367](#issue-367) | C | An explicit cast that narrows a signed value gives the wrong result | Yes, GHDL |
+| [#376](#issue-376) | C | A conversion between float formats wraps out-of-range values, and no timing sees its logic | Yes, GHDL |
+| [#82](#issue-82) | C | Reusing `--out_dir` silently builds the old code | Yes |
+| [#192](#issue-192) | Both | A feedback variable with no default assignment becomes an undriven net | Yes, GHDL for Python |
+| [#146](#issue-146) | C | A `static` declared inside an `if` never updates | Yes, GHDL |
+| [#410](#issue-410) | Both | A `sim_print` or `sim_assert` inside a called function is dropped from the VHDL when the call's result is unused, and printed once for two calls with the same inputs | Python yes, GHDL; C from the code |
+| [#353](#issue-353) | Python | Two calls to one stateful function on one line share state in native simulation | Yes, GHDL |
+| [#355](#issue-355) | Python | `@sim_input` ignores its arguments and call site within a cycle | Yes |
+| [#379](#issue-379) | Python | Native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module | Yes, in process |
+| [#401](#issue-401) | Python | Native simulation keeps the Python values of a struct built with `_replace()` or `_make()` | Yes |
+| [#356](#issue-356) | Both | String literals containing `_` produce invalid VHDL | Yes, GHDL |
+| [#357](#issue-357) | Both | A `char` register with an integer initial value: invalid VHDL in C, rejected in Python | Yes, GHDL |
+| [#371](#issue-371) | Both | `@pipeline_latency`/`FUNC_LATENCY` on a wire-only body produces invalid VHDL | Yes, GHDL |
+| [#175](#issue-175) | Both | IO registers on functions that touch global wires break the build (Python fixed) | No |
+| [#288](#issue-288) | Both | A function with no timing path stops vendor-tool builds (constant-only functions fixed) | No |
+| [#420](#issue-420) | Both | A Vivado build crashes when a `@MAIN`'s registers are reached only through paths with no timing requirement | Python yes, Vivado; C from the code |
+| [#137](#issue-137) | Both | Internal user clocks are left unconstrained in Quartus | No |
+| [#422](#issue-422) | Both | A Quartus build of a design with three or more clocks ignores its clock groups and stops at a clock crossing | Python yes, Quartus; C from the code |
+| [#168](#issue-168) | Both | Enum literals shared by two enum types can produce invalid VHDL | No |
+| [#71](#issue-71) | Both | `f().x` crashes the elaborator | Yes |
+| [#304](#issue-304) | Both | A missing input file gives an unhelpful error | Yes |
+| [#406](#issue-406) | Both | `--verilator --run all` crashes, and the Verilator model ignores `sim_finish()` | Yes, Python design |
+| [#358](#issue-358) | Python | `@enum` members named like a VHDL reserved word, or like a port of a function that uses them, produce invalid VHDL | Yes, GHDL |
+| [#359](#issue-359) | Python | An array of a different length is accepted and produces invalid VHDL | Yes, GHDL |
+| [#378](#issue-378) | Python | Library factories build the wrong array shape when the element type is an array | Yes |
+| [#383](#issue-383) | Python | A `@struct` whose name starts with `signed` is converted as a VHDL `signed`, giving invalid VHDL | Yes, GHDL |
+| [#385](#issue-385) | Python | `scope=` operator registrations are ignored on top-level functions and leak through shared callees | Yes, in process |
+| [#386](#issue-386) | Python | Omitting an `@hw_func` argument that has a default crashes the build | Yes |
+| [#391](#issue-391) | Python | `AUTO_PIPELINE(f, latency=2)` of a function with a variable multiply cannot realize 2 clocks | Yes |
+| [#402](#issue-402) | Python | A module-level struct or array constant used directly in a hardware function does not elaborate | Yes |
+| [#362](#issue-362) | Python | Unsupported constructs crash with internal errors | Yes |
+| [#411](#issue-411) | Python | A local first assigned inside a runtime `if` (or by a ternary) is unknown after the `if`; native simulation runs it | Yes |
+| [#412](#issue-412) | Python | A boolean used as a hardware constant breaks VHDL generation | Yes |
+| [#414](#issue-414) | Python | An operator implementation with `Reg` state crashes elaboration, and native simulation gives all its uses one state | Yes |
+| [#415](#issue-415) | Python | `--mode raw` native simulation crashes on struct and array locals | Yes |
+| TBD | Python | A hyphen in the source filename breaks VHDL generation for simulation-control calls | Yes |
+| TBD | Python | A field store to an inferred struct local crashes native simulation | Yes, native and GHDL |
+| [#425](#issue-425) | Python | A local declared again does not start fresh, and a binding of another type is not rejected | Yes, native and GHDL |
+| TBD | Python | Printing a whole multidimensional character array produces invalid VHDL | Yes, GHDL |
+| [#423](#issue-423) | Python | A keyword argument for a parameter that Pypeline renames (a VHDL reserved word, a trailing underscore) stops elaboration | Yes |
+| [#421](#issue-421) | Python | A called function defined at an indented level fails when a multi-line string in it starts further left | Yes |
+| [#388](#issue-388) | C | Any C float `+` or `*` stops the build at `GET_RAW_HDL_WIRES_DECL_TEXT` | Yes |
+| [#398](#issue-398) | Python | No formal equivalence check of generated HDL against the source or another build (feature request) | No, from the issue |
+| [#365](#issue-365) | Both | `--coarse --sweep` may crash on narrow leaves | Not reproduced |
+| [#372](#issue-372) | Python | `AUTO_PIPELINE(latency=N)` adds N cuts when `@pipeline_latency` calls already supply N cycles | Yes |
+| [#366](#issue-366) | Python | AUTO_FSM deeply opened schedules may fail to elaborate | No, needs a long AUTO_FSM search |
+| [#389](#issue-389) | Python | A path inside an imported helper is blamed on the function around it | Yes, in process |
+| [#381](#issue-381) | Both | After the sweep meets timing, a failed trim trial is kept and the build ends TIMING NOT MET | Yes |
+| [#397](#issue-397) | Both | The sweep resynthesizes every MAIN together on each pass, so whole-design synthesis dominates a multi-MAIN build (feature request) | No, from the issue |
+| [#390](#issue-390) | Both | A hierarchy with inferred multiplies is sliced as if its DSP leaves shrank with it: a Karatsuba body needs 10–34 stages where ~5 would do | Yes, Vivado |
+| [#396](#issue-396) | Both | AUTO_PIPELINE does not know DSP48 boundaries, so its registers land in the fabric (feature request) | No, from the issue |
+| [#393](#issue-393) | Both | sky130 area estimates leave out primitives whose delay is modeled from measured widths | Yes |
+| [#416](#issue-416) | Python | A wire that only a simulation-only `@MAIN` reads gets no port, so synthesis drops the hardware that computes it; one that only such a `@MAIN` drives stops elaboration | Yes |
+| [#403](#issue-403) | C | The top level's `#pragma INST_ARRAY` connections come out in a hash-dependent order, so `top.vhd` changes between builds | Yes |
 
 ## Wrong hardware, or simulation disagrees with hardware
 
-### 1. [#202][i202]: signed integer `%` gives the wrong sign when the divisor is negative
+### Issue #202
+
+**[signed integer `%` gives the wrong sign when the divisor is negative][i202]**
 
 - **Front ends:** both.
 - **What happens:** signed `%` negates the remainder whenever exactly one operand is negative, which is the rule for division. C's `%` takes the sign of the dividend and Python's takes the sign of the divisor; the hardware matches neither:
@@ -206,7 +214,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 
 - **Workaround:** compute the remainder from the quotient, `q = a / b; r = a - q * b;`. Verified in C with the same testbench.
 
-### 2. [#318][i318]: Vivado removes logic it treats as a timing loop
+### Issue #318
+
+**[Vivado removes logic it treats as a timing loop][i318]**
 
 - **Front ends:** unknown. The reproducer is C float math. Python shares the VHDL emitter but uses a different float library.
 - **What happens:** Vivado alone reports `CRITICAL WARNING: [Synth 8-326] inferred exception to break timing loop`, and the bitstream misbehaves (confirmed on hardware in the thread). Quartus and yosys with nextpnr find no loop.
@@ -229,7 +239,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 
 - **Workaround:** reorder the expression. `fx * (fconst * a)` does not trigger it.
 
-### 3. [#60][i60]: chained assignment `a = b = x`
+### Issue #60
+
+**[chained assignment `a = b = x`][i60]**
 
 - **Front ends:** both, and Python is worse.
 - **What happens:** C fails with an internal `KeyError`. Python builds without error but drives only the first target, while native simulation assigns every target, so simulation and hardware disagree.
@@ -258,7 +270,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
   Native simulation of `top(5)` returns 5. The C version (`uint8_t a = 0; uint8_t b = 0; a = b = x; return b;`) fails with `KeyError: 'a_chained_c_c_l7_c3_9a46'`.
 - **Workaround:** write two assignments.
 
-### 4. [#122][i122]: clock enables and FEEDBACK ready signals in autopipelined logic
+### Issue #122
+
+**[clock enables and FEEDBACK ready signals in autopipelined logic][i122]**
 
 - **Front ends:** both.
 - **What happens:** in an autopipelined function, the clock enable and FEEDBACK variables are sampled in the first stage and delayed along with the data. So a downstream ready signal cannot stall the pipeline. Python's pipelined native simulation shows the delay; C's `--sim_comb` simulates the unpipelined logic and hides it.
@@ -266,7 +280,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** the example in the issue. Not re-run here.
 - **Workaround:** put a FIFO with an in-flight counter after the pipeline. Both front ends provide this as a library: `GLOBAL_VALID_READY_PIPELINE_INST` in `include/global_func_inst.h` (C) and `make_stream_auto_pipeline` in `include/pypeline/stream/stream_auto_pipeline.py` (Python).
 
-### 5. [#370][i370]: factory calls that differ only inside a large numpy array elaborate as one function
+### Issue #370
+
+**[factory calls that differ only inside a large numpy array elaborate as one function][i370]**
 
 - **Front ends:** Python.
 - **What happens:** a factory specialization's identity falls back to `repr()` for a numpy array argument, and numpy's repr leaves out the middle of any array of over 1000 elements (`np.get_printoptions()["threshold"]`). Two calls whose arrays differ only there get one identity, and the second becomes a `_DUPLICATE_` instance of the first, with no warning. In the issue's example the VHDL uses the first array for both calls, while native simulation uses each call's own array.
@@ -274,7 +290,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** in the issue, or `python3 src/tests/pypeline_tests/known_issues_tests.py -k numpy_factory_arg_identity` (XFAIL while the bug is present).
 - **Workaround:** pass a tuple (`tuple(int(v) for v in table)`) or a precomputed digest instead of the array.
 
-### 6. [#369][i369]: a top-level function that folds a `.latency` constant can keep its pass-1 VHDL
+### Issue #369
+
+**[a top-level function that folds a `.latency` constant can keep its pass-1 VHDL][i369]**
 
 - **Front ends:** Python. `.latency` is Pypeline's; the file writing is shared.
 - **What happens:** a top-level `@hw_func` that is itself pipelined and reads a module-level value derived from `AUTO_PIPELINE(...).latency` can keep pass 1's entity file when pin-and-confirm needs pass 2. The re-elaborated design has the new constant, while the written file, and so its synthesis, has the old one, with no error. This needs the entity name to stay the same in both passes: the constant keeps its bit width (2 → 3, for example), and pass 2 replays pass 1's slices.
@@ -282,7 +300,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** in the issue, or `python3 src/tests/pypeline_tests/known_issues_tests.py -k latency_constant_entity_reuse` (XFAIL while the bug is present). The reproducer elaborates twice in one process, the way pass 2 does, instead of running a sweep.
 - **Workaround:** produce the function from a factory that takes the value as an argument (`make_folds_latency(lat)`), so a changed value renames it. Factory closures that capture the value are renamed this way already, which is why `make_stream_auto_pipeline`'s FIFO sizing and AUTO_MULTI_CYCLE handshakes are not affected.
 
-### 7. [#405][i405]: a low-index-first bit slice `x[0:7]` is built as `x[7:0]`, and native simulation raises
+### Issue #405
+
+**[a low-index-first bit slice `x[0:7]` is built as `x[7:0]`, and native simulation raises][i405]**
 
 - **Front ends:** Python. The C front end's `x(0, 7)` reverses the bits; StreamSoC's FFT `rev()` uses `v(0, 31)`.
 - **What happens:** the guide documents slices high index first (`x[7:0]`). `y: uint8_t = x[0:7]` is accepted anyway. The generated VHDL reads `x(7 downto 0)`, the bits in their original order, and native simulation stops with `ValueError: negative shift count`. Nothing says the form is unsupported. A slice assignment `x[0:7] = y` is built as `x[7:0] = y`, and native simulation raises the same error on it.
@@ -290,7 +310,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t reversed_bit_slice_known_issue -j 1` (XFAIL while the bug is present; needs GHDL). `pypeline_sim_debug.py` runs `inst/reversed_bit_slice_design.py`, whose `sim_assert(y == 0x80)` also fails in GHDL.
 - **Workaround:** split into bits, reverse them and join: `bits: uint1_t[8] = uint_to_array_le(x, 1)`, then `rbits[k] = bits[7 - k]` in a `for k in range(8)` loop, then `array_to_uint_le(rbits)`. Native simulation and GHDL agree on it.
 
-### 8. [#367][i367]: an explicit cast that narrows a signed value gives the wrong result
+### Issue #367
+
+**[an explicit cast that narrows a signed value gives the wrong result][i367]**
 
 - **Front ends:** C only. Python casts use a different lowering and are correct.
 - **What happens:** the explicit-cast entity resizes the signed value to the target width before converting it, and `numeric_std`'s signed `resize` keeps the sign bit when it truncates. So `(uint8_t)x` is wrong whenever `x` does not fit the target type, while the implicit conversion `uint8_t y = x;` is right:
@@ -304,7 +326,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** in the issue: two C functions and a GHDL testbench.
 - **Workaround:** narrow with an assignment instead of a cast.
 
-### 9. [#376][i376]: a conversion between float formats wraps out-of-range values, and no timing sees its logic
+### Issue #376
+
+**[a conversion between float formats wraps out-of-range values, and no timing sees its logic][i376]**
 
 - **Front ends:** C only. Python floats are library code under `include/pypeline/`.
 - **What happens:** converting between two float formats, such as `float` to `float_5_10_t` by assignment or return, is not an operator. The C front end leaves the connection as is, and VHDL emission wraps it in the VHDL function `resize_float_e_m_t`, inline in the converting function's body. That has two effects:
@@ -323,7 +347,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `python3 src/tests/pypeline_tests/known_issues_tests.py -k float_format_cast` (two XFAILs while the bug is present: `float_format_cast_wraps_known_issue` simulates `to_half` in GHDL, `float_format_cast_inline_logic_known_issue` finds the inline call). The design is `src/tests/pypeline_tests/inst/float_format_cast_design.c`. A mixed-format `+` would show the operand conversion too, but currently stops the build at the float-add bit-manipulation helper ([#388][i388]).
 - **Workaround:** none verified. Values already within the target format's range convert correctly, apart from mantissa truncation (1.0 and 65504 above).
 
-### 10. [#82][i82]: reusing `--out_dir` silently builds the old C code
+### Issue #82
+
+**[reusing `--out_dir` silently builds the old C code][i82]**
 
 - **Front ends:** C only. Python re-parses on every run.
 - **What happens:** `PARSE_FILE` first looks for `<out_dir>/<file>.parsed` and, if it exists, uses it without checking whether the source changed. The build prints `Already parsed C code for … using cache …`, exits 0, and generates hardware for the old source. The default output directory is new for every run, so this only bites when `--out_dir` is reused.
@@ -342,7 +368,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
   Build it with `--comb --no_synth --out_dir out`. Change `x + 1` to `x + 2` and build again with the same `--out_dir`. `out/top/top_0CLK_*.vhd` still contains `to_unsigned(1, 1)`.
 - **Workaround:** a new `--out_dir` for every build, or delete `<out_dir>/<file>.parsed` first.
 
-### 11. [#192][i192]: FEEDBACK variable with no default assignment
+### Issue #192
+
+**[FEEDBACK variable with no default assignment][i192]**
 
 - **Front ends:** Both, with different trigger shapes.
 - **What happens in C:** assigning a FEEDBACK variable only inside an `if`/`else` generates `feedback_vars.reg_wr_data <= feedback_vars.reg_wr_data;`, an undriven self-assignment, and the function returns it. The values from both branches are dropped. Synthesis only warns about a net with no driver.
@@ -371,7 +399,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 
 - **Workaround:** assign a default before the `if`. The feedback wire is then driven from the mux.
 
-### 12. [#146][i146]: a `static` declared inside an `if` never updates
+### Issue #146
+
+**[a `static` declared inside an `if` never updates][i146]**
 
 - **Front ends:** C for the silent no-update. A Pypeline `Reg[T]` declaration inside a
   runtime `if` fails with `No covering wire found for ('count',)`. With a true
@@ -427,7 +457,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 
 - **Workaround:** declare the `static` at the top of the function.
 
-### 13. [#410][i410]: a `sim_print` or `sim_assert` inside a called function is dropped when the call's result is unused, and merged when two calls have the same inputs
+### Issue #410
+
+**[a `sim_print` or `sim_assert` inside a called function is dropped when the call's result is unused, and merged when two calls have the same inputs][i410]**
 
 - **Front ends:** both; verified in Python with GHDL. The C front end runs the same pass (from the code). The generated hardware is correct: only VHDL simulation output and checks are affected.
 - **What happens:** native simulation runs every call of a function and every `sim_print` and `sim_assert` in it. The generated VHDL leaves the function's instance out when nothing reads its result, and keeps one instance for two calls with the same inputs. For `@hw_func check(c) -> uint1_t` holding `sim_print(f"check c={c}")` and a `sim_assert` that fails at `c == 2`, `ok: uint1_t = check(c)` with `ok` unused prints `check c=1`, `check c=2` and fails in native simulation; cocotb + GHDL prints neither line and exits 0, so the testbench passes. Printing `ok` keeps the instance, and both simulations fail. `a = check(c)` and `b = check(c)` print `check c=1` twice per cycle in native simulation and once in GHDL. A `sim_finish()` in such a function is left out the same way (from the code).
@@ -435,7 +467,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t sim_statement_call_trim_known_issue -j 1` (XFAIL while the bug is present; needs GHDL). `pypeline_sim_debug.py` runs `inst/sim_statement_call_trim_design.py`, which has both forms, and reports MISMATCH.
 - **Workaround:** use the call's result, for example in a `sim_print`, and give each call different inputs.
 
-### 14. [#353][i353]: two calls to one stateful function on one line share state in native simulation
+### Issue #353
+
+**[two calls to one stateful function on one line share state in native simulation][i353]**
 
 - **Front ends:** Python, native simulation only. The generated hardware is correct.
 - **What happens:** native simulation keys a stateful function's state by its instance path, which has one frame per hardware-function call, named after the function and the call's source file and line. `acc(1) + acc(10)` on one line shares one register in simulation but builds two in hardware: the issue's testbench prints `s` = 11, 31, 51 natively and 11, 22, 33 in GHDL, with no warning. Two calls of a stateless function on one line share whatever state is below them the same way (`wrapper(1) + wrapper(10)`, each reaching a register, verified in GHDL), and two calls of one `AUTO_PIPELINE` object on one line share one delay line.
@@ -443,7 +477,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** in the issue.
 - **Workaround:** put each call on its own line.
 
-### 15. [#355][i355]: `@sim_input` ignores its arguments and call site within a cycle
+### Issue #355
+
+**[`@sim_input` ignores its arguments and call site within a cycle][i355]**
 
 - **Front ends:** Python, native simulation only (`@sim_input` does not exist in hardware).
 - **What happens:** a `@sim_input` function runs at most once per cycle through a cache keyed by the function alone, so every call in a cycle returns the first call's result:
@@ -453,7 +489,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t sim_input_cache_key_known_issue -j 1` (XFAIL while the bug is present; the log reports each form's mismatches).
 - **Workaround:** use a separate `@sim_input` function for each value, and call a stateful one from one place (normally a simulation-only `@MAIN`).
 
-### 16. [#379][i379]: native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module
+### Issue #379
+
+**[native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module][i379]**
 
 - **Front ends:** Python, native simulation only. The generated hardware is correct.
 - **What happens:** `pypelinec --sim` without `--comb` hands native simulation the build's pipeline placements, one per instance name. When a `@MAIN` reaches a `@pipeline_latency` function, native simulation elaborates that MAIN again and looks each instance up by name. Inside a `@MAIN` of an imported module, a call to a function of the same module gets two different instance names: `pl_sub_h[...]` in the build, `h[...]` in native simulation. Those instances get no placement, so native simulation runs them unpipelined, with no warning, and their latency can differ from the hardware's. MAINs in the top design file are not affected, as their functions have no prefix.
@@ -461,7 +499,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `src/tests/pypeline_tests/inst/live_root_submodule_labels_test.py` (registered in `known_issues_tests.py`) prints the native-simulation instance names the build does not have.
 - **Workaround:** define a `@MAIN` that reaches a `@pipeline_latency` function in the top design file.
 
-### 17. [#401][i401]: native simulation keeps the Python values of a struct built with `_replace()` or `_make()`
+### Issue #401
+
+**[native simulation keeps the Python values of a struct built with `_replace()` or `_make()`][i401]**
 
 - **Front ends:** Python, native simulation only. Elaboration rejects `_replace` in a hardware function (`'base' is not a module in call 'base._replace'`), so only code that runs in native simulation alone builds such a value: sim-only MAINs, `@sim_input` functions and testbench helpers. A hardware MAIN that reads the value in native simulation sees it as built.
 - **What happens:** `@struct`'s constructor casts each field to its declared type. `NamedTuple._replace` and `_make` build the struct without it, so the fields keep the Python values they were given, and native simulation stores a struct value as given on a wire, in a typed local and in a `Reg`. For a struct with a `uint8_t` field `a` and a `uint8_t[2]` field `lanes`, `w = base._replace(a=300, lanes=[1, 2])` gives `w.a == 300` (`~w.a == -301`) and `array_to_uint_le(w.lanes) == 5`. The hardware holds 44 and packs `0x0201` (513), as native simulation does for `pair_t(a=300, lanes=[1, 2])`.
@@ -471,7 +511,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 
 ## Invalid HDL, crashes and misleading errors
 
-### 18. [#356][i356]: string literals containing `_` produce invalid VHDL
+### Issue #356
+
+**[string literals containing `_` produce invalid VHDL][i356]**
 
 - **Front ends:** both. Python's native simulation is correct, so the problem only shows up in GHDL or synthesis.
 - **What happens:** a string constant's text is stored in its constant wire's name and read back by splitting that name on `_`. A literal containing `_` is cut at the first underscore and loses its closing quote: `"ab_cd"` is emitted as `to_byte_array("ab, 8)`, and GHDL reports "string cannot be multi-line, use concatenation".
@@ -479,7 +521,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** in the issue, for both front ends.
 - **Workaround:** avoid `_` in string literals, or initialize the `char` array numerically.
 
-### 19. [#357][i357]: a `char` register with an integer initial value
+### Issue #357
+
+**[a `char` register with an integer initial value][i357]**
 
 - **Front ends:** both, one root cause.
 - **What happens:** the `char` branch of `VHDL.CONST_VAL_STR_TO_VHDL` expects a quoted character literal such as `'A'`. Given an integer it emits `to_unsigned(character'pos('65'), 8)`, which GHDL rejects. In C, `static char c = 65;` builds and produces that VHDL; `static char c = 'A';` works. Python rejects any explicit initializer on a `Reg[T]` whose element type is `char_t` with a clear `ElaborationError`, so Python char registers can only start at zero.
@@ -487,7 +531,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** in the issue.
 - **Workaround:** C: use a character literal. Python: zero-initialize, or keep the register as `uint8_t`.
 
-### 20. [#371][i371]: `@pipeline_latency` on a wire-only body produces invalid VHDL
+### Issue #371
+
+**[`@pipeline_latency` on a wire-only body produces invalid VHDL][i371]**
 
 - **Front ends:** both (C: `#pragma FUNC_LATENCY`).
 - **What happens:** a function declared with a latency of 1 or more whose body is only wiring (no registers, no operators) gets an entity named `…_1CLK_…`. Its process sensitivity list ends in a dangling comment: `x,` then `-- Register)`. GHDL rejects it ("name expected here, found 'is'"), so simulation and synthesis fail. The declaration is trusted, so a body that does not implement the latency is allowed, but its VHDL should still be legal. A body with any operator compiles.
@@ -495,7 +541,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** in the issue, or `python3 src/tests/pypeline_tests/known_issues_tests.py -k pipeline_latency_wire_body` (XFAIL while the bug is present; needs GHDL).
 - **Workaround:** implement the latency with a `Reg` in the body, or declare `@pipeline_latency(0)` for pure wiring.
 
-### 21. [#175][i175]: IO registers on functions that touch global wires
+### Issue #175
+
+**[IO registers on functions that touch global wires][i175]**
 
 - **Front ends:** both, but only C has a workaround.
 - **What happens:** the autopipeliner can add IO registers to a function that reads or writes global wires. Input registers only cover ports and the clock enable, so the result is broken VHDL (per the issue; not re-run here).
@@ -504,7 +552,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Where to look:** `IO_REG_BANKS` and the bank records in `GET_PIPELINE_ARCH_DECL_TEXT` (`src/VHDL.py`); `src/SWEEP.py`, where the sweep honors `FUNC_NO_ADD_IO_REGS`.
 - **Workaround:** C: `#pragma FUNC_NO_ADD_IO_REGS <function>`.
 
-### 22. [#288][i288]: a function with no timing path stops vendor-tool builds
+### Issue #288
+
+**[a function with no timing path stops vendor-tool builds][i288]**
 
 - **Front ends:** both.
 - **What happens:** when a function synthesizes to a netlist with no timing path, vendor-tool builds stop with `No timing paths reported!`. The PyRTL and sky130 backends already fail with a clear message that suggests marking the function as wires.
@@ -513,7 +563,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Where to look:** `src/SYN.py` `SET_MEASURED_DELAY_FROM_REPORT` stops the build with `No timing paths reported!`; Vivado stops earlier, in `VIVADO.ParsedTimingReport` (`Bad synthesis log?`). The clearer message is `PYRTL.NO_TIMING_PATHS_ERROR_TEXT` (`src/PYRTL.py`). `SYN.LOGIC_IS_ZERO_DELAY` decides which functions are never timed; merged [PR #310][p310] and [PR #374][p374] widened it.
 - **Workaround:** `#pragma FUNC_WIRES <function>` in C, `@wires` in Python.
 
-### 23. [#420][i420]: a Vivado build crashes when a `@MAIN`'s registers are reached only through paths with no timing requirement
+### Issue #420
+
+**[a Vivado build crashes when a `@MAIN`'s registers are reached only through paths with no timing requirement][i420]**
 
 - **Front ends:** both. Reproduced with Python designs; C designs reach the same Vivado backend.
 - **What happens:** `VIVADO.EXTRA_PATHS_TCL` asks Vivado for the worst path into each `@MAIN`'s sequential cells. When no path into them has a timing requirement, Vivado returns one in path group `(none)` with an empty slack and requirement, and `VIVADO.PARSE_EXTRA_PATHS` stops the build with `ValueError: could not convert string to float: ''`. Two forms reach it in `--comb` builds for the Arty A7-100T part (`xc7a100tcsg324-1`, Vivado 2019.2):
@@ -525,14 +577,18 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `run_all.py --category known_issues -t vivado_unconstrained_main_path_async_wire_known_issue -j 1`, and `-t vivado_unconstrained_main_path_mmcm_known_issue`. Both need Vivado; without it the build fails too, so read the log for the `ValueError`.
 - **Workaround:** give the `@MAIN` a register-to-register path on its own clock: a second synchronizer register after the one that samples the async wire, or other registered logic beside the MMCM whose result reaches an output. Both forms pass with that change on the part above. Or build with `--no_synth` and run Vivado yourself.
 
-### 24. [#137][i137]: internal user clocks are left unconstrained in Quartus
+### Issue #137
+
+**[internal user clocks are left unconstrained in Quartus][i137]**
 
 - **Front ends:** both.
 - **What happens:** clocks generated inside the design (C `CLK_MHZ`, Python `make_clock` on a `Wire`) are constrained with `create_clock … [get_nets {clk_…}]`. Quartus cannot match those names, so the clock stays unconstrained. Vivado accepts them.
 - **Where to look:** `SYN.WRITE_CLK_CONSTRAINTS_FILE` (`src/SYN.py:533`, `get_nets` at `:573`).
 - **Workaround:** per the issue thread, Quartus accepts the full hierarchical net name of the register driving the clock; edit the constraint by hand.
 
-### 25. [#422][i422]: a Quartus build of a design with three or more clocks ignores its clock groups and stops at a clock crossing
+### Issue #422
+
+**[a Quartus build of a design with three or more clocks ignores its clock groups and stops at a clock crossing][i422]**
 
 - **Front ends:** both. Reproduced with a Python design; C designs reach the same writer.
 - **What happens:** for Quartus, `SYN.WRITE_CLK_CONSTRAINTS_FILE` writes one `set_clock_groups -asynchronous` command per pair of clocks, with no newline between them. Three clocks give three commands on one line of `clocks.sdc`. Quartus Lite 20.1 (part `5CEBA4F23C8`) ignores them (`Ignored set_clock_groups at clocks.sdc(4)`), times a crossing between two of the clocks like a same-clock path, and `QUARTUS.PathReport` stops the build with `Multiple clocks in path report?`. A design with two clocks gets a single command.
@@ -540,14 +596,18 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `run_all.py --category known_issues -t quartus_three_clock_groups_known_issue -j 1`. Needs Quartus.
 - **Workaround:** with Quartus, keep a design to two clocks, or build with `--no_synth` and write the clock groups yourself.
 
-### 26. [#168][i168]: enum literals shared by two enum types
+### Issue #168
+
+**[enum literals shared by two enum types][i168]**
 
 - **Front ends:** both. Python users hit it more naturally, because Python enums namespace their members.
 - **What happens:** literals are emitted bare into each VHDL enum type, so a literal used by two types can be ambiguous. Common uses do work: `IDLE` appears in both state enums of the PDW example, and `src/tests/pypeline_tests/inst/enum_test.py` has two enums with the same members; both pass GHDL and Vivado. The construct that fails has not been pinned down.
 - **Where to look:** `src/VHDL.py:4207`.
 - **Workaround:** give members unique names across enums.
 
-### 27. [#71][i71]: field access on a call result, `f().x`
+### Issue #71
+
+**[field access on a call result, `f().x`][i71]**
 
 - **Front ends:** both.
 - **What happens:** C crashes on a deliberate `print(0 / 0)` placeholder with `ZeroDivisionError`. Python raises `NotImplementedError: Cannot parse ref toks from: Call(…)`.
@@ -580,14 +640,18 @@ Within each group, bugs that affect both front ends come first, problems in the 
   The C version with `uint8_t r = get_point(v).x;` fails the same way.
 - **Workaround:** assign the result to a local first (`p: point_t = get_point(v)`, then `p.x`). Verified in Python.
 
-### 28. [#304][i304]: a missing input file gives an unhelpful error
+### Issue #304
+
+**[a missing input file gives an unhelpful error][i304]**
 
 - **Front ends:** both.
 - **What happens:** the command line only checks the file extension. A missing `.c` file shows a traceback ending in a failed `cpp -MM -MG …` command; a missing `.py` file shows a `FileNotFoundError` traceback from Python's import system.
 - **Where to look:** `src/pipelinec`, the source-file type check right after `parse_args()`.
 - **Reproduce:** `./src/pipelinec does_not_exist.c` or `./src/pypelinec does_not_exist.py`.
 
-### 29. [#406][i406]: `--verilator --run all` crashes, and the Verilator model ignores `sim_finish()`
+### Issue #406
+
+**[`--verilator --run all` crashes, and the Verilator model ignores `sim_finish()`][i406]**
 
 - **Front ends:** both: the driver and `src/VERILATOR.py` are shared. Checked with a Python design.
 - **What happens:** `pypelinec design.py --sim --comb --verilator --run all` converts the design to Verilog, then stops with `TypeError: '<=' not supported between instances of 'str' and 'int'` before Verilator builds anything. With `--run 8`, the model runs all 8 cycles of a design that calls `sim_finish()` in cycle 4: the GHDL and Yosys conversion to Verilog drops `sim_finish()`, as it drops `sim_print` output ([Other HDL simulators](README.md#other-hdl-simulators)). So `--run all` has nothing to stop it, even without the crash.
@@ -595,7 +659,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t verilator_run_all_known_issue -j 1` (XFAIL while the bug is present; needs GHDL, Yosys and Verilator, about 40 seconds). `inst/verilator_run_all_test.py` passes once the run exits 0 by the cycle after `sim_finish()`.
 - **Workaround:** pass a cycle count, `--run N`.
 
-### 30. [#358][i358]: `@enum` member names clash with other VHDL names
+### Issue #358
+
+**[`@enum` member names clash with other VHDL names][i358]**
 
 - **Front ends:** Python. (Closed #129 covered reserved-word names in general, including C.)
 - **What happens:** Pypeline renames locals, struct fields and functions whose names
@@ -630,7 +696,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
   Both XFAIL today: GHDL rejects the VHDL. Native simulation passes both.
 - **Workaround:** rename the member, or the port.
 
-### 31. [#359][i359]: an array of a different length is accepted and produces invalid VHDL
+### Issue #359
+
+**[an array of a different length is accepted and produces invalid VHDL][i359]**
 
 - **Front ends:** Python.
 - **What happens:** elaboration does not compare array lengths. Assigning a `uint2_t[4]` to a `uint2_t[16]` local, or returning it from a function declared `-> uint2_t[16]`, builds without error. Native simulation passes the 4-element value through, and GHDL rejects the VHDL ("type of element not compatible with the expected type"). A factory that writes `t[n]` for "n values of a caller's type" gets a wrong shape when `t` is an array, and this check would catch it: see [#378][i378].
@@ -638,7 +706,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** in the issue.
 - **Workaround:** keep array lengths equal.
 
-### 32. [#378][i378]: library factories build the wrong array shape when the element type is an array
+### Issue #378
+
+**[library factories build the wrong array shape when the element type is an array][i378]**
 
 - **Front ends:** Python.
 - **What happens:** library factories that make "n values of the caller's type" write `elem_t[n]`, assuming it means n copies of `elem_t`. Pypeline arrays follow C order on purpose (`T[A][B]` is C's `T x[A][B]`, indexed like a Python list of lists), so when `elem_t` is itself an array, `elem_t[n]` adds the innermost dimension instead. The bug is in the factories, not the array order: `make_shift_into_top(uint2_t[4], 3)` declares `uint2_t[4][3]` (four `uint2_t[3]` values) instead of `uint2_t[3][4]`. Native simulation passes the values through and gives the intended result. VHDL emission stops with `Unhandled array assignment vhdl type resolve: uint2_t drives uint2_t`. Scalar and struct element types are not affected.
@@ -646,7 +716,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `python3 src/tests/pypeline_tests/known_issues_tests.py -k library_factory_array_elem` (XFAIL while the bug is present; needs GHDL). The design is `src/tests/pypeline_tests/inst/library_factory_array_elem_design.py`. Changing `make_shift_into_top` and `make_kept_data_bus_t` to `make_array_t` makes it pass in GHDL.
 - **Workaround:** wrap the array in an `@struct` and pass the struct as the element type.
 
-### 33. [#383][i383]: a `@struct` whose name starts with `signed` is converted as a VHDL `signed`
+### Issue #383
+
+**[a `@struct` whose name starts with `signed` is converted as a VHDL `signed`][i383]**
 
 - **Front ends:** Python. C struct names reach the same code, but C was not checked.
 - **What happens:** VHDL emission picks a type's conversion to and from `std_logic_vector` by the start of its VHDL type name. A record type whose name starts with `signed` (Pypeline names it `signed_payload_t_from_<module>_…`) takes the `signed(...)` branch instead of the record's own conversion function. Native simulation is correct; GHDL rejects the generated package with `can't match type conversion with type record type "signed_payload_t_from_…"`. In the reproducer, the conversion comes from a FIFO serializing its record. From the code, names starting with `unsigned` or `std_logic_vector` take the same wrong branches.
@@ -654,7 +726,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `python3 src/tests/pypeline_tests/known_issues_tests.py -t struct_signed_prefix_known_issue` (XFAIL while the bug is present; needs GHDL). The design is `src/tests/pypeline_tests/inst/struct_signed_prefix_design.py`.
 - **Workaround:** start struct names with something other than `signed`, `unsigned` or `std_logic_vector`. The NCO's sideband record is named `amplitudes_t` for this reason.
 
-### 34. [#385][i385]: `scope=` operator registrations are ignored on top-level functions and leak through shared callees
+### Issue #385
+
+**[`scope=` operator registrations are ignored on top-level functions and leak through shared callees][i385]**
 
 - **Front ends:** Python.
 - **What happens:** `register_operator(..., scope=f)`, and the `scope=` of the library's `register_*` helpers (`register_soft_ops(scope=my_func)` in the guide), are meant to apply a registration only while `f` is elaborated. Native simulation applies it to `f` and everything `f` calls. Hardware elaboration differs in two ways:
@@ -666,7 +740,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `python3 src/tests/pypeline_tests/known_issues_tests.py -t scoped_operator_registration_known_issue` (XFAIL while the bug is present; a few seconds, in process). The designs are `src/tests/pypeline_tests/inst/scoped_operator_top_level_design.py` and `scoped_operator_shared_callee_design.py`.
 - **Workaround:** register globally, without `scope=`, and pin the exceptions back to the built-in operator with exact-type `INFERRED` registrations, as `operator_scope_test.py` does.
 
-### 35. [#386][i386]: omitting an `@hw_func` argument that has a default crashes the build
+### Issue #386
+
+**[omitting an `@hw_func` argument that has a default crashes the build][i386]**
 
 - **Front ends:** Python.
 - **What happens:** Python fills in a default argument, so for `def with_default(data: uint8_t, rst: uint1_t = 0)` the call `with_default(data)` runs in native simulation with `rst = 0`. Hardware elaboration leaves the omitted input unconnected, and the build stops in trimming with the internal error `KeyError: 'with_default[…]____rst'` (`LOGIC.TRIM_COLLAPSE_FUNC_DEFS_RECURSIVE`). Passing the argument builds.
@@ -674,7 +750,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `python3 src/tests/pypeline_tests/known_issues_tests.py -t hw_func_default_arg_known_issue` (XFAIL while the bug is present). The design is `src/tests/pypeline_tests/inst/hw_func_default_arg_design.py`; building it with `-D DEFAULT_ARG_EXPLICIT=1` is the passing control.
 - **Workaround:** pass every argument. The DSP library passes its reset inputs explicitly for this reason.
 
-### 36. [#391][i391]: `AUTO_PIPELINE(f, latency=2)` of a function with a variable multiply cannot realize 2 clocks
+### Issue #391
+
+**[`AUTO_PIPELINE(f, latency=2)` of a function with a variable multiply cannot realize 2 clocks][i391]**
 
 - **Front ends:** Python (the fixed `latency=` argument is Pypeline's). C's `#pragma AUTOPIPELINE N` was not checked.
 - **What happens:** `AUTO_PIPELINE(scale, latency=2)`, where `scale` returns `(x * x + x) + (x + 1)` on `uint16_t`, stops the build with "cannot build the requested latency -- realized 1 clock(s) after planning 2, 3, 4, 5, 6 register position(s)", with or without synthesis (`--comb --no_synth` on PyRTL timing, and `device_models`). The same function builds with `latency=1`, with `x * 3` in place of `x * x`, and as an adder-only body. A global wire read is not needed to trigger it.
@@ -682,7 +760,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t fixed_latency_variable_multiply_known_issue -j 1` (XFAIL while the bug is present). It builds `inst/fixed_latency_variable_multiply_design.py` with `--comb --no_synth`.
 - **Workaround:** leave out `latency=` and let the sweep choose the cuts for the clock goal (`AUTO_PIPELINE(scale)` builds), or use `start_latency=2`, which also builds.
 
-### 37. [#402][i402]: a module-level struct or array constant used directly in a hardware function does not elaborate
+### Issue #402
+
+**[a module-level struct or array constant used directly in a hardware function does not elaborate][i402]**
 
 - **Front ends:** Python. Native simulation runs these designs; only the build fails.
 - **What happens:** the guide says module-level constants, computed lookup tables among them, become hardware once a hardware function uses them. An integer constant does, and so does a field or constant index that folds to an integer (`K.a`, `T[1]`). A struct or array value used directly stops the build, with an error that depends on the form, and none of them says what to do instead:
@@ -699,7 +779,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t module_compound_const_known_issue -j 1` (XFAIL while the bug is present). The design, `src/tests/pypeline_tests/inst/module_compound_const_design.py`, has one line of each form; the build stops at the first.
 - **Workaround:** bind the constant to a typed local (`t: uint8_t[2] = T`, `k: pair_t = K`, or `r: pair_t = row` inside the loop) and use the local. WireGuard's synthesizable testbenches do this for every test-vector table they index with a register or write to a port ([`encrypt_syn_tb.py`](https://github.com/chili-chips/wireguard-fpga/blob/main/3.build/pypeline_build/src/chacha20poly1305/encrypt_syn_tb.py), [`decrypt_syn_tb.py`](https://github.com/chili-chips/wireguard-fpga/blob/main/3.build/pypeline_build/src/chacha20poly1305/decrypt_syn_tb.py), [`mac_components_tb.py`](https://github.com/chili-chips/wireguard-fpga/blob/main/3.build/pypeline_build/src/poly1305/mac_components_tb.py)), and `examples/pypeline/dsp/pdw/pdw_reset_test.py` binds its tables the same way.
 
-### 38. [#362][i362]: unsupported Python constructs crash with internal errors
+### Issue #362
+
+**[unsupported Python constructs crash with internal errors][i362]**
 
 - **Front ends:** Python.
 - **What happens:** several natural constructs that Pypeline does not support fail with an internal exception instead of an error naming the construct and its line:
@@ -722,7 +804,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
   list of rows), each as a whole assignment.
 - **Workarounds:** `x[i]`: `bits: uint1_t[8] = uint_to_array_le(x, 1)`, then `bits[i]`. A bit store into a field or an element: copy it to a local, store into the local and write it back. Enums: use the members (`state_t.RUN`), and wrap an enum in a `@struct` to make an array of it. Structs: subclass `NamedTuple`. A string literal in a compound value: declare the value, then assign the literal to each field or row. `-> None`: leave the return annotation off.
 
-### 39. [#411][i411]: a local first assigned inside a runtime `if` is unknown after the `if`
+### Issue #411
+
+**[a local first assigned inside a runtime `if` is unknown after the `if`][i411]**
 
 - **Front ends:** Python.
 - **What happens:** a name that does not exist before a runtime `if`, and is
@@ -747,7 +831,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Workaround:** declare the local before the `if` (`value: uint8_t`). For a
   ternary, annotate the assignment (`value: uint8_t = a if sel else b`).
 
-### 40. [#412][i412]: A Python boolean used as a hardware constant breaks VHDL generation
+### Issue #412
+
+**[A Python boolean used as a hardware constant breaks VHDL generation][i412]**
 
 - **Front end:** Python.
 - **What happens:** On `69be5ff8`, a boolean-valued `param` used in a hardware expression such as `ENABLED & signal_bit` reaches the VHDL writer as the string `False`. Number conversion raises `ValueError` during a `--comb --no_synth` build. The RISC-V core encountered this when combining a trace-enable parameter with a runtime condition.
@@ -755,7 +841,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** [bool_constant_design.py](../src/tests/pypeline_tests/inst/bool_constant_design.py), registered as `known_issues:bool_constant_known_issue`.
 - **Workaround:** Use a separate elaboration-time `if ENABLED:` around the runtime test, or pass an integer constant. After a fix, compare both boolean values in native and generated HDL simulation.
 
-### 41. [#414][i414]: An operator implementation with `Reg` state crashes elaboration, and native simulation gives all its uses one state
+### Issue #414
+
+**[An operator implementation with `Reg` state crashes elaboration, and native simulation gives all its uses one state][i414]**
 
 - **Front end:** Python.
 - **What happens:** a function with a `Reg` is registered as an operator (`register_operator("DIV", uint7_t, uint3_t, counting_div)`) and used twice in one `@MAIN` (`x = a7 / b1` and `y = a7 / b5`):
@@ -767,7 +855,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t stateful_operator_known_issue -j 1` (XFAIL while either bug is present; needs GHDL). `pypeline_sim_debug.py` runs `inst/stateful_operator_design.py`, which fails at elaboration; once elaboration works it reports MISMATCH until native simulation is fixed.
 - **Workaround:** call the implementation directly (`counting_div(a7, b1)`). That builds, and native simulation matches GHDL.
 
-### 42. [#415][i415]: `--mode raw` native simulation crashes on struct and array locals
+### Issue #415
+
+**[`--mode raw` native simulation crashes on struct and array locals][i415]**
 
 - **Front ends:** Python, native simulation only, and only `--mode raw`.
 - **What happens:** raw mode (`SIM_RAW_INTS`) skips `_TypedAnnAssignRewriter`, which zero-initializes a bare struct or array declaration and turns a field or element write into an update of the whole value. Without it:
@@ -780,7 +870,7 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t raw_mode_compound_local_known_issue -j 1` (XFAIL while the bug is present). `inst/raw_mode_compound_local_test.py` has one test per form. Once it passes, also add `"raw"` to the `stateless_caller_sim_state` modes in `native_sim_tests.py`.
 - **Workaround:** `--mode loose`, which keeps the rewriter and skips only the width masking.
 
-### 43. Simulation-control calls in a hyphenated Python filename break VHDL generation
+### Simulation-control calls in a hyphenated Python filename break VHDL generation
 
 - **Front end:** Python.
 - **What happens:** on `990ce05a`, a MAIN in `sim-control_design.py` that calls
@@ -795,7 +885,7 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `run_all.py --category known_issues -t sim_control_hyphen_known_issue -j 1`.
 - **Workaround:** give the Python source a basename made of letters, digits and underscores.
 
-### 44. Field stores to inferred struct locals crash native simulation
+### Field stores to inferred struct locals crash native simulation
 
 - **Front end:** Python.
 - **What happens:** binding a typed struct to a plain local (`changed = initial`)
@@ -812,7 +902,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Workaround:** explicitly annotate the local before assigning its fields
   or construct the desired struct directly from its field values.
 
-### 45. [#425][i425]: a local declared again does not start fresh, and a binding of another type is not rejected
+### Issue #425
+
+**[a local declared again does not start fresh, and a binding of another type is not rejected][i425]**
 
 - **Front end:** Python.
 - **Intended behavior:** a local has one type, set by its annotation or, without one, by
@@ -870,7 +962,7 @@ Within each group, bugs that affect both front ends come first, problems in the 
   - For a value of another type, use another name or a field of a declared results
     struct. The memory map keeps each device's result this way.
 
-### 46. Printing a whole multidimensional character array produces invalid VHDL
+### Printing a whole multidimensional character array produces invalid VHDL
 
 - **Front end:** Python. Native simulation prints the list of rows for
   `sim_print(f"grid=<{grid}>")` on a `char_t[2][4]`. GHDL rejects the generated
@@ -884,7 +976,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
   comparison reports XFAIL while GHDL rejects the module.
 - **Workaround:** interpolate one row, for example `sim_print(f"row=<{grid[0]}>")`.
 
-### 47. [#423][i423]: a keyword argument for a parameter that Pypeline renames stops elaboration
+### Issue #423
+
+**[a keyword argument for a parameter that Pypeline renames stops elaboration][i423]**
 
 - **Front end:** Python. Native simulation runs these calls.
 - **What happens:** Pypeline renames a function parameter whose name is not a legal
@@ -907,7 +1001,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Workaround:** pass the argument by position, or give the parameter a name that is a
   legal VHDL identifier.
 
-### 48. [#421][i421]: a called function defined at an indented level fails when a multi-line string in it starts further left
+### Issue #421
+
+**[a called function defined at an indented level fails when a multi-line string in it starts further left][i421]**
 
 - **Front end:** Python.
 - **What happens:** elaborating a call re-parses the callee from `inspect.getsource()` after `textwrap.dedent()`, which removes only the whitespace common to every line, the lines of multi-line strings included. When the callee is defined at an indented level (under a module-level `if`, or inside a factory function) and a multi-line string in its body has lines further left than its `def`, the `def` stays indented and elaboration stops with `IndentationError: unexpected indent`. Raw `vhdl()` text written from column 0 is the usual case, for example in a module that picks a part's PLL primitive under an `if`; a docstring continued at column 0 fails the same way. Native simulation re-parses a function with `Reg` state the same way, gives up on the `SyntaxError`, and runs the untransformed body, which stops with a misleading `UnboundLocalError` on the first register read.
@@ -915,7 +1011,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `run_all.py --category known_issues -t indented_func_string_if_block_known_issue -j 1`; the `factory` and `docstring` forms have registrations of the same pattern, and `indented_func_string_stateful_native_known_issue` runs native simulation.
 - **Workaround:** indent every line of the string at least as far as the `def` (VHDL ignores the extra whitespace), or define the function at module level.
 
-### 49. [#388][i388]: any float `+` or `*` in C stops the build at `GET_RAW_HDL_WIRES_DECL_TEXT`
+### Issue #388
+
+**[any float `+` or `*` in C stops the build at `GET_RAW_HDL_WIRES_DECL_TEXT`][i388]**
 
 - **Front ends:** C only. Python floats are library code under `include/pypeline/`.
 - **What happens:** the design parses, then the build exits with status 255 while writing the zero-added-clocks VHDL, after printing `GET_RAW_HDL_WIRES_DECL_TEXT for float_uint8_uint23 ?`. `float_uint8_uint23` is the bit-manipulation helper that the generated C for the float operators (`BIN_OP_PLUS_float_float` and the multiply) calls to pack sign, exponent and mantissa. Any C `float` `+` or `*` reaches it, with or without synthesis, and on the baseline commit too. `examples/tool_tests/open_tools.c` is one such design. It is the second command of `src/tests/c_tests/test_builds.sh "--comb --no_synth"`, which runs with `set -e` and stops there. The examples the script builds first (blink, pipeline_and_fsm, global_fifo, clock_crossing, async_clock_crossing, internal_clocks, user_func_latency) build.
@@ -925,7 +1023,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 
 ## Missing features that block designs
 
-### 50. [#398][i398]: no formal equivalence check of generated HDL against the source or another build
+### Issue #398
+
+**[no formal equivalence check of generated HDL against the source or another build][i398]**
 
 - **Front ends:** Python is the requested scope; HDL-to-HDL comparison could also serve the shared backend.
 - **What happens:** this is a verification feature request, not a reproduced wrong result. Builds and simulation do not formally prove that generated HDL preserves the Python design's behavior. WireGuard's existing RTL equivalence script treats the generated ChaCha20-Poly1305 cores as black boxes, leaving their implementation outside that proof. The request proposes a combinational reference generated from the same source, compared against pipelined outputs after their known latency; AUTO_FSM needs transaction alignment at its valid/ready handshake. Suggested proof tools are Yosys equivalence passes or a SymbiYosys miter. Comparing two generated builds, such as compiler versions or equal-latency builds with and without `--latency_hints`, is the proposed smaller first step.
@@ -935,7 +1035,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 
 ## Slower builds, extra hardware, and reports not yet reproduced
 
-### 51. [#365][i365]: `--coarse --sweep` may crash on narrow leaves
+### Issue #365
+
+**[`--coarse --sweep` may crash on narrow leaves][i365]**
 
 - **Front ends:** both (shared pipelining code).
 - **What happens (from the docs):** on a design with many 1-3 bit leaves at a high cut count, `--coarse --sweep` can raise `GET_BITS_PER_STAGE_DICT: interior zero-bit stage … for a 2-bit op`. The planned sweep caps legal cuts at the leaf's width minus one (`SWEEP.SliceLandscape.finalize()`); the coarse path uses `RAW_VHDL.LEAF_MAX_SPLIT_SLICES`, which returns no cap for bit-split leaves.
@@ -943,7 +1045,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** not reproduced yet. A chain of four `uint2_t` adds built with `--syn_tool pyrtl --coarse --start 12 --stop 12` completed normally.
 - **Workaround:** use the default planned sweep.
 
-### 52. [#372][i372]: `AUTO_PIPELINE(func, latency=N)` adds cuts its `@pipeline_latency` calls make unnecessary
+### Issue #372
+
+**[`AUTO_PIPELINE(func, latency=N)` adds cuts its `@pipeline_latency` calls make unnecessary][i372]**
 
 - **Front ends:** Python. The planner is shared; C's `#pragma AUTOPIPELINE N` was not checked.
 - **What happens:** when `func`'s `@pipeline_latency` calls already supply the N cycles, the planner still places N cuts. They survive only where they add no latency: in logic running parallel to those calls. That branch gets registers it does not need, and anything leaving it before the return value (a `VOLATILE` or C global write) appears later. The hardware meets the declared latency, but it is larger than it needs to be.
@@ -951,14 +1055,18 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** in the issue, or `python3 src/tests/pypeline_tests/known_issues_tests.py -k fixed_auto_pipeline_extra_cuts` (XFAIL while the bug is present).
 - **Workaround:** leave `latency=` off when the calls already supply it, or move the parallel logic out of the tagged function.
 
-### 53. [#366][i366]: AUTO_FSM deeply opened schedules may fail to elaborate
+### Issue #366
+
+**[AUTO_FSM deeply opened schedules may fail to elaborate][i366]**
 
 - **Front ends:** Python (AUTO_FSM is Python-only and experimental).
 - **What happens (from the docs):** rescheduling the donut design (`examples/pypeline/vga_donut.py`) under a tightened budget produced a 412-operation, 131-state plan whose generated source failed to elaborate with "Bit index [14:14] out of range for uint9_t". The default control path avoids it only by meeting timing before the search opens the schedule that far.
 - **Where to look:** AUTO_FSM's source generation for opened operations in `src/AUTO_FSM.py`; `docs/AUTO_FSM_DESIGN.md` §6.
 - **Reproduce:** not re-run here; it needs a long AUTO_FSM search.
 
-### 54. [#389][i389]: a path inside an imported helper is blamed on the function around it
+### Issue #389
+
+**[a path inside an imported helper is blamed on the function around it][i389]**
 
 - **Front ends:** Python.
 - **What happens:** a call's instance is labeled with the name it is called by. An imported function called by its bare name (`square`, or an alias such as WireGuard's `feedback_mul_add_mod` for `poly1305_math_residue_mul_add_mod_inferred`) has a module-prefixed function name that is in no register name, and the sweep attributes a critical path by finding function names inside register names. A path inside the helper goes to the nearest enclosing function found by name, or to the AUTO_PIPELINE region root around it, which is also found by its instance's label path. The sweep then mini-sweeps that whole function or region instead of the repeated helper, which can take more registers or more syntheses.
@@ -966,7 +1074,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** the two-module design is in the issue. `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t imported_helper_attribution_known_issue -j 1` (XFAIL while the bug is present) runs it in process, with no synthesis tool (`inst/imported_helper_attribution_test.py`).
 - **Workaround:** call the helper from a function in its own module: a same-module call is labeled with the module-prefixed name.
 
-### 55. [#381][i381]: after the sweep meets timing, a failed trim trial is kept
+### Issue #381
+
+**[after the sweep meets timing, a failed trim trial is kept][i381]**
 
 - **Front ends:** both (the sweep is shared). Seen with Python.
 - **What happens:** once timing is met, the sweep retries with fewer cuts to show the stage count is minimal (a trim). In `sweep_failed_trim_design.py` on `device_models` at 80 MHz, the first measured implementation meets timing at 88.7 MHz, with `lane0` at 2 cuts and `lane1` at 1. The trim then builds both lanes at 0 cuts. `lane0` was announced as "retrying at ~1 cuts", but is built at 0 too. That trial fails at 47.7 MHz. Its critical path ends at the `digest` output port, which has no end register, so the report is applied to every MAIN of the clock ("Assuming all clock domains had critical paths"). The verdict names only `counter` and `check`, which nothing can pipeline (`nothing_auto_pipelinable`). The build then ends TIMING NOT MET on the failed trial instead of restoring the passing implementation, although [`SWEEP_DESIGN.md`](SWEEP_DESIGN.md) says a failed zero-cut probe restores it. The same happens when `check` registers the output: the failing path then starts and ends in `check`'s registers (Yosys appears to merge the two equal counters into one), runs through the unregistered lanes, and is attributed to `check` alone. The trigger is a failed trim whose critical path is attributed only to MAINs that cannot be pipelined.
@@ -974,7 +1084,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -k sweep_failed_trim` (about 75 seconds, XFAIL while the bug is present).
 - **Workaround:** none verified. The sweep log's `action=met` lines show the passing cut counts.
 
-### 56. [#397][i397]: the sweep resynthesizes every MAIN together on each pass, so whole-design synthesis dominates a multi-MAIN build
+### Issue #397
+
+**[the sweep resynthesizes every MAIN together on each pass, so whole-design synthesis dominates a multi-MAIN build][i397]**
 
 - **Front ends:** both (the sweep and the backends are shared). Seen with Python.
 - **What happens:** this is a feature request about build time, not a wrong result. Each sweep pass synthesizes all MAINs in one run, even a MAIN that already met timing and whose netlist did not change. In the WireGuard ChaCha20-Poly1305 build from the issue (three MAINs, Vivado 2026.1, xc7a200t, `-j 8`) 7 whole-design runs of about 7.7 minutes take 54 of the 115 minutes. `chacha20_pipeline_shared` meets timing at pass 3 and is resynthesized in passes 4 to 7. Pass 6 repeats pass 5's 71.56 MHz. The issue's suggestions, biggest first: reuse a finished MAIN's last result while its netlist is unchanged; one Vivado run per MAIN, in parallel under `-j` (MAINs connect only through global wires, and twins with equal keys could share one run), with one whole-design run to confirm; incremental synthesis from the previous pass's checkpoint; a cheaper synthesis directive while exploring; a bigger step or a bisection after a pass with no gain.
@@ -982,7 +1094,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** build the WireGuard Pypeline design in the issue and read the "Total elapsed time" and "Time by build phase" lines the build prints. Not in `known_issues_tests.py`: the cost shows only in a vendor-tool run of a multi-MAIN design.
 - **Workaround:** `--syn_cache DIR` reuses whole-design logs between output directories when the inputs are identical, which helps repeat builds but not the passes of one sweep.
 
-### 57. [#390][i390]: a hierarchy with inferred multiplies is sliced as if its DSP leaves shrank with it
+### Issue #390
+
+**[a hierarchy with inferred multiplies is sliced as if its DSP leaves shrank with it][i390]**
 
 - **Front ends:** both (the landscape and the coarse slicer are shared). Seen with Python.
 - **What happens:** a hierarchy measured as a whole is shorter than its children chained, and
@@ -1003,7 +1117,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Workaround:** a single inferred product (`make_inferred_mult`) for a body whose depth matters.
   WireGuard's `inferred_body` choice takes the feedback body from 10 stages to 3, at more DSPs.
 
-### 58. [#396][i396]: AUTO_PIPELINE does not know DSP48 boundaries, so its registers land in the fabric
+### Issue #396
+
+**[AUTO_PIPELINE does not know DSP48 boundaries, so its registers land in the fabric][i396]**
 
 - **Front ends:** both (the planner is shared). Seen with Python.
 - **What happens:** this is a feature request, not a wrong result. The planner places cuts by the delay landscape and does not know a DSP48 can absorb registers at its inputs (`AREG`/`BREG`/`CREG`/`DREG`), after its multiplier (`MREG`) and at its output (`PREG`), nor that it has a pre-adder and a post-adder with a `PCIN`/`PCOUT` cascade. The cuts it adds land in fabric flip-flops while the DSP48s run combinationally. In WireGuard's Poly1305 pair coefficient (130-bit Karatsuba, 34-bit inferred leaves, 36 DSP48E1, Vivado 2026.1, xc7a200t) the worst path at 80 MHz falls from 37.4 ns at 0 stages to 11.4 ns at 8, always through two DSP48E1 levels with no internal register used and 19 or more CARRY4 levels around them.
@@ -1011,7 +1127,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** the manual Vivado probe `src/tests/pypeline_tests/qor/poly1305/body.py` from [#390][i390], or the table in the issue. Not in `known_issues_tests.py`: only vendor synthesis shows the stage count.
 - **Workaround:** a single inferred product (`make_inferred_mult`) lets Vivado place the DSP registers itself, at more DSPs. See [#390][i390].
 
-### 59. [#393][i393]: sky130 area estimates leave out primitives whose delay is modeled from measured widths
+### Issue #393
+
+**[sky130 area estimates leave out primitives whose delay is modeled from measured widths][i393]**
 
 - **Front ends:** both (the `device_models` backend).
 - **What happens:** a primitive operator whose delay comes from the width model (`Function: BIN_OP_AND_uint32_t_uint32_t modeled path delay: ... from measured widths`) is never synthesized on its own, so its leaf area is never measured or cached. The build's area estimate then reports `N leaf area(s) not yet cached` and leaves those operators out, and the `_area.json` sidecar lists them in `missing_leaf_area_funcs`. This holds even in the mode the area estimate exists for (`--no_hier_syn --no_sweep`), which measures every uncached leaf on the spot. The estimate is low for any design that uses such operators, and the warning never goes away.
@@ -1019,7 +1137,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t area_estimate_build_report_test -j 1` (XFAIL while the bug is present; needs yosys and GHDL; mode 1 builds `inst/leaf_1ll_cap_design.py`) fails with "mode-1 build left leaf areas uncached after its own forced remeasure pass", on commit `deac5d21` too. The test stops there, so its modes 2 and 3 do not run while the bug is present. It is registered in `known_issues`; once fixed, it moves back to `build_report_device_models`.
 - **Workaround:** none known. The estimate reports how many leaf areas it is missing.
 
-### 60. [#416][i416]: a wire that only a simulation-only `@MAIN` reads or drives gets no top-level port
+### Issue #416
+
+**[a wire that only a simulation-only `@MAIN` reads or drives gets no top-level port][i416]**
 
 - **Front end:** Python; simulation-only `@MAIN`s are Python-only. Verified on the working
   tree based on `fc2fd4d5`.
@@ -1050,7 +1170,9 @@ Within each group, bugs that affect both front ends come first, problems in the 
   it, or `Input[T]` when the stimulus drives it. A `@sim_output` body reads an `Output[T]`
   by name, and a `@sim_input` drives an `Input[T]`.
 
-### 61. [#403][i403]: the top level's `#pragma INST_ARRAY` connections come out in a hash-dependent order
+### Issue #403
+
+**[the top level's `#pragma INST_ARRAY` connections come out in a hash-dependent order][i403]**
 
 - **Front ends:** C only (`#pragma INST_ARRAY` is C-only). Only the order of concurrent assignments and of one comment changes, so the hardware is the same.
 - **What happens:** with two or more `INST_ARRAY` globals on one side, or an `INST_ARRAY` read array read by two or more MAINs, the instance-array connection blocks in `top/top.vhd` come out in a different order from one `PYTHONHASHSEED` to the next, and the comment above them prints a Python set (`{'a_global', 'b_global'}`). `inst/c_inst_array_order_design.c` (two write-side globals, each read by two MAINs) writes different `top.vhd` files with `PYTHONHASHSEED=0` and `=1`; sorted, they differ only in that comment. A generated file should depend only on the design, and any cache keyed by its text (`--syn_cache`) misses. `examples/instance_array.c` has one global per side and one reader, so it is not affected. Some C instance names (loop iterations, for example) carry `id()`-derived suffixes that change between runs on their own; the fixture's `top.vhd` has none.

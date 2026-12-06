@@ -16,7 +16,7 @@ Each test parses one form in process (PY_TO_LOGIC.PARSE_FILE) and asserts the
 error. Registered in known_issues_tests.py as local_one_type_errors_known_issue
 with expect_fail=True: the module exits nonzero while the bug is present. The
 forms that simulate wrongly are in inst/local_one_type_design.py. Inventory:
-issues_inventory.md#45-425i425-a-local-declared-again-does-not-start-fresh-and-a-binding-of-another-type-is-not-rejected
+issues_inventory.md#issue-425
 """
 
 import sys

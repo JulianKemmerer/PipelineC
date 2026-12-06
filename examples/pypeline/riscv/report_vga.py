@@ -93,7 +93,7 @@ def report_pixel(
 
     The report parameter is not named `report`, a VHDL reserved word: a
     keyword argument for a parameter that Pypeline renames does not elaborate
-    (docs/issues_inventory.md#47-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration).
+    (docs/issues_inventory.md#issue-423).
     """
     rv: rgb_t
     if values.halted:
