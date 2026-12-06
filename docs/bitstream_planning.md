@@ -164,7 +164,7 @@ Two more findings:
 
 - Selecting the primitive under a module-level `if` (by part, say) stops elaboration when
   the `vhdl()` text starts at column 0
-  ([inventory 47](issues_inventory.md#47-421i421-a-called-function-defined-at-an-indented-level-fails-when-a-multi-line-string-in-it-starts-further-left));
+  ([inventory 46](issues_inventory.md#46-421i421-a-called-function-defined-at-an-indented-level-fails-when-a-multi-line-string-in-it-starts-further-left));
   indenting the text avoids it.
 - The PLL's `@MAIN` has no timing paths of its own. The open tools build it; Vivado needs
   inventory 23 fixed.
@@ -403,7 +403,7 @@ are the user's, on the bench boards: the Arty A7-100T and the pico-ice
 |---|---|---|---|---|
 | 1. Pins and generated constraints | `Pin` and `Pins`; constraint records and renderers; constraint files with the final files; `--bit_gen`; OpenXC7 reads the generated XDC | Check for a newer OpenXC7 release and make sure it supports the A7-100T ([open question 1](#open-questions)); this phase's Basys 3 work does not wait on it | Rendering of each format and port-name form (one bit, vector bits); errors that name what the user wrote (a pin on a non-top port, a `Pins` count that does not match the width); `openxc7_bitstream_test` on a Basys 3 board module with no XDC; the added final-file time on a large design (expected negligible) | The Basys 3 blink bitstream builds from one command, and its placed pins match today's |
 | 2. iCE40 flow | The iCE40 `GENERATE_BITSTREAM`; pico-ice board modules with pins | Phase 1 | A `synth_open_tools` test: pico-ice blink on the 12 MHz pin clock to `top.bin` | The bitstream blinks the pico-ice LED |
-| 3. PLL factories and board clocks | `clocking.ice40` and `clocking.xc7` (`PLLE2_BASE`) with their solvers; board clock modules for pico-ice (16 MHz) and Arty (25 MHz) | [Inventory 47](issues_inventory.md#47-421i421-a-called-function-defined-at-an-indented-level-fails-when-a-multi-line-string-in-it-starts-further-left) fixed, since board modules pick primitives under `if` | Solver tests against `icepll` and known ratios; PLL bitstream builds on iCE40 and OpenXC7 | The pico-ice blinks from the 15.9375 MHz PLL clock |
+| 3. PLL factories and board clocks | `clocking.ice40` and `clocking.xc7` (`PLLE2_BASE`) with their solvers; board clock modules for pico-ice (16 MHz) and Arty (25 MHz) | [Inventory 46](issues_inventory.md#46-421i421-a-called-function-defined-at-an-indented-level-fails-when-a-multi-line-string-in-it-starts-further-left) fixed, since board modules pick primitives under `if` | Solver tests against `icepll` and known ratios; PLL bitstream builds on iCE40 and OpenXC7 | The pico-ice blinks from the 15.9375 MHz PLL clock |
 | 4. Vivado flow | `VIVADO.GENERATE_BITSTREAM`; Arty board modules with pins | [Inventory 23](issues_inventory.md#23-420i420-a-vivado-build-crashes-when-a-mains-registers-are-reached-only-through-paths-with-no-timing-requirement) fixed | A Vivado bitstream test on `xc7a100tcsg324-1`, which has a committed cache | The Arty example's blink and VGA run from a one-command bitstream |
 | 5. Examples and guides | The Arty and pico-ice examples without `board.vhd`, `top.sv`, `.xdc` or `.pcf`; README's Getting Started on a Dev Board leads with `--bit_gen`; manual wrappers stay documented for designs with IP or tristate pins | Phases 1 to 4 | The examples' own tests | Each example's Makefile is the one command plus programming |
 

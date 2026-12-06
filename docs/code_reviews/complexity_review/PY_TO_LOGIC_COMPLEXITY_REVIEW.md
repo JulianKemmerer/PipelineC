@@ -56,15 +56,12 @@ Two name-resolution gaps found while adding resets (tree after that feature):
 - `_try_eval_const` evaluates a name against module globals, so a global wire whose module global holds what it is bound to (a `_Reset`, a clock pin's `_Clock`) folded to that Python object: `if rst:` built always-true logic. `_refs_bound_wire` now declines those. A `Fifo[T]`'s initializer object is in the same position and escapes only because its attribute reads raise (suspected latent hazard).
 - Only `reset` among the compiler's implicit entity port names is renamed by `_sanitize_vhdl_name` (`_IMPLICIT_PORT_NAMES`); a user local or argument named `clk` or `CLOCK_ENABLE` still collides with the entity's port of that name (suspected; not reproduced).
 
-A parameter's Python name and its port name have no shared mapping (working tree based on
-`953a493a`, found while building the CPU run report's VGA renderer). `_setup_inputs`
-stores each input under `_hw_name(arg.arg)`, the sanitized name, and `_elab_call` matches a
-keyword argument's Python name, `kw.arg`, against those names, so a keyword argument for a
-renamed parameter stops elaboration
-([inventory](../../issues_inventory.md#46-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration)).
-Native simulation binds keywords by Python name and runs the same call. `FuncDef` keeps no
-table from Python names to ports, so each consumer that starts from a Python name has to
-re-apply `_sanitize_vhdl_name` itself.
+A parameter's Python name and its port name still have no explicit shared mapping.
+`_setup_inputs` stores each input under `_hw_name(arg.arg)`, the sanitized name, and
+`_elab_call` re-applies the pure `_sanitize_vhdl_name` helper to keyword names before
+binding them. Native simulation binds keywords by Python name and runs the same call.
+`FuncDef` keeps no table from Python names to ports, so each consumer that starts from a
+Python name has to re-apply `_sanitize_vhdl_name` itself.
 
 Struct registration has no single owner (tree after the reset work). `_register_struct_recursive` is called from `_discover_structs_from_module` (module globals), `_resolved_annotation_to_ctype` and `_inner_ctype_to_str` (annotations, and `Reg[T]`/`Wire[T]` inner types), `_elaborate_live_func` (closure variables), `_elab_cast_call` (cast targets) and the unannotated-constructor branch of `_elab_assign`, which lacked it: `c = mag.complex_t(...)`, a factory's struct reached only as an attribute, crashed with a `KeyError` in `_ref_toks_to_ctype` until that branch registered it (regression case in `inst/compound_init_test.py`). Any other path that declares a local from a type object, without an annotation, can have the same gap; registering wherever a type becomes a C type name (one hook in `_resolved_annotation_to_ctype`'s callers) would close the class.
 

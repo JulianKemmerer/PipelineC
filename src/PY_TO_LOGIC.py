@@ -5437,17 +5437,18 @@ class FuncElaborator:
                     f"call to '{callee_name}' uses **kwargs unpacking, which is not "
                     "supported"
                 )
-            if kw.arg not in callee_def.inputs:
+            port_name = _sanitize_vhdl_name(kw.arg)
+            if port_name not in callee_def.inputs:
                 raise ElaborationError(
                     f"call to '{callee_name}' got an unexpected keyword argument "
                     f"'{kw.arg}'"
                 )
-            if kw.arg in positional_ports:
+            if port_name in positional_ports:
                 raise ElaborationError(
                     f"call to '{callee_name}' got multiple values for argument "
                     f"'{kw.arg}'"
                 )
-            bound_args.append((kw.arg, kw.value))
+            bound_args.append((port_name, kw.value))
         for port_name, arg_expr in bound_args:
             if isinstance(arg_expr, ast.Constant) and isinstance(arg_expr.value, str):
                 port_typ = callee_def.wire_to_c_type.get(port_name)

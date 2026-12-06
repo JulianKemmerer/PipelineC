@@ -1285,8 +1285,8 @@ These stay as they are:
   ([#358](https://github.com/JulianKemmerer/PipelineC/issues/358)), bit and nibble
   selects through arrays ([#362](https://github.com/JulianKemmerer/PipelineC/issues/362)),
   tables copied into typed locals
-  ([#402](https://github.com/JulianKemmerer/PipelineC/issues/402)), and the `values` and
-  `results` parameter names ([#423](https://github.com/JulianKemmerer/PipelineC/issues/423));
+  ([#402](https://github.com/JulianKemmerer/PipelineC/issues/402)), and parameter names
+  chosen to avoid VHDL collisions, such as `values` and `results`;
 - short aliases, such as the board tops' `cpu = soc.cpu_status`, where they make the code
   clearer.
 

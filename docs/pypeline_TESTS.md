@@ -1721,6 +1721,10 @@ VHDL generator and one simulation model. Coverage:
   truncation into a narrower parameter, uint into int, and keyword-bound arguments. The call's
   port wire used to take the argument's type, and GHDL rejected the port map
   (`actual constraints don't match formal ones`).
+- **`keyword_call_test.py`** (`elab`): all-keyword, reversed-order, mixed positional and
+  keyword, and renamed-parameter calls. The `report` and `value_` parameters exercise keyword
+  binding after VHDL name sanitization; native assertions check weighted results so a mis-bound
+  port changes the expected value.
 - **`pyrtl_no_timing_paths_build_report_test.py`** (`build_report_pyrtl`): the no-output
   `no_outputs_design.py` must FAIL its pipelined build, and fail with the PYRTL no-timing-paths
   error text (naming `@wires` as the intentional-wiring escape). The old
@@ -1903,13 +1907,6 @@ real-parse counterpart of the package-merge cases above.
   (1, 2, 3, 3, 2 bits). Decrypt's declarations must stay byte-identical. GHDL
   must analyze the package and the isolated `pick` (dynamic lane mux) file
   list.
-
-**Renamed parameters.** `keyword_renamed_param_reserved_known_issue` and
-`keyword_renamed_param_underscore_known_issue` (`known_issues`) pass a keyword argument
-for a parameter that Pypeline renames: `report`, a VHDL reserved word, and `value_`, with a
-trailing underscore. Both XFAIL while elaboration stops with "unexpected keyword
-argument"
-([inventory](issues_inventory.md#46-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration)).
 
 ## Module prefix coverage
 

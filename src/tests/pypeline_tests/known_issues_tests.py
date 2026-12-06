@@ -606,29 +606,6 @@ def get_tests() -> list:
             expect_fail=True,
         )
     )
-    # #423: a keyword argument for a parameter that Pypeline renames (a VHDL
-    # reserved word such as `report`, or a name with a trailing underscore)
-    # stops elaboration with "got an unexpected keyword argument":
-    # _elab_call matches the Python name against the callee's renamed ports.
-    # One registration per form: elaboration stops at the first error
-    # (issues_inventory.md#46-423i423-a-keyword-argument-for-a-parameter-that-pypeline-renames-stops-elaboration).
-    for form in ("reserved", "underscore"):
-        tests.append(
-            Test(
-                name=f"keyword_renamed_param_{form}_known_issue",
-                category="known_issues",
-                cmd=[
-                    PYPELINEC,
-                    INST_DIR / "keyword_renamed_param_design.py",
-                    "--comb",
-                    "--no_synth",
-                    "-D",
-                    f"FORM={form}",
-                ],
-                needs_out_dir=True,
-                expect_fail=True,
-            )
-        )
     # (native_bit_store_known_issue was here while native sim raised on a
     # bit-slice assignment, x[hi:lo] = v (#408). Fixed: it is
     # native_vs_vhdl_sim's bit_store_test.py, which also covers the
