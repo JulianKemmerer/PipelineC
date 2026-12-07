@@ -109,7 +109,7 @@ uint1_t blink()
 | Automatic multi-cycle path tuning (New) | [Yes](docs/pypeline_guide.md#auto_multi_cycle) | No |
 | Combinational area / delay optimization (New, experimental) | [Yes](docs/pypeline_guide.md#auto_comb_area_opt--auto_comb_delay_opt-experimental) | No |
 | Automatic resource-shared state machines (New, experimental) | [Yes](docs/pypeline_guide.md#auto_fsm-experimental) | No |
-| Single-cycle RISC-V CPU | [Copyable hardware and firmware example](examples/pypeline/riscv/README.md) using the [RV32I core with machine-mode traps, memory-mapped devices, a UART console, and exportable firmware](include/pypeline/riscv/pypeline_riscv_guide.md) | [Macro cores with a separate firmware build](examples/risc-v) |
+| Single-cycle RISC-V CPU | [Copyable SoC example with self-contained device directories](examples/pypeline/riscv/README.md) using the [RV32I core with machine-mode traps, memory-mapped devices, a UART console, and exportable firmware](include/pypeline/riscv/pypeline_riscv_guide.md) | [Macro cores with a separate firmware build](examples/risc-v) |
 | SoC system bus helpers | No | Yes |
 | Design diagram webpage (files, MAINs, wires, call hierarchy) (New) | [Yes](docs/README.md#viewing-the-design) | Yes (whole wires) |
 | Generates software Helper Code | [Yes](docs/pypeline_guide.md#host-type-export-declarations) | Yes |

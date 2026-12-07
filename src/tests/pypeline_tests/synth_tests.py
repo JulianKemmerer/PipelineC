@@ -311,7 +311,10 @@ def get_tests() -> list:
     # The trap build runs the traps demo, whose CSR accesses keep the trap unit.
     for name, extra_args in (
         ("example_riscv_top", ["-D", "WITH_TRAPS=0"]),
-        ("example_riscv_top_with_traps", ["-D", "WITH_TRAPS=1", "-D", "DEMO=traps"]),
+        (
+            "example_riscv_top_with_traps",
+            ["-D", "WITH_TRAPS=1", "-D", "PROGRAM=software/traps.c"],
+        ),
     ):
         tests.append(
             _synth_test(

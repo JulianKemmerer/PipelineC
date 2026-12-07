@@ -198,12 +198,14 @@ Test commands are under [Testing](#testing).
   sentences it makes false and keep the rest: why a step is non-fatal, which re-imports
   clear a registry, cross-references, advice to users. Before reporting, diff each
   docstring, comment and test header you rewrote against its old text: every fact the
-  old one stated is kept, or is false now. (A rewrite of
+  old one stated is kept, or is false now. Facts about the bench, the tools or the
+  machine stay true when the design changes. (A rewrite of
   `pypeline_sim_DESIGN.md`'s note on Rule 2's scope kept the new case and dropped which
   writes stay uncast, why, and what a soft-operator author should do. A `sim_finish`
   change cut its docstring to one line, dropping what the call elaborates to, and a
   test header lost which bug the test catches and the registration order its check
-  still relies on.)
+  still relies on. A board top that started using the board's USB-UART deleted the
+  plan's note that the bench's USB-UART is broken.)
 - **Check every consumer of a changed contract.** Before changing what a value means or
   when it may be read (a `.latency`, an identity hash, a cache key, a record format),
   check each reader in `src/`, `include/`, `examples/`, the tests and named downstream
@@ -437,8 +439,10 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   incomplete: a command that still works keeps its one spelling.
 - **Keep reviews current.** When a finding is resolved, partly addressed, inaccurate or
   changed by your work, revise it in place with its recommendations, any summary of it
-  and the matching `*_DESIGN.md` sections; state what remains and the evidence. Keep
-  historical measurements tied to their conditions, and claim only checks you reran.
+  and the matching `*_DESIGN.md` sections; state what remains and the evidence. A
+  revised finding keeps its `(working tree based on <commit>)`, updated to the tree you
+  checked. Keep historical measurements tied to their conditions, and claim only checks
+  you reran.
 - **Add what you learn to the reviews** (`docs/code_reviews/`): what made the code hard to
   work with and isn't recorded yet (a hidden coupling, a misleading name or comment, state
   with no owner, a duplicated rule), not what you changed (`git log` has that). Put it in

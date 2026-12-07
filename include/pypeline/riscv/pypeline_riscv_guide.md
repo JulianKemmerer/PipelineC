@@ -370,7 +370,7 @@ argument, and the input is the `fb_t` the FIFO returns as `in_stream_if`.
 For `handshake_mm_read`, the output is an `fb_t` for the FIFO's
 `out_stream_if` argument, and the input is the `fwd_t` it returns. The
 example uses one `Wire[stream_if_t]` per FIFO port in
-[`fifo_loopback.py`](../../../examples/pypeline/riscv/hardware/fifo_loopback.py).
+[`fifo_loopback_device.py`](../../../examples/pypeline/riscv/fifo_loopback/hardware/fifo_loopback_device.py).
 The sender drives `.stream` and the receiver drives `.ready`. Each MAIN
 casts the value it reads to the corresponding port half.
 
@@ -383,6 +383,9 @@ Before building the map, a device can register firmware sources with
 `mm.add_c_sources(sources, includes=())`. The map stores absolute paths and
 checks that each source file exists. Top-level firmware can list its own
 sources and use `mem_map=mm` to bring in the devices' sources and headers.
+Call `mm.add_constant(name, value)` before `build()` or `c_header()` to export
+a device's integer constant as `#define NAME value` in `mem_map.h`. Constant
+names must be unique C identifiers.
 
 ## Console
 
@@ -398,7 +401,7 @@ function also takes an `rx` pin and returns `tx` and `rx_overflow`.
 `tx_capacity_beats` and `rx_capacity_beats` give the FIFO capacities.
 Each handshake register can hold one additional byte.
 
-The example's [`console.py`](../../../examples/pypeline/riscv/hardware/console.py)
+The example's [`console_device.py`](../../../examples/pypeline/riscv/console/hardware/console_device.py)
 uses one `Wire[stream_if_t]` for TX and one for RX between the memory map
 and the console device. Each top configures the device with
 `make_console_device(clks_per_bit)` and calls it from its own module-level
@@ -509,7 +512,8 @@ the exceptions.
 
 `firmware.build(sources, layout, includes=(), defines=(), bootstrap=True, with_traps=False, mem_map=None, name="firmware")` returns two lists of 32-bit words sized to the memory
 windows. Pass paths relative to the invoking directory or anchor a source to
-the design, as the example does with `Path(__file__).parent / "software"`. Set `-D RISCV_GCC=...`
+the design, as the example's `hardware/soc.py` does: it resolves `-D PROGRAM=<path>`
+against the example root, `Path(__file__).resolve().parents[1]`. Set `-D RISCV_GCC=...`
 or the `RISCV_GCC` environment variable to select gcc. Otherwise the helper
 searches PATH for `riscv32-unknown-elf-gcc`, then its conventional installation
 under `/opt/riscv/bin`.

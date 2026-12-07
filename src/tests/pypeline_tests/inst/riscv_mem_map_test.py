@@ -162,6 +162,24 @@ def test_missing_device_c_source_is_named():
             MemoryMap().add_c_sources((missing,))
 
 
+def test_firmware_constants():
+    mm = MemoryMap()
+    mm.add_constant(name="FIFO_CAPACITY", value=7)
+    with TestCase().assertRaisesRegex(ValueError, "duplicate.*FIFO_CAPACITY"):
+        mm.add_constant(name="FIFO_CAPACITY", value=8)
+    with TestCase().assertRaisesRegex(ValueError, "invalid.*bad-name"):
+        mm.add_constant(name="bad-name", value=1)
+    with TestCase().assertRaisesRegex(ValueError, "FRACTION.*integer"):
+        mm.add_constant(name="FRACTION", value=0.5)
+    header = mm.c_header()
+    assert "#define FIFO_CAPACITY 7" in header.splitlines()
+    assert header.index("#define MEM_MAP_BASE_ADDR") < header.index(
+        "#define FIFO_CAPACITY"
+    )
+    with TestCase().assertRaisesRegex(ValueError, "BLINK_CYCLES.*built memory map"):
+        mm.add_constant(name="BLINK_CYCLES", value=32)
+
+
 def test_built_map_cannot_add_device_c_sources():
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "device.c"

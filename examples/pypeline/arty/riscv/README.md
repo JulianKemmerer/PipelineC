@@ -23,8 +23,10 @@ After a program halts, the board shows its
   feed its status register.
 
 The CPU leaves reset when the Clocking Wizard locks. No button resets it: reprogram the
-board to run the program again. The console has no pins, because the Arty's USB-UART is
-not used.
+board to run the program again. The console connects to the Arty's USB-UART at
+115,200 baud through `uart_rxd_out` (FPGA TX) and `uart_txd_in` (FPGA RX), so the
+console programs (`-D PROGRAM=console/software/hello.c`, `echo.c`) print on its
+serial port. The checklist below does not cover them.
 
 ## Commands
 
@@ -40,12 +42,12 @@ program, as on the simulation top:
 
 | Program | Arguments |
 |---|---|
-| Blinky | `-D DEMO=blinky` |
-| Switches and buttons | `-D DEMO=switches` |
+| Blinky | `-D PROGRAM=gpio/software/blinky.c` |
+| Switches and buttons | `-D PROGRAM=gpio/software/switches.c` |
 | Checksum | none |
-| Compute | `-D DEMO=compute` |
-| FIFO loopback | `-D DEMO=loopback` |
-| ECALL trap | `-D DEMO=traps` |
+| Compute | `-D PROGRAM=compute/software/compute.c` |
+| FIFO loopback | `-D PROGRAM=fifo_loopback/software/loopback.c` |
+| ECALL trap | `-D PROGRAM=software/traps.c` |
 | ISA test | `-D ISA_TEST=rv32ui/ld_st`, `rv32ui/jalr`, `rv32mi/ma_addr` or `rv32mi/illegal` |
 
 Replace `--comb --no_synth` with `--sim --comb --run all` to run the same build in native
@@ -79,6 +81,9 @@ In `examples/arty/arty_100t.xpr`:
        std_logic_vector(led) => led,
        sw => unsigned(sw),
        btn => unsigned(btn),
+       -- The USB-UART bridge
+       uart_rxd_out(0) => uart_rxd_out,
+       uart_txd_in(0) => uart_txd_in,
        -- RGB LED 0: the run report's state
        led0_r(0) => led0_r,
        led0_g(0) => led0_g,

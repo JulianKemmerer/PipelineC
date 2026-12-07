@@ -45,9 +45,9 @@ then program the board:
 
 ```sh
 # Blink
-make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D DEMO=blinky -D WITH_TRAPS=0 -D IMEM_SIZE=128 -D DMEM_SIZE=4"
+make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D PROGRAM=gpio/software/blinky.c -D WITH_TRAPS=0 -D IMEM_SIZE=128 -D DMEM_SIZE=4"
 # UART echo
-make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D DEMO=echo_loop -D WITH_TRAPS=0 -D IMEM_SIZE=256 -D DMEM_SIZE=16"
+make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D PROGRAM=console/software/echo_loop.c -D WITH_TRAPS=0 -D IMEM_SIZE=256 -D DMEM_SIZE=16"
 # Run report of the rv32ui/lui ISA test
 make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D ISA_TEST=rv32ui/lui -D WITH_TRAPS=0 -D IMEM_SIZE=256 -D DMEM_SIZE=16"
 

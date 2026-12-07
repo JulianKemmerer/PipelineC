@@ -2,22 +2,22 @@
 
 The example entry point, ../top.py, and the board tops in examples/pypeline/arty/riscv
 and examples/pypeline/pico_ice/riscv import this module. It holds the build
-parameters, the memory map, the firmware selection and the core's MAIN. Each
-device beside the core has its own file with its registers and hardware,
-joined to the core's MAIN through global wires:
+parameters, the memory map, the firmware selection and the core's MAIN. To add
+a device, import its hardware module, call its `add_to_mem_map` and connect its
+wires in `core_main`. Each device keeps shared register definitions, hardware
+and any programs in its own directory:
 
-    clock.py          the reset wire and a cycle counter
-    gpio.py           LEDs, buttons and switches
-    compute.py        a population count
-    fifo_loopback.py  a FIFO between two handshake registers
-    console.py        the UART console
+    clock/          a cycle counter
+    gpio/           LEDs, buttons and switches
+    compute/        a population count
+    fifo_loopback/  a FIFO between two handshake registers
+    console/        the UART console
 
-The core's MAIN drives `cpu_status` for the tops. The devices' pins and the
-reset are wires too. Each top drives `clock.rst` from a `@MAIN(reset=None)`
-and connects the device wires to its own pins. It configures the UART bit
-period with `console.make_console_device` and gives the console its own
-`@MAIN`. The MAINs in the shared device modules take the clock of the top's
-MAINs that share those wires.
+The core's MAIN drives `cpu_status` for the tops. Each top declares the clock
+and its primary reset, imports the relevant device pin wiring, and configures
+the UART bit period with `console.make_console_device` in its own `@MAIN`.
+The shared SoC and device MAINs take the clock and its primary reset through
+the wires they share with the top's MAINs.
 
 The core is in include/pypeline/riscv/single_cycle.py. Its docstring maps each
 part of the core to the textbook single-cycle datapath. WITH_TRAPS, on by
@@ -26,14 +26,16 @@ physical ISA test environment, and compiles C with Zicsr and WITH_TRAPS
 defined. -D WITH_TRAPS=0 builds the core without traps, where ECALL and EBREAK
 halt.
 
-The C programs are in ../software/.
+Set PROGRAM to a C source path relative to the example root. CPU-only programs
+live in software/ (checksum.c is the default), and device programs live under
+each device's software/ directory. ISA_TEST and FIRMWARE select assembly tests
+and prebuilt ELFs, respectively.
 """
 
 from pathlib import Path
 from typing import NamedTuple
 
 from pypeline import *
-from cpu.console import add_console
 from cpu.mem_map import AddressMap, MemoryMap
 from riscv import firmware
 from riscv.isa_tests import (
@@ -45,11 +47,14 @@ from riscv.isa_tests import (
 )
 from riscv.single_cycle import make_rv32i_single_cycle_core
 from riscv.tohost import make_tohost_device
-import hardware.clock as clock
-import hardware.compute as compute
-import hardware.console as console
-import hardware.fifo_loopback as fifo_loopback
-import hardware.gpio as gpio
+import clock.hardware.clock_device as clock
+import compute.hardware.compute_device as compute
+import console.hardware.console_device as console
+import fifo_loopback.hardware.fifo_loopback_device as fifo_loopback
+import gpio.hardware.gpio_device as gpio
+
+# Root of the example, used for program paths from every top.
+EXAMPLE_DIR = Path(__file__).resolve().parents[1]
 
 
 @struct
@@ -63,36 +68,33 @@ class cpu_status_t(NamedTuple):
 cpu_status: Wire[cpu_status_t]
 
 # Select one program. The ISA assembly supplies its own entry point.
-DEMO = param(
-    name="DEMO",
+PROGRAM = param(
+    name="PROGRAM",
     default="",
-    choices=(
-        "",
-        "checksum",
-        "traps",
-        "blinky",
-        "compute",
-        "loopback",
-        "hello",
-        "echo",
-        "echo_loop",
-        "switches",
-    ),
-    help="C program in software/; checksum when empty",
+    help="C source path relative to the RISC-V example root (default: software/checksum.c)",
 )
 ISA_TEST = param(
     name="ISA_TEST", default="", choices=("",) + ISA_TESTS + TRAP_ISA_TESTS
 )
 FIRMWARE = param(name="FIRMWARE", default="", help="prebuilt RV32I ELF")
-if sum(bool(selection) for selection in (DEMO, ISA_TEST, FIRMWARE)) > 1:
-    raise ValueError("choose one of DEMO, ISA_TEST and FIRMWARE")
+if sum(bool(selection) for selection in (PROGRAM, ISA_TEST, FIRMWARE)) > 1:
+    raise ValueError("Choose one of PROGRAM, ISA_TEST and FIRMWARE.")
+# C source selected for this build, if any.
+program_source = None
+if not (ISA_TEST or FIRMWARE):
+    program_path = Path(PROGRAM or "software/checksum.c")
+    if program_path.is_absolute():
+        raise ValueError(f"PROGRAM must be relative to the example root: {PROGRAM!r}")
+    program_source = (EXAMPLE_DIR / program_path).resolve()
+    if program_source.suffix != ".c" or not program_source.is_file():
+        raise ValueError(f"PROGRAM must name an existing .c file: {program_source}")
 # Select machine traps in the core and ISA/C firmware builds together.
 WITH_TRAPS = param(
     name="WITH_TRAPS", default=True, help="Enable machine-mode traps and CSRs"
 )
 if ISA_TEST in TRAP_ISA_TESTS and not WITH_TRAPS:
     raise ValueError("rv32mi ISA tests require traps; remove -D WITH_TRAPS=0")
-if DEMO == "traps" and not WITH_TRAPS:
+if program_source == EXAMPLE_DIR / "software/traps.c" and not WITH_TRAPS:
     raise ValueError("the traps demo requires traps; remove -D WITH_TRAPS=0")
 # Pass the same byte ranges to the firmware linker and the hardware decoder.
 mmio_base = param(name="MMIO_BASE", default=0x80000000)
@@ -112,24 +114,14 @@ layout = AddressMap(
     mmio_size=param(name="MMIO_SIZE", default=0x100000000 - mmio_base),
     tohost=param(name="TOHOST", default=mmio_base),
 )
-# The blinky demo's LED toggle interval in CPU cycles.
-BLINK_CYCLES = param(name="BLINK_CYCLES", default=5000000)
-
 # The memory map, compiled into both the hardware and the firmware's mem_map.h.
 mm = MemoryMap(layout=layout)
 mm.add("tohost", make_tohost_device(tohost=layout.tohost))
-mm.add("clock", status_regs_t=clock.clock_status_regs_t)
-mm.add(
-    "gpio", ctrl_regs_t=gpio.gpio_ctrl_regs_t, status_regs_t=gpio.gpio_status_regs_t
-)
-mm.add(
-    "compute",
-    ctrl_regs_t=compute.compute_ctrl_regs_t,
-    status_regs_t=compute.compute_status_regs_t,
-)
-mm.add("fifo_in", handshake_mm_write=fifo_loopback.data_t)
-mm.add("fifo_out", handshake_mm_read=fifo_loopback.data_t)
-add_console(mm)
+clock.add_to_mem_map(mm=mm)
+gpio.add_to_mem_map(mm=mm)
+compute.add_to_mem_map(mm=mm)
+fifo_loopback.add_to_mem_map(mm=mm)
+console.add_to_mem_map(mm=mm)
 mem_map = mm.build()
 
 if FIRMWARE:
@@ -147,15 +139,9 @@ elif ISA_TEST:
         mem_map=mm,
     )
 else:
-    software = Path(__file__).resolve().parents[1] / "software"
     fw = firmware.build(
-        sources=(software / f"{DEMO or 'checksum'}.c",),
+        sources=(program_source,),
         layout=layout,
-        # Constants of blinky.c and loopback.c.
-        defines=(
-            f"BLINK_CYCLES={BLINK_CYCLES}",
-            f"FIFO_CAPACITY={fifo_loopback.CAPACITY}",
-        ),
         with_traps=WITH_TRAPS,
         mem_map=mm,
     )
@@ -170,7 +156,7 @@ core = make_rv32i_single_cycle_core(
 
 # The core and its memory map. Each device's wires carry the map's inputs from
 # the device and its outputs to the device.
-@MAIN(reset=clock.rst, reset_registers="all")
+@MAIN(reset_registers="all")
 def core_main():
     mem_map_inputs = mem_map.inputs_t(
         clock=clock.status,

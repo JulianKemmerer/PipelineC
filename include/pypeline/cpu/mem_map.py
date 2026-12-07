@@ -179,6 +179,20 @@ class MemoryMap:
         self._c_sources = []
         # Device include directories shared by all firmware translation units.
         self._c_includes = []
+        # Named device constants exported to firmware.
+        self._constants = {}
+
+    def add_constant(self, name, value):
+        """Register a named integer for firmware before the map is frozen."""
+        if self._frozen:
+            raise ValueError(f"cannot add constant {name!r} to a built memory map")
+        if not isinstance(name, str) or not _is_c_identifier(name):
+            raise ValueError(f"invalid memory map constant name {name!r}")
+        if name in self._constants:
+            raise ValueError(f"duplicate memory map constant {name!r}")
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ValueError(f"memory map constant {name!r} must be an integer")
+        self._constants[name] = int(value)
 
     def add_c_sources(self, sources, includes=()):
         """Register device C sources and their include directories before build()."""
@@ -375,6 +389,11 @@ class MemoryMap:
             f"#define DMEM_SIZE {layout.dmem_size:#x}u",
             f"#define MEM_MAP_BASE_ADDR {layout.mmio_base:#x}u",
         ]
+        if self._constants:
+            lines.append("")
+            lines.extend(
+                f"#define {name} {value}" for name, value in self._constants.items()
+            )
         for name, dev in self._devices.items():
             macro = "MM_" + name.upper()
             c_type = "uint32_t" if dev.regs_t is None else dev.regs_t.__name__

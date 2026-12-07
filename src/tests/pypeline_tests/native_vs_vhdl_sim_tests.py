@@ -569,9 +569,18 @@ def get_tests() -> list:
     # The traps demo exercises ECALL and MRET through the C handler.
     for name, extra_args in (
         ("example_riscv_top_comb", ["-D", "WITH_TRAPS=0"]),
-        ("example_riscv_top_with_traps_comb", ["-D", "WITH_TRAPS=1", "-D", "DEMO=traps"]),
-        ("example_riscv_top_compute_comb", ["-D", "DEMO=compute"]),
-        ("example_riscv_top_loopback_comb", ["-D", "DEMO=loopback"]),
+        (
+            "example_riscv_top_with_traps_comb",
+            ["-D", "WITH_TRAPS=1", "-D", "PROGRAM=software/traps.c"],
+        ),
+        (
+            "example_riscv_top_compute_comb",
+            ["-D", "PROGRAM=compute/software/compute.c"],
+        ),
+        (
+            "example_riscv_top_loopback_comb",
+            ["-D", "PROGRAM=fifo_loopback/software/loopback.c"],
+        ),
     ):
         tests.append(
             Test(

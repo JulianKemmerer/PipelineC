@@ -822,12 +822,18 @@ def get_tests() -> list:
     # and blinky finishes in its native checker.
     for name, extra_args in (
         ("example_riscv_top_sim", ["-D", "WITH_TRAPS=0"]),
-        ("example_riscv_top_with_traps_sim", ["-D", "WITH_TRAPS=1", "-D", "DEMO=traps"]),
-        ("example_riscv_top_compute_sim", ["-D", "DEMO=compute"]),
-        ("example_riscv_top_loopback_sim", ["-D", "DEMO=loopback"]),
+        (
+            "example_riscv_top_with_traps_sim",
+            ["-D", "WITH_TRAPS=1", "-D", "PROGRAM=software/traps.c"],
+        ),
+        ("example_riscv_top_compute_sim", ["-D", "PROGRAM=compute/software/compute.c"]),
+        (
+            "example_riscv_top_loopback_sim",
+            ["-D", "PROGRAM=fifo_loopback/software/loopback.c"],
+        ),
         (
             "example_riscv_top_blinky_sim",
-            ["-D", "DEMO=blinky", "-D", "BLINK_CYCLES=32"],
+            ["-D", "PROGRAM=gpio/software/blinky.c", "-D", "BLINK_CYCLES=32"],
         ),
     ):
         tests.append(
@@ -847,6 +853,22 @@ def get_tests() -> list:
                 requires=[riscv_gcc],
             )
         )
+    # The standalone compute device uses the firmware's inputs without a CPU or GCC.
+    tests.append(
+        Test(
+            "example_riscv_compute_tb_sim",
+            "native_sim",
+            [
+                PYPELINEC,
+                EXAMPLES_PYPELINE_DIR / "riscv/compute/compute_tb.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+            ],
+            needs_out_dir=True,
+        )
+    )
     # Firmware exercises all byte lanes, nested members and native-width fields.
     tests.append(
         Test(

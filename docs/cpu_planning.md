@@ -229,10 +229,10 @@ Run these commands from the example directory with `pypelinec` on PATH.
 | cocotb + GHDL | `pypelinec top.py --sim --comb --cocotb --ghdl --run all` |
 | Synthesis | `pypelinec top.py --comb --syn_tool device_models` |
 | One ISA test | `pypelinec top.py --sim --comb --run all -D ISA_TEST=rv32ui/add` |
-| LED blinky | `pypelinec top.py --sim --comb --run all -D DEMO=blinky -D BLINK_CYCLES=32` |
-| Population count | `pypelinec top.py --sim --comb --run all -D DEMO=compute` |
-| FIFO loopback | `pypelinec top.py --sim --comb --run all -D DEMO=loopback` |
-| UART hello | `pypelinec top.py --sim --comb --run all -D DEMO=hello` |
+| LED blinky | `pypelinec top.py --sim --comb --run all -D PROGRAM=gpio/software/blinky.c -D BLINK_CYCLES=32` |
+| Population count | `pypelinec top.py --sim --comb --run all -D PROGRAM=compute/software/compute.c` |
+| FIFO loopback | `pypelinec top.py --sim --comb --run all -D PROGRAM=fifo_loopback/software/loopback.c` |
+| UART hello | `pypelinec top.py --sim --comb --run all -D PROGRAM=console/software/hello.c` |
 | M1's core, without traps | `pypelinec top.py --sim --comb --run all -D WITH_TRAPS=0` |
 | Prebuilt ELF | `pypelinec top.py --sim --comb --run all -D FIRMWARE=app.elf` |
 | Board VHDL, from M5 | `pypelinec board_top.py`; the vendor flow after it is manual ([M5](#m5-hardware-bring-up)), until [M6](#m6-board-level-integration) runs it with `--bit_gen` ([bitstream planning](bitstream_planning.md#command-line)) |
@@ -250,7 +250,7 @@ add them:
 | All single-cycle builds | Linker script, including `.tohost` placement, and optional `bootstrap.S` | The address map constants and `TOHOST` |
 | `WITH_TRAPS=1` | `-march=rv32i_zicsr -DWITH_TRAPS=1` | The core's trap and CSR option |
 | M3 | `mem_map.h`, with the handshake registers' polling helpers | The built memory map |
-| C demos | `BLINK_CYCLES` and `FIFO_CAPACITY` C definitions | The `BLINK_CYCLES` parameter, and the FIFO's `capacity_beats` plus the two handshake registers |
+| C demos | `BLINK_CYCLES` and `FIFO_CAPACITY` in `mem_map.h`, registered by their devices with `MemoryMap.add_constant` | The GPIO device's `BLINK_CYCLES` parameter, and the loopback FIFO's `capacity_beats` plus the two handshake registers |
 | M4 | The console's registers in `mem_map.h` and its C library in `libdevices.a` | `add_console` and the built memory map |
 
 Four rules keep each run one command:
@@ -892,6 +892,7 @@ layout checks come from `c_typedefs` and `check_c_layout`, next to `generate()` 
 
 - typedefs that use `stdint.h` types;
 - the window and device base addresses;
+- the integer constants devices register with `MemoryMap.add_constant`;
 - `volatile` struct pointers;
 - `_Static_assert`s on `sizeof` and on every `offsetof`;
 - for the handshake registers, the legacy polling helpers with their names and
@@ -1051,8 +1052,8 @@ buffer is a character array that keeps its declared length.
   fixture. Both simulators run that stimulus and a second UART checks TX output.
   The hello fixture lets the mailbox halt the CPU and waits for the TX FIFO to
   drain through the pin before ending the test.
-- **Firmware demos:** [`hello.c`](../examples/pypeline/riscv/software/hello.c) prints the
-  banner and number line, then exits. [`echo.c`](../examples/pypeline/riscv/software/echo.c)
+- **Firmware demos:** [`hello.c`](../examples/pypeline/riscv/console/software/hello.c) prints the
+  banner and number line, then exits. [`echo.c`](../examples/pypeline/riscv/console/software/echo.c)
   prints the same banner and swaps the case of received ASCII letters.
 
 The idle-console timing comparison uses Python 3.8.10 and RISC-V GCC 12.1 on an
@@ -1164,11 +1165,14 @@ treats as a timing loop, cause unknown).
   memory map and devices and selects the firmware. The core's halt, PC and exit code
   reach the tops through `soc.cpu_status`. Each board top that uses the run report
   passes those fields and the board reset to it.
-  Each board top adds `examples/pypeline/riscv` to `sys.path`. The devices' pins become
-  `Wire`s, which the simulation top connects to its own ports and each board top to the
-  board's pins. The clock and the reset come from the top too, and M5 keeps
-  them as the board examples have them: no new PLL, divider or wrapper, and no reset
-  button. The per-board clock and PLL setup is [M6](#m6-board-level-integration)'s.
+  Each board top adds `examples/pypeline/riscv` to `sys.path`. The `clock`, `gpio`,
+  `compute`, `fifo_loopback` and `console` directories own their shared definitions,
+  `hardware/` modules and any `software/` programs. The CPU-only programs live in the
+  example's `software/`. Each top imports the device pin files for its own pins. The
+  top declares the clock and its primary reset, which bare device MAINs inherit
+  through their wires. M5 keeps the clock and the reset as the board examples have
+  them, the reset coming from the PLL's lock: no new PLL, divider or wrapper, and no
+  reset button. The per-board clock and PLL setup is [M6](#m6-board-level-integration)'s.
 - **Board pins from the board library:** each board top imports every pin it uses from
   a module in `include/pypeline/board/`, and declares none itself. The ports keep the
   names of the board's constraint file (Digilent's master `.xdc`, `ice40.pcf`), which
@@ -1179,7 +1183,8 @@ treats as a timing loop, cause unknown).
   adds the modules that are missing, in the same style:
   - Arty: the green LEDs (`led`), RGB LED 0 (`led0_r`, `led0_g`, `led0_b`), the
     switches (`sw`) and the buttons (`btn`). The switches and buttons are asynchronous
-    inputs, synchronized through two registers in their module;
+    inputs, synchronized through two registers in their module. The USB-UART bridge
+    connects through `board.arty.usb_uart` on `uart_rxd_out` and `uart_txd_in`;
   - pico-ice: the UART on `ICE_25` (TX) and `ICE_27` (RX).
 
   The clock inputs stay the wrappers' names, as in the board examples: `clk_25p0` and
@@ -1207,14 +1212,14 @@ M5 tests on the two boards as they are wired for StreamSoC, without rewiring the
 
 | Board | Programmed through | Results come back through | Connected, unused by M5 |
 |---|---|---|---|
-| Arty A7-100T | JTAG over the board's USB cable, from Vivado's Hardware Manager (volatile) | The four green LEDs, RGB LED 0, and a monitor on the 12-bit VGA PMOD in JA and JB. The board's USB-UART does not work, so no Arty test uses a serial port | The camera PMOD in JC and JD; the Ethernet port, cabled to the pico-ice |
+| Arty A7-100T | JTAG over the board's USB cable, from Vivado's Hardware Manager (volatile) | The four green LEDs, RGB LED 0, and a monitor on the 12-bit VGA PMOD in JA and JB. The board's USB-UART does not work, so no Arty test uses a serial port, although the top connects the console to it | The camera PMOD in JC and JD; the Ethernet port, cabled to the pico-ice |
 | pico-ice | USB DFU (`make prog_pico`). A CPU bitstream replaces the audio design, which is programmed again after the tests | The RGB LED, and the USB serial port: the RP2040 bridges it to the iCE40 UART pins `ICE_25` (TX) and `ICE_27` (RX), which the C examples use at 115200 baud (`include/board/pico_ice.h`) | The I2S PMOD on PMOD1 and the LAN8720 RMII board on PMOD0 |
 
 The board tops leave the unused devices' pins undriven.
 
 ### Building and programming
 
-`-D DEMO=...` or `-D ISA_TEST=...` selects the program, as for the simulation top. The
+`-D PROGRAM=<path>` or `-D ISA_TEST=...` selects the program, as for the simulation top. The
 board READMEs give the command for each test. The Arty top always builds the
 [run report](#run-report). The pico-ice top builds it for ISA tests only, and
 `-D RUN_REPORT=0` or `1` overrides that.
@@ -1222,7 +1227,7 @@ board READMEs give the command for each test. The Arty top always builds the
 **Arty.** From the repository root:
 
 ```
-./src/pypelinec examples/pypeline/arty/riscv/riscv_top.py --comb --no_synth --out_dir <dir> -D DEMO=blinky
+./src/pypelinec examples/pypeline/arty/riscv/riscv_top.py --comb --no_synth --out_dir <dir> -D PROGRAM=gpio/software/blinky.c
 ```
 
 The top imports `board.arty.part100t`, so the build writes `<dir>/read_vhdl.tcl`. Then, in
@@ -1238,6 +1243,8 @@ The top imports `board.arty.part100t`, so the build writes `<dir>/read_vhdl.tcl`
      std_logic_vector(led) => led,
      sw => unsigned(sw),
      btn => unsigned(btn),
+     uart_rxd_out(0) => uart_rxd_out,
+     uart_txd_in(0) => uart_txd_in,
      led0_r(0) => led0_r,
      led0_g(0) => led0_g,
      led0_b(0) => led0_b,
@@ -1257,7 +1264,7 @@ The top imports `board.arty.part100t`, so the build writes `<dir>/read_vhdl.tcl`
 **pico-ice.** From `examples/pypeline/pico_ice/`:
 
 ```
-make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D DEMO=blinky -D WITH_TRAPS=0 -D IMEM_SIZE=128 -D DMEM_SIZE=4"
+make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D PROGRAM=gpio/software/blinky.c -D WITH_TRAPS=0 -D IMEM_SIZE=128 -D DMEM_SIZE=4"
 make prog_pico
 ```
 
@@ -1285,6 +1292,10 @@ rebuilt and programmed with the command in the pico-ice README.
   (336 distributed RAM), 796 registers, no block RAM or DSPs and no timing-loop
   diagnostic on the working tree based on `2efc69b4`, and 44.82 MHz with 3,321 LUTs
   (336 distributed RAM) and 796 registers on the working tree based on `178b383d`.
+  With the USB-UART pins connected, `riscv_board_arty` estimates 44.815 MHz in
+  3,385 slice LUTs (344 distributed RAM) and 847 registers, with zero block RAM
+  and DSPs (Vivado 2019.2 out-of-context synthesis on the A7-100T,
+  `xc7a100tcsg324-1`, working tree based on `388669a9`).
   The wizard's lock, `clks_ready`, comes in as `pll_locked` and becomes the reset
   through two registers, as `lock_sync` does in `examples/pypeline/arty/top.py`. No
   button resets the CPU.
@@ -1296,8 +1307,11 @@ rebuilt and programmed with the command in the pico-ice README.
   - **Timing:** `nextpnr` estimates the core below 16 MHz on the UP5K: 11.77 MHz in the
     [M4 fit build](#m4-console-and-uart), 9.63 MHz with the shared-top UART echo
     below, and 9.69 to 10.36 MHz for M5's pin-constrained builds
-    ([pico-ice tests](#pico-ice-tests)). The
-    build passes `--timing-allow-fail`, and the bench shows whether this chip runs
+    ([pico-ice tests](#pico-ice-tests)). The `riscv_board_pico_ice` test routes
+    `rv32ui/lui` with the run report at 10.56 MHz in 2,384 logic cells and one
+    block RAM on the UP5K SG48 (unconstrained pins, seed 1, Yosys 0.48+51,
+    nextpnr-ice40 0.7-142, working tree based on `388669a9`). The build passes
+    `--timing-allow-fail`, and the bench shows whether this chip runs
     faster than the estimate. A clock too fast for the core shows as a hang, garbled
     serial text or a report that differs from simulation. Then a slower clock is the
     next step: the RP2040's 12 MHz on `ICE_35` without the PLL, or that clock halved.
@@ -1309,9 +1323,8 @@ rebuilt and programmed with the command in the pico-ice README.
   - `led0_r`, `led0_g`, `led0_b` and the VGA PMOD from the [run report](#run-report).
     The VGA pins are `ja_0` to `ja_7` and `jb_0` to `jb_5`, from
     `board.arty.vga_pmod_ja_jb`, as in the Arty example;
-  - `clk_25p0` and `pll_locked` from the Clocking Wizard.
-
-  The console's UART stays inside the top, with no pins.
+  - `clk_25p0` and `pll_locked` from the Clocking Wizard;
+  - `uart_rxd_out` (FPGA TX) and `uart_txd_in` (FPGA RX) for the console on USB-UART.
 - **pico-ice pins,** named after `ice40.pcf`'s:
   - the RGB LED, `ICE_39` to `ICE_41` (active low), from the `gpio` control register,
     or from the [run report](#run-report) when enabled;
@@ -1372,9 +1385,9 @@ contents. Traps stay on, the example top's default.
 
 | Test | Firmware | Exercises | Passes when |
 |---|---|---|---|
-| Blinky | `DEMO=blinky` | Clock, reset, fetch, MMIO control writes, the cycle counter | The green LEDs toggle every 0.2 s (`BLINK_CYCLES`, 5,000,000 cycles at 25 MHz) |
+| Blinky | `PROGRAM=gpio/software/blinky.c` | Clock, reset, fetch, MMIO control writes, the cycle counter | The green LEDs toggle every 0.2 s (`BLINK_CYCLES`, 5,000,000 cycles at 25 MHz) |
 | Programs with an exit code | The checksum (default), `compute`, `loopback` and `traps` demos; `rv32ui/ld_st`, `rv32ui/jalr`, `rv32mi/ma_addr` and `rv32mi/illegal` | The datapath, libgcc division, `.data`, `.rodata` and `.bss`, status registers read in the same cycle, handshake FIFOs, byte lanes, and the trap unit | The report shows exit code 1, and the cycle count and signature of the board top's native simulation |
-| Switches and buttons | A new `DEMO=switches`: the green LEDs show the switches XOR the buttons | M3's status registers | Each switch and button flips its LED |
+| Switches and buttons | `PROGRAM=gpio/software/switches.c`: the green LEDs show the switches XOR the buttons | M3's status registers | Each switch and button flips its LED |
 
 ### pico-ice tests
 
@@ -1383,8 +1396,8 @@ logic cells ([M4](#m4-console-and-uart)). The pico-ice tests use smaller images.
 
 | Test | Firmware | Passes when |
 |---|---|---|
-| Blink | `DEMO=blinky`, in 128 bytes of IMEM and 4 of DMEM | The RGB LED blinks white, toggling every 0.31 s (5,000,000 cycles at 15.938 MHz) |
-| UART echo | `DEMO=echo_loop`: `echo.c`'s loop without its banner, so the image has no read-only data; 256 bytes of IMEM and 16 of DMEM, which holds its stack frame | `examples/pypeline/pico_ice/riscv/echo_check.py` sends a line over the USB serial port and reads it back with the letter case swapped. Typing in a terminal checks the same by hand |
+| Blink | `PROGRAM=gpio/software/blinky.c`, in 128 bytes of IMEM and 4 of DMEM | The RGB LED blinks white, toggling every 0.31 s (5,000,000 cycles at 15.938 MHz) |
+| UART echo | `PROGRAM=console/software/echo_loop.c`: `echo.c`'s loop without its banner, so the image has no read-only data; 256 bytes of IMEM and 16 of DMEM, which holds its stack frame | `examples/pypeline/pico_ice/riscv/echo_check.py` sends a line over the USB serial port and reads it back with the letter case swapped. Typing in a terminal checks the same by hand |
 | Run report | The ISA programs whose builds place, starting with `rv32ui/lui`, the fit tests' program, in the fit tests' 256 and 16 bytes | The RGB LED is green, and the report line on the serial port shows exit code 1, and the cycle count and signature of its native simulation |
 
 **Firmware size.** The console library is one object, so the echo loop through its
@@ -1494,7 +1507,8 @@ These need more than M5 builds, and none needs rewiring:
   [defers](#deferred), and the pico-ice needs an RMII receiver.
 
 A 3.3 V USB-UART adapter on two free pins of the Arty's shield header would restore the
-Arty console with one small rewiring step. The tests above do not assume one.
+Arty console with one small rewiring step: a board module for those pins, and a console
+pin file using it in place of `console_arty_pins.py`. The tests above do not assume one.
 
 ### M5 exit criteria
 
@@ -1530,7 +1544,9 @@ What M6 adds for the CPU:
   MHz achieved). Each clock's reset comes from its PLL's lock through two registers, as
   M5's does.
 - **Devices to pins:** the CPU top names the devices it maps (LEDs, switches, buttons,
-  the VGA PMOD, the UART), and the board's pin modules back them. The top then holds no
+  the VGA PMOD, the UART), and the board's pin modules back them. M5's device pin files
+  already do this for the example's devices (`gpio/hardware/gpio_arty_pins.py` and the
+  like); the run report's pins are still wired in the board tops. The top then holds no
   pin names.
 - **Firmware rebuilds:** an edit to the firmware reruns the one command, because the
   firmware is in the IMEM and DMEM contents. The up-to-date check already declares the

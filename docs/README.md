@@ -121,7 +121,8 @@ end top;
 * The [examples/pypeline](../examples/pypeline) directory has more example code, among
   it a [single-cycle RISC-V project you can copy](../examples/pypeline/riscv/README.md#copy-and-run) that runs C
   firmware and upstream ISA tests, with a UART console and optional machine-mode
-  traps and CSRs.
+  traps and CSRs. Devices keep their hardware, pins and programs in their own
+  directories.
 * Coming from the C front end? See [`docs/pipelinec_to_pypeline.md`](pipelinec_to_pypeline.md)
   for a pattern-by-pattern translation reference.
 

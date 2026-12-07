@@ -60,13 +60,15 @@ mm.add("tohost", mailbox, base=layout.tohost, size=8)
 add_console(mm)
 mem_map = mm.build()
 console = make_console(clks_per_bit=CLKS_PER_BIT)
-software = Path(__file__).resolve().parents[4] / "examples/pypeline/riscv/software"
+software = (
+    Path(__file__).resolve().parents[4] / "examples/pypeline/riscv/console/software"
+)
 fw = firmware.build(sources=(software / (PROGRAM + ".c"),), layout=layout, mem_map=mm)
 core = make_rv32i_single_cycle_core(
     layout=layout, imem_init=fw.imem_init, dmem_init=fw.dmem_init, mem_map=mem_map
 )
 
-# Mirror the text in examples/pypeline/riscv/software/hello.c and echo.c.
+# Mirror the text in the example's console/software/hello.c and echo.c.
 banner = "Hello from Pypeline CPU!\n"
 if PROGRAM == "echo":
     stimulus = "AbzZ!?\n"
@@ -78,8 +80,8 @@ else:
         banner + "-2147483648 0 1234567890 DEADBEEF\n", CLKS_PER_BIT
     )
 
-# One wire per stream, as in the example's hardware/console.py: the CPU sends on
-# uart_tx and the console on uart_rx; each receiver drives ready.
+# One wire per stream, as in the example's console/hardware/console_device.py:
+# the CPU sends on uart_tx and the console on uart_rx; each receiver drives ready.
 uart_if = console.stream_if_t
 uart_tx: Wire[uart_if]
 uart_rx: Wire[uart_if]

@@ -1,5 +1,5 @@
 /* Toggle the four LEDs every BLINK_CYCLES CPU cycles, forever.
- * BLINK_CYCLES is defined by soc.py. */
+ * The GPIO device exports BLINK_CYCLES through mem_map.h. */
 
 #include "mem_map.h"
 

@@ -2,10 +2,10 @@
 """Check the pico-ice echo_loop build over the board's USB serial port.
 
 Sends `Hello World` and a newline and expects them back with the letter case
-swapped, `hELLO wORLD`, as software/echo_loop.c does. The pico-ice's RP2040
-bridges its second USB serial interface ("iCE40 UART") to the FPGA's UART
-pins at 115200 baud; on Linux, with no other USB serial devices plugged in,
-that is /dev/ttyACM1 (the first, /dev/ttyACM0, carries the RP2040's own log).
+swapped, `hELLO wORLD`, as examples/pypeline/riscv/console/software/echo_loop.c
+does. The pico-ice's RP2040 bridges its second USB serial interface ("iCE40 UART")
+to the FPGA's UART pins at 115200 baud. On Linux, with no other USB serial devices
+plugged in, that is /dev/ttyACM1 (the first, /dev/ttyACM0, carries the RP2040's own log).
 `ls /dev/serial/by-id/` shows both. Needs pyserial (`pip3 install pyserial`).
 
     python3 echo_check.py [/dev/ttyACM1]

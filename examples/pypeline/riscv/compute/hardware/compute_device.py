@@ -1,21 +1,12 @@
 """A population count beside the CPU.
 
 Firmware stores an operand to the control registers and reads its count from
-the status registers on the next instruction.
+the status registers on the next instruction. The standalone compute test top
+drives those same wires directly.
 """
 
-from typing import NamedTuple
 from pypeline import *
-
-
-@struct
-class compute_ctrl_regs_t(NamedTuple):
-    operand: uint32_t
-
-
-@struct
-class compute_status_regs_t(NamedTuple):
-    popcount: uint32_t  # the number of 1 bits in operand
+from compute.compute_regs import compute_ctrl_regs_t, compute_status_regs_t
 
 
 @hw_func
@@ -35,6 +26,15 @@ def popcount(operand: uint32_t) -> uint6_t:
 # From the memory map's control registers, and to its status registers.
 control: Wire[compute_ctrl_regs_t]
 status: Wire[compute_status_regs_t]
+
+
+def add_to_mem_map(mm):
+    """Add the compute control and status registers to the memory map mm."""
+    mm.add(
+        name="compute",
+        ctrl_regs_t=compute_ctrl_regs_t,
+        status_regs_t=compute_status_regs_t,
+    )
 
 
 @MAIN

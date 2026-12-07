@@ -34,16 +34,36 @@ cp -R examples/pypeline/riscv "$OUT/my_soc"
 
 | File in your copy | What to change |
 |---|---|
-| [`top.py`](top.py) | External pins, UART bit period and simulation checkers. |
+| [`top.py`](top.py) | Clock (`-D CLK_MHZ=25.0` by default, port `clk_25p0`), reset, simulation pin imports, UART bit period and checkers. |
 | [`hardware/soc.py`](hardware/soc.py) | Memory regions, peripheral registration and firmware selection. Its `core_main` wires device status and incoming streams to the CPU, then routes controls and outgoing streams back. Board wrappers read halt, PC and exit code on `cpu_status`. |
-| [`hardware/`](hardware/) | Each peripheral's register types and hardware live together. Follow the [cycle counter and reset](hardware/clock.py), [GPIO](hardware/gpio.py), [population count](hardware/compute.py), [FIFO loopback](hardware/fifo_loopback.py) or [UART console](hardware/console.py). |
-| [`software/`](software/) | Complete C applications, selected with `-D DEMO=name`. To add one, create `software/name.c` and add `name` to the `DEMO` choices in `hardware/soc.py`. The build generates `mem_map.h` from the same device declarations as the hardware. |
+| Device directories | [Cycle counter](clock/), [GPIO](gpio/), [population count](compute/), [FIFO loopback](fifo_loopback/) and [UART console](console/). Shared register types live at each device's root, beside its `hardware/` and any `software/` programs. |
+| [`software/`](software/) | CPU-only programs, including the default checksum and the ECALL test. |
+
+## Adding a device
+
+1. Give the device its own directory. Keep shared structs, enums and constants
+   at its root, hardware and board-specific `*_pins.py` files in `hardware/`,
+   and firmware programs or drivers in `software/`.
+2. In `hardware/soc.py`, import the device's hardware module, call its
+   `add_to_mem_map(mm=mm)` and connect its control and status wires in `core_main`.
+   The build generates `mem_map.h` from the same devices. Use `mm.add_constant`
+   for integer constants the firmware needs.
+3. In each top that gives the device pins, import the device's pin file for
+   that board: `gpio_pins.py` in `top.py`, `gpio_arty_pins.py` in the Arty top,
+   and so on. A pin file connects the device's wires to the board's pin modules
+   in `include/pypeline/board/`. Bare device `@MAIN`s inherit the clock and
+   primary reset through the wires they share with the top. The console's top
+   supplies the UART bit period and calls the console from its own `@MAIN`.
 
 For a small peripheral you can follow end to end, compare the
-[population-count hardware](hardware/compute.py) with the
-[firmware that writes an operand and checks the result](software/compute.c).
-Each peripheral declares its own `@MAIN` except the console, whose caller supplies
-the bit period and calls it from the top's console `@MAIN`.
+[population-count hardware](compute/hardware/compute_device.py) with the
+[firmware that writes an operand and checks the result](compute/software/compute.c).
+The [standalone compute testbench](compute/compute_tb.py) drives those wires
+directly and needs no RISC-V GCC:
+
+```sh
+./src/pypelinec examples/pypeline/riscv/compute/compute_tb.py --sim --comb --run all --out_dir "$OUT/compute-tb"
+```
 
 The [RV32I core](../../../include/pypeline/riscv/single_cycle.py) and reusable
 drivers such as the [console driver](../../../include/pypeline/cpu/console.h)
@@ -60,12 +80,12 @@ These commands use the repository copy. Substitute the path to your own
 | Checksum demo in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all --out_dir "$OUT/native"` |
 | Checksum demo in GHDL | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --cocotb --ghdl --run all --out_dir "$OUT/ghdl"` |
 | Checksum demo on a core without traps (ECALL and EBREAK halt) | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D WITH_TRAPS=0 --out_dir "$OUT/no-traps"` |
-| ECALL through a C trap handler | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D DEMO=traps --out_dir "$OUT/traps"` |
-| LED blinky in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D DEMO=blinky -D BLINK_CYCLES=32 --out_dir "$OUT/blinky"` |
-| MMIO population count | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D DEMO=compute --out_dir "$OUT/compute"` |
-| FIFO loopback | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D DEMO=loopback --out_dir "$OUT/loopback"` |
-| UART hello in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D DEMO=hello --out_dir "$OUT/hello"` |
-| Build the UART echo design | `./src/pypelinec examples/pypeline/riscv/top.py --comb --no_synth -D DEMO=echo --out_dir "$OUT/echo"` |
+| ECALL through a C trap handler | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=software/traps.c --out_dir "$OUT/traps"` |
+| LED blinky in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=gpio/software/blinky.c -D BLINK_CYCLES=32 --out_dir "$OUT/blinky"` |
+| MMIO population count | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=compute/software/compute.c --out_dir "$OUT/compute"` |
+| FIFO loopback | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=fifo_loopback/software/loopback.c --out_dir "$OUT/loopback"` |
+| UART hello in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=console/software/hello.c --out_dir "$OUT/hello"` |
+| Build the UART echo design | `./src/pypelinec examples/pypeline/riscv/top.py --comb --no_synth -D PROGRAM=console/software/echo.c --out_dir "$OUT/echo"` |
 | Synthesize with sky130 timing | `./src/pypelinec examples/pypeline/riscv/top.py --comb --syn_tool device_models --out_dir "$OUT/synth"` |
 | Synthesize the checksum demo for Arty A7-35T | `./src/pypelinec examples/pypeline/riscv/top.py --comb --part xc7a35ticsg324-1l --syn_tool vivado --out_dir "$OUT/arty-demo"` |
 
@@ -78,8 +98,10 @@ the handler ran once and returned with MRET; it needs the default
 per-instruction trace add `-D RISCV_TRACE=1`. For longer firmware set
 `-D MAX_CYCLES=...`.
 
-Select one of `DEMO`, `ISA_TEST` and `FIRMWARE`. Blinky polls the cycle
-counter and toggles the four `leds` outputs every `BLINK_CYCLES` cycles. A
+Select one of `PROGRAM`, `ISA_TEST` and `FIRMWARE`. `-D PROGRAM=<path>` takes
+a `.c` path relative to the example root, including for board tops and copied
+projects. Blinky polls the cycle counter and toggles the four `leds` outputs
+every `BLINK_CYCLES` cycles. A
 native checker ends the run after four LED transitions, while the firmware
 itself loops continuously. The gpio status registers also expose the four
 `buttons` and `switches` inputs, which `switches.c` shows on the LEDs as

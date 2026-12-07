@@ -1,5 +1,5 @@
 /* Fill the loopback through the fifo_in handshake register, then drain it
- * through fifo_out. FIFO_CAPACITY, defined by soc.py from fifo_loopback.py,
+ * through fifo_out. FIFO_CAPACITY, exported by the device in mem_map.h,
  * counts the FIFO's entries and the two handshake registers. main returns 0
  * on success, or the number of the check that failed. */
 
