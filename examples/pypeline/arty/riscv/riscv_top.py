@@ -2,7 +2,7 @@
 # pyright: reportUndefinedVariable=none
 """Arty A7-100T board top: the single-cycle RISC-V core with its run report.
 
-examples/pypeline/riscv/soc.py holds the core, its memory map, its devices
+examples/pypeline/riscv/hardware/soc.py holds the core, its memory map, its devices
 and the firmware selection (`-D DEMO=...`, `-D ISA_TEST=...`). This top runs
 them on the board: every pin comes from a board module in
 include/pypeline/board/arty, and the ports carry the names of the board
@@ -18,7 +18,7 @@ README.md for the build and the bench checklist.
   buttons `btn` go to the gpio status registers.
 - RGB LED 0 shows the run report: blue while the CPU runs, green after a pass
   (exit code 1) and red after any other halt. The VGA PMOD on JA and JB shows
-  the report's values as hex digits (report_vga.py).
+  the report's values as hex digits (include/pypeline/cpu/run_report_vga.py).
 - The console's UART has no pins: the Arty's USB-UART is not used, and its RX
   input idles high. Its bit period is derived from the board clock.
 """
@@ -27,31 +27,33 @@ import sys
 from pathlib import Path
 
 from pypeline import *
+from cpu.run_report import run_report
+from cpu.run_report_vga import PIXEL_CLK_MHZ, report_vga
 from uart.uart_mac import uart_clks_per_bit
 
 # The shared RISC-V example modules.
 RISCV_EXAMPLE_DIR = str(Path(__file__).resolve().parents[2] / "riscv")
 if RISCV_EXAMPLE_DIR not in sys.path:
     sys.path.insert(0, RISCV_EXAMPLE_DIR)
-import clock
-import console
-import gpio
-import report_vga
-import run_report
-import soc
+import hardware.clock as clock
+import hardware.console as console
+import hardware.gpio as gpio
+import hardware.soc as soc
 
 # Sets PART for the Arty A7-100T
 import board.arty.part100t
 
-# The board's pins. report_vga imports board.arty.vga_pmod_ja_jb.
+# The board's pins.
 import board.arty.buttons as button_pins
 import board.arty.leds as led_pins
 import board.arty.rgb_led0 as rgb_led_pins
 import board.arty.switches as switch_pins
+import board.arty.vga_pmod_ja_jb as vga_pins
 
 # The clock rate, which names the clock port clk_25p0.
 CLK_MHZ = 25.0
-assert report_vga.vga_timing.pixel_clk_mhz == CLK_MHZ
+# The VGA display runs on the CPU's clock.
+assert PIXEL_CLK_MHZ == CLK_MHZ
 # The console's UART bit period at the board clock rate.
 uart_console = console.make_console_device(uart_clks_per_bit(CLK_MHZ))
 
@@ -79,7 +81,7 @@ def lock_sync():
     s0 = pll_locked
 
 
-# The board's pins to the devices, and the run report to RGB LED 0.
+# The board's pins to the devices, and the run report to RGB LED 0 and VGA.
 @MAIN(clk, reset_registers="all")
 def board_main():
     led_pins.leds = gpio.leds
@@ -87,8 +89,10 @@ def board_main():
     gpio.buttons = button_pins.buttons
     console.uart_rxd = 1
     cpu = soc.cpu_status
-    results = run_report.run_report(halt=cpu.halt, pc=cpu.pc, exit_code=cpu.exit_code)
-    report_vga.results = results
+    results = run_report(
+        rst=clock.rst, halt=cpu.halt, pc=cpu.pc, exit_code=cpu.exit_code
+    )
+    vga_pins.vga_pmod = report_vga(results=results)
     rgb_led_pins.led_r = results.halted & (results.exit_code != 1)
     rgb_led_pins.led_g = results.halted & (results.exit_code == 1)
     rgb_led_pins.led_b = results.running

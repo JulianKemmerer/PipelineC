@@ -304,9 +304,20 @@ In simulation the device also prints the code at the exit store, fails the run
 for any code other than 1 or a partial store, and otherwise ends it there.
 These statements build no hardware. Without them a passing simulation would
 run on to its cycle limit. The example's board tops can print the
-[run report](../../../examples/pypeline/riscv/run_report.py) in the exit cycle.
+[run report](../cpu/run_report.py) in the exit cycle.
 The board's `@MAIN` still runs in that cycle when the core calls
 [`sim_finish`](../../../docs/pypeline_guide.md#sim_assert--sim_finish--simulation-control).
+
+To use the report in your own single-cycle design, call `cpu.run_report`'s
+`run_report(rst=..., halt=..., pc=..., exit_code=...)` from a `@MAIN` with
+that reset and `reset_registers="all"`. It counts executed cycles, folds each PC
+into a signature, and holds the result at the first halt. Two displays show the
+record. [`make_report_uart(clks_per_bit, repeat_cycles)`](../cpu/run_report_uart.py)
+builds a function whose return bit drives a UART TX pin, and
+[`report_vga(results=...)`](../cpu/run_report_vga.py) returns 640x480 VGA pins
+that show it as hex digits, called from a `@MAIN` on the 25 MHz pixel clock.
+The Arty board top always builds this bring-up hardware. The pico-ice top builds
+it for ISA tests only, and `-D RUN_REPORT=0` or `1` overrides that.
 
 ## Memory map
 
@@ -359,7 +370,7 @@ argument, and the input is the `fb_t` the FIFO returns as `in_stream_if`.
 For `handshake_mm_read`, the output is an `fb_t` for the FIFO's
 `out_stream_if` argument, and the input is the `fwd_t` it returns. The
 example uses one `Wire[stream_if_t]` per FIFO port in
-[`fifo_loopback.py`](../../../examples/pypeline/riscv/fifo_loopback.py).
+[`fifo_loopback.py`](../../../examples/pypeline/riscv/hardware/fifo_loopback.py).
 The sender drives `.stream` and the receiver drives `.ready`. Each MAIN
 casts the value it reads to the corresponding port half.
 
@@ -387,7 +398,7 @@ function also takes an `rx` pin and returns `tx` and `rx_overflow`.
 `tx_capacity_beats` and `rx_capacity_beats` give the FIFO capacities.
 Each handshake register can hold one additional byte.
 
-The example's [`console.py`](../../../examples/pypeline/riscv/console.py)
+The example's [`console.py`](../../../examples/pypeline/riscv/hardware/console.py)
 uses one `Wire[stream_if_t]` for TX and one for RX between the memory map
 and the console device. Each top configures the device with
 `make_console_device(clks_per_bit)` and calls it from its own module-level

@@ -78,7 +78,7 @@ else:
         banner + "-2147483648 0 1234567890 DEADBEEF\n", CLKS_PER_BIT
     )
 
-# One wire per stream, as in the example's console.py: the CPU sends on
+# One wire per stream, as in the example's hardware/console.py: the CPU sends on
 # uart_tx and the console on uart_rx; each receiver drives ready.
 uart_if = console.stream_if_t
 uart_tx: Wire[uart_if]

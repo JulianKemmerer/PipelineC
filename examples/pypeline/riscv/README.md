@@ -1,4 +1,12 @@
-# Run a single-cycle RV32I CPU
+# Single-cycle RV32I SoC example
+
+Build [`top.py`](top.py) to run this design. It exposes reset, GPIO, UART and a
+`passed` pin for simulation or synthesis. [`hardware/soc.py`](hardware/soc.py)
+is the module it imports to assemble the CPU, memory map and firmware. The
+[Arty A7-100T](../arty/riscv/README.md) and [pico-ice](../pico_ice/riscv/README.md)
+each have their own entry point for the same SoC with physical pins and a board clock.
+
+## Copy and run
 
 Run these commands from the repository root. Set `OUT` to a scratch directory
 outside the source tree. Install a bare-metal RISC-V GCC toolchain with an
@@ -10,6 +18,42 @@ The helper checks `RISCV_GCC`, PATH, then the conventional
 `/opt/riscv/bin/riscv32-unknown-elf-gcc`. A multilib toolchain can be selected
 with `export RISCV_GCC=/path/to/riscv64-unknown-elf-gcc`. GHDL simulation also
 needs cocotb. See the repository's [tool setup](../../../docs/README.md#set-up-your-tools).
+
+Copy this directory to a new project location. For example, with `OUT` set
+as above, this builds the copy's [checksum firmware](software/checksum.c)
+and runs it until it writes its exit code. A successful run prints
+`TOHOST code=1 return_value=0`.
+
+```sh
+mkdir -p "$OUT"
+cp -R examples/pypeline/riscv "$OUT/my_soc"
+./src/pypelinec "$OUT/my_soc/top.py" --sim --comb --run all --out_dir "$OUT/native"
+```
+
+## Where to make changes
+
+| File in your copy | What to change |
+|---|---|
+| [`top.py`](top.py) | External pins, UART bit period and simulation checkers. |
+| [`hardware/soc.py`](hardware/soc.py) | Memory regions, peripheral registration and firmware selection. Its `core_main` wires device status and incoming streams to the CPU, then routes controls and outgoing streams back. Board wrappers read halt, PC and exit code on `cpu_status`. |
+| [`hardware/`](hardware/) | Each peripheral's register types and hardware live together. Follow the [cycle counter and reset](hardware/clock.py), [GPIO](hardware/gpio.py), [population count](hardware/compute.py), [FIFO loopback](hardware/fifo_loopback.py) or [UART console](hardware/console.py). |
+| [`software/`](software/) | Complete C applications, selected with `-D DEMO=name`. To add one, create `software/name.c` and add `name` to the `DEMO` choices in `hardware/soc.py`. The build generates `mem_map.h` from the same device declarations as the hardware. |
+
+For a small peripheral you can follow end to end, compare the
+[population-count hardware](hardware/compute.py) with the
+[firmware that writes an operand and checks the result](software/compute.c).
+Each peripheral declares its own `@MAIN` except the console, whose caller supplies
+the bit period and calls it from the top's console `@MAIN`.
+
+The [RV32I core](../../../include/pypeline/riscv/single_cycle.py) and reusable
+drivers such as the [console driver](../../../include/pypeline/cpu/console.h)
+come from the Pypeline installation. The [library guide](../../../include/pypeline/riscv/pypeline_riscv_guide.md)
+describes the core port, address map, reset behavior and custom firmware.
+
+## Example commands
+
+These commands use the repository copy. Substitute the path to your own
+`top.py` when working on a copy.
 
 | Run | Command |
 |---|---|
@@ -24,41 +68,6 @@ needs cocotb. See the repository's [tool setup](../../../docs/README.md#set-up-y
 | Build the UART echo design | `./src/pypelinec examples/pypeline/riscv/top.py --comb --no_synth -D DEMO=echo --out_dir "$OUT/echo"` |
 | Synthesize with sky130 timing | `./src/pypelinec examples/pypeline/riscv/top.py --comb --syn_tool device_models --out_dir "$OUT/synth"` |
 | Synthesize the checksum demo for Arty A7-35T | `./src/pypelinec examples/pypeline/riscv/top.py --comb --part xc7a35ticsg324-1l --syn_tool vivado --out_dir "$OUT/arty-demo"` |
-| Run one ISA test in the upstream `p` environment | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D ISA_TEST=rv32ui/add --out_dir "$OUT/isa"` |
-| Run an ISA test in the trap-free environment, without traps | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D WITH_TRAPS=0 -D ISA_TEST=rv32ui/add --out_dir "$OUT/isa-no-traps"` |
-| Run a machine-mode CSR test | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D ISA_TEST=rv32mi/csr --out_dir "$OUT/isa-csr"` |
-| Run an exported ELF | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D FIRMWARE="$OUT/firmware/fw.elf" --out_dir "$OUT/elf"` |
-
-## Files
-
-- [`soc.py`](soc.py): the build parameters, the memory map, the firmware
-  selection and the core's `core_main`, shared by every top. The `cpu_status`
-  wire carries halt, PC and exit code to the tops. The core
-  factory takes the built map, so `core_main` passes device status and
-  incoming stream signals as `core(mem_map_inputs=...)` and connects the
-  controls and outgoing stream signals from `cpu.mem_map_outputs`.
-- [`top.py`](top.py): the simulation top. It adds the `rst`, gpio and UART
-  pins, the `passed` output and the simulation checkers.
-- One file per device beside the core. Each holds its registers, hardware
-  and global wires that `core_main` connects to the memory map.
-  The device's pins are wires too, which each top connects to its own pins:
-  - [`clock.py`](clock.py): the `rst` reset wire and the `cpu_clock` cycle
-    counter;
-  - [`gpio.py`](gpio.py): the `leds`, `buttons` and `switches` wires;
-  - [`compute.py`](compute.py): a population count;
-  - [`fifo_loopback.py`](fifo_loopback.py): a FIFO between the `fifo_in` and
-    `fifo_out` handshake registers;
-  - [`console.py`](console.py): the UART console on `uart_txd` and `uart_rxd`.
-    Each top sets the bit period and calls the console device from its own
-    `@MAIN`. The other devices declare their `@MAIN`s in their own modules.
-- The board tops' run report: [`run_report.py`](run_report.py) counts the
-  executed cycles and folds their PCs into a signature,
-  [`report_vga.py`](report_vga.py) shows it on a VGA monitor and
-  [`report_uart.py`](report_uart.py) sends it as a line on a UART.
-- [`software/`](software/): the C programs `DEMO` selects.
-
-The board tops run the same core on an FPGA board:
-[Arty A7-100T](../arty/riscv/README.md) and [pico-ice](../pico_ice/riscv/README.md).
 
 ## Programs
 
@@ -102,6 +111,15 @@ cp -a "$OUT/export/software/firmware" "$OUT/firmware"
 make -C "$OUT/firmware" dump-code
 ```
 
+## ISA tests and prebuilt firmware
+
+| Run | Command |
+|---|---|
+| Run one ISA test in the upstream `p` environment | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D ISA_TEST=rv32ui/add --out_dir "$OUT/isa"` |
+| Run an ISA test in the trap-free environment, without traps | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D WITH_TRAPS=0 -D ISA_TEST=rv32ui/add --out_dir "$OUT/isa-no-traps"` |
+| Run a machine-mode CSR test | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D ISA_TEST=rv32mi/csr --out_dir "$OUT/isa-csr"` |
+| Run an exported ELF | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D FIRMWARE="$OUT/firmware/fw.elf" --out_dir "$OUT/elf"` |
+
 ## FPGA fit example
 
 The example exposes a `passed` output for every firmware selection. It goes
@@ -120,5 +138,11 @@ Read utilization and timing in the tool log under the output directory's
 command reports synthesis timing. These part builds use unconstrained pins.
 To program a board, use a board top, which connects the board's pins.
 
-The [library guide](../../../include/pypeline/riscv/pypeline_riscv_guide.md)
-describes the port, address map, reset behavior and custom firmware.
+## Board bring-up
+
+Both board tops can add a run report: a cycle count, a PC signature, and the
+exit code and halt PC, to compare with simulation. The Arty always builds it
+and shows the values on RGB LED 0 and VGA. The pico-ice builds it for ISA tests
+only (`-D RUN_REPORT=0` or `1` overrides that) and sends the values over UART.
+The portable `top.py` runs independently of this hardware. See the [Arty port map](../arty/riscv/README.md#vivado)
+and the [pico-ice commands](../pico_ice/riscv/README.md#commands) for the bench builds.

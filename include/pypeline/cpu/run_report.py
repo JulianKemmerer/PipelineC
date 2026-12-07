@@ -1,6 +1,7 @@
 """The run report: the halt, exit code, cycle count, signature and PC of a run.
 
-A debug block called by the board tops with the core's halt, PC and exit code.
+Call from a MAIN with reset_registers="all", passing its active-high reset
+and the core's halt, PC and exit code.
 
 From the reset release, every cycle before the first halt cycle executes one
 instruction, and the halt cycle executes the store to tohost. The report
@@ -27,7 +28,6 @@ same instructions, up to a 2^-32 chance of aliasing.
 
 from typing import NamedTuple
 from pypeline import *
-import clock
 
 # The CRC-32 polynomial, without its x^32 term.
 MISR_POLY = 0x04C11DB7
@@ -56,14 +56,16 @@ def misr_step(signature: uint32_t, pc: uint32_t) -> uint32_t:
 # A register that is read after its assignment gives the assigned value, so
 # rv carries this cycle's values and the halt cycle already shows the result.
 @hw_func
-def run_report(halt: uint1_t, pc: uint32_t, exit_code: uint32_t) -> run_report_t:
+def run_report(
+    rst: uint1_t, halt: uint1_t, pc: uint32_t, exit_code: uint32_t
+) -> run_report_t:
     halted: Reg[uint1_t]
     saved_exit_code: Reg[uint32_t]
     cycles: Reg[uint32_t]
     signature: Reg[uint32_t]
     saved_pc: Reg[uint32_t]
     rv: run_report_t
-    rv.running = ~halted & ~clock.rst
+    rv.running = ~halted & ~rst
     if ~halted:
         saved_exit_code = exit_code
         cycles += 1

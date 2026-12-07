@@ -1,6 +1,6 @@
 """The single-cycle core with its memory map, firmware and devices.
 
-The simulation top, top.py, and the board tops in examples/pypeline/arty/riscv
+The example entry point, ../top.py, and the board tops in examples/pypeline/arty/riscv
 and examples/pypeline/pico_ice/riscv import this module. It holds the build
 parameters, the memory map, the firmware selection and the core's MAIN. Each
 device beside the core has its own file with its registers and hardware,
@@ -26,7 +26,7 @@ physical ISA test environment, and compiles C with Zicsr and WITH_TRAPS
 defined. -D WITH_TRAPS=0 builds the core without traps, where ECALL and EBREAK
 halt.
 
-The C programs are in software/.
+The C programs are in ../software/.
 """
 
 from pathlib import Path
@@ -45,11 +45,11 @@ from riscv.isa_tests import (
 )
 from riscv.single_cycle import make_rv32i_single_cycle_core
 from riscv.tohost import make_tohost_device
-import clock
-import compute
-import console
-import fifo_loopback
-import gpio
+import hardware.clock as clock
+import hardware.compute as compute
+import hardware.console as console
+import hardware.fifo_loopback as fifo_loopback
+import hardware.gpio as gpio
 
 
 @struct
@@ -147,8 +147,9 @@ elif ISA_TEST:
         mem_map=mm,
     )
 else:
+    software = Path(__file__).resolve().parents[1] / "software"
     fw = firmware.build(
-        sources=(Path(__file__).parent / "software" / f"{DEMO or 'checksum'}.c",),
+        sources=(software / f"{DEMO or 'checksum'}.c",),
         layout=layout,
         # Constants of blinky.c and loopback.c.
         defines=(

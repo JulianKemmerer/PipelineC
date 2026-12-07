@@ -302,12 +302,15 @@ Four rules keep each run one command:
   - `cpu/mem_map.py`: the map builder, register devices and C header.
   - `cpu/console.py` connects the byte handshakes, FIFOs and UART lanes.
     `cpu/console.h` and `cpu/console.c` expose the firmware console.
+  - `cpu/run_report.py`: the [run report](#run-report) of a core's halt, PC and exit
+    code for board bring-up, with its UART line (`cpu/run_report_uart.py`) and VGA
+    display (`cpu/run_report_vga.py`).
 - `include/pypeline/uart/uart_mac.py` provides reusable TX and RX MACs,
   alongside the other interface libraries.
-- `examples/pypeline/riscv/`: the top level, one file per device beside the core, and
-  the demo firmware in `software/`; from M5, the board wrappers and Makefiles; from M6,
-  board tops that import the board modules of `include/pypeline/board/` instead
-  ([bitstream planning](bitstream_planning.md#pins-in-board-modules)).
+- `examples/pypeline/riscv/`: the top level `top.py`, `hardware/` with `soc.py` and one
+  file per device beside the core, and the demo firmware in `software/`; from M5, the
+  board wrappers and Makefiles; from M6, board tops that import the board modules of
+  `include/pypeline/board/` instead ([bitstream planning](bitstream_planning.md#pins-in-board-modules)).
 - Tests: fixtures in `src/tests/pypeline_tests/inst/`, registered as
   [RISC-V CPU coverage](pypeline_TESTS.md#risc-v-cpu-coverage) describes.
   Firmware tests use a callable `Test.requires` check that shares gcc discovery
@@ -1155,10 +1158,12 @@ treats as a timing loop, cause unknown).
   example's Makefile and `top.sv`, at the PLL's lowest rate, 16 MHz
   ([Clocks, reset and pins](#clocks-reset-and-pins)). An image that does not fit gets its
   utilization recorded; the registered-read core it would need is deferred.
-- **Shared code:** the memory map, the devices and the firmware selection move out of
-  `examples/pypeline/riscv/top.py` into `soc.py`, which the simulation top and both
-  board tops import. The core's halt, PC and exit code reach the tops through
-  `soc.cpu_status`. Each board top that uses the run report passes those fields to it.
+- **Shared code:** [`examples/pypeline/riscv/top.py`](../examples/pypeline/riscv/top.py)
+  is the portable design entry point. It and both board tops import
+  [`hardware/soc.py`](../examples/pypeline/riscv/hardware/soc.py), which assembles the
+  memory map and devices and selects the firmware. The core's halt, PC and exit code
+  reach the tops through `soc.cpu_status`. Each board top that uses the run report
+  passes those fields and the board reset to it.
   Each board top adds `examples/pypeline/riscv` to `sys.path`. The devices' pins become
   `Wire`s, which the simulation top connects to its own ports and each board top to the
   board's pins. The clock and the reset come from the top too, and M5 keeps
@@ -1210,7 +1215,9 @@ The board tops leave the unused devices' pins undriven.
 ### Building and programming
 
 `-D DEMO=...` or `-D ISA_TEST=...` selects the program, as for the simulation top. The
-board READMEs give the command for each test.
+board READMEs give the command for each test. The Arty top always builds the
+[run report](#run-report). The pico-ice top builds it for ISA tests only, and
+`-D RUN_REPORT=0` or `1` overrides that.
 
 **Arty.** From the repository root:
 
@@ -1274,13 +1281,13 @@ rebuilt and programmed with the command in the pico-ice README.
   in 3,294 LUTs (336 of them distributed RAM), 789 registers and no block RAM or DSPs,
   with no `TIMING LOOPS!` message (Vivado 2019.2 out-of-context synthesis, working
   tree based on `953a493a`). The `787c89bc` baseline and the hardware-function map
-  reproduce those figures. Its current build
-  estimates 44.82 MHz with 3,306 LUTs (336 distributed RAM), 796 registers,
-  no block RAM or DSPs and no timing-loop diagnostic (Vivado 2019.2, working tree
-  based on `2efc69b4`). The wizard's lock, `clks_ready`, comes in as
-  `pll_locked` and becomes the reset through
-  two registers, as `lock_sync` does in `examples/pypeline/arty/top.py`. No button
-  resets the CPU.
+  reproduce those figures. The same test estimates 44.82 MHz with 3,306 LUTs
+  (336 distributed RAM), 796 registers, no block RAM or DSPs and no timing-loop
+  diagnostic on the working tree based on `2efc69b4`, and 44.82 MHz with 3,321 LUTs
+  (336 distributed RAM) and 796 registers on the working tree based on `178b383d`.
+  The wizard's lock, `clks_ready`, comes in as `pll_locked` and becomes the reset
+  through two registers, as `lock_sync` does in `examples/pypeline/arty/top.py`. No
+  button resets the CPU.
 - **pico-ice clock and reset:** the example's PLL in `top.sv` at its lowest output,
   `PLL_CLK_MHZ=16.0`: `icepll -i 12 -o 12` stops with "PLL output frequency 12.000 MHz
   is outside range 16 MHz - 275 MHz", and for 16 MHz it achieves 15.938 MHz. The reset
@@ -1307,8 +1314,8 @@ rebuilt and programmed with the command in the pico-ice README.
   The console's UART stays inside the top, with no pins.
 - **pico-ice pins,** named after `ice40.pcf`'s:
   - the RGB LED, `ICE_39` to `ICE_41` (active low), from the `gpio` control register,
-    or from the [run report](#run-report) in ISA test builds;
-  - the console's UART on `ICE_25` (TX) and `ICE_27` (RX). In ISA test builds the run
+    or from the [run report](#run-report) when enabled;
+  - the console's UART on `ICE_25` (TX) and `ICE_27` (RX). In report builds the run
     report takes the TX pin after a halt;
   - `pll_clk` and `pll_locked` from the PLL in `top.sv`.
 
@@ -1316,9 +1323,9 @@ rebuilt and programmed with the command in the pico-ice README.
 
 ### Run report
 
-One small block in each board top, the run report, brings most results back. A program
-is then checked the same way in simulation and on both boards. From the reset release,
-the report holds:
+Both board tops can call the shared [run report](../include/pypeline/cpu/run_report.py)
+to bring results back. A program is then checked the same way in simulation and on both
+boards. From the reset release, the report holds:
 
 - the halt flag and the tohost exit code;
 - the cycle count: the cycles that execute an instruction, the halt cycle (the store
@@ -1337,8 +1344,8 @@ in the same number of cycles, up to a 2<sup>-32</sup> chance of signature aliasi
 "The same firmware runs in simulation and on the board" becomes a comparison, not a
 pass/fail light.
 
-The report reads only the core's `halt` and `pc` outputs and the mailbox's exit code,
-so the core does not change. It is a debug block of the board tops: the core's fit and
+The report reads the active-high reset, the core's `halt` and `pc` outputs and the
+mailbox's exit code, so the core does not change. It is a debug block of the board tops: the core's fit and
 synthesis tests leave it out
 ([Measure the design, not its testbench](../AGENTS.md#writing-pypeline-designs-and-libraries)).
 
@@ -1347,9 +1354,9 @@ synthesis tests leave it out
   the signature as eight hex digits each. The digits come from a 16-glyph font ROM with
   no frame buffer, on a background in the LED's colors. A program that hangs shows the
   PCs of its loop.
-- **pico-ice:** only ISA test builds carry the report, which the blink and echo
-  programs don't need. In those builds the RGB LED shows the report's colors in place
-  of `gpio`'s LED bits, which the ISA programs don't use. After the halt, the report
+- **pico-ice:** ISA test builds enable the report by default. Blink and echo use GPIO
+  and the console by default. With the report enabled the RGB LED shows its colors in
+  place of `gpio`'s LED bits, which the ISA programs don't use. After the halt, the report
   sends one text line with the same four values on the UART TX pin, which the console
   no longer uses, and repeats it about once a second, because a terminal is usually
   opened after `make prog_pico`.
@@ -1413,8 +1420,7 @@ in 3,961 of 5,280 logic cells (75%) and 2 of 30 block RAMs, at 9.63 MHz. The run
 `open_tools` on the UP5K SG48 at commit `6d86de7b`, with Yosys 0.48+51, nextpnr-ice40
 0.7-142, seed 1 and unconstrained pins, as in M4. The `lui` fit build uses 1,817
 cells. Where the extra cells go is not analyzed yet; one difference is that the echo's
-code writes ten registers. The run report is built only for ISA programs, so the
-echo's build carries none.
+code writes ten registers. The measured echo build carries no run report.
 
 **Fits.** Each pico-ice program, built with the commands of
 [Building and programming](#building-and-programming) to `gateware.bin`, places on the
@@ -1458,9 +1464,10 @@ map places in 2,378 cells at 10.56 MHz. Both netlists have 667 flip-flops (19
 `SB_DFF`, 329 `SB_DFFE`, 95 `SB_DFFESR` and 224 `SB_DFFSR`) and one block
 RAM. The networks entering ABC have 2,054 inputs and 2,928 outputs, with
 19,566 AND gates in the baseline and 19,570 in the hardware-function map.
-Mapped LUTs fall from 1,839 to 1,813. Currently, the same unconstrained registration
-places in 2,362 cells with one block RAM at 10.48 MHz (working tree based on
-`2efc69b4`).
+Mapped LUTs fall from 1,839 to 1,813. The same unconstrained `rv32ui/lui`
+registration uses one block RAM and places in 2,362 cells at 10.48 MHz on
+the working tree based on `2efc69b4`, and in 2,412 cells at 10.88 MHz on the
+working tree based on `178b383d`.
 
 These cell counts move by several percent with changes that keep the logic. M4's
 `riscv_fit_pico_ice` build gives 1,722 cells (12.27 MHz) before M5 moved the shared

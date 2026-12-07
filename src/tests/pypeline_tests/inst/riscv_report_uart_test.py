@@ -5,23 +5,18 @@ The board tops' native runs end at the halt, before the pico-ice top sends its
 report line, so this test runs the report alone. stand_in_core plays a core's
 status from the reset release: a PC that steps by 4 from BASE_PC, then in
 cycle HALT_CYCLE a halt with EXIT_CODE that holds. The run report
-(examples/pypeline/riscv/run_report.py) counts and signs those cycles, and
-report_uart.make_report_uart sends its line at divisor 2, repeated
+(cpu.run_report) counts and signs those cycles, and
+cpu.run_report_uart.make_report_uart sends its line at divisor 2, repeated
 REPEAT_CYCLES after each line ends. A UART checker (uart_text_design.py) reads
 two lines back and compares them with the text computed here from the
 report's rule. EXIT_CODE and the halt PC hold all 16 hex digits.
 """
 
-import sys
-from pathlib import Path
-
 from pypeline import MAIN, Input, Reg, Wire, make_reset, sim_assert, sim_finish
 from pypeline import uint1_t, uint32_t
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "examples/pypeline/riscv"))
-import clock
-import report_uart
-import run_report
+import cpu.run_report as run_report
+import cpu.run_report_uart as report_uart
 from uart_text_design import make_text_check
 
 # The UART divisor and the gap between lines, both short for simulation.
@@ -53,20 +48,15 @@ report_tx = report_uart.make_report_uart(
 )
 check_text = make_text_check(expected_line() * 2, CLKS_PER_BIT)
 
-# Pulsed in cycle 0 by both simulators and copied to clock.rst.
+# Pulsed in cycle 0 by both simulators.
 rst: Input[uint1_t] = make_reset()
 # The report's TX bit, to the checker.
 uart_txd: Wire[uint1_t]
 
 
-@MAIN(reset=None)
-def pins():
-    clock.rst = rst
-
-
 # The halt cycle already shows the exit code, as the core's tohost register
 # does when it is read after the store.
-@MAIN(reset=clock.rst, reset_registers="all")
+@MAIN(reset=rst, reset_registers="all")
 def stand_in_core():
     cycle: Reg[uint32_t]
     pc: uint32_t = BASE_PC + (cycle << 2)
@@ -76,7 +66,7 @@ def stand_in_core():
         exit_code = EXIT_CODE
     else:
         cycle += 1
-    results = run_report.run_report(halt=halt, pc=pc, exit_code=exit_code)
+    results = run_report.run_report(rst=rst, halt=halt, pc=pc, exit_code=exit_code)
     uart_txd = report_tx(results=results)
 
 

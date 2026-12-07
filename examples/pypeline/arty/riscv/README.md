@@ -7,8 +7,9 @@ on a Digilent Arty A7-100T, in the PipelineC Arty Vivado project
 the core, its devices and the VGA output all run on it.
 
 Each program is its own bitstream, because the firmware is in the memories' contents.
-After a program halts, the board shows its run report
-([run_report.py](../../riscv/run_report.py)):
+After a program halts, the board shows its
+[run report](../../../../include/pypeline/cpu/run_report.py) on RGB LED 0 and a monitor
+([VGA display](../../../../include/pypeline/cpu/run_report_vga.py)):
 
 - **RGB LED 0** is blue while the CPU runs, green after a pass (exit code 1) and red after
   any other halt.
@@ -49,10 +50,10 @@ program, as on the simulation top:
 
 Replace `--comb --no_synth` with `--sim --comb --run all` to run the same build in native
 simulation. A program with an exit code prints its run report at the halt, which the
-board must show:
+board must show. For the checksum demo:
 
 ```
-[SIM DEBUG PRINT: .../run_report.py:74]: exit=00000001 cycles=000002AD sig=D8638AC7 pc=00000038
+exit=00000001 cycles=000002AD sig=D8638AC7 pc=00000038
 ```
 
 Blinky and the switches program never halt. Run them for a set number of cycles, such

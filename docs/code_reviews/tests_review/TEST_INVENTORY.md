@@ -2635,15 +2635,16 @@ with the expected text.
 
 Hardware fixture registered as `native_vs_vhdl_sim:riscv_report_uart_test`. A
 stand-in core calls the board tops' run report with scripted status, and a UART
-checker reads two of `report_uart.py`'s repeated lines back against the text
-computed from the report's rule.
+checker reads two of `cpu/run_report_uart.py`'s repeated lines back against the
+text computed from the report's rule.
 
 ### inst/riscv_report_vga_test.py
 
 Python wrapper registered as `native_sim:riscv_report_vga_test`. It calls
-`report_vga.report_pixel` with `sim_call` to check every font pixel of 32 digits,
-the backgrounds and blanking, and writes one frame as a PNG. It supplies report
-records directly and runs without firmware or a RISC-V compiler.
+`cpu/run_report_vga.py`'s `report_pixel` with `sim_call` to check every font
+pixel of 32 digits, the backgrounds and blanking, and writes one frame as a PNG.
+It supplies report records directly and runs without firmware or a RISC-V
+compiler.
 
 ### inst/self_timed_factory_test.py
 

@@ -2,7 +2,7 @@
 # pyright: reportUndefinedVariable=none
 """pico-ice board top: the single-cycle RISC-V core, with small programs.
 
-examples/pypeline/riscv/soc.py holds the core, its memory map, its devices
+examples/pypeline/riscv/hardware/soc.py holds the core, its memory map, its devices
 and the firmware selection (`-D DEMO=...`, `-D ISA_TEST=...`). This top runs
 them on the pico-ice: the ports carry the pin names of ../top.sv and
 ../ice40.pcf, which the Makefile builds with. See README.md for the commands
@@ -16,10 +16,11 @@ and the bench checklist.
   use the same bit period derived from PLL_CLK_MHZ.
 - The RGB LED shows gpio LED bits 0 to 2 (red, green, blue). Buttons and
   switches read 0.
-- With `-D ISA_TEST=...`, the run report (run_report.py) takes over both: the
+- With RUN_REPORT enabled, the run report takes over both: the
   RGB LED is blue while the CPU runs, green after a pass (exit code 1) and red
   after any other halt, and after the halt the TX pin repeats the report's
-  line about once a second (report_uart.py). Other programs carry no report.
+  line about once a second (include/pypeline/cpu/run_report_uart.py). ISA
+  tests enable it by default.
 """
 
 import sys
@@ -32,12 +33,10 @@ from uart.uart_mac import uart_clks_per_bit
 RISCV_EXAMPLE_DIR = str(Path(__file__).resolve().parents[2] / "riscv")
 if RISCV_EXAMPLE_DIR not in sys.path:
     sys.path.insert(0, RISCV_EXAMPLE_DIR)
-import clock
-import console
-import gpio
-import report_uart
-import run_report
-import soc
+import hardware.clock as clock
+import hardware.console as console
+import hardware.gpio as gpio
+import hardware.soc as soc
 
 # The board's pins.
 import board.pico_ice.rgb_led as led_pins
@@ -83,9 +82,16 @@ def board_inputs():
     gpio.switches = 0
 
 
-if soc.ISA_TEST:
+if param(
+    "RUN_REPORT",
+    default=bool(soc.ISA_TEST),
+    help="Show the run report on the UART and RGB LED",
+):
+    from cpu.run_report import run_report
+    from cpu.run_report_uart import make_report_uart
+
     # The report's line, about once a second.
-    report_tx = report_uart.make_report_uart(
+    report_tx = make_report_uart(
         clks_per_bit=UART_DIVISOR, repeat_cycles=int(PLL_CLK_MHZ * 1e6)
     )
 
@@ -94,8 +100,8 @@ if soc.ISA_TEST:
     @MAIN(pll_clk, reset_registers="all")
     def report_outputs():
         cpu = soc.cpu_status
-        results = run_report.run_report(
-            halt=cpu.halt, pc=cpu.pc, exit_code=cpu.exit_code
+        results = run_report(
+            rst=clock.rst, halt=cpu.halt, pc=cpu.pc, exit_code=cpu.exit_code
         )
         line_tx = report_tx(results=results)
         uart_pins.tx = console.uart_txd

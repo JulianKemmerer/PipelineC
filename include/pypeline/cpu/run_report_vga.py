@@ -1,28 +1,28 @@
 # pyright: reportInvalidTypeForm=none
-"""The run report as hex digits on a 640x480 VGA monitor, for the Arty board top.
+"""The run report as hex digits on a 640x480 VGA monitor.
 
 Four rows of eight hex digits, in the order of the report's UART line: the
 exit code, the cycle count, the signature and the PC. The digits are white,
 drawn from a 16-glyph 8x8 font at four times its size, with no frame buffer:
 each pixel looks up its digit and font bit as the beam passes. The background
-shows the run state, as RGB LED 0 does: dim blue while the CPU runs, green
-after a pass (exit code 1) and red after any other halt. A program that hangs
-shows the PCs of its loop.
+shows the run state, as the board tops' RGB LEDs do: dim blue while the CPU
+runs, green after a pass (exit code 1) and red after any other halt. A program
+that hangs shows the PCs of its loop.
 
-`report_pixel` is the pure pixel function. `report_vga_main` runs it on the
-640x480 timing, whose 25 MHz pixel clock is the CPU's clock, and drives the
-VGA PMOD on JA and JB (board.arty.vga_pmod_ja_jb).
+`report_pixel` is the pure pixel function. `report_vga` runs it on its own
+640x480 timing and returns the 12-bit VGA pins, such as
+board.arty.vga_pmod_ja_jb's `vga_pmod`. Call it from a MAIN on the timing's
+pixel clock, PIXEL_CLK_MHZ (25 MHz).
 """
 
 from typing import NamedTuple
 from pypeline import *
 from vga.types import vga_12bpp_t, vga_pos_t
 from vga.timing import make_vga_timing, VGA_640_480
-import board.arty.vga_pmod_ja_jb as board_vga
-import run_report
+from cpu.run_report import run_report_t
 
-# From the Arty board top to the VGA renderer.
-results: Wire[run_report.run_report_t]
+# The pixel clock of the 640x480 timing, which the caller's MAIN must run on.
+PIXEL_CLK_MHZ = VGA_640_480.pixel_clk_mhz
 
 # Each glyph is 5x7 pixels, drawn in columns 1 to 5 and rows 0 to 6 of its
 # 8x8 cell, so neighboring digits and rows keep a gap.
@@ -86,9 +86,7 @@ class rgb_t(NamedTuple):
 
 
 @hw_func
-def report_pixel(
-    pos: vga_pos_t, active: uint1_t, values: run_report.run_report_t
-) -> rgb_t:
+def report_pixel(pos: vga_pos_t, active: uint1_t, values: run_report_t) -> rgb_t:
     """The color of the screen pixel at pos, black outside the active area.
 
     The report parameter is not named `report`, a VHDL reserved word: a
@@ -141,14 +139,13 @@ def report_pixel(
     return rv
 
 
+# The 640x480 sync counters and beam position that report_vga runs on.
 vga_timing = make_vga_timing(VGA_640_480)
 
 
-# A bare MAIN: it takes the board clock of the run report it reads.
-@MAIN
-def report_vga_main():
+@hw_func
+def report_vga(results: run_report_t) -> vga_12bpp_t:
+    """The VGA pins showing results, one pixel per call."""
     sig = vga_timing()
     pixel = report_pixel(pos=sig.pos, active=sig.active, values=results)
-    board_vga.vga_pmod = vga_12bpp_t(
-        r=pixel.r, g=pixel.g, b=pixel.b, hs=sig.hsync, vs=sig.vsync
-    )
+    return vga_12bpp_t(r=pixel.r, g=pixel.g, b=pixel.b, hs=sig.hsync, vs=sig.vsync)

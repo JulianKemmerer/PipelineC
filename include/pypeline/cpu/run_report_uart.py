@@ -1,5 +1,5 @@
 # pyright: reportInvalidTypeForm=none
-"""The run report as a line on a UART, for the pico-ice board top.
+"""The run report as a line on a UART, as used by the pico-ice board top.
 
 `make_report_uart(clks_per_bit, repeat_cycles)` builds a hardware function
 from the run report to a UART TX bit. After the first halt it sends
@@ -18,7 +18,7 @@ report's values, the most significant digit first.
 from pypeline import *
 from stream import make_stream_interface
 from uart.uart_mac import make_uart_tx_mac
-import run_report
+from cpu.run_report import run_report_t
 
 # The line's labels and the report fields they show, in the sim_print order.
 _FIELDS = (
@@ -52,7 +52,7 @@ byte_stream_if_t = make_stream_interface(uint8_t)
 
 
 @hw_func
-def report_char(index: index_t, results: run_report.run_report_t) -> uint8_t:
+def report_char(index: index_t, results: run_report_t) -> uint8_t:
     """The character at `index` of the report's line."""
     codes: uint8_t[LINE_CHARS] = LINE_CODES
     code = codes[index]
@@ -85,7 +85,7 @@ def make_report_uart(clks_per_bit, repeat_cycles):
     countdown_t = make_uint_t(max(repeat_cycles - 1, 1).bit_length())
 
     @hw_func
-    def report_uart(results: run_report.run_report_t) -> uint1_t:
+    def report_uart(results: run_report_t) -> uint1_t:
         sending: Reg[uint1_t]
         index: Reg[index_t]
         countdown: Reg[countdown_t]

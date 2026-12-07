@@ -241,7 +241,7 @@ Two reproducer-quality findings, from the tree at `df682629`:
 ## 10. Harness reliability, resource limits and evidence
 
 In the working tree based on `a04f8327`, the firmware rebuild test copies the
-whole RISC-V example directory (`top.py`, its device modules and `software/`)
+whole RISC-V example directory (`top.py`, the SoC and device modules, and `software/`)
 into its scratch directory and edits `software/checksum.c` there, so the
 example's local imports and programs come with the copy. Running the example in
 place does not exercise the copy.

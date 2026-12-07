@@ -1,20 +1,18 @@
 """Run demo firmware, an ISA test or a prebuilt ELF on the single-cycle core.
 
-This is the simulation top. soc.py holds the build parameters, the memory map,
-the firmware, the core's MAIN and the devices beside it, and the board tops in
-examples/pypeline/arty/riscv and examples/pypeline/pico_ice/riscv import the
-same module. This file adds the pins, the reset pin both simulators pulse, a
-cycle deadline and the `passed` output. See soc.py for the parameters
-(`-D DEMO=...`, `-D ISA_TEST=...`, `-D WITH_TRAPS=0`, ...).
-
-The C programs are in software/.
+Build this file with pypelinec to simulate or synthesize the example. It adds
+the GPIO and UART pins, the reset pin both simulators pulse, a cycle deadline
+and the `passed` output. hardware/soc.py assembles the core and its devices
+and selects the firmware from software/, an ISA test or an ELF
+(`-D DEMO=...`, `-D ISA_TEST=...`, `-D WITH_TRAPS=0`, ...). The Arty and
+pico-ice board tops import the same hardware and supply their own pins.
 """
 
 from pypeline import *
-import clock
-import console
-import gpio
-import soc
+import hardware.clock as clock
+import hardware.console as console
+import hardware.gpio as gpio
+import hardware.soc as soc
 
 # Simulation watchdog shared by native and generated HDL runs.
 MAX_CYCLES = param(name="MAX_CYCLES", default=4020)

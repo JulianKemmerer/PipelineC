@@ -6,7 +6,7 @@ feeds the fifo_out handshake register.
 
 from pypeline import *
 from stream.stream_fifo import make_stream_fifo
-import clock
+import hardware.clock as clock
 
 # The word both handshake registers hold.
 data_t = uint32_t

@@ -18,11 +18,12 @@ in bytes) to the program.
   with no other USB serial device plugged in, that is `/dev/ttyACM1` (`/dev/ttyACM0` is
   the RP2040's own). `ls -l /dev/serial/by-id/` shows both. The top derives the
   bit period from `PLL_CLK_MHZ`, giving 138 clocks per bit at 16 MHz.
-- **An ISA test build** (`-D ISA_TEST=...`) carries the run report
-  ([run_report.py](../../riscv/run_report.py)) and gives it the RGB LED. The LED is blue
-  while the CPU runs, green after a pass (exit code 1) and red after any other halt.
-  After the halt, the TX pin sends the report as one text line, repeated about once a
-  second ([report_uart.py](../../riscv/report_uart.py)):
+- **Board bring-up** (`-D RUN_REPORT=1`) adds the
+  [run report](../../../../include/pypeline/cpu/run_report.py) and gives it the RGB
+  LED. The LED is blue while the CPU runs, green after a pass (exit code 1) and red
+  after any other halt. After the halt, the TX pin sends the report as one text line,
+  repeated about once a second
+  ([UART formatter](../../../../include/pypeline/cpu/run_report_uart.py)):
 
   ```
   exit=00000001 cycles=0000001D sig=047C7E0C pc=0000008C
@@ -31,8 +32,9 @@ in bytes) to the program.
   That is the exit code, the cycle count, the signature and the PC, eight hex digits
   each. The cycle count is the number of executed cycles, the halt cycle included. The
   signature folds in the PC of each of those cycles:
-  `sig = ((sig << 1) ^ (0x04C11DB7 if sig[31] else 0)) ^ pc`, starting from 0. Other
-  programs carry no report.
+  `sig = ((sig << 1) ^ (0x04C11DB7 if sig[31] else 0)) ^ pc`, starting from 0.
+  C programs and prebuilt ELFs default to GPIO and console. ISA tests enable
+  the report by default. Use `-D RUN_REPORT=0` for an ISA test with GPIO and console.
 
 ## Commands
 
@@ -70,10 +72,10 @@ same build runs in native simulation:
 ./src/pypelinec examples/pypeline/pico_ice/riscv/riscv_top.py --sim --comb --run all --out_dir "$OUT/pico_lui" -D PLL_CLK_MHZ=16.0 -D ISA_TEST=rv32ui/lui -D WITH_TRAPS=0 -D IMEM_SIZE=256 -D DMEM_SIZE=16
 ```
 
-An ISA test prints its run report at the halt, which the board must send:
+A report build prints its run report at the halt, which the board must send:
 
 ```
-[SIM DEBUG PRINT: .../run_report.py:74]: exit=00000001 cycles=0000001D sig=047C7E0C pc=0000008C
+exit=00000001 cycles=0000001D sig=047C7E0C pc=0000008C
 ```
 
 Blink and the echo never halt. Run them for a set number of cycles, such as
