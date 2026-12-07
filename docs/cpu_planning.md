@@ -1173,8 +1173,9 @@ treats as a timing loop, cause unknown).
   through their wires. M5 keeps the clock and the reset as the board examples have
   them, the reset coming from the PLL's lock: no new PLL, divider or wrapper, and no
   reset button. The per-board clock and PLL setup is [M6](#m6-board-level-integration)'s.
-- **Board pins from the board library:** each board top imports every pin it uses from
-  a module in `include/pypeline/board/`, and declares none itself. The ports keep the
+- **Board pins from the board library:** every pin a board top uses comes from a module
+  in `include/pypeline/board/`, which the top imports or one of its device pin files
+  does. The top declares only the clock inputs, below. The ports keep the
   names of the board's constraint file (Digilent's master `.xdc`, `ice40.pcf`), which
   M5's wrappers and constraint files connect by name. [M6](#m6-board-level-integration)
   generates the constraints from pins the modules declare
@@ -1234,7 +1235,8 @@ The top imports `board.arty.part100t`, so the build writes `<dir>/read_vhdl.tcl`
 `examples/arty/arty_100t.xpr`:
 
 1. Once: replace `top_inst`'s port map in `examples/arty/board.vhd` with the one the
-   README gives. Its formals are the `board` entity's own pin names:
+   README gives. Its formals, the generated `top`'s ports, carry the `board` entity's
+   pin names, apart from the clock inputs:
 
    ```vhdl
    top_inst : entity work.top port map (
@@ -1281,24 +1283,24 @@ rebuilt and programmed with the command in the pico-ice README.
 
 - **Arty clock and reset:** 25 MHz, the `clk_25` output of `board.vhd`'s Clocking
   Wizard (`clks_sys_clk_100`). The VGA pixel clock needs the same rate, so the CPU, its
-  devices and the screen share one clock. M4's Vivado estimates for the core, on the
-  A7-35T's `-1L` part, are 55.21 MHz (fit build) and 44.70 MHz (hello ELF). The board
-  top's own synthesis test, `riscv_board_arty` (the checksum demo with traps, the run
-  report and its VGA digits), estimates 44.82 MHz on the A7-100T, `xc7a100tcsg324-1`,
-  in 3,294 LUTs (336 of them distributed RAM), 789 registers and no block RAM or DSPs,
-  with no `TIMING LOOPS!` message (Vivado 2019.2 out-of-context synthesis, working
-  tree based on `953a493a`). The `787c89bc` baseline and the hardware-function map
-  reproduce those figures. The same test estimates 44.82 MHz with 3,306 LUTs
-  (336 distributed RAM), 796 registers, no block RAM or DSPs and no timing-loop
-  diagnostic on the working tree based on `2efc69b4`, and 44.82 MHz with 3,321 LUTs
-  (336 distributed RAM) and 796 registers on the working tree based on `178b383d`.
-  With the USB-UART pins connected, `riscv_board_arty` estimates 44.815 MHz in
-  3,385 slice LUTs (344 distributed RAM) and 847 registers, with zero block RAM
-  and DSPs (Vivado 2019.2 out-of-context synthesis on the A7-100T,
-  `xc7a100tcsg324-1`, working tree based on `388669a9`).
-  The wizard's lock, `clks_ready`, comes in as `pll_locked` and becomes the reset
-  through two registers, as `lock_sync` does in `examples/pypeline/arty/top.py`. No
-  button resets the CPU.
+  devices and the screen share one clock. The wizard's lock, `clks_ready`, comes in as
+  `pll_locked` and becomes the reset through two registers, as `lock_sync` does in
+  `examples/pypeline/arty/top.py`. No button resets the CPU.
+  - **Timing:** M4's Vivado estimates for the core, on the A7-35T's `-1L` part, are
+    55.21 MHz (fit build) and 44.70 MHz (hello ELF). The board top's own synthesis test,
+    `riscv_board_arty` (the checksum demo with traps, the run report and its VGA
+    digits), estimates 44.82 MHz on the A7-100T, `xc7a100tcsg324-1`, in 3,294 LUTs (336
+    of them distributed RAM), 789 registers and no block RAM or DSPs, with no
+    `TIMING LOOPS!` message (Vivado 2019.2 out-of-context synthesis, working tree based
+    on `953a493a`). The `787c89bc` baseline and the hardware-function map reproduce those
+    figures. The same test estimates 44.82 MHz with 3,306 LUTs (336 distributed RAM),
+    796 registers, no block RAM or DSPs and no timing-loop diagnostic on the working
+    tree based on `2efc69b4`, and 44.82 MHz with 3,321 LUTs (336 distributed RAM) and
+    796 registers on the working tree based on `178b383d`. With the USB-UART pins
+    connected, `riscv_board_arty` estimates 44.815 MHz in 3,385 slice LUTs (344
+    distributed RAM) and 847 registers, with zero block RAM and DSPs (Vivado 2019.2
+    out-of-context synthesis on the A7-100T, `xc7a100tcsg324-1`, working tree based on
+    `388669a9`).
 - **pico-ice clock and reset:** the example's PLL in `top.sv` at its lowest output,
   `PLL_CLK_MHZ=16.0`: `icepll -i 12 -o 12` stops with "PLL output frequency 12.000 MHz
   is outside range 16 MHz - 275 MHz", and for 16 MHz it achieves 15.938 MHz. The reset
