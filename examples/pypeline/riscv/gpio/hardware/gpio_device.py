@@ -43,8 +43,6 @@ def gpio_main():
 @MAIN(reset_registers="all")
 def print_leds():
     previous: Reg[uint4_t]
-    # A local copy: a bit select of a global wire, leds[3], does not elaborate yet.
-    current: uint4_t = leds
-    if current != previous:
-        sim_print(f"LEDs {current[3]}{current[2]}{current[1]}{current[0]}")
-    previous = current
+    if leds != previous:
+        sim_print(f"LEDs {leds[3]}{leds[2]}{leds[1]}{leds[0]}")
+    previous = leds

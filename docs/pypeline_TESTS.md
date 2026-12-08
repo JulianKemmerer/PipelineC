@@ -1096,12 +1096,15 @@ The remaining global wire tests:
   connections still come out in hash order (XFAIL while that bug is present).
 - `global_wire_errors_test` (`elab_introspect`) covers the ownership, direction,
   overlap and dynamic-index errors.
-- `global_wire_bit_select_{imported_bit,imported_slice,imported_store,top_first_read}_known_issue`
-  (`known_issues`, needs GHDL) compare native simulation with GHDL on
-  [`inst/global_wire_bit_select_design.py`](../src/tests/pypeline_tests/inst/global_wire_bit_select_design.py):
-  a constant bit select, slice or bit store of a global wire by its bare name, in the
-  module that declares the wire, or as a function's first read of a top-file wire,
-  stops elaboration with `ValueError: substring not found`. Each form asserts the
+- `global_wire_bit_select_test_comb` (`native_vs_vhdl_sim`, needs GHDL) is the cycle
+  diff of
+  [`inst/global_wire_bit_select_test.py`](../src/tests/pypeline_tests/inst/global_wire_bit_select_test.py):
+  constant bit selects, slices and a bit store of global wires by their bare names. It
+  covers a bit select that is a function's first read of a top-file wire, and `w[3]`,
+  `w[3:2]` and `s[3] = 1` in the imported module that declares `w` and `s`
+  (`inst/global_wire_bit_select_module_design.py`), where `env` holds the wires under
+  module-prefixed keys. Without `_bit_base_key`'s `_resolve_global_wire` step, each
+  form stops elaboration with `ValueError: substring not found`. Each form asserts the
   intended value.
 - `global_wire_unshared_readback_test_comb` (`native_vs_vhdl_sim`, needs GHDL) is the
   cycle diff of `global_wire_unshared_readback_test.py`: a readback in a design with

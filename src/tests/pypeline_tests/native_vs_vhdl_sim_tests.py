@@ -190,6 +190,9 @@ COMB_TEST_FILES = [
     ("global_wire_cond_driver_test.py", INST_DIR, []),
     ("global_wire_array_split_test.py", INST_DIR, []),
     ("global_wire_dynamic_index_write_test.py", INST_DIR, []),
+    # Bit selects, slices and a bit store of global wires by their bare names:
+    # a top-file wire's first read, and an imported module's wires.
+    ("global_wire_bit_select_test.py", INST_DIR, []),
     ("var_ref_assign_readback_test.py", INST_DIR, []),
     ("var_ref_assign_cond_loop_test.py", INST_DIR, []),
     # struct -> AXI-Stream -> struct through real GHDL: the byte-lane muxing,

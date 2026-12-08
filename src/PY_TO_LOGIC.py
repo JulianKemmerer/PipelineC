@@ -4657,6 +4657,23 @@ class FuncElaborator:
             return self._emit_var_ref_rd(ref_toks, c_type, expr)
         return self._read_ref(ref_toks, c_type, expr)
 
+    def _bit_base_key(self, python_name):
+        """The env key of the hardware value that the bare name python_name
+        names as the base of a bit select or bit store, else None. In
+        _elab_name's order: the sanitized name when env holds it (a local, a
+        parameter, a register, a global wire declared under its bare name);
+        None for an elaboration constant; then the global wire's registry key
+        from _resolve_global_wire. That key is module-prefixed in an imported
+        module, and a wire this function only reads is not in env before its
+        first read. Declares nothing. Shared by _try_elab_bit_slice (reads)
+        and _try_elab_bit_slice_assign (stores)."""
+        hw_name = _sanitize_vhdl_name(python_name)
+        if hw_name in self.env:
+            return hw_name
+        if python_name in self.const_env:
+            return None
+        return self._resolve_global_wire(python_name)
+
     def _bit_bounds(self, slc, base_desc, base_type, what):
         """(high, low) of the bit select or bit slice subscript slc on an integer
         of type base_type: x[i], x[hi:lo], or x[S] where S is a constant
@@ -4709,15 +4726,24 @@ class FuncElaborator:
         (falls through to _elab_ref_read for normal array/struct access).
         Both the bit index and slice bounds must be compile-time constants
         (_bit_bounds); a hardware index falls through too.
-        Supports bare names and struct fields accessed by attribute or name.
+        Supports bare names (locals, parameters, registers and global wires,
+        through _bit_base_key) and struct fields accessed by attribute or name.
         """
         base_node = expr.value
         if isinstance(base_node, ast.Name):
-            base_name = _sanitize_vhdl_name(base_node.id)
-            if base_name not in self.env:
+            base_key = self._bit_base_key(base_node.id)
+            if base_key is None:
                 return None
-            base_wire, base_type = self.env[base_name]
-            base_desc = base_name
+            # Test the type before _elab_name declares a global wire's read:
+            # an array or struct base is an index, read on the ref path.
+            if base_key in self.env:
+                base_type = self.env[base_key][1]
+            else:
+                base_type = self.parser_state.global_vars[base_key].type_name
+            if not _ctype_is_int(base_type):
+                return None
+            base_wire, base_type = self._elab_name(base_node)
+            base_desc = base_node.id
         elif isinstance(base_node, ast.Attribute) or (
             isinstance(base_node, ast.Subscript)
             and isinstance(self._try_eval_const(base_node.slice), str)
@@ -4816,14 +4842,18 @@ class FuncElaborator:
         base_node = target.value
         if not isinstance(base_node, ast.Name):
             return False
-        x_name = _sanitize_vhdl_name(base_node.id)
-        if x_name not in self.env:
+        # A global wire this function writes is in env from the start
+        # (_declare_global_write_wire), under its registry key.
+        x_name = self._bit_base_key(base_node.id)
+        if x_name is None or x_name not in self.env:
             return False
         old_wire, base_type = self.env[x_name]
         if not _ctype_is_int(base_type):
             return False
 
-        bounds = self._bit_bounds(target.slice, x_name, base_type, "Bit-slice assign")
+        bounds = self._bit_bounds(
+            target.slice, base_node.id, base_type, "Bit-slice assign"
+        )
         if bounds is None:
             # x[i] = y with a hardware i. Returning False would send the integer
             # on to _emit_var_ref_assign, which would index it as an array.

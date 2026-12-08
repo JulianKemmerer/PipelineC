@@ -3389,8 +3389,9 @@ is not involved; it is `None` for a sub-file function reached through
   even when some other module's wire key is literally spelled `i`.
 
 `_elab_name` (step 3 global wire path), `_elab_assign` (const-bypass check and
-ref_toks normalization), and `_elab_ref_read` (base-var normalization) all call
-`_resolve_global_wire` so that compound and indexed accesses also resolve correctly.
+ref_toks normalization), `_elab_ref_read` (base-var normalization) and `_bit_base_key`
+(the base of a bit select or bit store) all call `_resolve_global_wire` so that compound,
+indexed and bit accesses also resolve correctly.
 
 ### Function name mangling
 
@@ -4185,8 +4186,15 @@ constant bounds (`_try_resolve_int_constant`), and `x[S]` with `S` a constant
 and it checks them against the base's width. A non-slice index that does not fold to a
 constant (a hardware value) returns `None`.
 Both bare names (`x[hi:lo]`) and attribute-chain expressions (`s.field[hi:lo]`) are handled
-by `_try_elab_bit_slice`: the base is elaborated first to obtain its wire and scalar type,
-then the slice submodule is emitted, `<type>_<hi>_<lo>` (`uint32_15_0`). A hardware index
+by `_try_elab_bit_slice`: the base's wire and scalar type come first (an attribute chain is
+elaborated for them), then the slice submodule is emitted, `<type>_<hi>_<lo>`
+(`uint32_15_0`). `_bit_base_key` finds a bare name in `_elab_name`'s order: in `env` under
+its sanitized name, then, unless it is an elaboration constant, as a global wire through
+`_resolve_global_wire`, whose key is module-prefixed in an imported module. A wire the
+function only reads has no `env` entry before its first read, so its type comes from
+`parser_state.global_vars`. Only an integer base is then read through `_elab_name`, which
+declares the wire's read and records it in `global_wire_read_paths`; an array or struct
+base is left to the ref path. A hardware index
 falls through to `_elab_ref_read`, which does not support it on an integer
 ([#362](https://github.com/JulianKemmerer/PipelineC/issues/362)).
 
@@ -4200,9 +4208,10 @@ x[3] = b      # write bit 3 of x with the uint1_t b
 `_try_elab_bit_slice_assign`, called from `_elab_assign` for a subscript target, creates a
 new alias wire for `x` via a `bit_assign` instance, `<type>_<rhs_type>_<lo>`
 (`uint32_uint16_0`), that takes the old `x` wire and `y` and produces an updated value.
-`x` is a bare name in `env`: a local, a parameter, a register, or a global wire the
-function has written. A single bit is a one-bit slice, so `x[3] = b` and `x[3:3] = b`
-build the same instance. `y` must be exactly as wide as the slice. A hardware index
+`x` is a bare name that `_bit_base_key` finds in `env`: a local, a parameter, a register,
+or a global wire the function writes, which `_declare_global_write_wire` puts in `env`
+under its registry key before the body is elaborated. A single bit is a one-bit slice, so
+`x[3] = b` and `x[3:3] = b` build the same instance. `y` must be exactly as wide as the slice. A hardware index
 (`_bit_bounds` returns `None`) is an `ElaborationError` that names the store and suggests
 splitting the value with `uint_to_array_le`. A field or element base (`s.f[3:0] = v`)
 is not handled here: its slice reaches `_emit_var_ref_assign` as a variable index, which
@@ -6684,7 +6693,7 @@ VHDL basic identifiers are more restrictive than Python identifiers:
 - **Implicit local declarations** (`_elab_assign`): `base_var` from `_parse_ref_toks` is registered via `_hw_name`.
 - **All path reads/writes** (`_parse_ref_toks`): the base `ast.Name.id` is passed through `_hw_name`.
 - **Bare name reads** (`_elab_name`): sanitized before `env` lookup.
-- **Bit-slice reads/assigns** (`_try_elab_bit_slice`, `_try_elab_bit_slice_assign`): base name sanitized before `env` lookup.
+- **Bit-slice reads/assigns** (`_try_elab_bit_slice`, `_try_elab_bit_slice_assign`, through `_bit_base_key`): base name sanitized before `env` lookup.
 - **For-loop prefix** (`_elab_for`): every loop-target leaf name sanitized for the `loop_instance_prefix` string (but each also kept raw in `const_env` so elaboration-time `eval()` still resolves it) — the iteration ordinal alongside it needs no sanitization, being already a plain non-negative int.
 - **Global `Wire[T]`** (`_discover_global_wires`): auto-mangled with a stderr warning (internal wires have no constraint-file dependency).
 - **Global `Input[T]` / `Output[T]`** (`_discover_global_wires`): **`ElaborationError`** — these names appear in VHDL entity ports that must match XDC/SDC constraint files exactly; silent renaming would break synthesis.
