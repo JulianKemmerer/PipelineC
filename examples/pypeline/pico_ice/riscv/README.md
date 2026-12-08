@@ -56,9 +56,10 @@ make prog_pico
 
 `--timing-allow-fail` lets `nextpnr` write the bitstream although its timing estimate
 for the core is below 16 MHz
-([CPU planning](../../../../docs/cpu_planning.md#clocks-reset-and-pins)); the bench
-shows whether the chip runs at 16 MHz. A clock too fast for the core shows as a hang,
-garbled serial text or a report line that differs from the one above.
+([CPU planning](../../../../docs/cpu_planning.md#single-cycle-baselines)). On the bench,
+the chip runs these three programs correctly at 15.938 MHz. A clock too fast for the
+core shows as a hang, garbled serial text or a report line that differs from the one
+above.
 
 Each `make clean all` replaces the previous design's build in this directory,
 `gateware.bin` included.

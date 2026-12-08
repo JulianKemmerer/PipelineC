@@ -1277,7 +1277,7 @@ Every test that compiles firmware requires the RISC-V gcc and skips without it
 `--category native_sim -k riscv` and `--category native_vs_vhdl_sim -k riscv`
 select the native and comparison sets. A comparison runs its native simulation too, so
 a change that needs GHDL runs only the comparison set.
-[Measured cost](cpu_planning.md#isa-tests).
+[Measured cost](cpu_planning.md#simulation-and-test-cost).
 
 ## pico-ice example coverage
 
