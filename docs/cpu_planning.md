@@ -336,7 +336,7 @@ Four rules keep each run one command:
 | [M2](#m2-machine-mode-traps-and-csrs) | Optional machine-mode CSRs, ECALL, EBREAK, MRET and exception traps | Diagram layout for a two-way pair with Feedback | Done. The unmodified riscv-tests `p` environment passes with `rv32ui` and the supported `rv32mi` set in native simulation and GHDL |
 | [M3](#m3-memory-mapped-control-and-status-registers) | Memory map with struct registers for LEDs, buttons and a cycle counter; handshake registers (`MM_STREAM`) for FIFOs; C header export with the polling helpers | Nothing: [#382](https://github.com/JulianKemmerer/PipelineC/issues/382), which it needed, is fixed | Done. Firmware reads and writes every field of the mapped structs, checked field by field, and the FIFO loopback through handshake registers passes, in native simulation and GHDL |
 | [M4](#m4-console-and-uart) | Console MMIO device, UART and firmware library | Nothing (#382 is fixed) | Done. Hello prints in native simulation, and the hello and echo UART tests agree with GHDL cycle by cycle |
-| [M5](#m5-hardware-bring-up) | Arty bring-up with results on LEDs and a VGA monitor, then pico-ice blink and UART echo | Nothing ([#404](https://github.com/JulianKemmerer/PipelineC/issues/404) is fixed) | Programs on Arty show the cycle count and control-flow signature of their native simulation; blink and echo run on pico-ice ([M5 exit criteria](#m5-exit-criteria)) |
+| [M5](#m5-hardware-bring-up) | Arty bring-up with results on LEDs and a VGA monitor, then pico-ice blink and UART echo | Nothing ([#404](https://github.com/JulianKemmerer/PipelineC/issues/404) is fixed) | Done. On the bench, the Arty programs show the cycle count and control-flow signature of their native simulation, and blink, echo and the `rv32ui/lui` report run on pico-ice at 15.938 MHz ([M5 exit criteria](#m5-exit-criteria)) |
 | [M6](#m6-multi-cycle-core-at-the-boards-pin-clocks) | A multi-cycle RV32I core whose timing estimate meets each bench board's pin clock: 100 MHz on Arty, 12 MHz on pico-ice | M5 done | Its estimates meet both pin clocks, and the ISA tests pass in native simulation and GHDL. The rest is to be planned |
 | [M7](#m7-one-command-board-bitstreams) | RISC-V board tops on M6's core and the boards' pin clocks, built to bitstreams by one command with the pin-clock phases of [bitstream planning](bitstream_planning.md#phases) | M6 done, and bitstream planning's pin-clock phases for iCE40 and Vivado | One command per board builds the bitstream for the same firmware on Arty and on pico-ice, with no hand-written wrapper or constraint file |
 
@@ -1322,8 +1322,8 @@ rebuilt and programmed with the command in the pico-ice README.
     `rv32ui/lui` with the run report at 10.56 MHz in 2,384 logic cells and one
     block RAM on the UP5K SG48 (unconstrained pins, seed 1, Yosys 0.48+51,
     nextpnr-ice40 0.7-142, working tree based on `388669a9`). The build passes
-    `--timing-allow-fail`, and the bench shows whether this chip runs
-    faster than the estimate. A clock too fast for the core shows as a hang, garbled
+    `--timing-allow-fail`. On the bench the chip runs blink, echo and `rv32ui/lui`
+    correctly at 15.938 MHz, faster than the estimate. A clock too fast for the core shows as a hang, garbled
     serial text or a report that differs from simulation. Then a slower clock is the
     next step: the RP2040's 12 MHz on `ICE_35` without the PLL, or that clock halved.
   - **UART:** `uart_clks_per_bit(16.0)` truncates to a divisor of 138, which at
@@ -1448,7 +1448,7 @@ code writes ten registers. The measured echo build carries no run report.
 
 **Fits.** Each pico-ice program, built with the commands of
 [Building and programming](#building-and-programming) to `gateware.bin`, places on the
-UP5K. None meets 16 MHz in `nextpnr`'s estimate; the bench shows whether the chip does.
+UP5K. None meets 16 MHz in `nextpnr`'s estimate, but all three run correctly on the bench's chip at 15.938 MHz.
 The builds use Yosys 0.48+51 and nextpnr-ice40 0.7-142 from the OSS CAD Suite, seed 0,
 the pins of `ice40.pcf` and the PLL at 15.938 MHz. The
 current figures are as follows (working tree
