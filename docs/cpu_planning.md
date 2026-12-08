@@ -1388,7 +1388,7 @@ contents. Traps stay on, the example top's default.
 | Test | Firmware | Exercises | Passes when |
 |---|---|---|---|
 | Blinky | `PROGRAM=gpio/software/blinky.c` | Clock, reset, fetch, MMIO control writes, the cycle counter | The green LEDs toggle every 0.2 s (`BLINK_CYCLES`, 5,000,000 cycles at 25 MHz) |
-| Programs with an exit code | The checksum (default), `compute`, `loopback` and `traps` demos; `rv32ui/ld_st`, `rv32ui/jalr`, `rv32mi/ma_addr` and `rv32mi/illegal` | The datapath, libgcc division, `.data`, `.rodata` and `.bss`, status registers read in the same cycle, handshake FIFOs, byte lanes, and the trap unit | The report shows exit code 1, and the cycle count and signature of the board top's native simulation |
+| Programs with an exit code | The checksum (default), `loopback` and `traps` demos and `rv32ui/ld_st`, one per part of the hardware: the others pass in simulation and repeat what these cover (`compute`'s status read is blinky's and the switches', JALR is every C return, and `rv32mi/ma_addr` and `rv32mi/illegal` take the trap unit `traps` takes) | The datapath, libgcc division, `.data`, `.rodata` and `.bss`, handshake FIFOs, the trap unit, and byte and halfword loads and stores in every byte lane | The report shows exit code 1, and the cycle count and signature of the board top's native simulation |
 | Switches and buttons | `PROGRAM=gpio/software/switches.c`: the green LEDs show the switches XOR the buttons | M3's status registers | Each switch and button flips its LED |
 
 ### pico-ice tests

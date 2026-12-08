@@ -109,7 +109,7 @@ component vga_clocks
 port
  (
   -- Clock out ports
-  pixel_clock          : out    std_logic;
+  pixel_clk          : out    std_logic;
   -- Status and control signals
   locked            : out    std_logic;
   -- Clock in ports
@@ -340,7 +340,7 @@ vga_clocks_inst : vga_clocks
 port map
 (
   -- Clock out ports
-  pixel_clock => vga_pixel_clk,
+  pixel_clk => vga_pixel_clk,
   -- Status and control signals
   locked => vga_clocks_ready,
   -- Clock in ports
@@ -498,122 +498,37 @@ process(all) begin
 end process;
     
 -- The PipelineC generated entity
-top_inst : entity work.top port map (   
-    -- Generic main function clocks
-    --clk_none => ,
-    --clk_6p25 => clk_6p25,
-    --clk_12p5 => clk_12p5,
-    --clk_22p579 => clk_22p579,
-    clk_25p0 => clk_25, -- 640x480 pixel clock
-    --clk_40p0 => clk_40, -- 800x600 pixel clock
-    --clk_45p0 => clk_45,
-    --clk_50p0 => clk_50,
-    --clk_62p5 => clk_62p5,
-    --clk_65p0 => clk_65,
-    --clk_75p0 => clk_75,
-    --clk_83p33 => clk_83p33, -- XIL DDR DEV CLOCK
-    --clk_100p0 => clk_100,
-    --clk_120p0 => clk_120,
-    --clk_166p66 => clk_166p66,
-    --clk_200p0 => clk_200,
-    --clk_240p0 => clk_240p0,
-    --clk_300p0 => clk_300,
-
-    -- Each main function's inputs and outputs
-    --i2s_loopback_app_reset_n(0) => i2s_rst_n,
-    --cpu_top_areset(0) => ddr_sys_rst or not ddr_init_calib_complete or not i2s_rst_n,
-    --fft_aresetn_val_input(0) => not (ddr_sys_rst or not ddr_init_calib_complete or not i2s_rst_n),  
-    
-    -- LEDs
-    --led0_module_return_output(0) => led(0),
-    --led1_module_return_output(0) => led(1),
-    --led2_module_return_output(0) => led(2),
-    --led3_module_return_output(0) => led(3),
-    
-    -- RGB LEDs
-    led0_r_return_output(0) => led0_r,
-    led0_g_return_output(0) => led0_g,
-    led0_b_return_output(0) => led0_b,
-    
-    -- -- Switches
-    --switches_module_sw => unsigned(sw),
-    
-    -- Buttons
-    --buttons_module_btn => unsigned(btn),
-
-    -- UART
-    --uart_module_data_in(0) => uart_txd_in,
-    --uart_module_return_output(0) => uart_rxd_out,
-    
-    -- ChipKit headers
-    --ck_29_val_input(0) => ck_io29,
-    --ck_30_return_output(0) => ck_io30,
-    
-    -- DVI PMOD on PMODB+C specific
-    --  pixel_clock(0) => vga_pixel_clk,
-    --  clk_148p5_delayed_146p25deg => vga_pixel_clk_delayed,
-    --  -- Double rate DVI PMOD clock, PMODC[2] c.jc2 = ddr_clk;
-    --  dvi_pmod_shifted_clock_return_output(0) => jc(2),
-    
-    -- NEW PMOD CONNECTIONS
-    jb_0_return_output(0) => jb(0),
-    jb_1_return_output(0) => jb(1),
-    jb_2_return_output(0) => jb(2),
-    jb_3_return_output(0) => jb(3),
-    jb_4_return_output(0) => jb(4),
-    jb_5_return_output(0) => jb(5),
-    jb_6_return_output(0) => jb(6),
-    jb_7_return_output(0) => jb(7),
-    jc_0_return_output(0) => jc(0),
-    jc_1_return_output(0) => jc(1),
-    jc_2_return_output(0) => jc(2),
-    jc_3_return_output(0) => jc(3),
-    jc_4_return_output(0) => jc(4),
-    jc_5_return_output(0) => jc(5)
-    
-    -- OLD PMOD CONNECTIONS
-    --  -- PMODA
-    --  pmod_ja_return_output.ja0(0) => open, --ja(0), i2s mclk
-    --  pmod_ja_return_output.ja1(0) => ja(1),
-    --  pmod_ja_return_output.ja2(0) => ja(2),
-    --  pmod_ja_return_output.ja3(0) => ja(3),
-    --  pmod_ja_return_output.ja4(0) => open, --ja(4), i2s mclk
-    --  pmod_ja_return_output.ja5(0) => ja(5),
-    --  pmod_ja_return_output.ja6(0) => ja(6),
-    --  pmod_ja_return_output.ja7(0) => open,
-    --  pmod_ja_inputs.ja0(0) => '0', -- i2s unused pmod pins
-    --  pmod_ja_inputs.ja1(0) => '0',
-    --  pmod_ja_inputs.ja2(0) => '0',
-    --  pmod_ja_inputs.ja3(0) => '0',
-    --  pmod_ja_inputs.ja4(0) => '0',
-    --  pmod_ja_inputs.ja5(0) => '0',
-    --  pmod_ja_inputs.ja6(0) => '0',
-    --  pmod_ja_inputs.ja7(0) => ja(7),
-    --  -- PMODD
-    --  --pmod_jd_return_output.jd0(0) => jd(0),
-    --  --pmod_jd_return_output.jd1(0) => jd(1),
-    --  --pmod_jd_return_output.jd2(0) => jd(2),
-    --  --pmod_jd_return_output.jd3(0) => jd(3),
-    --  --pmod_jd_return_output.jd4(0) => jd(4),
-    --  --pmod_jd_return_output.jd5(0) => jd(5),
-    --  --pmod_jd_return_output.jd6(0) => jd(6),
-    --  --pmod_jd_return_output.jd7(0) => jd(7)
-    
-    -- DDR3
-    --xil_mem_module_mem_to_app => mem_to_app,
-    --xil_mem_module_return_output => app_to_mem
-    
-    --  -- Ethernet
-    --  xil_temac_instance_reset_n(0) => rst_n,
-    --  eth_rx_clk_val_input(0) => eth_rx_clk,
-    --  eth_rxd_val_input => unsigned(eth_rxd),
-    --  eth_rx_dv_val_input(0) => eth_rx_dv,
-    --  eth_rxerr_val_input(0) => eth_rxerr,
-    --  eth_tx_clk_val_input(0) => eth_tx_clk,
-    --  unsigned(eth_txd_return_output) => eth_txd,
-    --  eth_tx_en_return_output(0) => eth_tx_en,
-    --  eth_mdc_return_output(0) => eth_mdc,
-    --  eth_rstn_return_output(0) => eth_rstn
+top_inst : entity work.top port map (
+    -- The clock of every @MAIN: 25 MHz, the 640x480 pixel clock
+    clk_25p0 => clk_25,
+    -- The clock wizard's lock releases the CPU's reset
+    pll_locked(0) => clks_ready,
+    -- Green LEDs, switches and buttons: the gpio device
+    std_logic_vector(led) => led,
+    sw => unsigned(sw),
+    btn => unsigned(btn),
+    -- The USB-UART bridge
+    uart_rxd_out(0) => uart_rxd_out,
+    uart_txd_in(0) => uart_txd_in,
+    -- RGB LED 0: the run report's state
+    led0_r(0) => led0_r,
+    led0_g(0) => led0_g,
+    led0_b(0) => led0_b,
+    -- 12-bit VGA PMOD on JA and JB: the run report's digits
+    ja_0(0) => ja(0),
+    ja_1(0) => ja(1),
+    ja_2(0) => ja(2),
+    ja_3(0) => ja(3),
+    ja_4(0) => ja(4),
+    ja_5(0) => ja(5),
+    ja_6(0) => ja(6),
+    ja_7(0) => ja(7),
+    jb_0(0) => jb(0),
+    jb_1(0) => jb(1),
+    jb_2(0) => jb(2),
+    jb_3(0) => jb(3),
+    jb_4(0) => jb(4),
+    jb_5(0) => jb(5)
 );
 
 end arch;

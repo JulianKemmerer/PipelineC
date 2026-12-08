@@ -1,0 +1,7 @@
+# Vivado output for arty_100t.xpr
+arty_100t.cache/
+arty_100t.hw/
+arty_100t.ip_user_files/
+arty_100t.runs/
+vivado*.jou
+vivado*.log

@@ -45,10 +45,9 @@ program, as on the simulation top:
 | Blinky | `-D PROGRAM=gpio/software/blinky.c` |
 | Switches and buttons | `-D PROGRAM=gpio/software/switches.c` |
 | Checksum | none |
-| Compute | `-D PROGRAM=compute/software/compute.c` |
 | FIFO loopback | `-D PROGRAM=fifo_loopback/software/loopback.c` |
 | ECALL trap | `-D PROGRAM=software/traps.c` |
-| ISA test | `-D ISA_TEST=rv32ui/ld_st`, `rv32ui/jalr`, `rv32mi/ma_addr` or `rv32mi/illegal` |
+| Loads and stores in every byte lane | `-D ISA_TEST=rv32ui/ld_st` |
 
 Replace `--comb --no_synth` with `--sim --comb --run all` to run the same build in native
 simulation. A program with an exit code prints its run report at the halt, which the
@@ -114,7 +113,7 @@ In `examples/arty/arty_100t.xpr`:
 
    ```tcl
    remove_files [get_files -filter {NAME =~ "*/arty_checksum/*"}]
-   source /path/to/out/arty_compute/read_vhdl.tcl
+   source /path/to/out/arty_loopback/read_vhdl.tcl
    ```
 
    `read_vhdl.tcl` also adds Vivado's `fixed_pkg_2008.vhd`, which the project already
@@ -139,10 +138,6 @@ simulation prints.
 | Program | Exit code | Cycles | Signature | PC |
 |---|---|---|---|---|
 | Checksum | `00000001` | `000002AD` | `D8638AC7` | `00000038` |
-| Compute | `00000001` | `00000143` | `C24697FE` | `00000038` |
 | FIFO loopback | `00000001` | `00000090` | `FA15BAAA` | `00000038` |
 | ECALL trap | `00000001` | `00000033` | `9DA29A36` | `00000038` |
 | `rv32ui/ld_st` | `00000001` | `000003EC` | `D33109E9` | `00000040` |
-| `rv32ui/jalr` | `00000001` | `0000009C` | `F2B1792D` | `00000040` |
-| `rv32mi/ma_addr` | `00000001` | `00000122` | `1C95B95F` | `00000044` |
-| `rv32mi/illegal` | `00000001` | `00000078` | `A1F6F2FA` | `00000044` |
