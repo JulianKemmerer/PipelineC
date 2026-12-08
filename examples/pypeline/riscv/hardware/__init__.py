@@ -1,5 +1,3 @@
-"""Shared SoC assembly and firmware selection for the RV32I example.
-
-Devices live in sibling directories. Register and wire new devices in soc.py
-and use PROGRAM to choose a C source relative to the example root.
-"""
+"""The SoC that every top of the RISC-V example imports: soc.py builds the CPU, its
+memory map, the devices from the sibling directories and the firmware. See
+../README.md#adding-a-device to add a device."""

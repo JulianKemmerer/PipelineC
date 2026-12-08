@@ -308,9 +308,11 @@ def test_each_translation_unit_declares_its_headers():
 def test_linker_symbols_and_dmem_sections():
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "main.c"
+        # main reads the table through a volatile index, so --gc-sections keeps it
+        # and the compiler cannot fold it into the code.
         source.write_text(
-            "const unsigned table = 0x89abcdef; volatile unsigned counter;\n"
-            "int main(void) {return counter;}\n"
+            "const unsigned table[2] = {0x89abcdef, 1}; volatile unsigned counter;\n"
+            "int main(void) {return table[counter & 1];}\n"
         )
         gcc = Path(find_gcc(explicit=os.environ.get("RISCV_GCC")))
         nm = subprocess.check_output(

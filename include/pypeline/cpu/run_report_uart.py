@@ -16,6 +16,7 @@ report's values, the most significant digit first.
 """
 
 from pypeline import *
+
 from stream import make_stream_interface
 from uart.uart_mac import make_uart_tx_mac
 from cpu.run_report import run_report_t
@@ -81,7 +82,7 @@ def make_report_uart(clks_per_bit, repeat_cycles):
     the first halt and then every `repeat_cycles` cycles after a line ends."""
     if type(repeat_cycles) is not int or repeat_cycles < 1:
         raise ValueError("repeat_cycles must be a positive integer")
-    tx_mac = make_uart_tx_mac(clks_per_bit=clks_per_bit)
+    tx_mac = make_uart_tx_mac(clks_per_bit)
     countdown_t = make_uint_t(max(repeat_cycles - 1, 1).bit_length())
 
     @hw_func
@@ -89,9 +90,9 @@ def make_report_uart(clks_per_bit, repeat_cycles):
         sending: Reg[uint1_t]
         index: Reg[index_t]
         countdown: Reg[countdown_t]
-        char = report_char(index=index, results=results)
+        char = report_char(index, results)
         stream = byte_stream_if_t.stream_t(data=char, valid=sending)
-        sender = tx_mac(in_stream_if=byte_stream_if_t.fwd_t(stream))
+        sender = tx_mac(byte_stream_if_t.fwd_t(stream))
         if sending:
             if sender.in_stream_if.ready:
                 if index == LINE_CHARS - 1:

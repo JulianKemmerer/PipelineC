@@ -58,9 +58,9 @@ exit=00000001 cycles=000002AD sig=D8638AC7 pc=00000038
 ```
 
 Blinky and the switches program never halt. Run them for a set number of cycles, such
-as `--run 500` with `-D BLINK_CYCLES=100` for blinky, and read the printed `LEDs`
-changes. In simulation the switches and buttons step through every value, one step
-every 64 cycles.
+as `--run 500` with `-D BLINK_CYCLES=100` for blinky, and read the `LEDs` changes that
+the gpio device prints, LED 3 first. In simulation the switches and buttons step
+through every value, one step every 64 cycles.
 
 ## Vivado
 

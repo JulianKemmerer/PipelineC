@@ -818,21 +818,29 @@ def get_tests() -> list:
                 )
             )
     # The checksum demo runs without traps, and the traps demo takes an ECALL
-    # through its C handler. The MMIO demos check compute and FIFO accesses,
-    # and blinky finishes in its native checker.
-    for name, extra_args in (
-        ("example_riscv_top_sim", ["-D", "WITH_TRAPS=0"]),
+    # through its C handler. The MMIO demos check compute and FIFO accesses.
+    # Blinky never halts: with a small BLINK_CYCLES, 160 cycles cover the four
+    # LED changes the gpio device prints.
+    for name, run, extra_args in (
+        ("example_riscv_top_sim", "all", ["-D", "WITH_TRAPS=0"]),
         (
             "example_riscv_top_with_traps_sim",
+            "all",
             ["-D", "WITH_TRAPS=1", "-D", "PROGRAM=software/traps.c"],
         ),
-        ("example_riscv_top_compute_sim", ["-D", "PROGRAM=compute/software/compute.c"]),
+        (
+            "example_riscv_top_compute_sim",
+            "all",
+            ["-D", "PROGRAM=compute/software/compute.c"],
+        ),
         (
             "example_riscv_top_loopback_sim",
+            "all",
             ["-D", "PROGRAM=fifo_loopback/software/loopback.c"],
         ),
         (
             "example_riscv_top_blinky_sim",
+            "160",
             ["-D", "PROGRAM=gpio/software/blinky.c", "-D", "BLINK_CYCLES=32"],
         ),
     ):
@@ -846,7 +854,7 @@ def get_tests() -> list:
                     "--sim",
                     "--comb",
                     "--run",
-                    "all",
+                    run,
                 ]
                 + extra_args,
                 needs_out_dir=True,

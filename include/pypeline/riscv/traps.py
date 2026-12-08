@@ -1,35 +1,16 @@
 """Machine-mode trap entry, return and CSR write-back.
 
-See "Exceptions" in chapter 4 of Patterson & Hennessy's "Computer Organization
-and Design, RISC-V Edition" and "Exceptions" in Harris & Harris's "Digital
-Design and Computer Architecture, RISC-V Edition". See also the RISC-V
-privileged specification's Machine-Level ISA and the unprivileged Zicsr chapter.
-
-CSR              Address      Value and write behavior
-mstatus          0x300        MIE and MPIE writable, MPP fixed to M
-misa             0x301        0x40000100 (RV32I), writes ignored
-mie              0x304        Zero, writes ignored
-mtvec            0x305        Writable base, MODE fixed to direct (0)
-mstatush         0x310        Zero, writes ignored
-mscratch         0x340        Full-width software scratch register
-mepc             0x341        Writable, low two bits fixed to zero
-mcause           0x342        Writable, records the exception cause
-mtval, mip       0x343-344    Zero, writes ignored
-Machine IDs      0xF11-F14    Read-only zero (vendor, arch, impl, hart)
-
-Cause  Exception in decreasing priority
-1      Instruction access fault
-2      Illegal instruction or CSR access
-0      Instruction address misaligned
-3      Breakpoint (EBREAK)
-11     Machine environment call (ECALL)
-4, 6   Load, store address misaligned
-5, 7   Load, store access fault
+pypeline_riscv_guide.md#traps-and-csrs lists the CSRs and the exceptions in priority
+order. See "Exceptions" in chapter 4 of Patterson & Hennessy's "Computer Organization
+and Design, RISC-V Edition" and "Exceptions" in Harris & Harris's "Digital Design and
+Computer Architecture, RISC-V Edition". See also the RISC-V privileged specification's
+Machine-Level ISA and the unprivileged Zicsr chapter.
 """
 
 from typing import NamedTuple
 
 from pypeline import *
+
 from riscv import encoding as enc
 from riscv.encoding import opcode_t
 from riscv.rv32i import decoded_t, reg_write_t
@@ -122,7 +103,7 @@ def make_trap_unit(reset_vector):
         mcause: Reg[uint32_t]
         mscratch: Reg[uint32_t]
 
-        system = decode_system(instr=instr)
+        system = decode_system(instr)
         csr_addr = system.csr_addr
         csr_read_data: uint32_t = 0
         csr_known: uint1_t = 1

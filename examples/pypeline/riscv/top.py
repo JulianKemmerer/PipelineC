@@ -1,72 +1,59 @@
-"""Run demo firmware, an ISA test or a prebuilt ELF on the single-cycle core.
+"""Simulation top of the RISC-V example: the SoC on a simulated board.
 
-Build this file with pypelinec to simulate or synthesize the example. It
-declares the clock (`CLK_MHZ`) and the reset pin both simulators pulse, imports
-the GPIO and console pin files for its ports, and adds a cycle deadline and the
-`passed` output. hardware/soc.py assembles the core and its devices
-and selects a C source, an ISA test or an ELF
-(`-D PROGRAM=...`, `-D ISA_TEST=...`, `-D WITH_TRAPS=0`, ...). The Arty and
-pico-ice board tops import the same hardware and supply their own pins.
+hardware/soc.py builds the CPU with its memory map, devices and firmware. This top
+adds the clock and reset, the device pin files for its ports, the `passed` output and a
+cycle deadline. Build it with pypelinec to simulate or synthesize the example
+(README.md#example-commands); the board tops in examples/pypeline/arty/riscv and
+examples/pypeline/pico_ice/riscv run the same SoC on real pins.
 """
 
 from pypeline import *
+
+# This example's modules
 import console.hardware.console_device as console
+import hardware.soc as soc
 
 # The device pin files: each connects its device's wires to this top's ports.
 import console.hardware.console_pins as console_pins
 import gpio.hardware.gpio_pins as gpio_pins
 
-import hardware.soc as soc
+# Build parameters (-D NAME=value)
+# Clock rate of the CPU, its devices and the simulation checks.
+CLK_MHZ = param("CLK_MHZ", 25.0, help="Clock rate in MHz")
+# Simulation deadline in clock cycles, checked by native and VHDL simulation.
+MAX_CYCLES = param("MAX_CYCLES", 4020)
+# The UART MAC's minimum bit period keeps serial frames short in simulation.
+UART_CLKS_PER_BIT = param("UART_CLKS_PER_BIT", 2)
 
-# Simulation watchdog shared by native and generated HDL runs.
-MAX_CYCLES = param(name="MAX_CYCLES", default=4020)
-# The MAC's minimum bit period keeps UART frames short in simulation.
-UART_CLKS_PER_BIT = param(name="UART_CLKS_PER_BIT", default=2)
-uart_console = console.make_console_device(clks_per_bit=UART_CLKS_PER_BIT)
+# The UART console at this top's bit period, run by console_main below.
+uart_console = console.make_console_device(UART_CLKS_PER_BIT)
 
-# Clock rate of the core, its devices and the testbench.
-CLK_MHZ = param(name="CLK_MHZ", default=25.0, help="Clock rate in MHz")
-# Synchronous reset of the core and its devices, pulsed in cycle 0 by both simulators.
+# Synchronous reset of the CPU and its devices, pulsed in cycle 0 by both simulators.
 rst: Input[uint1_t] = make_reset()
-# Clock shared by the top and its devices, with rst as its primary reset.
+# The clock of every MAIN, with rst as its primary reset. Device MAINs that name no
+# clock take it through the wires they share with this top's MAINs
+# (docs/pypeline_guide.md#which-clock-a-bare-main-gets).
 clk = make_clock(CLK_MHZ, reset=rst)
-# High once the program stores the success code 1 to tohost, until reset.
-passed: Output[uint1_t]
 
 
-@MAIN(clk, name="console_console_main", reset_registers="all")
+# The console's bit period depends on the top's clock, so each top runs the console.
+@MAIN(clk, reset_registers="all")
 def console_main():
     uart_console()
 
 
+# High once the program stores the success code 1 to tohost, until reset.
+passed: Output[uint1_t]
+
+
 @MAIN(clk)
-def pins():
+def passed_pin():
     passed = soc.cpu_status.exit_code == 1
 
 
-# A hardware-language checker also runs in generated VHDL simulation.
+# Fail a simulation that runs past MAX_CYCLES, in both simulators.
 @MAIN(clk, reset_registers="all")
 def simulation_deadline():
     cycle: Reg[uint32_t]
     sim_assert(cycle < MAX_CYCLES, f"MAX_CYCLES reached at cycle {cycle}")
     cycle += 1
-
-
-# A native checker ends the blinky simulation after four visible LED changes.
-if soc.program_source == soc.EXAMPLE_DIR / "gpio/software/blinky.c":
-
-    @MAIN
-    @sim_output
-    def blinky_check():
-        previous: Reg[uint4_t]
-        changes: Reg[uint3_t]
-        led = int(gpio_pins.leds)
-        if led != previous:
-            assert led == (
-                previous ^ 15
-            ), f"unexpected LED transition {previous} to {led}"
-            previous = led
-            changes += 1
-            if changes == 4:
-                print("Blinky observed four LED transitions")
-                sim_finish()

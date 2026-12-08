@@ -27,6 +27,7 @@ same instructions, up to a 2^-32 chance of aliasing.
 """
 
 from typing import NamedTuple
+
 from pypeline import *
 
 # The CRC-32 polynomial, without its x^32 term.
@@ -69,7 +70,7 @@ def run_report(
     if ~halted:
         saved_exit_code = exit_code
         cycles += 1
-        signature = misr_step(signature=signature, pc=pc)
+        signature = misr_step(signature, pc)
         saved_pc = pc
         if halt:
             halted = 1

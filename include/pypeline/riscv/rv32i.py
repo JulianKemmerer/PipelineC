@@ -26,8 +26,8 @@ from enum import IntEnum
 from typing import NamedTuple
 
 from pypeline import *
-from riscv import encoding as enc
 
+from riscv import encoding as enc
 from riscv.encoding import (
     FUNCT3_LB,
     FUNCT3_LH,

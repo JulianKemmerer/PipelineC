@@ -566,20 +566,30 @@ def get_tests() -> list:
             )
         )
     # Compare the checksum, traps and MMIO demos through their exit stores.
-    # The traps demo exercises ECALL and MRET through the C handler.
-    for name, extra_args in (
-        ("example_riscv_top_comb", ["-D", "WITH_TRAPS=0"]),
+    # The traps demo exercises ECALL and MRET through the C handler. Blinky
+    # never halts: with a small BLINK_CYCLES, 160 cycles cover four LED
+    # changes, which the gpio device's LED printer also prints from the VHDL.
+    for name, run, extra_args in (
+        ("example_riscv_top_comb", "all", ["-D", "WITH_TRAPS=0"]),
         (
             "example_riscv_top_with_traps_comb",
+            "all",
             ["-D", "WITH_TRAPS=1", "-D", "PROGRAM=software/traps.c"],
         ),
         (
             "example_riscv_top_compute_comb",
+            "all",
             ["-D", "PROGRAM=compute/software/compute.c"],
         ),
         (
             "example_riscv_top_loopback_comb",
+            "all",
             ["-D", "PROGRAM=fifo_loopback/software/loopback.c"],
+        ),
+        (
+            "example_riscv_top_blinky_comb",
+            "160",
+            ["-D", "PROGRAM=gpio/software/blinky.c", "-D", "BLINK_CYCLES=32"],
         ),
     ):
         tests.append(
@@ -592,7 +602,7 @@ def get_tests() -> list:
                     "--sim",
                     "--comb",
                     "--run",
-                    "all",
+                    run,
                     "-D",
                     "RISCV_TRACE=1",
                 ]

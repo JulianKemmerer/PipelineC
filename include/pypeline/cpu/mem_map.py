@@ -10,6 +10,7 @@ from typing import NamedTuple
 
 from pypeline import *
 from pypeline_host import _is_c_identifier, c_typedefs, check_c_layout
+
 from cpu.mem_map_port import address_in_range, mem_map_req_t, mem_map_rsp_t
 from stream import make_stream_interface
 
@@ -44,10 +45,7 @@ class AddressMap:
             if base < previous_end:
                 raise ValueError("address regions overlap")
             previous_end = base + size
-        if (
-            self.tohost % 4
-            or not self.mmio_base <= self.tohost <= self.mmio_last - 7
-        ):
+        if self.tohost % 4 or not self.mmio_base <= self.tohost <= self.mmio_last - 7:
             raise ValueError(
                 "both words of the aligned TOHOST mailbox must fit in MMIO"
             )
@@ -420,10 +418,7 @@ def _device_ports(name, device):
         raise ValueError(f"{name}: expected a @hw_func device")
     args = tuple(inspect.signature(device).parameters)
     arg_types = hw_arg_types(device)
-    if (
-        args not in (("req",), ("req", "inputs"))
-        or arg_types[0] is not mem_map_req_t
-    ):
+    if args not in (("req",), ("req", "inputs")) or arg_types[0] is not mem_map_req_t:
         raise ValueError(f"{name}: device must take req and optional inputs")
     out = getattr(device.return_t, "__annotations__", {})
     if (
@@ -453,7 +448,7 @@ def _make_register_access(regs_t, base):
         offset_read = array_to_uint_le(req.rd_byte_ens)
         offset_write = array_to_uint_le(req.wr_byte_ens)
         if (offset_read | offset_write) != 0:
-            rv.addr_is_mapped = address_in_range(addr=req.addr, base=base, last=last)
+            rv.addr_is_mapped = address_in_range(req.addr, base, last)
         if offset_read != 0:
             packed = to_bytes(regs)
             data: uint8_t[4]
@@ -497,9 +492,9 @@ def _make_control_device(regs_t, reset, base):
     def ctrl_regs(req: mem_map_req_t) -> out_t:
         regs: Reg[regs_t] = reset
         rv: out_t
-        rv.rsp = read_regs(req=req, regs=regs)
+        rv.rsp = read_regs(req, regs)
         rv.outputs = regs
-        regs = write_regs(req=req, regs=regs)
+        regs = write_regs(req, regs)
         return rv
 
     return ctrl_regs
@@ -512,7 +507,7 @@ def _make_status_device(regs_t, base):
     @hw_func
     def status_regs(req: mem_map_req_t, inputs: regs_t) -> out_t:
         rv: out_t
-        rv.rsp = read_regs(req=req, regs=inputs)
+        rv.rsp = read_regs(req, inputs)
         return rv
 
     return status_regs
@@ -539,12 +534,12 @@ def _make_ctrl_and_status_device(regs_t, ctrl_regs_t, status_regs_t, reset, base
     @hw_func
     def ctrl_and_status_regs(req: mem_map_req_t, inputs: status_regs_t) -> out_t:
         ctrl: Reg[ctrl_regs_t] = reset
-        regs = regs_t(ctrl=ctrl, status=inputs)
+        regs = regs_t(ctrl, status=inputs)
         rv: out_t
-        rv.rsp = read_regs(req=req, regs=regs)
+        rv.rsp = read_regs(req, regs)
         rv.outputs = ctrl
         # Stores to the status bank are accepted and ignored.
-        written = write_regs(req=req, regs=regs)
+        written = write_regs(req, regs)
         ctrl = written.ctrl
         return rv
 
@@ -594,14 +589,14 @@ def _make_handshake_device(name, data_t, regs_t, base, cpu_writes):
         def handshake_mm_write(req: mem_map_req_t, inputs: inputs_t) -> out_t:
             regs: Reg[regs_t]
             rv: out_t
-            rv.rsp = read_regs(req=req, regs=regs)
+            rv.rsp = read_regs(req, regs)
             # The registers drive the stream, and a transfer clears the flag.
             rv.outputs.stream_if.stream.data = regs[name]
             rv.outputs.stream_if.stream.valid = regs[valid] != 0
             if (regs[valid] != 0) & inputs.stream_if.ready:
                 regs[valid] = 0
             # The CPU's store applies last, so its addressed byte lanes win.
-            regs = write_regs(req=req, regs=regs)
+            regs = write_regs(req, regs)
             return rv
 
         return handshake_mm_write
@@ -610,14 +605,14 @@ def _make_handshake_device(name, data_t, regs_t, base, cpu_writes):
     def handshake_mm_read(req: mem_map_req_t, inputs: inputs_t) -> out_t:
         regs: Reg[regs_t]
         rv: out_t
-        rv.rsp = read_regs(req=req, regs=regs)
+        rv.rsp = read_regs(req, regs)
         # Ready while the flag is clear; a transfer captures data and sets it.
         rv.outputs.stream_if.ready = regs[valid] == 0
         if (regs[valid] == 0) & inputs.stream_if.stream.valid:
             regs[name] = inputs.stream_if.stream.data
             regs[valid] = 1
         # The CPU's store applies last, so its addressed byte lanes win.
-        regs = write_regs(req=req, regs=regs)
+        regs = write_regs(req, regs)
         return rv
 
     return handshake_mm_read
@@ -681,34 +676,26 @@ def make_mem_map(devices):
         # Devices outside the accessed window see no byte enables.
         zero_ens: uint1_t[4]
         idle = mem_map_req_t(
-            addr=req.addr,
-            wr_data=req.wr_data,
-            wr_byte_ens=zero_ens,
-            rd_byte_ens=zero_ens,
+            req.addr, req.wr_data, wr_byte_ens=zero_ens, rd_byte_ens=zero_ens
         )
         results: results_t
         for name, dev in devices:
             result_field = result_fields[name]
             hit: uint1_t = 0
             if active:
-                hit = address_in_range(
-                    addr=req.addr, base=dev.base, last=dev.base + dev.size - 1
-                )
+                hit = address_in_range(req.addr, dev.base, last=dev.base + dev.size - 1)
             request = idle
             if hit:
                 request = req
 
             if dev.inputs_t is None:
-                results[result_field] = dev.hardware(req=request)
+                results[result_field] = dev.hardware(request)
             elif dev.stream_device:
                 results[result_field] = dev.hardware(
-                    req=request,
-                    inputs=dev.inputs_t(stream_if=mem_map_inputs[name]),
+                    request, dev.inputs_t(mem_map_inputs[name])
                 )
             else:
-                results[result_field] = dev.hardware(
-                    req=request, inputs=mem_map_inputs[name]
-                )
+                results[result_field] = dev.hardware(request, mem_map_inputs[name])
 
             if hit:
                 rv.rsp.addr_is_mapped = results[result_field].rsp.addr_is_mapped

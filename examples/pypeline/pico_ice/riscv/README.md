@@ -80,10 +80,9 @@ exit=00000001 cycles=0000001D sig=047C7E0C pc=0000008C
 ```
 
 Blink and the echo never halt. Run them for a set number of cycles, such as
-`--run 500` with `-D BLINK_CYCLES=100` for blink; each change of the RGB LED prints as
-`RGB LED <red><green><blue>`, 1 for a lit color. The first line, `RGB LED 111` in cycle
-0, is the power-up value of the LED pins' registers. The simulated RX pin stays idle, so
-the echo receives nothing.
+`--run 500` with `-D BLINK_CYCLES=100` for blink; the gpio device prints each change of
+its LED register as `LEDs <3><2><1><0>`, 1 for a lit LED. The RGB LED shows bits 0 to 2:
+red, green and blue. The simulated RX pin stays idle, so the echo receives nothing.
 
 ## Checklist
 

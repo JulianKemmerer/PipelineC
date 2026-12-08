@@ -1096,6 +1096,13 @@ The remaining global wire tests:
   connections still come out in hash order (XFAIL while that bug is present).
 - `global_wire_errors_test` (`elab_introspect`) covers the ownership, direction,
   overlap and dynamic-index errors.
+- `global_wire_bit_select_{imported_bit,imported_slice,imported_store,top_first_read}_known_issue`
+  (`known_issues`, needs GHDL) compare native simulation with GHDL on
+  [`inst/global_wire_bit_select_design.py`](../src/tests/pypeline_tests/inst/global_wire_bit_select_design.py):
+  a constant bit select, slice or bit store of a global wire by its bare name, in the
+  module that declares the wire, or as a function's first read of a top-file wire,
+  stops elaboration with `ValueError: substring not found`. Each form asserts the
+  intended value.
 - `global_wire_unshared_readback_test_comb` (`native_vs_vhdl_sim`, needs GHDL) is the
   cycle diff of `global_wire_unshared_readback_test.py`: a readback in a design with
   no shared wire. `global_wires_pkg` is written for it, because a MAIN's
@@ -1253,7 +1260,7 @@ Every test that compiles firmware requires the RISC-V gcc and skips without it
 | `example_riscv_top_sim` | `native_sim` | the example's checksum demo on the core without traps (`-D WITH_TRAPS=0`), compiled during import, passes its checksum |
 | `example_riscv_top_comb` | `native_vs_vhdl_sim` (`--comb`) | the checksum demo's trace without traps, cycle by cycle |
 | `example_riscv_top_with_traps_sim`, `example_riscv_top_with_traps_comb` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | the traps demo (`-D PROGRAM=software/traps.c`) on the trap core: it takes one ECALL and returns from the machine handler with MRET |
-| `example_riscv_top_blinky_sim` | `native_sim` | the native checker sees four alternating LED transitions with a small `BLINK_CYCLES` |
+| `example_riscv_top_blinky_sim`, `example_riscv_top_blinky_comb` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | blinky, which never halts, for a fixed 160 cycles with a small `BLINK_CYCLES`: four stores to the gpio LED register, whose changes the gpio device prints in both simulators. The comparison checks the trace cycle by cycle; no assertion checks the LED values |
 | `example_riscv_top_compute_sim`, `example_riscv_top_compute_comb` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | firmware stores operands and reads the combinational population count on the next instruction, then checks it against a C reference |
 | `example_riscv_compute_tb_sim` | `native_sim` | the standalone compute testbench drives the device's control wire and checks its status against Python's bit count for the firmware's operands. Runs without a CPU or RISC-V GCC |
 | `example_riscv_top_loopback_sim`, `example_riscv_top_loopback_comb` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | firmware fills the FIFO and both handshake registers, verifies full and empty polling and checks that every value returns in order |

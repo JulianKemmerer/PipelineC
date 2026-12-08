@@ -721,6 +721,34 @@ def get_tests() -> list:
             expect_fail=True,
         )
     )
+    # A constant bit select, slice or bit store of a global wire by its bare
+    # name: _try_elab_bit_slice and _try_elab_bit_slice_assign look the name up
+    # in the function's env, where an imported module's wire has a
+    # module-prefixed key and a wire not yet read has none, so the access falls
+    # to the array path and stops with "ValueError: substring not found".
+    # Native simulation runs every form. One registration per form, since the
+    # error stops elaboration; each asserts the intended value in both
+    # simulators for the run after the fix.
+    for form in ("imported_bit", "imported_slice", "imported_store", "top_first_read"):
+        tests.append(
+            Test(
+                f"global_wire_bit_select_{form}_known_issue",
+                "known_issues",
+                [
+                    PYPELINE_SIM_DEBUG,
+                    INST_DIR / "global_wire_bit_select_design.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+                requires=["ghdl"],
+            )
+        )
     return tests
 
 

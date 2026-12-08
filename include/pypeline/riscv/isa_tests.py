@@ -17,7 +17,7 @@ EXCLUDED = {
 # Parameter values include the upstream suite name, e.g. rv32ui/add.
 ISA_TESTS = tuple(
     "rv32ui/" + path.stem
-    for path in sorted((RISCV_TESTS_DIR / "isa/rv32ui").glob(pattern="*.S"))
+    for path in sorted((RISCV_TESTS_DIR / "isa/rv32ui").glob("*.S"))
     if path.stem not in EXCLUDED
 )
 # Machine-mode tests that need extensions beyond the trap unit.
@@ -30,6 +30,6 @@ RV32MI_EXCLUDED = {
 # Machine-mode tests that run with the upstream physical environment.
 TRAP_ISA_TESTS = tuple(
     "rv32mi/" + path.stem
-    for path in sorted((RISCV_TESTS_DIR / "isa/rv32mi").glob(pattern="*.S"))
+    for path in sorted((RISCV_TESTS_DIR / "isa/rv32mi").glob("*.S"))
     if path.stem not in RV32MI_EXCLUDED
 )

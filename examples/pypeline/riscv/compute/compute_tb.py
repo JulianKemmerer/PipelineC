@@ -9,7 +9,7 @@ from pathlib import Path
 
 from pypeline import *
 
-# Put the example root first so the device imports work from this test top.
+# This example's modules, found by putting the example root first on the import path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import compute.hardware.compute_device as compute
 from compute.compute_regs import compute_ctrl_regs_t
@@ -25,11 +25,14 @@ clk = make_clock(25.0, reset=rst)
 
 @MAIN(clk, reset_registers="all")
 def fake_cpu():
+    # One operand per cycle, with its expected count.
     index: Reg[uint3_t]
     operands: uint32_t[len(OPERANDS)] = OPERANDS
     expected: uint32_t[len(OPERANDS)] = EXPECTED
-    compute.control = compute_ctrl_regs_t(operand=operands[index])
+    # Write the control register as the CPU's store would, and check the status.
+    compute.control = compute_ctrl_regs_t(operands[index])
     sim_assert(compute.status.popcount == expected[index], "compute popcount mismatch")
+    # Finish after the last operand.
     if index == len(OPERANDS) - 1:
         sim_finish()
     else:

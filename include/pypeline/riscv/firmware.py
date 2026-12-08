@@ -32,7 +32,7 @@ EM_RISCV = 243
 def find_gcc(explicit=""):
     """Resolve RISCV_GCC, or search PATH then the default installation."""
     for candidate in (explicit, GCC, str(FALLBACK)):
-        path = candidate and shutil.which(cmd=candidate)
+        path = candidate and shutil.which(candidate)
         if path:
             return str(Path(path).absolute())
     return None
@@ -101,7 +101,7 @@ class Firmware(NamedTuple):
 def _image(data, windows, symbol):
     # PT_LOAD virtual addresses determine word offsets in the two RAM images.
     # The core starts at the IMEM base, so the ELF's entry point must be there.
-    entry, words = load_elf(data=data, windows=windows, e_machine=EM_RISCV)
+    entry, words = load_elf(data, windows, e_machine=EM_RISCV)
     reset_vector = windows[0][0]
     if entry != reset_vector:
         raise ValueError(
@@ -118,7 +118,7 @@ def load(path, layout):
     from pypeline import depends_on
 
     return _image(
-        data=depends_on(path=Path(path)).read_bytes(),
+        data=depends_on(Path(path)).read_bytes(),
         windows=layout.memory_windows(),
         symbol="(_bootstrap or _start)",
     )
@@ -194,7 +194,7 @@ def _makefile(gcc, commands):
     # disassemble or describe fw.elf with the toolchain's objdump and readelf.
     # Recipe arguments pass through both make's dollar expansion and the shell.
     def recipe(argv):
-        return shlex.join(split_command=argv).replace("$", "$$")
+        return shlex.join(argv).replace("$", "$$")
 
     # Use the compiler driver's own binutils, including with a renamed gcc.
     compiler = Path(gcc).name.replace("$", "$$").replace("#", "\\#")
@@ -217,12 +217,12 @@ def _makefile(gcc, commands):
                     '\tcase "$$ar" in /*) ;; *) ar="./$$ar";; esac && \\',
                     '\ttest -f "$$ar" && \\',
                     '\trm -f libdevices.a && "$$ar" '
-                    + recipe(argv=args)
+                    + recipe(args)
                     + ' || { echo "firmware archiver failed: $$ar" >&2; exit 1; }',
                 ]
             )
         else:
-            lines.append("\t" + gcc_recipe + " " + recipe(argv=args))
+            lines.append("\t" + gcc_recipe + " " + recipe(args))
     for target, tool, flags in (
         ("dump-code", "objdump", ["-d", "-Mnumeric,no-aliases"]),
         ("dump-elf", "readelf", ["-a"]),
@@ -233,7 +233,7 @@ def _makefile(gcc, commands):
             [
                 "",
                 target + ": all",
-                '\t"$$(' + lookup + ')" ' + recipe(argv=flags + ["fw.elf"]),
+                '\t"$$(' + lookup + ')" ' + recipe(flags + ["fw.elf"]),
             ]
         )
     return "\n".join(lines) + "\n"
@@ -298,7 +298,7 @@ def build(
         env="RISCV_GCC",
         help="RISC-V bare-metal gcc executable",
     )
-    gcc = find_gcc(explicit=compiler)
+    gcc = find_gcc(compiler)
     if not gcc:
         raise RuntimeError(
             f"set RISCV_GCC to an executable or install {GCC} on PATH or at {FALLBACK}"
@@ -331,7 +331,7 @@ def build(
 
     # Files written into the project rather than copied from sources.
     generated = {
-        "link.ld": _linker_script(entry=entry, layout=layout).encode("utf-8"),
+        "link.ld": _linker_script(entry, layout).encode("utf-8"),
     }
     # The memory map's device sources go into libdevices.a.
     library_sources = []
@@ -442,7 +442,7 @@ def build(
 
     # An edit to any source or header makes the next build compile again.
     for path in sorted(inputs):
-        depends_on(path=path)
+        depends_on(path)
     # Export the project to the output's software/<name>/ folder. Check the
     # recipe first, since two projects by the same name will usually differ in
     # inputs, configuration or toolchain.

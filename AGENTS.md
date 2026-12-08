@@ -302,6 +302,39 @@ Test commands are under [Testing](#testing).
   that exercise the feature, check that the register count moves, and grep the log for
   the new block's removed or constant-propagated registers.
 
+### Source layout and style
+
+A reader should see from a file's order what is a parameter, what is defined and what is
+instantiated, without knowing Pypeline's HDL features.
+
+- **Order a file:** docstring, imports, build parameters, definitions, then wires and
+  MAINs.
+  - Imports in four groups separated by blank lines: Python's standard library and
+    third-party packages; `from pypeline import *`; Pypeline libraries
+    (`include/pypeline/`); the design's own modules.
+  - Every `param()` together after the imports, with the defaults they derive from each
+    other and the checks of their combinations. A factory call that takes a parameter
+    goes with the definitions, not next to its `param()`.
+  - Definitions: types, constants, `@hw_func`s, helper functions and factory calls
+    (`make_*`). They define hardware; a call inside a MAIN instantiates it.
+  - Global wires that no MAIN in the file owns (a reset, wires only other files drive or
+    read), then each `@MAIN` directly after the wires it owns, with nothing between them
+    but the two blank lines ruff-format puts before a `def` and the MAIN's own comment.
+- **Comment by section and line, link for depth:** a short comment over each block of a
+  MAIN or function (the inputs it gathers, the instance, the outputs it wires) and on a
+  line whose meaning isn't plain. Link to the docs (`guide.md#anchor`) instead of
+  explaining at length in comment blocks or docstrings.
+- **Simulation output and checks use `sim_print`, `sim_assert` and `sim_finish`** in
+  hardware code, so they also run in VHDL simulation. A `@sim_output` with plain `print`
+  or `assert` needs a reason, such as state that would otherwise become hardware (a line
+  buffer), given in a comment. Put the output with the hardware it observes (a device
+  prints its own pins' changes), not in a top behind a condition on one program.
+- **Name arguments where the name adds meaning.** Pass them positionally in a
+  one-argument call, when they are named like the parameters (`foo(a, b)`, not
+  `foo(a=a, b=b)`) and when their roles are plain (`max(a, b)`), struct constructors
+  included. Keep keywords for flags, constants and same-typed values whose order isn't
+  evident. Define functions without a `*` marker.
+
 ## Testing
 
 Read [`docs/pypeline_TESTS.md`](docs/pypeline_TESTS.md) before selecting or changing

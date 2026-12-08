@@ -15,6 +15,7 @@ from pypeline import (
     uint1_t,
     uint8_t,
 )
+
 from stream.stream_fifo import make_stream_fifo
 from uart.uart_mac import make_uart_rx_mac, make_uart_tx_mac
 
@@ -44,10 +45,10 @@ def make_console(clks_per_bit, tx_depth=16, rx_depth=16, line_chars=80):
     """
     if type(line_chars) is not int or line_chars < 1:
         raise ValueError("line_chars must be a positive integer")
-    tx_mac = make_uart_tx_mac(clks_per_bit=clks_per_bit)
-    rx_mac = make_uart_rx_mac(clks_per_bit=clks_per_bit)
-    tx_fifo = make_stream_fifo(data_t=uint8_t, depth=tx_depth)
-    rx_fifo = make_stream_fifo(data_t=uint8_t, depth=rx_depth)
+    tx_mac = make_uart_tx_mac(clks_per_bit)
+    rx_mac = make_uart_rx_mac(clks_per_bit)
+    tx_fifo = make_stream_fifo(uint8_t, depth=tx_depth)
+    rx_fifo = make_stream_fifo(uint8_t, depth=rx_depth)
     stream_if_t = tx_fifo.stream_if_t
     length_t = make_uint_t(line_chars.bit_length())
 
@@ -58,6 +59,8 @@ def make_console(clks_per_bit, tx_depth=16, rx_depth=16, line_chars=80):
         tx: uint1_t
         rx_overflow: uint1_t
 
+    # Native simulation only: a @sim_output builds no hardware, so its line buffer
+    # stays out of the design, and it prints with plain print.
     @sim_output
     def print_byte(byte: uint8_t):
         # Simulator registers give each console its own buffer and reset.
@@ -82,10 +85,10 @@ def make_console(clks_per_bit, tx_depth=16, rx_depth=16, line_chars=80):
         tx_queue = tx_fifo(
             in_stream_if=uart_tx_if, out_stream_if=stream_if_t.fb_t(tx_ready)
         )
-        sender = tx_mac(in_stream_if=tx_queue.out_stream_if)
+        sender = tx_mac(tx_queue.out_stream_if)
         tx_ready = sender.in_stream_if.ready
 
-        receiver = rx_mac(rx=rx, out_stream_if=stream_if_t.fb_t(rx_ready))
+        receiver = rx_mac(rx, out_stream_if=stream_if_t.fb_t(rx_ready))
         rx_queue = rx_fifo(
             in_stream_if=receiver.out_stream_if, out_stream_if=uart_rx_if
         )

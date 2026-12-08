@@ -6,6 +6,7 @@ A core sends one `mem_map_req_t` per cycle to its memory map and reads back one
 """
 
 from typing import NamedTuple
+
 from pypeline import *
 
 

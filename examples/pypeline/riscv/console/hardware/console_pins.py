@@ -1,6 +1,8 @@
 """Connect the UART console to the simulation top's UART ports."""
 
 from pypeline import *
+
+# This example's modules
 import console.hardware.console_device as console
 
 # The simulated UART's TX and RX pins.

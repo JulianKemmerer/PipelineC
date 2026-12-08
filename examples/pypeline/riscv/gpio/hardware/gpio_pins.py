@@ -1,6 +1,8 @@
 """Connect the GPIO device to the simulation top's LED and input ports."""
 
 from pypeline import *
+
+# This example's modules
 import gpio.hardware.gpio_device as gpio
 
 # Four simulated LEDs, buttons and switches.

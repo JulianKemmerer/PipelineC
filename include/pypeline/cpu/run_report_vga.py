@@ -16,7 +16,9 @@ pixel clock, PIXEL_CLK_MHZ (25 MHz).
 """
 
 from typing import NamedTuple
+
 from pypeline import *
+
 from vga.types import vga_12bpp_t, vga_pos_t
 from vga.timing import make_vga_timing, VGA_640_480
 from cpu.run_report import run_report_t
@@ -147,5 +149,5 @@ vga_timing = make_vga_timing(VGA_640_480)
 def report_vga(results: run_report_t) -> vga_12bpp_t:
     """The VGA pins showing results, one pixel per call."""
     sig = vga_timing()
-    pixel = report_pixel(pos=sig.pos, active=sig.active, values=results)
+    pixel = report_pixel(sig.pos, sig.active, results)
     return vga_12bpp_t(r=pixel.r, g=pixel.g, b=pixel.b, hs=sig.hsync, vs=sig.vsync)

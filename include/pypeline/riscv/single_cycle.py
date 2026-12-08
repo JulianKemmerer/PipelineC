@@ -1,11 +1,9 @@
 """Single-cycle RV32I core with separate instruction and data memories.
 
-The core follows the textbook single-cycle datapath (Patterson & Hennessy,
-"Computer Organization and Design, RISC-V Edition", section 4.4; Harris &
-Harris, "Digital Design and Computer Architecture, RISC-V Edition", section
-7.3). Each clock cycle runs one instruction through the five stages that a
-five-stage pipeline would spread over five cycles. Each stage is a `@hw_func`,
-so the design diagram draws the core as these blocks:
+The textbook single-cycle datapath (Patterson & Hennessy, "Computer Organization and
+Design, RISC-V Edition", section 4.4; Harris & Harris, "Digital Design and Computer
+Architecture, RISC-V Edition", section 7.3), with one `@hw_func` per stage. Each clock
+cycle runs one instruction through all of them:
 
     PC   pc_register  the PC and the halt flag, updated at the clock edge
     IF   if_stage     read the instruction at the PC, and add 4 to the PC
@@ -14,28 +12,16 @@ so the design diagram draws the core as these blocks:
     MEM  mem_stage    load or store through the data RAM or a device
     WB   wb_stage     the result mux; rd is written at the clock edge
 
-A stage's output struct holds the values that leave it: roughly what a
-pipelined core keeps in the register after that stage (IF/ID, ID/EX, EX/MEM,
-MEM/WB). Three values go backwards through `Feedback`: the register write to
-the register file in ID, and the next PC and halt request to the PC.
-
-The core differs from the textbook figure in a few ways. Execute also decides
-branches and produces the next PC for every jump and branch. Loads and stores
-handle bytes and halfwords as well as words. Addresses at or above the
-memory-mapped I/O base use a fixed request and response port. Given a built
-memory map, the core connects that port to the map in the same cycle;
-otherwise the caller connects a device beside the core and supplies its halt
-request. By default ECALL, EBREAK and a device request halt the core.
-
-With `with_traps=True`, the trap unit commits the instruction after WB.
-It handles machine CSRs and MRET, and redirects faults, ECALL and EBREAK to
-the handler. Only a device request halts this configuration.
-
-See examples/risc-v/risc-v_decl.h for its PipelineC predecessor.
+pypeline_riscv_guide.md#the-datapath maps the stages to the books' blocks and gives
+the differences from their figures; #core-and-device-port covers the memory map port
+and the halt, and #traps-and-csrs the trap unit. The PipelineC predecessor is
+examples/risc-v/risc-v_decl.h.
 """
 
 from typing import NamedTuple
+
 from pypeline import *
+
 from ram import make_ram
 from cpu.mem_map import AddressMap
 from cpu.mem_map_port import (
@@ -58,9 +44,7 @@ from riscv.traps import make_trap_unit
 
 # Enable a tagged architectural trace in native and HDL simulation.
 RISCV_TRACE = param(
-    name="RISCV_TRACE",
-    default=False,
-    help="Trace instruction, register write and store each cycle",
+    "RISCV_TRACE", False, help="Trace instruction, register write and store each cycle"
 )
 
 
@@ -141,7 +125,7 @@ def make_rv32i_single_cycle_core(
     # The first instruction runs from the IMEM base.
     reset_vector = layout.imem_base
     if with_traps:
-        trap_unit = make_trap_unit(reset_vector=reset_vector)
+        trap_unit = make_trap_unit(reset_vector)
     # The instruction memory is a ROM; the register file has two read ports
     # and one write port; the data memory writes individual bytes. All three
     # read combinationally (read_latency=0) and write at the clock edge.
@@ -196,7 +180,7 @@ def make_rv32i_single_cycle_core(
         """IF: read the instruction at the PC, and compute PC + 4."""
         offset: uint32_t = region_offset(addr=pc, base=reset_vector)
         in_rom = address_in_range(addr=pc, base=reset_vector, last=layout.imem_last)
-        rom = imem(p0=imem.p0_in_t(addr=offset[imem_hi:2], valid=1))
+        rom = imem(imem.p0_in_t(addr=offset[imem_hi:2], valid=1))
         pc_plus4: uint32_t = pc + 4
         rv: if_out_t
         rv.pc = pc
@@ -244,19 +228,14 @@ def make_rv32i_single_cycle_core(
         `rd_write` is the final register write, which comes back from WB or the trap unit.
         """
         rv: id_out_t
-        rv.decoded = decode(instr=instr)
+        rv.decoded = decode(instr)
         if not with_traps:
             sim_assert(
                 ~rv.decoded.illegal_instruction,
                 f"illegal instruction pc={hex(pc)} instr={hex(instr)}",
             )
-        rv.imm = imm_gen(instr=instr)
-        regs_read = register_file(
-            rs1=rv.decoded.rs1,
-            rs2=rv.decoded.rs2,
-            rd_write=rd_write,
-            running=running,
-        )
+        rv.imm = imm_gen(instr)
+        regs_read = register_file(rv.decoded.rs1, rv.decoded.rs2, rd_write, running)
         rv.read_data1 = regs_read.read_data1
         rv.read_data2 = regs_read.read_data2
         return rv
@@ -266,16 +245,14 @@ def make_rv32i_single_cycle_core(
         """EX: compute the result, the memory address or the jump target, and the next PC."""
         rv: ex_out_t
         rv.alu_result = execute(
-            pc=pc,
-            pc_plus4=pc_plus4,
-            decoded=id_out.decoded,
-            imm=id_out.imm,
-            read_data1=id_out.read_data1,
-            read_data2=id_out.read_data2,
+            pc,
+            pc_plus4,
+            id_out.decoded,
+            id_out.imm,
+            id_out.read_data1,
+            id_out.read_data2,
         )
-        rv.next_pc = next_pc_mux(
-            decoded=id_out.decoded, alu_result=rv.alu_result, pc_plus4=pc_plus4
-        )
+        rv.next_pc = next_pc_mux(id_out.decoded, rv.alu_result, pc_plus4)
         return rv
 
     @hw_func
@@ -323,7 +300,7 @@ def make_rv32i_single_cycle_core(
         if running & aligned & in_ram & decoded.mem_write:
             ram_write = lanes
         ram = dmem(
-            p0=dmem.p0_in_t(
+            dmem.p0_in_t(
                 addr=index,
                 wr_data=lane_data,
                 wr_en=uint_to_array_le(ram_write, 1),
@@ -393,12 +370,7 @@ def make_rv32i_single_cycle_core(
         """
         rv: wb_out_t
         rv.rd_write.rd = decoded.rd
-        rv.rd_write.write_data = result_mux(
-            decoded=decoded,
-            alu_result=alu_result,
-            read_data=read_data,
-            pc_plus4=pc_plus4,
-        )
+        rv.rd_write.write_data = result_mux(decoded, alu_result, read_data, pc_plus4)
         rv.rd_write.reg_write = decoded.reg_write
         rv.halt = decoded.is_ecall | decoded.is_ebreak | device_halt
         return rv
@@ -413,15 +385,12 @@ def make_rv32i_single_cycle_core(
         halt_request: Feedback[uint1_t]
         rd_write: Feedback[reg_write_t]
 
-        pc_out = pc_register(next_pc=next_pc, halt_request=halt_request)
-        if_out = if_stage(pc=pc_out.pc)
-        id_out = id_stage(
-            pc=if_out.pc,
-            instr=if_out.instr,
-            rd_write=rd_write,
-            running=pc_out.running,
-        )
-        ex_out = ex_stage(pc=if_out.pc, pc_plus4=if_out.pc_plus4, id_out=id_out)
+        # PC and IF: fetch this cycle's instruction.
+        pc_out = pc_register(next_pc, halt_request)
+        if_out = if_stage(pc_out.pc)
+        # ID and EX: decode it, read its registers and compute its result.
+        id_out = id_stage(if_out.pc, if_out.instr, rd_write, pc_out.running)
+        ex_out = ex_stage(if_out.pc, if_out.pc_plus4, id_out)
         # Use the settled register-write feedback for the instruction trace.
         # Printed before the memory stage, so a native log shows the
         # instruction before any message its device prints (TOHOST, console).
@@ -440,7 +409,7 @@ def make_rv32i_single_cycle_core(
             # An out-of-range fetch can return an aliased ROM word. That word
             # must never cause a RAM write or a device transfer.
             mem_running = pc_out.running & ~if_out.fetch_fault
-        # rs2's value is the store data.
+        # MEM: the ALU result is the address, and rs2's value is the store data.
         mem_out = mem_stage(
             pc=if_out.pc,
             address=ex_out.alu_result,
@@ -449,35 +418,40 @@ def make_rv32i_single_cycle_core(
             running=mem_running,
             mem_map_rsp=mem_map_rsp,
         )
+        # WB: the result for rd, and the halt request.
         wb_out = wb_stage(
-            decoded=id_out.decoded,
-            alu_result=ex_out.alu_result,
-            read_data=mem_out.read_data,
-            pc_plus4=if_out.pc_plus4,
-            device_halt=device_halt,
+            id_out.decoded,
+            ex_out.alu_result,
+            mem_out.read_data,
+            if_out.pc_plus4,
+            device_halt,
         )
+        # Close the Feedback loops: back to the PC and the register file.
         next_pc = ex_out.next_pc
         rd_write = wb_out.rd_write
         halt_request = wb_out.halt
 
+        # The core's status and its bus request.
         rv: riscv_out_t
         rv.pc = pc_out.pc
         rv.halt = pc_out.halt
         rv.illegal_instruction = id_out.decoded.illegal_instruction
         rv.mem_out_of_range = mem_out.mem_out_of_range
         rv.mem_map_req = mem_out.mem_map_req
+        # With traps, the trap unit commits the instruction after WB: it picks the
+        # final next PC and register write.
         if with_traps:
             trap_out = trap_unit(
-                pc=if_out.pc,
-                instr=if_out.instr,
-                fetch_fault=if_out.fetch_fault,
-                decoded=id_out.decoded,
-                read_data1=id_out.read_data1,
-                next_pc=ex_out.next_pc,
-                misaligned=mem_out.misaligned,
-                mem_out_of_range=mem_out.mem_out_of_range,
-                rd_write=wb_out.rd_write,
-                running=pc_out.running,
+                if_out.pc,
+                if_out.instr,
+                if_out.fetch_fault,
+                id_out.decoded,
+                id_out.read_data1,
+                ex_out.next_pc,
+                mem_out.misaligned,
+                mem_out.mem_out_of_range,
+                wb_out.rd_write,
+                pc_out.running,
             )
             next_pc = trap_out.next_pc
             rd_write = trap_out.rd_write
@@ -514,8 +488,8 @@ def make_rv32i_single_cycle_core(
     def mapped_core(mem_map_inputs: mem_map.inputs_t) -> riscv_mapped_out_t:
         mem_map_rsp: Feedback[mem_map_rsp_t]
         device_halt: Feedback[uint1_t]
-        cpu = single_cycle_core(mem_map_rsp=mem_map_rsp, device_halt=device_halt)
-        mapped = mem_map(req=cpu.mem_map_req, mem_map_inputs=mem_map_inputs)
+        cpu = single_cycle_core(mem_map_rsp, device_halt)
+        mapped = mem_map(cpu.mem_map_req, mem_map_inputs)
         mem_map_rsp = mapped.rsp
         device_halt = mapped.halt
         rv: riscv_mapped_out_t

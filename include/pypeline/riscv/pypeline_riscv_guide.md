@@ -7,8 +7,9 @@ The core executes one little-endian RV32I instruction per clock. The example top
 
 [`single_cycle.py`](single_cycle.py) builds the single-cycle datapath of
 Patterson & Hennessy's *Computer Organization and Design, RISC-V Edition*
-(chapter 4) and Harris & Harris's *Digital Design and Computer Architecture,
-RISC-V Edition* (chapter 7). Each of the five stages is its own function, and
+(chapter 4, section 4.4) and Harris & Harris's *Digital Design and Computer
+Architecture, RISC-V Edition* (chapter 7, section 7.3). Each of the five stages
+is its own function, and
 the signals use the books' names. One instruction passes through all five in
 one clock cycle. A stage's output struct holds the values that leave it,
 roughly what a pipelined core keeps in its IF/ID, ID/EX, EX/MEM and MEM/WB
@@ -16,13 +17,13 @@ registers.
 
 | Stage | Textbook blocks | Function | Notes |
 |---|---|---|---|
-| — | PC | `pc_register` | Loads the next PC at the clock edge. A halt sends it to the reset vector and stops the core |
-| IF | Instruction memory, PC + 4 adder | `if_stage` | Passes the PC on, as the IF/ID register does |
-| ID | Control unit, immediate generator, register file | `id_stage`: `rv32i.decode`, `rv32i.imm_gen`, `register_file` | Instruction fields `rd`, `rs1`, `rs2`, `funct3`, `funct7`; control signals `reg_write`, `result_src`, `mem_read`, `mem_write`, `pc_src`; `read_data1`, `read_data2` |
-| EX | ALU, branch comparator, PC + imm adder, PCSrc mux | `ex_stage`: `rv32i.execute`, `rv32i.next_pc_mux` | One result: the ALU value, the memory address, or a jump or branch target |
-| MEM | Data memory | `mem_stage` | Byte and halfword lanes, alignment checks, and the memory-mapped device |
-| WB | ResultSrc mux | `wb_stage`: `rv32i.result_mux` | The register write goes back to the register file, and ECALL, EBREAK or a device request goes back to the PC as a halt. With traps enabled, the register write goes through the trap unit and only the device request halts |
-| — | Exception control and CSR registers | `trap_unit` | With traps enabled, selects the next PC and the final register write after WB |
+| — | PC | [`pc_register`](single_cycle.py) | Loads the next PC at the clock edge. A halt sends it to the reset vector and stops the core |
+| IF | Instruction memory, PC + 4 adder | [`if_stage`](single_cycle.py) | Passes the PC on, as the IF/ID register does |
+| ID | Control unit, immediate generator, register file | [`id_stage`](single_cycle.py): [`rv32i.decode`](rv32i.py), [`rv32i.imm_gen`](rv32i.py), [`register_file`](single_cycle.py) | Instruction fields `rd`, `rs1`, `rs2`, `funct3`, `funct7`; control signals `reg_write`, `result_src`, `mem_read`, `mem_write`, `pc_src`; `read_data1`, `read_data2` |
+| EX | ALU, branch comparator, PC + imm adder, PCSrc mux | [`ex_stage`](single_cycle.py): [`rv32i.execute`](rv32i.py), [`rv32i.next_pc_mux`](rv32i.py) | One result: the ALU value, the memory address, or a jump or branch target |
+| MEM | Data memory | [`mem_stage`](single_cycle.py) | Byte and halfword lanes, alignment checks, and the memory-mapped device |
+| WB | ResultSrc mux | [`wb_stage`](single_cycle.py): [`rv32i.result_mux`](rv32i.py) | The register write goes back to the register file, and ECALL, EBREAK or a device request goes back to the PC as a halt. With traps enabled, the register write goes through the trap unit and only the device request halts |
+| — | Exception control and CSR registers | [`trap_unit`](traps.py) | With traps enabled, selects the next PC and the final register write after WB |
 
 The book figures decide a branch with the ALU's Zero flag and a separate
 target adder. Here `execute` compares the registers itself and returns the
@@ -41,7 +42,9 @@ This is the datapath's view, `single_cycle_core`, without traps (`-D WITH_TRAPS=
 the example's `diagram.html`
 ([Viewing the design](../../../docs/README.md#viewing-the-design)), copied with
 **copy as Mermaid**. Dotted edges go through a `Feedback`: a value a later stage
-computes and an earlier one uses in the same cycle. The example's core holds
+computes and an earlier one uses in the same cycle. Three values go back this way:
+the next PC and the halt request to `pc_register`, and the register write to the
+register file in ID. The example's core holds
 this datapath and its memory map, which answers `mem_map_req` with
 `mem_map_rsp` and `device_halt` ([Core and device port](#core-and-device-port)).
 
@@ -194,8 +197,10 @@ only for accesses spilling across a word boundary. Its DMEM write path could
 also alias an out-of-range store onto a RAM word. Here both the region and
 alignment checks qualify a RAM write. See the [RV32I load/store specification](https://docs.riscv.org/reference/isa/unpriv/rv32.html).
 
-Use `@MAIN(reset=rst, reset_registers="all")` on the enclosing top. Reset
-restarts the PC at the IMEM base and clears the halt and device registers. Both memories
+Call the core from a `@MAIN` with `reset_registers="all"` and a reset: its
+clock's primary reset, as the example's `core_main` takes it
+([Which clock a bare `@MAIN` gets](../../../docs/pypeline_guide.md#which-clock-a-bare-main-gets)),
+or one named with `reset=rst`. Reset restarts the PC at the IMEM base and clears the halt and device registers. Both memories
 and the register file retain their contents. The architectural x0 always reads
 zero. C startup sets the stack pointer and clears `.bss` on every boot.
 Initialized writable `.data` retains the program's last writes across reset.
@@ -232,13 +237,13 @@ layout = AddressMap(
     imem_base=0x8000, imem_size=1024, dmem_base=0x10000, dmem_size=2048,
     mmio_base=0x400, mmio_size=128, tohost=0x440,
 )
-mm = MemoryMap(layout=layout)
-mm.add("tohost", make_tohost_device(tohost=layout.tohost))
+mm = MemoryMap(layout)
+mm.add("tohost", make_tohost_device(layout.tohost))
 mm.add("gpio", ctrl_regs_t=gpio_word_t, status_regs_t=gpio_word_t)
 mem_map = mm.build()
-fw = firmware.build(sources=[source], layout=layout, mem_map=mm)
+fw = firmware.build([source], layout, mem_map=mm)
 core = make_rv32i_single_cycle_core(
-    imem_init=fw.imem_init, dmem_init=fw.dmem_init, layout=layout, mem_map=mem_map,
+    fw.imem_init, fw.dmem_init, layout, mem_map=mem_map
 )
 switches: Input[uint32_t]
 leds: Output[uint32_t]
@@ -246,8 +251,8 @@ passed: Output[uint1_t]
 
 @MAIN
 def core_main():
-    inputs = mem_map.inputs_t(gpio=gpio_word_t(value=switches))
-    cpu = core(mem_map_inputs=inputs)
+    inputs = mem_map.inputs_t(gpio=gpio_word_t(switches))
+    cpu = core(inputs)
     leds = cpu.mem_map_outputs.gpio.value
     passed = cpu.mem_map_outputs.tohost.exit_code == 1
 ```
@@ -309,19 +314,19 @@ The board's `@MAIN` still runs in that cycle when the core calls
 [`sim_finish`](../../../docs/pypeline_guide.md#sim_assert--sim_finish--simulation-control).
 
 To use the report in your own single-cycle design, call `cpu.run_report`'s
-`run_report(rst=..., halt=..., pc=..., exit_code=...)` from a `@MAIN` with
+`run_report(rst, halt, pc, exit_code)` from a `@MAIN` with
 that reset and `reset_registers="all"`. It counts executed cycles, folds each PC
 into a signature, and holds the result at the first halt. Two displays show the
 record. [`make_report_uart(clks_per_bit, repeat_cycles)`](../cpu/run_report_uart.py)
 builds a function whose return bit drives a UART TX pin, and
-[`report_vga(results=...)`](../cpu/run_report_vga.py) returns 640x480 VGA pins
+[`report_vga(results)`](../cpu/run_report_vga.py) returns 640x480 VGA pins
 that show it as hex digits, called from a `@MAIN` on the 25 MHz pixel clock.
 The Arty board top always builds this bring-up hardware. The pico-ice top builds
 it for ISA tests only, and `-D RUN_REPORT=0` or `1` overrides that.
 
 ## Memory map
 
-Build a `MemoryMap(layout=layout)` and add devices by name before calling
+Build a `MemoryMap(layout)` and add devices by name before calling
 `build()`. The built map is a hardware function with a `req` argument
 and a `mem_map_inputs` struct. Each field of that struct is named
 for the device it drives. The result carries the bus `rsp`, the OR of the
@@ -334,14 +339,14 @@ design-side outputs through its result, including on idle and halted cycles.
 ```python
 from cpu.mem_map import MemoryMap
 
-mm = MemoryMap(layout=layout)
-mm.add("tohost", make_tohost_device(tohost=layout.tohost))
+mm = MemoryMap(layout)
+mm.add("tohost", make_tohost_device(layout.tohost))
 mm.add("clock", status_regs_t=clock_status_regs_t)
 mm.add("gpio", ctrl_regs_t=gpio_ctrl_regs_t, status_regs_t=gpio_status_regs_t)
 mm.add("fifo_in", handshake_mm_write=uint32_t)
 mm.add("fifo_out", handshake_mm_read=uint32_t)
 mem_map = mm.build()
-fw = firmware.build(sources=[source], layout=layout, mem_map=mm)
+fw = firmware.build([source], layout, mem_map=mm)
 ```
 
 The map places devices in the next aligned space in MMIO unless you provide
@@ -406,7 +411,8 @@ uses one `Wire[stream_if_t]` for TX and one for RX between the memory map
 and the console device. Each top configures the device with
 `make_console_device(clks_per_bit)` and calls it from its own module-level
 `console_main`, decorated with `@MAIN` and running on the CPU's clock and
-reset. The simulation and pico-ice tops connect `uart_txd` and `uart_rxd` to pins. Set
+reset. Each top's console pin file connects `uart_txd` and `uart_rxd` to its
+pins; the pico-ice top's run report shares TX, so that top connects them itself. Set
 `-D UART_CLKS_PER_BIT=...` on the simulation top to choose the bit period.
 It defaults to the MAC's minimum of 2. The board tops compute their
 divisors with `uart_clks_per_bit(clock_mhz, baud=115200)`. RX waits for a high
@@ -560,7 +566,7 @@ the rest of each loadable segment, and skips disjoint NOLOAD segments.
 
 The import declares the original sources and transitive project and toolchain
 headers from GCC's dependency scan. A repeated build detects edits to those
-inputs. To use a prebuilt ELF, call `firmware.load(path=elf_path, layout=layout)`.
+inputs. To use a prebuilt ELF, call `firmware.load(elf_path, layout)`.
 That also declares the ELF as a build input.
 
 The compiler exports the project under `<out_dir>/software/firmware/`. It
