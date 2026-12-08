@@ -3,9 +3,11 @@
 This is the plan for building an FPGA bitstream from a Pypeline design with one
 `pypelinec` command: no hand-written HDL wrapper and no hand-written constraint file. It
 covers what exists today, small experiments (spikes) that put the clock generator inside
-the design, how other HDLs describe boards, the recommended design, and phases in order.
-The CPU plan's board milestone, [M6](cpu_planning.md#m6-board-level-integration), builds
-on it and keeps only the CPU's own board tops. Keep the plan current: when a phase lands,
+the design, related projects, the recommended design, and phases in order. The phases
+start with designs on one clock from a pin, tested on blink builds. The CPU plan's
+[M7](cpu_planning.md#m7-one-command-board-bitstreams) then builds the RISC-V board tops with
+them, once [M6](cpu_planning.md#m6-multi-cycle-core-at-the-boards-pin-clocks)'s
+multi-cycle core meets the boards' pin clocks. Keep the plan current: when a phase lands,
 change its section to say what was built and where, and remove answered questions from
 [Open questions](#open-questions).
 
@@ -21,9 +23,10 @@ onto a board.
 - [What exists today](#what-exists-today)
   - [A single clock from a pin](#a-single-clock-from-a-pin)
 - [Spikes](#spikes)
-- [Survey of other HDLs' board layers](#survey-of-other-hdls-board-layers)
+- [Survey of related projects](#survey-of-related-projects)
 - [Design](#design)
   - [Command line](#command-line)
+  - [Where pins come from](#where-pins-come-from)
   - [Pins in board modules](#pins-in-board-modules)
   - [Clocks, PLLs and resets](#clocks-plls-and-resets)
   - [Constraint files](#constraint-files)
@@ -48,18 +51,32 @@ source is generated: board modules and PLL factories are ordinary Pypeline code,
 vendor-specific text (the PLL primitive's VHDL, the constraint files) comes from
 elaboration-time Python and the compiler.
 
-Targets, in order: OpenXC7 (exists), a new OSS CAD Suite flow for iCE40, then Vivado. The
-Gowin flow keeps working through `--pins` (the vendor tool does not run on this machine,
-so it is not extended here).
+The scope grows in stages, each useful on its own:
+
+1. **One clock from a pin, no PLL:** a board oscillator drives the whole design. Its
+   constraints are the pins and one `create_clock`. Targets, in order: OpenXC7 (exists),
+   a new OSS CAD Suite flow for iCE40, then Vivado. These are the
+   [phases](#phases) that come first, each tested on a blink build.
+2. **Later, one PLL driving the design clock:** the oscillator clocks only the PLL, and
+   the design runs on its output. The constraints are what the internal timing runs
+   already write: one `create_clock` per clock and every clock asynchronous
+   ([Clocks, PLLs and resets](#clocks-plls-and-resets)).
+3. **Not planned: several design clocks** (`i2s_rx_eth_tx`). Those designs keep a manual
+   flow, or add their own constraints through `--pins`.
+
+The Gowin flow keeps working through `--pins` (the vendor tool does not run on this
+machine, so it is not extended here).
 
 Who needs it:
 
 | Design | Today | With this plan |
 |---|---|---|
-| `examples/pypeline/arty` (blink and VGA) | `board.vhd` (an `MMCME2_BASE` and the port map), `arty.xdc`, Makefile with `build.tcl` | One command; Vivado |
-| `examples/pypeline/pico_ice` (blink, VGA, `i2s_rx_eth_tx` on two clocks) | `top.sv` (an `icepll` PLL), `ice40.pcf`, Makefile; `i2s_rx_eth_tx` also passes a hand-written nextpnr clocks file | One command; OSS CAD Suite |
-| CPU board tops, [M6](cpu_planning.md#m6-board-level-integration) | M5 uses the two examples' wrappers | One command per board |
-| `openxc7_bitstream_test` | `--pins` with a hand-written Basys 3 XDC | The same build with the pins in a board module |
+| `openxc7_bitstream_test` | `--pins` with a hand-written Basys 3 XDC | The same build with the pins in a board module (phase 1) |
+| A blink on the pico-ice and Arty pin clocks | None | One command each (phases 2 and 3) |
+| CPU board tops, [M7](cpu_planning.md#m7-one-command-board-bitstreams) | M5 uses the two examples' wrappers and PLL clocks: 25 MHz on Arty, 15.9375 MHz on pico-ice with `--timing-allow-fail`. The single-cycle board tops estimate 44.82 MHz against the Arty's 100 MHz oscillator and 10.56 MHz against the pico-ice's 12 MHz | One command per board on the pin clocks, after the CPU plan's [M6](cpu_planning.md#m6-multi-cycle-core-at-the-boards-pin-clocks) multi-cycle core meets them |
+| `examples/pypeline/arty` (blink and VGA, 25 MHz) | `board.vhd` (an `MMCME2_BASE` and the port map), `arty.xdc`, Makefile with `build.tcl` | One command; Vivado; PLL phase (4) |
+| `examples/pypeline/pico_ice` (blink and VGA at 25 MHz) | `top.sv` (an `icepll` PLL), `ice40.pcf`, Makefile | One command; OSS CAD Suite; PLL phase (4) |
+| `examples/pypeline/pico_ice/i2s_rx_eth_tx` (two clocks) | The same wrapper, plus a hand-written nextpnr clocks file | Stays manual |
 
 Not in scope until a design needs them: programming the board, tristate, DDR and SERDES
 pins ([Later](#later-programming-and-io-primitives)), vendor IP cores (Clocking Wizard,
@@ -99,7 +116,8 @@ missing even in this case:
   for 25 MHz while the Basys 3 oscillator on W5 runs at 100 MHz.
 - **No iCE40 or Vivado bitstream.**
 - **No reset source:** registers start from their configuration values. A design whose
-  clock has `reset=` needs a button pin or a PLL lock.
+  clock has `reset=` needs a button pin or a PLL lock; on a pin clock without a PLL, the
+  source is [open question 3](#open-questions).
 
 ## Spikes
 
@@ -172,21 +190,52 @@ Two more findings:
 So the proposed structure works with today's compiler on all three toolchains, with two
 bugs to fix and the PLL primitive chosen per family.
 
-## Survey of other HDLs' board layers
+## Survey of related projects
+
+Two kinds of project overlap with this plan. Board layers describe boards and generate
+constraints, but only for a top written in their own HDL. Tool runners run vendor and open
+flows from a project description, with constraint files the user writes, which is where
+`--pins` already is.
 
 | Project | Board description | Clocks and PLLs | Build and programming | Worth taking |
 |---|---|---|---|---|
-| [LiteX](https://github.com/enjoy-digital/litex) with [litex-boards](https://github.com/litex-hub/litex-boards) (BSD-2-Clause) | One Python platform file per board: the part, a list of named IO resources (`Pins("E3")`, `IOStandard("LVCMOS33")`, `Subsignal`, `Misc`), connectors for PMODs and headers, the default clock's name and period | Each board's target has a clock-reset generator using `S7PLL`, `S7MMCM`, `iCE40PLL` or `ECP5PLL`: `register_clkin(pad, freq)`, `create_clkout(domain, freq, margin=1e-2)`; a search over the divider settings that prefers the highest VCO frequency. The reset comes from the lock and a button | Vivado non-project Tcl, Yosys and nextpnr; generated XDC, PCF or LPF including periods; a programmer class per board (openFPGALoader among them) | The resource data model, the solver approach, the flows. Not a runtime dependency: it brings the whole SoC framework |
-| [Amaranth](https://github.com/amaranth-lang/amaranth) with [amaranth-boards](https://github.com/amaranth-lang/amaranth-boards) (BSD-2-Clause) | `Resource("led", 0, Pins("H5", dir="o"), Attrs(IOSTANDARD="LVCMOS33"))`, `PinsN` for active-low pins, `Clock(100e6)` on clock resources, `Connector`; the platform names `device`, `package`, `default_clk`, `default_rst` | A design with no clock domain of its own gets one from the board's default clock, with a reset synchronizer | `build(do_program=True)`; a build plan of plain scripts that can also run elsewhere; `toolchain_program` per board | Active-low and direction in the board data; the default-clock idea |
-| [edalize](https://github.com/olofk/edalize) and FuseSoC | A tool-neutral project description | None | Generates projects and scripts for many tools | Nothing now: pypelinec already has one backend per tool |
-| [apio](https://github.com/FPGAwars/apio) | JSON lists of boards, FPGAs and programmers for open flows | None | Wraps Yosys, nextpnr and programmers | Board-to-programmer data, for later |
+| [LiteX](https://github.com/enjoy-digital/litex) with [litex-boards](https://github.com/litex-hub/litex-boards) (BSD-2-Clause) | One Python platform file per board: the part, a list of named IO resources (`Pins("E3")`, `IOStandard("LVCMOS33")`, `Subsignal`, `Misc`), connectors for PMODs and headers, the default clock's name and period | Each board's target has a clock-reset generator; [clock modules](https://github.com/enjoy-digital/litex/tree/master/litex/soc/cores/clock) for Xilinx 7-series (`S7PLL`, `S7MMCM`) and UltraScale, iCE40 (`iCE40PLL`), ECP5 (`ECP5PLL`), Lattice NX, Gowin, Intel, Efinix and others: `register_clkin(pad, freq)`, `create_clkout(domain, freq, margin=1e-2)`; a search over the divider settings that prefers the highest VCO frequency. The reset comes from the lock and a button | Vivado non-project Tcl, F4PGA, Yosys and nextpnr, and an `openxc7` toolchain; generated XDC, PCF or LPF including periods, and asynchronous clock groups (the nextpnr flows ignore false paths with a warning); a programmer class per board (openFPGALoader among them) | The resource data model, the solver approach, the flows. Not a runtime dependency: it brings the whole SoC framework |
+| [Amaranth](https://github.com/amaranth-lang/amaranth) with [amaranth-boards](https://github.com/amaranth-lang/amaranth-boards) (BSD-2-Clause) | `Resource("led", 0, Pins("H5", dir="o"), Attrs(IOSTANDARD="LVCMOS33"))`, `PinsN` for active-low pins, `Clock(100e6)` on clock resources, `Connector`; the platform names `device`, `package`, `default_clk`, `default_rst` | A design with no clock domain of its own gets one from the board's default clock, with a reset synchronizer. No PLL settings are computed | `build(do_program=True)`; a build plan of plain scripts that can also run elsewhere; toolchains Vivado, ISE, Symbiflow and Xray (Yosys, nextpnr-xilinx, `fasm2frames`, `xc7frames2bit`); `toolchain_program` per board | Active-low and direction in the board data; the default-clock idea |
+| [Edalize](https://github.com/olofk/edalize) and [FuseSoC](https://github.com/olofk/fusesoc) | A tool-neutral project description; constraint files (PCF, XDC, CST, LPF, SDC) are the user's | None | Generates projects and scripts for many tools, among them Vivado, IceStorm, Trellis, Apicula, Gowin, F4PGA and VPR; its nextpnr support for Xilinx stops at FASM | Nothing now: pypelinec already has one backend per tool |
+| [fusesoc/blinky](https://github.com/fusesoc/blinky) (MIT) | One blinky per board, about 100 boards, each with its clock pin, LED pin and period | — | FuseSoC targets | Clock and LED pins for blink board modules |
+| [topwrap](https://antmicro.github.io/topwrap/) | None: composes IP cores from YAML into a SystemVerilog top | Connects existing clock and reset domains | Through FuseSoC, assuming Vivado; the user writes the XDC | Nothing: block-design composition, not board bring-up |
+| [SiliconCompiler](https://docs.siliconcompiler.com/en/stable/) with [Logik](https://github.com/siliconcompiler/logik) | Pin constraint files written by the user | None | FPGA flows for iCE40 (Yosys, nextpnr) and Vivado; Logik targets Zero ASIC's own FPGA fabrics | Nothing now |
+| [apio](https://github.com/FPGAwars/apio) (GPL-3.0) | JSON lists of boards (80+), FPGAs and programmers; the user writes the pin file | None | Wraps Yosys, nextpnr and programmers for iCE40, ECP5, Gowin and Xilinx 7-series | Board-to-programmer data, for later |
+| [PyFPGA](https://github.com/PyFPGA/pyfpga) | Constraint files written by the user | None | One Python API over Vivado, Quartus, Gowin, Diamond, Libero, ISE, and an open flow for iCE40 and ECP5 that runs Yosys with the GHDL plugin in containers | Nothing now |
 | [openFPGALoader](https://github.com/trabucayre/openFPGALoader) | Board names (`arty_a7_100t`, `basys3`, ...) | — | Programs Xilinx, Lattice, Gowin and others over JTAG and more; in the OSS CAD Suite (v0.13.1 here) | The later programming step |
 | Vendor master constraint files (Digilent's XDC, the pico-ice PCF) | Pin locations and IO standards | — | — | The pin data, and the port names the board modules already use |
 
+None of them takes a Pypeline design to a bitstream as `--bit_gen` plans to. Using one as
+the flow would mean:
+
+- **A top in its HDL.** LiteX would instantiate pypelinec's `top` as a black box in a
+  generated Migen script; Amaranth likewise, through an `Instance`.
+- **Verilog for the open flows.** LiteX's Yosys script calls `read_vhdl`, which the open
+  Yosys here (0.48+51) does not have, and Amaranth's iCE40 flow skips `.vhd` files.
+  Edalize's Yosys flow and apio read Verilog only. GHDL can convert: `--synth
+  --out=verilog` (GHDL 5.0.0-dev from the OSS CAD Suite) turned the blink build's VHDL
+  into a 481-line Verilog `top` with the same ports (working tree `c6d9b4d1`). Vivado
+  reads the VHDL in LiteX and Amaranth alike.
+- **Timing failures write bitstreams.** LiteX passes nextpnr `--timing-allow-fail`
+  unless `--nextpnr-timingstrict` is given, and both projects' Vivado scripts write the
+  bitstream whatever the timing ([Command line](#command-line) writes none).
+- **Another synthesis run:** the bitstream would come from that project's scripts, not
+  from the runs the timing sweep measured.
+
+Pypeline's backends already run the same tools for timing. For a design on a pin clock
+the final step adds a pin file, one more place and route, and a pack step.
+
 Recommendation: keep the board data in Pypeline board modules, copied from the vendor's
-master files (or litex-boards, with attribution); reimplement the PLL searches (icepll's
-and LiteX's are short); run the flows from pypelinec's own backends; use openFPGALoader
-for programming later. No new runtime dependency.
+master files (or litex-boards or fusesoc/blinky, with attribution), or read from those
+files ([Where pins come from](#where-pins-come-from)); take PLL settings from the
+vendors' tools (`icepll`, `ecppll` and `gowin_pll` are in the OSS CAD Suite) or LiteX's
+searches; run the flows from pypelinec's own backends; use openFPGALoader for programming
+later. No new runtime dependency.
 
 ## Design
 
@@ -214,6 +263,40 @@ for programming later. No new runtime dependency.
 - **`--comb --bit_gen`** implements the design twice today: the timing run, then the
   final implementation. Taking the timing report from the final implementation alone
   would save one place-and-route; price it when the flows exist.
+
+### Where pins come from
+
+The final tool run needs each top-level port's pin, and pypelinec already knows each
+clock's rate. Three sources can give the pins:
+
+| Source | What the user writes | The build | Exists |
+|---|---|---|---|
+| `--pins FILE` | A constraint file in the tool's format (XDC, CST), with the design's port names as the tool spells them | Passes the file to the final run unchanged, beside its own clock file | OpenXC7 and Gowin |
+| Generated | Pins declared in Pypeline board modules ([Pins in board modules](#pins-in-board-modules)) | Renders them, with the clocks, into the tool's format | No |
+| Imported | Nothing per design: a board module names the vendor's master file (Digilent's XDC, the pico-ice's `ice40.pcf`) | Keeps the file's lines, commented out or not, whose port names the design's top-level ports, and writes them uncommented with the clocks | No |
+
+- **`--pins` is the escape hatch, not the plan.** It keeps working for any design and
+  tool it serves today, and it adds to or overrides the other two
+  ([Command line](#command-line)). The user keeps its names in step with the design by
+  hand, which is what M5's manual flows do.
+- **Generated and imported pins both live in board modules.** A design imports the
+  modules for the devices it uses, and the build writes the constraint file; neither
+  needs a hand-written file per design. They differ in where the locations are written:
+  - Generated: each port declaration carries its pin, copied once from the master file.
+    Port names are free (one `ja: Output[uint8_t, Pins(...)]` in place of `ja_0` to
+    `ja_7`), and the renderer can write any tool's format from the same records. It needs
+    the pin syntax decided ([open question 2](#open-questions)) and a change to port
+    discovery.
+  - Imported: the vendor's file stays the board data, and no Pypeline syntax changes.
+    Ports must be named as the file names them: Digilent's `led[0]` to `led[3]` are the
+    bits of a `uint4_t` port `led`, and M5's `ja_0` would become a vector `ja`. It needs a
+    reader per format (`set_property` lines for XDC, `set_io` for PCF, `IO_LOC` and
+    `IO_PORT` for CST), and a board can only target the tools its file's format serves.
+- **The clocks come from the design in all three:** one `create_clock` (or nextpnr
+  `ctx.addClock`) per clock at its `make_clock` rate, as for internal runs.
+
+Phase 1 decides between generated and imported pins; the rest of this plan sketches the
+generated form.
 
 ### Pins in board modules
 
@@ -257,18 +340,25 @@ turns out awkward in `PY_TO_LOGIC`'s port discovery.
 
 ### Clocks, PLLs and resets
 
-The PLL is Pypeline code, as the request proposed: per-family library factories in
-`include/pypeline/` solve the PLL settings in Python and return a `@hw_func` whose body is
-`vhdl()` text for the primitive. Board modules use them to offer named clocks, each with
-its reset. The hardware needs no compiler change; only the bugs above need fixing.
+**Pin clocks first.** A board's clock module binds the oscillator's pin to a clock, as
+`board.arty.clocks` does for `clk100`, and the design writes `@MAIN(clk100)`. The
+constraints are the pin and one `create_clock` at that rate. With no PLL there is no lock
+to make a reset from ([open question 3](#open-questions)).
+
+**One PLL later.** The PLL is Pypeline code, as the request proposed: per-family library
+factories in `include/pypeline/` return a `@hw_func` whose body is `vhdl()` text for the
+primitive. Board modules use them to offer named clocks, each with its reset. The
+hardware needs no compiler change; only the bugs above need fixing.
 
 ```python
 # include/pypeline/board/pico_ice/clk16.py (sketch)
 from pypeline import *
-from clocking.ice40 import make_pll             # SB_PLL40_CORE, icepll's search
+from clocking.ice40 import make_pll             # SB_PLL40_CORE
 from board.pico_ice.clocks import clk12         # 12 MHz on ICE_35
 
-pll, pll_mhz = make_pll(in_mhz=12.0, out_mhz=16.0)  # pll_mhz == 15.9375
+# icepll -i 12 -o 16: achieves 15.9375 MHz
+pll = make_pll(divr=0, divf=84, divq=6, filter_range=1)
+pll_mhz = 15.9375
 pll_locked: Wire[uint1_t, ASYNC]
 rst16: Wire[uint1_t] = make_reset()
 clk16 = make_clock(pll_mhz, reset=rst16)
@@ -303,10 +393,14 @@ the design imports the ones it uses.
 | ECP5 | `EHXPLLL` | Later; `ecppll` in the OSS CAD Suite gives reference settings |
 | Gowin | `rPLL` | Later; `gowin_pll` likewise |
 
-- **Solvers:** icepll's search (DIVR, DIVF, DIVQ, FILTER_RANGE), tested against `icepll`'s
-  output; LiteX's 7-series search (DIVCLK_DIVIDE, CLKFBOUT_MULT, CLKOUTn_DIVIDE within the
-  speed grade's VCO range, highest VCO first). The factory returns the achieved rate,
-  which `make_clock` gets, so the constraint is the real frequency.
+- **Settings:** each board clock module states its PLL's divider settings and achieved
+  rate, copied from the vendor's tool (`icepll`, Vivado's Clocking Wizard), as the
+  sketch does; `make_clock` gets the achieved rate, so the constraint is the real
+  frequency. Each board module serves one family, so it imports that family's factory
+  and no `if` chooses the primitive. Solvers that compute the settings from the rates
+  (icepll's search over DIVR, DIVF, DIVQ and FILTER_RANGE; LiteX's 7-series search over
+  DIVCLK_DIVIDE, CLKFBOUT_MULT and CLKOUTn_DIVIDE within the speed grade's VCO range,
+  highest VCO first) come later, when a design needs rates no board module offers.
 - **Resets:** two registers on the PLL clock, from the lock, in a `@MAIN` with
   `reset=None`, as the spikes and the examples' `lock_sync` do. A reset button is ORed in
   the same module when a board wants one. A compiler-made synchronizer would hide
@@ -395,19 +489,24 @@ not supported. So:
 
 Each phase passes its own tests and updates its own docs (the guide's board and clock
 sections, the README's `--pins` section and command-line table, `SYN_DESIGN.md`,
-`PY_TO_LOGIC_DESIGN.md` for pin annotations, and `pypeline_TESTS.md`). Hardware checks
-are the user's, on the bench boards: the Arty A7-100T and the pico-ice
-([open question 1](#open-questions)).
+`PY_TO_LOGIC_DESIGN.md` for pin annotations if phase 1 chooses them, and
+`pypeline_TESTS.md`). Hardware checks are the user's, on the bench boards: the Arty
+A7-100T and the pico-ice ([open question 1](#open-questions)).
+
+Phases 1 to 3 are the pin-clock stage ([Goal and scope](#goal-and-scope)), each tested on
+a blink build. Phases 2 and 3 are what the CPU plan's
+[M7](cpu_planning.md#m7-one-command-board-bitstreams) builds its board tops with.
 
 | Phase | Delivers | Before it starts | Tests | Done when |
 |---|---|---|---|---|
-| 1. Pins and generated constraints | `Pin` and `Pins`; constraint records and renderers; constraint files with the final files; `--bit_gen`; OpenXC7 reads the generated XDC | Check for a newer OpenXC7 release and make sure it supports the A7-100T ([open question 1](#open-questions)); this phase's Basys 3 work does not wait on it | Rendering of each format and port-name form (one bit, vector bits); errors that name what the user wrote (a pin on a non-top port, a `Pins` count that does not match the width); `openxc7_bitstream_test` on a Basys 3 board module with no XDC; the added final-file time on a large design (expected negligible) | The Basys 3 blink bitstream builds from one command, and its placed pins match today's |
-| 2. iCE40 flow | The iCE40 `GENERATE_BITSTREAM`; pico-ice board modules with pins | Phase 1 | A `synth_open_tools` test: pico-ice blink on the 12 MHz pin clock to `top.bin` | The bitstream blinks the pico-ice LED |
-| 3. PLL factories and board clocks | `clocking.ice40` and `clocking.xc7` (`PLLE2_BASE`) with their solvers; board clock modules for pico-ice (16 MHz) and Arty (25 MHz) | [#421](issues_inventory.md#issue-421) fixed, since board modules pick primitives under `if` | Solver tests against `icepll` and known ratios; PLL bitstream builds on iCE40 and OpenXC7 | The pico-ice blinks from the 15.9375 MHz PLL clock |
-| 4. Vivado flow | `VIVADO.GENERATE_BITSTREAM`; Arty board modules with pins | [#420](issues_inventory.md#issue-420) fixed | A Vivado bitstream test on `xc7a100tcsg324-1`, which has a committed cache | The Arty example's blink and VGA run from a one-command bitstream |
-| 5. Examples and guides | The Arty and pico-ice examples without `board.vhd`, `top.sv`, `.xdc` or `.pcf`; README's Getting Started on a Dev Board leads with `--bit_gen`; manual wrappers stay documented for designs with IP or tristate pins | Phases 1 to 4 | The examples' own tests | Each example's Makefile is the one command plus programming |
+| 1. Pins, constraints and OpenXC7 | Pins from board modules, generated or imported ([open question 2](#open-questions)); constraint records and renderers; constraint files with the final files; `--bit_gen`; OpenXC7 reads the generated XDC; a Basys 3 clock module for its 100 MHz oscillator | Check for a newer OpenXC7 release and make sure it supports the A7-100T ([open question 1](#open-questions)); this phase's Basys 3 work does not wait on it | Rendering of each format and port-name form (one bit, vector bits); errors that name what the user wrote (a pin on a non-top port, a pin count that does not match the width, a port the imported file does not name); `openxc7_bitstream_test` on a Basys 3 board module with no XDC; the added final-file time on a large design (expected negligible) | The Basys 3 blink bitstream builds from one command on the board's 100 MHz clock, and its placed pins match today's |
+| 2. iCE40 flow | The iCE40 `GENERATE_BITSTREAM`; pico-ice board modules with pins, and a clock module for 12 MHz on `ICE_35` | Phase 1 | A `synth_open_tools` test: pico-ice blink on the 12 MHz pin clock to `top.bin` | The bitstream blinks the pico-ice LED |
+| 3. Vivado flow | `VIVADO.GENERATE_BITSTREAM`, which checks the routed timing before `write_bitstream`; Arty board modules with pins | Phase 1 | A Vivado bitstream test on `xc7a100tcsg324-1`, which has a committed cache | The Arty blinks on its 100 MHz pin clock from a one-command bitstream |
+| 4. One PLL | `clocking.ice40` (`SB_PLL40_CORE`) and `clocking.xc7` (`PLLE2_BASE`) factories; board clock modules with fixed settings for the 25 MHz the examples' blink and VGA use | [#420](issues_inventory.md#issue-420) fixed, since Vivado stops on the PLL's `@MAIN`. [#421](issues_inventory.md#issue-421) only if a module picks the primitive under `if` | PLL bitstream builds on iCE40, OpenXC7 and Vivado | The Arty and pico-ice examples' blink and VGA run from one-command bitstreams |
+| 5. Examples and guides | The Arty and pico-ice examples without `board.vhd`, `top.sv`, `.xdc` or `.pcf`; README's Getting Started on a Dev Board leads with `--bit_gen`; manual wrappers stay documented for designs with several clocks, IP or tristate pins | Phases 1 to 4 | The examples' own tests | Each example's Makefile is the one command plus programming |
 
-[Later](#later-programming-and-io-primitives) items get phases when a design needs them.
+[Later](#later-programming-and-io-primitives) items, PLL solvers and designs with several
+clocks get phases when a design needs them.
 
 ## Open questions
 
@@ -418,5 +517,13 @@ are the user's, on the bench boards: the Arty A7-100T and the pico-ice
    OpenXC7 as well as Vivado. Until then, OpenXC7 bitstreams can only be tested on a
    35T board. What remains to find out: which release supports the 100T, and whether
    adding it needs more than updating the bundle.
-2. **Pin syntax (to be decided):** the annotation (`Output[uint1_t, Pin("G6")]`) or the
-   registry call (`PIN("led0_r", "G6")`)?
+2. **Pin source and syntax (to be decided):** pins generated from Pypeline declarations,
+   either the annotation (`Output[uint1_t, Pin("G6")]`) or the registry call
+   (`PIN("led0_r", "G6")`), or imported from the vendor's master file by port name
+   ([Where pins come from](#where-pins-come-from))?
+3. **Reset on a pin clock:** with no PLL lock, where does a design whose clock has
+   `reset=` get its reset? A button pin through a two-register synchronizer (the Arty's
+   master XDC has `ck_rst` on C2; the pico-ice's `ice40.pcf` names no button), or a
+   power-on reset: a counter whose registers start from their configuration values and
+   holds the reset for its first cycles. The CPU's board tops need one in
+   [M7](cpu_planning.md#m7-one-command-board-bitstreams).

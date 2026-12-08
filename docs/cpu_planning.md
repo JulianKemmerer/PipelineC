@@ -4,10 +4,12 @@ This is the plan for a RISC-V CPU and SoC library written in Pypeline
 ([pypeline_guide.md](pypeline_guide.md)). It covers the scope, what Pypeline provides
 today and what it lacks, the design decisions that hold across the work, and the
 milestones in order. Each milestone names the issues that must be fixed before it
-starts. Keep the plan current: when a milestone lands, change its section to say what
-was built and where, and remove answered questions from
-[Open questions](#open-questions). The wider StreamSoC port this work feeds into is
-surveyed in [pypeline_stream_soc_gaps.md](pypeline_stream_soc_gaps.md).
+starts. M0 to M5 build a single-cycle core and bring it up on two boards;
+[Part 2](#part-2-multi-cycle-cores) plans multi-cycle cores, starting with one that meets
+each board's pin clock so its board tops can use one-command bitstreams. Keep the plan
+current: when a milestone lands, change its section to say what was built and where, and
+remove answered questions from [Open questions](#open-questions). The wider StreamSoC port
+this work feeds into is surveyed in [pypeline_stream_soc_gaps.md](pypeline_stream_soc_gaps.md).
 
 Statements about current Pypeline behavior say how they were checked. Unless a row says
 otherwise, the checks ran against commit `b88f7600`, and [M0](#m0-audit)'s against
@@ -55,7 +57,9 @@ cycle diff) where a row says so, and the GCC toolchain described under
   - [pico-ice tests](#pico-ice-tests)
   - [Later, on the same bench](#later-on-the-same-bench)
   - [M5 exit criteria](#m5-exit-criteria)
-- [M6: Board-level integration](#m6-board-level-integration)
+- [Part 2: Multi-cycle cores](#part-2-multi-cycle-cores)
+- [M6: Multi-cycle core at the boards' pin clocks](#m6-multi-cycle-core-at-the-boards-pin-clocks)
+- [M7: One-command board bitstreams](#m7-one-command-board-bitstreams)
 - [Deferred](#deferred)
 - [Open questions](#open-questions)
 
@@ -93,7 +97,7 @@ Principles:
 - **One command per run.** Every `pypelinec` run on a CPU top compiles the firmware
   during the design import, so one command builds the software and builds, simulates or
   synthesizes the hardware. For a board, that command ends at the final VHDL, and the
-  user runs the vendor flow by hand until [M6](#m6-board-level-integration) adds
+  user runs the vendor flow by hand until [M7](#m7-one-command-board-bitstreams) adds
   `--bit_gen` ([bitstream planning](bitstream_planning.md)). Each milestone keeps this
   as more of the firmware's
   inputs come from the hardware
@@ -109,7 +113,7 @@ Constraints until a milestone lifts them:
 | Topic | Choice |
 |---|---|
 | Clocks | One clock domain |
-| Execution | Single-cycle: one instruction per clock. Multi-cycle and pipelined cores, the legacy FSM core among them, are [deferred](#deferred) |
+| Execution | Single-cycle: one instruction per clock. Multi-cycle cores start in [M6](#m6-multi-cycle-core-at-the-boards-pin-clocks); pipelined cores are [deferred](#deferred) |
 | Memory | On-chip, separate instruction and data memories (Harvard), combinational read |
 | ISA | RV32I, little-endian, machine mode only. FENCE is a no-op. The example top enables [machine-mode traps and CSRs](#m2-machine-mode-traps-and-csrs) by default: ECALL and EBREAK enter the handler, and the core provides the CSRs the riscv-tests `p` environment uses. With `-D WITH_TRAPS=0`, and in the core factory's default, ECALL and EBREAK halt. The [RISC-V guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work) lists extensions. No interrupts |
 | MMIO structs | Fields of 1, 2, 4 or 8 bytes at naturally aligned offsets ([Struct layout shared with C](#struct-layout-shared-with-c)) |
@@ -151,12 +155,12 @@ on `PATH`; the legacy Makefiles say `export PATH=$PATH:/opt/riscv/bin`.
 | C header export | `pypeline_host.py` emits C typedefs alongside the Python host module support | The map generates `mem_map.h` during import, before GCC builds the RAM contents |
 | Packed C structs for MMIO | Pypeline's byte layout matches `-fpack-struct=1`, but packing changes how GCC accesses fields. With GCC 12.1 (`-march=rv32i -O2`, with or without `-mstrict-align`), a `uint32_t` field write through a pointer to a packed struct becomes four `lbu` + `sb` pairs. A write through a constant address stays one `sw`. A register with side effects, such as a UART TX, would see four byte writes and four reads | Mapped structs keep natural alignment, so the plain C layout equals Pypeline's. The header uses no packing and checks every offset with `_Static_assert` ([Struct layout shared with C](#struct-layout-shared-with-c)) |
 | Struct constants from a Python table | A `for` loop over a module-level list of `(mask, match, ctrl_t(...))` rows fails at `c = ctrl` with "Cannot emit non-int Python value as hardware". It is one of the forms of [#402](https://github.com/JulianKemmerer/PipelineC/issues/402), whose inventory entry and reproducer include it. A typed local in the loop, `k: ctrl_t = ctrl`, elaborates | Fix #402 before the table decoder in the [RISC-V guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work) |
-| Board-specific wires and ports | [#404](https://github.com/JulianKemmerer/PipelineC/issues/404) is fixed. Module-level `if` blocks can declare the selected pins | [M5](#m5-hardware-bring-up) takes pins from board modules. [M6](#m6-board-level-integration) chooses the board |
+| Board-specific wires and ports | [#404](https://github.com/JulianKemmerer/PipelineC/issues/404) is fixed. Module-level `if` blocks can declare the selected pins | [M5](#m5-hardware-bring-up) takes pins from board modules. [M7](#m7-one-command-board-bitstreams) generates the constraints from them |
 | Reversed bit slice `x[0:7]` | Bug, [#405](https://github.com/JulianKemmerer/PipelineC/issues/405): built as `x[7:0]`; native simulation raises | The CPU needs no reversed slice |
 | Bit index from a hardware value, `x[i]` | Not supported ([#362](https://github.com/JulianKemmerer/PipelineC/issues/362)) | Load and store byte lanes index a `uint_to_array_le` array instead |
 | Bit store into a struct field or array element, `s.f[0] = v` | Not supported ([#362](https://github.com/JulianKemmerer/PipelineC/issues/362)): elaboration stops with an internal error, native simulation with a `TypeError`. Bit stores into a local, a parameter, a `Reg` or a wire work in both | Store into a local and write the field back. JALR clears bit 0 of a local: `result[0] = 0` |
 | Reading a field of a call's result, `f(x).y` | Elaboration stops with an internal error ([#71](https://github.com/JulianKemmerer/PipelineC/issues/71)) | Bind the result to a local first: `o = ram(...)`, then `o.p0.rd_data` |
-| Memories on iCE40 | The UP5K has no distributed RAM: its block RAMs (EBR) and SPRAM read on a clock edge. It has 5,280 LUT4s and 5,280 flip-flops. Combinational-read memories therefore become flip-flops or logic: a 2 KiB DMEM alone is 16,384 bits. A constant IMEM is a ROM that synthesis reduces to logic, so a short program whose memory is mostly zeros may fit | Arty is the first board. [M5](#pico-ice-tests) runs blink, a UART echo and the shortest ISA programs on pico-ice, each with the smallest memories that hold it. A registered-read core is [deferred](#deferred) |
+| Memories on iCE40 | The UP5K has no distributed RAM: its block RAMs (EBR) and SPRAM read on a clock edge. It has 5,280 LUT4s and 5,280 flip-flops. Combinational-read memories therefore become flip-flops or logic: a 2 KiB DMEM alone is 16,384 bits. A constant IMEM is a ROM that synthesis reduces to logic, so a short program whose memory is mostly zeros may fit | Arty is the first board. [M5](#pico-ice-tests) runs blink, a UART echo and the shortest ISA programs on pico-ice, each with the smallest memories that hold it. A core whose memories read on a clock edge is a candidate for [M6](#m6-multi-cycle-core-at-the-boards-pin-clocks) |
 | Wires, ports, instances and FIFOs made by library code | Not supported. A `@MAIN` that a library factory makes cannot reach the design's wires | The design module owns the pins and wires the devices to the core's map input and output structs |
 | Native simulation speed | On the M2 tree based on `e30c7dd2`, with Python 3.8 on an Intel Core i5-750, run alone with tracing off, `pypelinec top.py --sim --comb --run all` simulates `rv32ui/ld_st` at 9.0 cycles per second: 928 cycles in 103.0 s with traps off, 1,005 cycles in 112.1 s with traps enabled. At `69be5ff8`, the M1 core ran `ld_st` at 77 cycles per second (928 cycles in 12.1 s). M0's decode spike ran at 499. M3's shared top, with every demo device in its memory map, runs the same trap-enabled `ld_st` 1,005 cycles in 254.33 s, about 4.0 cycles per second ([M3's native timing table](#demos-and-native-simulation)). [M4](#m4-console-and-uart) runs it in 250.85 s with the idle console | Enough for the ISA tests, whose longest program, `ld_st` with traps enabled, runs 1,005 cycles. At M3's speed 10,000 cycles take about 42 minutes. Each M4 console test runs natively in under six minutes, so native simulation has not been profiled |
 | Verilator and CXXRTL simulation | The conversion they run drops `sim_print` and `sim_finish()` ([Other HDL simulators](README.md#other-hdl-simulators)), and `--verilator --run all` crashes ([#406](https://github.com/JulianKemmerer/PipelineC/issues/406)) | Not used by these milestones: tests run in native simulation and cocotb + GHDL, and the console is an MMIO device ([M4](#m4-console-and-uart)) |
@@ -188,7 +192,8 @@ on `PATH`; the legacy Makefiles say `export PATH=$PATH:/opt/riscv/bin`.
    top level may use them to compose a SoC.
 
    Every memory and device sees this port. The legacy module's `valid` and `ready`
-   signals belong to the multi-cycle cores, which are [deferred](#deferred).
+   signals belong to the multi-cycle cores, which start in
+   [M6](#m6-multi-cycle-core-at-the-boards-pin-clocks).
 2. **Address decode** splits the port into windows. Instruction fetch has its own IMEM
    port. Data accesses go to DMEM or to the MMIO window.
 3. **Devices** in the MMIO window each own their registers: a hardware function plus the
@@ -235,7 +240,7 @@ Run these commands from the example directory with `pypelinec` on PATH.
 | UART hello | `pypelinec top.py --sim --comb --run all -D PROGRAM=console/software/hello.c` |
 | M1's core, without traps | `pypelinec top.py --sim --comb --run all -D WITH_TRAPS=0` |
 | Prebuilt ELF | `pypelinec top.py --sim --comb --run all -D FIRMWARE=app.elf` |
-| Board VHDL, from M5 | `pypelinec board_top.py`; the vendor flow after it is manual ([M5](#m5-hardware-bring-up)), until [M6](#m6-board-level-integration) runs it with `--bit_gen` ([bitstream planning](bitstream_planning.md#command-line)) |
+| Board VHDL, from M5 | `pypelinec board_top.py`; the vendor flow after it is manual ([M5](#m5-hardware-bring-up)), until [M7](#m7-one-command-board-bitstreams) runs it with `--bit_gen` ([bitstream planning](bitstream_planning.md#command-line)) |
 
 Each of these compiles the firmware while it imports the design, and a run that imports
 the design twice compiles it twice ([Spikes](#spikes)). Only a project with its own
@@ -309,8 +314,8 @@ Four rules keep each run one command:
   alongside the other interface libraries.
 - `examples/pypeline/riscv/`: the top level `top.py`, `hardware/` with `soc.py` and one
   file per device beside the core, and the demo firmware in `software/`; from M5, the
-  board wrappers and Makefiles; from M6, board tops that import the board modules of
-  `include/pypeline/board/` instead ([bitstream planning](bitstream_planning.md#pins-in-board-modules)).
+  board wrappers and Makefiles; from M7, board tops that import the board modules of
+  `include/pypeline/board/` instead ([bitstream planning](bitstream_planning.md#where-pins-come-from)).
 - Tests: fixtures in `src/tests/pypeline_tests/inst/`, registered as
   [RISC-V CPU coverage](pypeline_TESTS.md#risc-v-cpu-coverage) describes.
   Firmware tests use a callable `Test.requires` check that shares gcc discovery
@@ -332,7 +337,8 @@ Four rules keep each run one command:
 | [M3](#m3-memory-mapped-control-and-status-registers) | Memory map with struct registers for LEDs, buttons and a cycle counter; handshake registers (`MM_STREAM`) for FIFOs; C header export with the polling helpers | Nothing: [#382](https://github.com/JulianKemmerer/PipelineC/issues/382), which it needed, is fixed | Done. Firmware reads and writes every field of the mapped structs, checked field by field, and the FIFO loopback through handshake registers passes, in native simulation and GHDL |
 | [M4](#m4-console-and-uart) | Console MMIO device, UART and firmware library | Nothing (#382 is fixed) | Done. Hello prints in native simulation, and the hello and echo UART tests agree with GHDL cycle by cycle |
 | [M5](#m5-hardware-bring-up) | Arty bring-up with results on LEDs and a VGA monitor, then pico-ice blink and UART echo | Nothing ([#404](https://github.com/JulianKemmerer/PipelineC/issues/404) is fixed) | Programs on Arty show the cycle count and control-flow signature of their native simulation; blink and echo run on pico-ice ([M5 exit criteria](#m5-exit-criteria)) |
-| [M6](#m6-board-level-integration) | RISC-V board tops built to bitstreams by one command, on the board modules, PLL clocks and vendor flows of [bitstream planning](bitstream_planning.md) | M5 done, and bitstream planning's phases 1 to 4 | One command per board builds the bitstream for the same firmware on Arty and on pico-ice, with no hand-written board top or constraint file |
+| [M6](#m6-multi-cycle-core-at-the-boards-pin-clocks) | A multi-cycle RV32I core whose timing estimate meets each bench board's pin clock: 100 MHz on Arty, 12 MHz on pico-ice | M5 done | Its estimates meet both pin clocks, and the ISA tests pass in native simulation and GHDL. The rest is to be planned |
+| [M7](#m7-one-command-board-bitstreams) | RISC-V board tops on M6's core and the boards' pin clocks, built to bitstreams by one command with the pin-clock phases of [bitstream planning](bitstream_planning.md#phases) | M6 done, and bitstream planning's pin-clock phases for iCE40 and Vivado | One command per board builds the bitstream for the same firmware on Arty and on pico-ice, with no hand-written wrapper or constraint file |
 
 ## M0: Audit
 
@@ -1140,7 +1146,7 @@ M4 meets all four exit criteria.
 
 M5's board tops take every pin from the board modules in `include/pypeline/board/`.
 The modules can choose pins under a module-level `if`, as
-[M6](#m6-board-level-integration)'s board modules will. Watch Vivado's log for `TIMING LOOPS!`
+[M7](#m7-one-command-board-bitstreams)'s board modules will. Watch Vivado's log for `TIMING LOOPS!`
 ([#318](https://github.com/JulianKemmerer/PipelineC/issues/318): Vivado removes logic it
 treats as a timing loop, cause unknown).
 
@@ -1158,7 +1164,8 @@ treats as a timing loop, cause unknown).
   `examples/pypeline/pico_ice/riscv/`, as `i2s_rx_eth_tx/` does, and builds with that
   example's Makefile and `top.sv`, at the PLL's lowest rate, 16 MHz
   ([Clocks, reset and pins](#clocks-reset-and-pins)). An image that does not fit gets its
-  utilization recorded; the registered-read core it would need is deferred.
+  utilization recorded; a core whose memories read on a clock edge is an
+  [M6](#m6-multi-cycle-core-at-the-boards-pin-clocks) candidate.
 - **Shared code:** [`examples/pypeline/riscv/top.py`](../examples/pypeline/riscv/top.py)
   is the portable design entry point. It and both board tops import
   [`hardware/soc.py`](../examples/pypeline/riscv/hardware/soc.py), which assembles the
@@ -1172,14 +1179,16 @@ treats as a timing loop, cause unknown).
   top declares the clock and its primary reset, which bare device MAINs inherit
   through their wires. M5 keeps the clock and the reset as the board examples have
   them, the reset coming from the PLL's lock: no new PLL, divider or wrapper, and no
-  reset button. The per-board clock and PLL setup is [M6](#m6-board-level-integration)'s.
+  reset button. [M7](#m7-one-command-board-bitstreams) moves the board tops to the
+  boards' pin clocks; PLLs written in Pypeline are a later phase of
+  [bitstream planning](bitstream_planning.md#phases).
 - **Board pins from the board library:** every pin a board top uses comes from a module
   in `include/pypeline/board/`, which the top imports or one of its device pin files
   does. The top declares only the clock inputs, below. The ports keep the
   names of the board's constraint file (Digilent's master `.xdc`, `ice40.pcf`), which
-  M5's wrappers and constraint files connect by name. [M6](#m6-board-level-integration)
+  M5's wrappers and constraint files connect by name. [M7](#m7-one-command-board-bitstreams)
   generates the constraints from pins the modules declare
-  ([bitstream planning](bitstream_planning.md#pins-in-board-modules)). M5 uses the existing
+  ([bitstream planning](bitstream_planning.md#where-pins-come-from)). M5 uses the existing
   `board.arty.part100t`, `board.arty.vga_pmod_ja_jb` and `board.pico_ice.rgb_led`, and
   adds the modules that are missing, in the same style:
   - Arty: the green LEDs (`led`), RGB LED 0 (`led0_r`, `led0_g`, `led0_b`), the
@@ -1192,13 +1201,13 @@ treats as a timing loop, cause unknown).
   `pll_locked` from `board.vhd`, `pll_clk` and `pll_locked` from `top.sv`.
 
   `board.arty.vga_pmod_ja_jb` names its ports `ja_0` to `jb_5`, where the `.xdc` has
-  `ja[0]` to `jb[5]`. `board.vhd`'s port map bridges the two in M5; in M6 the generated
+  `ja[0]` to `jb[5]`. `board.vhd`'s port map bridges the two in M5; in M7 the generated
   constraints place the module's own ports, so no names need to match.
 - **Final VHDL, then by hand:** the `pypelinec` command builds the firmware and writes
   the final VHDL. The vendor flow and programming then run as in the board examples
   ([Building and programming](#building-and-programming)). Rebuild the bitstream after
   every firmware edit, because the firmware is in the IMEM and DMEM contents.
-  [M6](#m6-board-level-integration) runs the vendor flow from the build, with no
+  [M7](#m7-one-command-board-bitstreams) runs the vendor flow from the build, with no
   wrapper ([bitstream planning](bitstream_planning.md)).
 - **Simulation:** the bench checks need no simulation. The M5 session runs each
   checklist program's board top once in native simulation and records its
@@ -1527,24 +1536,69 @@ pin file using it in place of `console_arty_pins.py`. The tests above do not ass
   `board.vhd` port map, the hardware checklist, and the report each checklist program
   shows.
 
-## M6: Board-level integration
+## Part 2: Multi-cycle cores
 
-**Before it starts:** M5 is done, so the hand-written board tops, wrappers and vendor
-flows exist for both boards and show what the one-command build must reproduce. And
-[bitstream planning](bitstream_planning.md)'s phases 1 to 4 have landed: pins in board
-modules, generated constraint files, `--bit_gen` with the iCE40 and Vivado flows, and
-PLL factories with board clock modules. The board-data survey this milestone asked for
-is in [bitstream planning](bitstream_planning.md#survey-of-other-hdls-board-layers):
-board data stays in Pypeline board modules.
+M0 to M5 build a single-cycle core. Its critical path, fetch through decode, execute,
+memory and write-back in one clock, sets its rate below each bench board's oscillator,
+the clock that arrives on a pin:
 
-What M6 adds for the CPU:
+| Board | Pin clock | Single-cycle board top's estimate |
+|---|---|---|
+| Arty A7-100T | 100 MHz, `CLK100MHZ` on E3 (`board.arty.clocks`) | 44.82 MHz, Vivado ([Clocks, reset and pins](#clocks-reset-and-pins)) |
+| pico-ice | 12 MHz from the RP2040, `ICE_35` | 10.56 MHz, nextpnr-ice40 ([Clocks, reset and pins](#clocks-reset-and-pins)) |
 
-- **Board tops from board modules:** each RISC-V board top imports the shared CPU
+So M5's board tops take a slower clock from a PLL in a hand-written wrapper, and the
+pico-ice build writes its bitstream with `--timing-allow-fail`. A `--bit_gen` build
+writes no bitstream when timing fails, and
+[bitstream planning](bitstream_planning.md#phases) starts with designs that run on a pin
+clock, without a PLL. Part 2 therefore starts with a multi-cycle core that meets both pin
+clocks ([M6](#m6-multi-cycle-core-at-the-boards-pin-clocks)), then builds the RISC-V board
+tops as the first CPU users of one-command bitstreams
+([M7](#m7-one-command-board-bitstreams)). Later Part 2 milestones are not planned yet.
+
+## M6: Multi-cycle core at the boards' pin clocks
+
+**Before it starts:** M5 is done.
+
+**Goal:** a multi-cycle RV32I core whose timing estimate meets 100 MHz on the Arty
+A7-100T (`xc7a100tcsg324-1`, Vivado) and 12 MHz on the pico-ice (UP5K, nextpnr-ice40),
+running the same firmware, memory map and devices as the single-cycle core, with the ISA
+tests passing in native simulation and GHDL.
+
+The rest of M6 is to be planned. Known inputs:
+
+- **Starting points:** the legacy FSM core (`include/risc-v/fsm_riscv_decl.h`), and the
+  `valid` and `ready` signals of the legacy mem map module
+  ([Layers](#layers)), which belong to the multi-cycle cores.
+- **Memories that read on a clock edge** fit a multi-cycle core, and they are what the
+  UP5K has: block RAM in place of M5's flip-flop and logic memories
+  ([Gaps](#gaps-and-how-the-plan-handles-them)), which would also lift the pico-ice's
+  image sizes.
+- **The run report** counts the cycles that execute an instruction and folds their PC
+  into its signature ([Run report](#run-report)). A multi-cycle core spends several
+  cycles per instruction, so the report counts retired instructions or clock cycles;
+  M6 chooses which.
+
+## M7: One-command board bitstreams
+
+**Before it starts:** M6 is done, and [bitstream planning](bitstream_planning.md#phases)'s
+pin-clock phases for iCE40 and Vivado have landed: pins in board modules, generated
+constraint files and `--bit_gen`. Those phases are tested on blink builds first. The Arty
+builds through Vivado until OpenXC7 supports the A7-100T
+([bitstream planning's open question 1](bitstream_planning.md#open-questions)).
+
+What M7 adds for the CPU:
+
+- **Board tops on the pin clocks:** each RISC-V board top imports the shared CPU
   module, the board's clock module and the pin modules of the devices it maps, and
-  declares no pins itself. The Arty runs on the 25 MHz clock of a `PLLE2_BASE`, still
-  shared by the CPU and the VGA pixel clock; the pico-ice on the 16 MHz clock (15.9375
-  MHz achieved). Each clock's reset comes from its PLL's lock through two registers, as
-  M5's does.
+  declares no pins itself. The Arty runs on `board.arty.clocks`' `clk100`, the pico-ice
+  on 12 MHz from `ICE_35`, and there is no PLL wrapper. The pico-ice top derives the UART
+  divisor from the clock rate, as it does from `PLL_CLK_MHZ` today.
+- **Reset:** with no PLL lock, the reset comes from the source bitstream planning
+  chooses for pin clocks ([open question 3](bitstream_planning.md#open-questions)).
+- **VGA on Arty:** the run report's display needs a 25 MHz pixel rate, and M5 runs the
+  CPU and the screen on one 25 MHz clock. On the 100 MHz pin clock the display either
+  advances one pixel every fourth cycle or waits for the PLL phase; M7 chooses.
 - **Devices to pins:** the CPU top names the devices it maps (LEDs, switches, buttons,
   the VGA PMOD, the UART), and the board's pin modules back them. M5's device pin files
   already do this for the example's devices (`gpio/hardware/gpio_arty_pins.py` and the
@@ -1553,33 +1607,27 @@ What M6 adds for the CPU:
 - **Firmware rebuilds:** an edit to the firmware reruns the one command, because the
   firmware is in the IMEM and DMEM contents. The up-to-date check already declares the
   firmware files.
-- **Timing:** `nextpnr` estimates the core below 16 MHz on the UP5K
-  ([Clocks, reset and pins](#clocks-reset-and-pins)), and a build that fails timing writes
-  no bitstream ([bitstream planning](bitstream_planning.md#command-line)). So the
-  pico-ice board top uses a clock whose estimate passes, chosen from M5's bench result:
-  the RP2040's 12 MHz on `ICE_35` without the PLL, or a faster core. M5's manual flow
-  keeps its `--timing-allow-fail`.
-- **Native simulation:** a board top with its PLL names two clocks, which native
-  simulation refuses ([bitstream planning](bitstream_planning.md#simulation)). Each
-  checklist program runs natively through the simulation top, which has the same logic
-  with the board's clocking left out. M5's board tops, which have no PLL in the design,
-  keep running as they do.
+- **Timing:** a build that fails timing writes no bitstream
+  ([bitstream planning](bitstream_planning.md#command-line)); M6's core is what lets
+  these builds pass. M5's manual flows keep their PLL clocks and the pico-ice's
+  `--timing-allow-fail`.
+- **Native simulation:** a board top on a pin clock has one clock, so it simulates
+  natively as M5's board tops do.
 
-M6 is done when:
+M7 is done when:
 
 - one `pypelinec` command per board turns the firmware of M5's hardware tests into a
-  bitstream for Arty and for pico-ice, and the result matches M5's
-  hand-built bitstreams in utilization, timing and the bench checks;
-- no board top, PLL wrapper or constraint file for those boards is written by hand;
+  bitstream for Arty and for pico-ice, and the bench checks pass as in M5;
+- no wrapper or constraint file for those boards is written by hand;
 - each RISC-V board top has a registered synthesis test;
 - the READMEs of `examples/pypeline/arty/riscv/` and `examples/pypeline/pico_ice/riscv/`
-  replace their manual steps with the one command.
+  give the one command beside M5's manual steps.
 
 ## Deferred
 
-- Multi-cycle and pipelined cores, multi-cycle devices with stalls, and the cores whose
-  memories read on a clock edge: the legacy FSM core
-  (`include/risc-v/fsm_riscv_decl.h`) and a registered-read core for iCE40.
+- Pipelined cores and multi-cycle devices with stalls. Multi-cycle cores, the legacy FSM
+  core and memories that read on a clock edge among their candidates, start in
+  [M6](#m6-multi-cycle-core-at-the-boards-pin-clocks).
 - Interrupts, timers and counters (`mtime`, `mcycle`, Zicntr), and privilege modes
   below machine mode.
 - Restoring `.data` on reset, writable IMEM (`fence.i`, a bootloader), and loading firmware
@@ -1602,5 +1650,5 @@ M6 is done when:
 
 ## Open questions
 
-There are no outstanding design questions for M1 to M5. M6's are in
-[bitstream planning](bitstream_planning.md#open-questions).
+There are no outstanding design questions for M1 to M5. M6 is to be planned. M7's board
+questions are in [bitstream planning](bitstream_planning.md#open-questions).
