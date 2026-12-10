@@ -161,8 +161,9 @@ Two language points make this harder than a straight port:
 
 On the CPU side, a bus attaches as a window of the [memory map](../include/pypeline/riscv/pypeline_riscv_guide.md#memory-map),
 through an adapter on the core's fixed memory port. That port answers in the same cycle
-today. A window that answers later needs a way to wait, which the CPU plan's
-[M6](cpu_planning.md#m6-multi-cycle-core-at-the-boards-pin-clocks) decides.
+today. A window that answers later needs a way to wait: the CPU plan's
+[M6](cpu_planning.md#m6-multi-cycle-core-at-the-boards-pin-clocks) gives the port
+StreamSoC's valid/ready handshake.
 
 A single-clock version of the bus can be built and tested before the multi-clock work
 lands.
