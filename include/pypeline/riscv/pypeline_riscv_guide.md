@@ -441,7 +441,12 @@ The header gives the IMEM, DMEM and MMIO layout, `MM_<NAME>_ADDR` and
 has one pointer whose `ctrl` and `status` members are the two banks, as in
 `mm_compute->ctrl.operand` and `mm_compute->status.popcount`.
 
-The C typedefs use natural RV32 ILP32 alignment. Each leaf takes one, two,
+The C typedefs use natural RV32 ILP32 alignment, not packed structs
+(`-fpack-struct=1`, as the PipelineC StreamSoC firmware uses). Packing changes how GCC
+accesses fields: with GCC 12.1 (`-march=rv32i -O2`, with or without `-mstrict-align`),
+a write to a `uint32_t` field through a pointer to a packed struct becomes four byte
+reads and four byte writes, while a write through a constant address stays one `sw`. A
+register with side effects, such as a UART TX, would see each access. Each leaf takes one, two,
 four or eight bytes and begins at a multiple of its size. Each struct's size
 is a multiple of its largest leaf, including nested structs. A mapped
 register bank occupies whole words. Add explicit padding to meet these

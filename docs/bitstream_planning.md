@@ -479,7 +479,7 @@ not supported. So:
   renders as `inout` with its buffer in `top.vhd`. The wrapper keeps `top.vhd` as it is
   and matches the request's "generating some of board.vhd". The first user is the
   StreamSoC port's camera, whose SIO_D pin the C board header drives as an `_o`, `_i`,
-  `_t` triple ([StreamSoC gaps](pypeline_stream_soc_gaps.md#10-board-support-and-vendor-ip));
+  `_t` triple ([StreamSoC gaps](pypeline_stream_soc_gaps.md#8-board-support-and-vendor-ip));
   neither the examples nor the CPU plan needs tristate pins.
 - **Transceivers** need dedicated reference-clock pins and vendor wizards: out of scope.
 - **More families and boards:** ECP5 and the Gowin open flow, the MMCM factory, and
