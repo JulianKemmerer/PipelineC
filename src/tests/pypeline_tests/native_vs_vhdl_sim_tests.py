@@ -47,6 +47,9 @@ COMB_TEST_FILES = [
     # == and != between an unsigned integer and an enum: the generated
     # comparison compiles in GHDL and agrees with native simulation.
     ("enum_int_compare_test.py", INST_DIR, []),
+    # Library factories build n values of an array element type with
+    # make_array_t (#378); a wrong shape stops VHDL emission.
+    ("library_factory_array_elem_test.py", INST_DIR, []),
     ("self_check_auto_pipeline_ram_target_test.py", INST_DIR, []),
     ("self_check_dsp_rom_test.py", INST_DIR, []),
     ("valid_join_test.py", INST_DIR, []),

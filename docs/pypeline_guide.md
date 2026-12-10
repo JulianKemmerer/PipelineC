@@ -3638,7 +3638,7 @@ def make_lane(b: bus4_t, i: int) -> uint8_t:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `.data` | `data_t[n]` | the N lanes of payload |
+| `.data` | `make_array_t(data_t, n)` | the N lanes of payload (`data_t[n]` for a scalar or struct) |
 | `.keep` | `uint1_t[n]` | per-lane "this lane is valid" flag |
 
 `data_t` can be any type, a struct included; with `uint8_t` it is AXI-Stream's shape. This

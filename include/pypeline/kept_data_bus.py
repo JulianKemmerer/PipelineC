@@ -1,5 +1,5 @@
 # pyright: reportInvalidTypeForm=none
-from pypeline import struct, NamedTuple, uint1_t
+from pypeline import make_array_t, struct, NamedTuple, uint1_t
 
 
 def make_kept_data_bus_t(data_t, n):
@@ -11,7 +11,7 @@ def make_kept_data_bus_t(data_t, n):
 
     @struct
     class kept_data_bus_t(NamedTuple):
-        data: data_t[n]
+        data: make_array_t(data_t, n)
         keep: uint1_t[n]
 
     return kept_data_bus_t

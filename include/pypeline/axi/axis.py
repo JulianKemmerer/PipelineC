@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 from pypeline import (
     hw_func,
+    make_array_t,
     struct,
     NamedTuple,
     Reg,
@@ -262,10 +263,10 @@ def make_assemble_chunks(narrow_n, ratio, narrow_chunk_t, wide_frag_t):
 
 
 def make_shift_into_top(elem_t, n):
-    """arr: elem_t[n], new_elem: elem_t -> elem_t[n]. Generalizes ARRAY_1SHIFT_INTO_TOP.
+    """arr: n elem_t values, new_elem: elem_t -> n elem_t values. Generalizes ARRAY_1SHIFT_INTO_TOP.
     elem_t is the array element type (here always a valid-only narrow chunk type) —
     generic and reused by both widen and narrow."""
-    arr_t = elem_t[n]
+    arr_t = make_array_t(elem_t, n)
 
     @hw_func
     def shift_into_top(arr: arr_t, new_elem: elem_t) -> arr_t:
