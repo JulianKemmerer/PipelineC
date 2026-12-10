@@ -6,29 +6,29 @@ recreate the PipelineC StreamSoC design
 [wiki page](https://github.com/JulianKemmerer/PipelineC/wiki/Example:-StreamSoC)), ranked
 from the largest missing effort to the smallest. Hardware and software are both covered.
 
-Multiple clock domains are left out on purpose. Pypeline supports them
-([Part IV of the guide](pypeline_guide.md#part-iv--multiple-clock-domains)), with the
-limits that guide lists, but every gap below is described as if the SoC ran on one clock.
-The CPU part (gaps 4, 8 and 9) is built as a single-cycle core
-([RISC-V guide](../include/pypeline/riscv/pypeline_riscv_guide.md)), and
-[cpu_planning.md](cpu_planning.md) plans what remains.
-Statements rechecked against commit `b88f7600` say so.
+StreamSoC runs on nine clocks. [Clock domains](#clock-domains) lists them and their
+crossings, which Pypeline's multi-clock features cover
+([Part IV of the guide](pypeline_guide.md#part-iv--multiple-clock-domains)), and the gaps
+below include the work the clocks add. The CPU's single-cycle core, memory map and firmware build are done
+([RISC-V guide](../include/pypeline/riscv/pypeline_riscv_guide.md)) and listed under
+[What already maps](#what-already-maps). [cpu_planning.md](cpu_planning.md) plans the
+multi-cycle core of gap 4. The statements about Pypeline were checked against commit
+`9724e1e5`.
 
 ## Table of Contents
 
 - [Summary ranking](#summary-ranking)
 - [What already maps](#what-already-maps)
+- [Clock domains](#clock-domains)
 - [1. Python software on the CPU](#1-python-software-on-the-cpu)
 - [2. Shared resource bus and AXI memory-mapped library](#2-shared-resource-bus-and-axi-memory-mapped-library)
 - [3. Generating module-level hardware from Python code](#3-generating-module-level-hardware-from-python-code)
-- [4. RISC-V CPU, memory map and firmware memories](#4-risc-v-cpu-memory-map-and-firmware-memories)
+- [4. Multi-cycle RISC-V CPU and block-RAM memories](#4-multi-cycle-risc-v-cpu-and-block-ram-memories)
 - [5. Dataflow device libraries](#5-dataflow-device-libraries)
 - [6. Functions shared by hardware and software](#6-functions-shared-by-hardware-and-software)
 - [7. Simulating a whole SoC](#7-simulating-a-whole-soc)
-- [8. Register map builder](#8-register-map-builder)
-- [9. Exporting the hardware interface to C software](#9-exporting-the-hardware-interface-to-c-software)
-- [10. Board support and vendor IP](#10-board-support-and-vendor-ip)
-- [11. Small language gaps and bugs](#11-small-language-gaps-and-bugs)
+- [8. Board support and vendor IP](#8-board-support-and-vendor-ip)
+- [9. Small language gaps and bugs](#9-small-language-gaps-and-bugs)
 - [Suggested order of work](#suggested-order-of-work)
 
 ## Summary ranking
@@ -37,21 +37,18 @@ Sizes are rough estimates of one person's effort, not measurements:
 **XL** more than 6 weeks, **L** 3 to 6 weeks, **M** 1 to 3 weeks, **S** a few days to a
 week, **XS** hours. "Required" means StreamSoC cannot be rebuilt in Pypeline without it;
 "No" means there is a workaround or it is an improvement over what the C version does.
-The RISC-V CPU work closed gaps 8 and 9 and most of gap 4, which keep their numbers.
 
 | Rank | Gap | Kind | Size | Required |
 |---|---|---|---|---|
 | 1 | [Python software on the CPU](#1-python-software-on-the-cpu) (MicroPython-like) | Software + hardware | XL | No: C firmware keeps working |
 | 2 | [Shared resource bus and AXI memory-mapped library](#2-shared-resource-bus-and-axi-memory-mapped-library) | Library | L to XL | Yes |
-| 3 | [Generating module-level hardware from Python code](#3-generating-module-level-hardware-from-python-code) (library-made wires and instances, instance arrays; factory MAINs are done) | Compiler | M | No: hand-written wiring works, but every library in 2 and 4 needs boilerplate |
-| 4 | [RISC-V CPU, memory map and firmware memories](#4-risc-v-cpu-memory-map-and-firmware-memories) | Library | M left: the single-cycle core is done | Yes |
+| 3 | [Generating module-level hardware from Python code](#3-generating-module-level-hardware-from-python-code) (library-made wires, FIFOs and instances, instance arrays; factory MAINs are done) | Compiler | M | No: hand-written wiring works, but each bus of gap 2 needs boilerplate |
+| 4 | [Multi-cycle RISC-V CPU and block-RAM memories](#4-multi-cycle-risc-v-cpu-and-block-ram-memories) | Library | M | Yes |
 | 5 | [Dataflow device libraries](#5-dataflow-device-libraries) (Ethernet, FFT, camera, video, GPU) | Library | M each, L total | Yes |
 | 6 | [Functions shared by hardware and software](#6-functions-shared-by-hardware-and-software) | Compiler or tooling | M to L | No: duplicate the code by hand |
 | 7 | [Simulating a whole SoC](#7-simulating-a-whole-soc) | Simulation | M | For verification |
-| 8 | [Register map builder](#8-register-map-builder) | Library | Done, apart from gap 2's AXI windows | Yes |
-| 9 | [Exporting the hardware interface to C software](#9-exporting-the-hardware-interface-to-c-software) | Tooling | Done | Yes, while firmware is C |
-| 10 | [Board support and vendor IP](#10-board-support-and-vendor-ip) | Library + small compiler fixes | S | Partly |
-| 11 | [Small language gaps and bugs](#11-small-language-gaps-and-bugs) | Compiler | XS each | Workarounds exist |
+| 8 | [Board support and vendor IP](#8-board-support-and-vendor-ip) | Library + small compiler fixes | S | Partly |
+| 9 | [Small language gaps and bugs](#9-small-language-gaps-and-bugs) | Compiler | XS each | Workarounds exist |
 
 ## What already maps
 
@@ -67,7 +64,7 @@ features:
 | Global wires between MAINs, cross-device dataflow MAINs (`video_dataflow` etc.) | `Wire[T]`, `module.wire` access, compound wires split by leaf across writers |
 | `GLOBAL_VALID_READY_PIPELINE_INST` (FFT butterfly, power, fb_pos address) | `make_stream_auto_pipeline` in a wiring `@MAIN` |
 | `GLOBAL_PIPELINE_INST_W_VALID_ID` (CPU execute stage) | `AUTO_PIPELINE` (or a plain call) in a wiring `@MAIN` |
-| `GLOBAL_STREAM_FIFO` on one clock | `Fifo[T] = global_fifo(n)` at module level, or `make_stream_fifo` in a wiring `@MAIN` |
+| `GLOBAL_STREAM_FIFO` | `Fifo[T] = global_fifo(n)` at module level, or `make_stream_fifo` in a wiring `@MAIN` on one clock. Between two clocks, `global_fifo(n)` or `global_async_fifo(n)` builds an async FIFO ([clock-crossing FIFOs](pypeline_guide.md#clock-crossing-fifos)): `xpm_fifo_async` on Vivado, with a minimum depth of 16, as in C |
 | `GLOBAL_FUNC_INST` | `Inst[f]` at module level |
 | `FIFO_FWFT` (VGA reads, scaler line FIFO) | `make_fifo` / `make_stream_fifo` |
 | `DECL_STREAM_RAM_DP_W_R_1` (FFT RAM) | `make_stream_ram` |
@@ -80,9 +77,78 @@ features:
 | `cordic.h` | `dsp/cordic.py` |
 | `printf` in hardware | `sim_print` |
 | `__vhdl__` | `vhdl()` with `@sim_model` |
-| `#ifdef` device selection | `param()` and module-level conditional `import` |
+| `#ifdef` device and pin selection | `param()`, and a module-level `if` around imports or port declarations ([choosing board pins](pypeline_guide.md#choosing-board-pins)) |
+| `risc-v.h`'s decode and RV32I execute, `reg_file.h`, `mem_decl.h`'s combinational memories | The single-cycle RV32I core ([the datapath](../include/pypeline/riscv/pypeline_riscv_guide.md#the-datapath)). StreamSoC's multi-cycle core is gap 4 |
+| `mm_regs_t` assembled from per-device fragments (`#include "../i2s/i2s_mm_regs.h"` inside the struct); `STRUCT_MM_ENTRY_NEW`, a byte-addressed read and byte-enabled write of a whole struct; `MM_STREAM` and `HANDSHAKE_MM_READ`/`_WRITE` | `MemoryMap` ([memory map](../include/pypeline/riscv/pypeline_riscv_guide.md#memory-map)): each device's control and status structs, mapped whole through bytes, and handshake registers with `MM_STREAM`'s valid/ready handshake. `MM_SHARED_AXI_TO_FROM_HOST` is gap 2 |
+| Field names pasted in macros (`regs.hs_name##_valid`) | `record[name]`, with the name known at elaboration |
+| `cpu/mem_map.h` and each device's `mem_map.h`, compiled by both PipelineC and gcc so the layout, addresses and constants (`FRAME_WIDTH`, `NFFT`, `MM_ENTRIES`, `draw_rect_t`, `axi_descriptor_t` ...) cannot drift | `mem_map.h`, generated from the map during the design import ([C header](../include/pypeline/riscv/pypeline_riscv_guide.md#c-header)), with `MemoryMap.add_constant` constants and the C `mm_handshake_*` helpers. Its structs use natural alignment, not `-fpack-struct=1`, so StreamSoC's register structs need explicit padding where they are not naturally aligned |
+| `bootstrap.S`, `link.ld`, the firmware Makefile, `bin2vhdl.py`, the `*_mem_init.h` headers | `firmware.build` on each design import ([building firmware](../include/pypeline/riscv/pypeline_riscv_guide.md#building-firmware)). Its linker script takes the hardware's address layout, where StreamSoC's `link.ld` repeats the IMEM and DMEM sizes by hand ("TODO how to share variables?") |
+| LEDs, buttons, switches, cycle counter | The RISC-V example's `gpio` and `clock` devices ([example](../examples/pypeline/riscv/README.md)). Their register banks take the place of StreamSoC's AXI-Lite button device |
+| `MAIN_MHZ`, and `MAIN_MHZ_GROUP` with `CLK_MHZ_GROUP` for clocks of one rate (the TEMAC's 25 MHz receive and transmit clocks) | `@MAIN(rate)`, and `make_clock(rate, name=...)` ([declaring a clock](pypeline_guide.md#declaring-a-clock-make_clock)): a name tells apart clocks of one rate, as a group does in C. The camera's pixel clock can then keep its real rate, where C declares 26 MHz to tell it from the 24 and 25 MHz clocks |
+| `CLK_MHZ` on an input (the camera's pixel and system clocks) or on a wire an IP drives (the TEMAC's receive and transmit clocks) | An `Input[uint1_t]` bound to a clock, which a `@MAIN` can also read to send the clock out of another pin, as StreamSoC does with the camera's system clock ([clock pins](pypeline_guide.md#clock-pins-and-board-clocks)); a `Wire[uint1_t]` bound to a clock and written by the `@MAIN` that holds the IP ([clocks made by logic](pypeline_guide.md#clocks-made-by-logic)) |
+| `#pragma MAIN` with no rate (`video_dataflow`, `fb_pos_main`, `gpu_main`, `power_to_ddr_connect` ...) | A bare `@MAIN`, which takes the clock of the functions it shares plain wires, pins and global instances with ([which clock a bare `@MAIN` gets](pypeline_guide.md#which-clock-a-bare-main-gets)) |
+| `ASYNC_WIRE` (`cam_init_done`, `cam_frame_size_valid`, `xil_mem_rst_done`, the TEMAC's port bundles) | `Wire[T, ASYNC]` ([async wires](pypeline_guide.md#async-wires-wiret-async)) |
+| `xil_cdc2_bit` (Xilinx `xpm_cdc_array_single`) on async flags and on `cpu_top`'s `areset` | Two registers in the reader ([synchronizing in the reader](pypeline_guide.md#synchronizing-in-the-reader)), or `xpm_cdc_single` wrapped in a `vhdl()` function; no Pypeline library offers a synchronizer function. A reset synchronized this way drives a reset `Wire` ([resets and clocks](pypeline_guide.md#resets-and-clocks)) |
 
-What follows is what does not map.
+The numbered gaps after [Clock domains](#clock-domains) are what does not map.
+
+## Clock domains
+
+StreamSoC runs on nine clocks, and every pair is asynchronous. A clock with no source in
+the table below is a clock port of the generated top, driven by the wrapper Vivado
+project that also holds the MIG
+([wiki page](https://github.com/JulianKemmerer/PipelineC/wiki/Example:-StreamSoC)).
+
+| Clock (C) | Rate | Source | What runs on it |
+|---|---|---|---|
+| `CPU_CLK_MHZ` | 62.5 MHz | | The CPU and its memory map, the video and power pipelines, the GPU, and four of the DDR3 bus's hosts |
+| `XIL_MEM_MHZ` | 83.33 MHz | The MIG's user-interface clock | The MIG's ports, the bus arbiter, the VGA frame-buffer reader |
+| 25 MHz, no group | 25 MHz | | The TEMAC instance, whose reference clock it is, and the VGA pixel output: one clock in C, since they share a rate and no group |
+| `xil_temac_rx` group | 25 MHz | The TEMAC's receive clock output | Ethernet receive, and the audio writer, the bus's fifth host |
+| `xil_temac_tx` group | 25 MHz | The TEMAC's transmit clock output | Ethernet transmit |
+| `FFT_CLK_MHZ` | 110 MHz | | The FFT's state machine |
+| `FFT_CLK_2X_MHZ` | 220 MHz | | The FFT's RAM |
+| `CAM_PCLK_MHZ` | 26 MHz as declared | The camera, on a PMOD pin | The DVP decoder |
+| `CAM_SYS_CLK_MHZ` | 24 MHz | | The SCCB controller; sent out to the camera's clock pin |
+
+Data crosses between them through async FIFOs and async wires. No crossing uses
+PipelineC's integer-ratio (`volatile`) crossings: even the FFT's double-rate RAM clock
+sits behind async FIFOs, so Pypeline's lack of related clocks
+([Limitations](pypeline_guide.md#limitations--not-yet-supported)) costs nothing here.
+
+- **Async FIFOs** (`GLOBAL_STREAM_FIFO` between clocks, or a library's own):
+  - audio samples, Ethernet receive to FFT;
+  - the FFT RAM's read requests, read responses and write requests, between the two FFT
+    clocks;
+  - FFT results, to the power pipeline on the CPU clock;
+  - audio descriptors to write and written, between the CPU and Ethernet receive;
+  - camera video, pixel clock to CPU clock;
+  - SCCB operations started and finished, between the CPU and the camera's system clock;
+  - VGA pixels, from the reader on the MIG's clock to the pixel output, 256 deep,
+    declared by the C VGA library (`vga_pmod_async_pixels_fifo.c`);
+  - the DDR3 bus's five channels per host port, 25 FIFOs (gap 2).
+- **Async wires:** `cam_init_done` (CPU to pixel clock) and `cam_frame_size_valid` (back),
+  each synchronized by `xil_cdc2_bit` where it is read; `xil_mem_rst_done`, the MIG's
+  ready flag; and the TEMAC's four port bundles, between the instance on its reference
+  clock and its receive and transmit clocks.
+- **Reset:** `cpu_top` synchronizes its `areset` input with `xil_cdc2_bit`.
+
+Each of these maps ([What already maps](#what-already-maps)), and the
+[pico-ice I2S-to-Ethernet example](../examples/pypeline/pico_ice/README.md#i2s-audio-to-ethernet)
+is already a Pypeline design on two clocks with an async FIFO between them. What the
+clocks add to the port:
+
+- **FIFOs a library declares in C,** the bus's and the VGA library's: a Pypeline library
+  can't declare a `Fifo[T]` (gaps 2 and 3).
+- **Simulation:** native simulation and the generated cocotb testbenches run one clock
+  (gap 7).
+- **Clock sources:** the MIG, the TEMAC and the wrapper make the clocks outside the
+  generated VHDL, as in C (gap 8).
+- **Synthesis tests:** DEVICE_MODELS, the test suite's default tool, stops on a design
+  with more than one clock ([Limitations](pypeline_guide.md#limitations--not-yet-supported)),
+  so a test of a multi-clock top synthesizes with Vivado or the open tools, as the
+  `multi_clock` tests do ([categories](pypeline_TESTS.md#categories)).
+- **One Vivado bug**, [#420](issues_inventory.md#issue-420) (gap 9).
 
 ## 1. Python software on the CPU
 
@@ -111,11 +177,13 @@ a Pypeline feature:
   with no REPL.
 - **Register access from Python.** MicroPython's `uctypes` can lay a struct over an address.
   The layout descriptions can be generated from the Pypeline types with the same leaf walk
-  that `src/pypeline_host.py` already uses (see gap 9), so this part is small.
+  that `src/pypeline_host.py` and the generated `mem_map.h` already use
+  ([one walk, four consumers](pypeline_DESIGN.md#one-walk-four-consumers)), so this part
+  is small.
 
-Recommendation: keep C firmware for the first Pypeline StreamSoC (gap 9 makes that work)
-and treat MicroPython as a later project. It is mostly a CPU and memory-system project, not
-an HDL one.
+Recommendation: keep C firmware for the first Pypeline StreamSoC (the generated
+`mem_map.h` and the firmware build make that work) and treat MicroPython as a later
+project. It is mostly a CPU and memory-system project, not an HDL one.
 
 ## 2. Shared resource bus and AXI memory-mapped library
 
@@ -137,9 +205,10 @@ port. Pypeline has none of this; it has AXI-Stream only. The C code to replace i
   hosts to N device ports, with id tagging and response routing by id.
 - **Host-side helpers.** `write_start_logic`, `read_start_logic` and the finish halves:
   the small FSMs a host calls each cycle to issue one transfer.
-- **Device adapters.** `axi_shared_bus_dev_ctrl_pipelined` (bus to the MIG's AXI port),
-  `rd_pri_port_arb` (the VGA read-priority 2:1 arbiter), and `DECL_AXI_SHARED_BUS_CSR_DEV`
-  (an AXI-Lite register device, used by the buttons).
+- **Device adapters.** `axi_shared_bus_dev_ctrl_pipelined` (bus to the MIG's AXI port)
+  and `rd_pri_port_arb` (the VGA read-priority 2:1 arbiter). StreamSoC's third,
+  `DECL_AXI_SHARED_BUS_CSR_DEV`, is the AXI-Lite register device behind its buttons,
+  which the memory map's register banks replace.
 - **Data movers.** `u32_stream_to_axi_writes` and `axi_reads_to_u32_stream`: stream to
   DDR3 writes driven by descriptors, which carry the audio and power data.
 - **Descriptor helpers** for software: `axi_descriptor_t` and the `mm_axi_desc_*` macros.
@@ -150,23 +219,35 @@ Two language points make this harder than a straight port:
   `host_to_dev(axi_xil_mem, cpu)`. C resolves that with `#pragma INST_ARRAY`, which gives
   each writer its own element of `..._host_to_dev_wires_on_host_clk[4]`. Pypeline requires
   exactly one writer instance per wire leaf. Writers may split a compound wire by
-  *constant* index, so today each host has to name its own port number
-  (`axi_xil_mem.host_to_dev[2]` inside the GPU), and the bus has to be told the count. The
-  translation guide maps `INST_ARRAY` to "factory function + Python list/loop"
+  *constant* index, so with one array wire for the bus each host names its own port
+  number (`axi_xil_mem.host_to_dev[2]` inside the GPU), and the bus has to be told the
+  count. The translation guide maps `INST_ARRAY` to "factory function + Python list/loop"
   ([pipelinec_to_pypeline.md](pipelinec_to_pypeline.md#11-synthesis-pragmas)), which only
-  works when every host is a distinct function that knows its index. Automatic port
-  allocation is part of gap 3.
+  works when every host is a distinct function that knows its index. A plain wire per
+  host avoids the numbers: each host module declares its own port, and the SoC's bus
+  module connects them
+  ([bus plan](shared_resource_bus_planning.md#connecting-hosts-to-a-bus)).
 - **A bus is a bundle of global wires plus an arbiter MAIN.** A library factory cannot
   declare those (gap 3), so every bus instance needs a hand-written wiring module.
 
-On the CPU side, a bus attaches as a window of the [memory map](../include/pypeline/riscv/pypeline_riscv_guide.md#memory-map),
-through an adapter on the core's fixed memory port. That port answers in the same cycle
-today. A window that answers later needs a way to wait: the CPU plan's
+On the CPU side, StreamSoC's `MM_SHARED_AXI_TO_FROM_HOST` maps the DDR3 bus into the
+CPU's address space. In Pypeline, a bus attaches as a window of the
+[memory map](../include/pypeline/riscv/pypeline_riscv_guide.md#memory-map), through an
+adapter on the core's fixed memory port. That port answers in the same cycle today. A
+window that answers later needs a way to wait: the CPU plan's
 [M6](cpu_planning.md#m6-multi-cycle-cores-at-the-boards-pin-clocks) gives the port
 StreamSoC's valid/ready handshake.
 
-A single-clock version of the bus can be built and tested before the multi-clock work
-lands.
+The bus spans three clocks ([Clock domains](#clock-domains)): four hosts on the CPU
+clock, the audio writer on the Ethernet receive clock, and the arbiter, the VGA reader and
+the MIG adapter on the MIG's clock. C crosses each host port through five async FIFOs, 25
+in all, which the bus's macros declare. A Pypeline library can't declare a `Fifo[T]`
+(gap 3), so the design module declares them, and the bus plan crosses once per clock
+domain instead, through two FIFOs each
+([several clock domains](shared_resource_bus_planning.md#several-clock-domains)).
+
+[shared_resource_bus_planning.md](shared_resource_bus_planning.md) plans the bus: a
+single-clock version first, built and tested before the multi-clock work.
 
 ## 3. Generating module-level hardware from Python code
 
@@ -191,36 +272,38 @@ Still missing:
 - **Wires, ports, instances and FIFOs declared by library code.** Global wires are found by
   scanning module-scope declarations, including those in a module-level block that ran.
   A factory cannot declare a `Wire[T]`, `Input[T]`, `Output[T]`, `Inst[f]` or `Fifo[T]`. The
-  guide's Limitations table lists "Global FIFOs and instances made by library code".
+  guide's Limitations table lists "Global FIFOs and instances made by library code". In
+  StreamSoC that includes clock-crossing FIFOs the C libraries declare: the shared bus's
+  (gap 2) and the VGA library's pixel FIFO.
 - **No instance arrays.** There is no way to say "each instance that writes this wire gets
   its own element of this array", which is what `INST_ARRAY` does for the shared bus
-  (gap 2).
+  (gap 2). The [bus plan](shared_resource_bus_planning.md#recommendation) does without
+  them: plain wires connect the hosts.
 
 Today's workaround is to write out each bus's wires (or `Inst[f]` declarations) in the
 design module, with made `@MAIN`s for the repeated parts. That is workable for one SoC but
-makes the bus and the memory map partly copy-paste code. The RISC-V example works this
-way: each device module declares its own wires, and the SoC module connects them to the
-memory map ([Adding a device](../examples/pypeline/riscv/README.md#adding-a-device)).
+makes the bus partly copy-paste code. The RISC-V example works this way: each device
+module declares its own wires, and the SoC module connects them to the memory map
+([Adding a device](../examples/pypeline/riscv/README.md#adding-a-device)).
 
 What closing it probably looks like: wires, ports, FIFOs and instances that register
 themselves by value when constructed (for example `bus = make_shared_bus(...)` returning
-an object that owns its wires and arbiter MAIN), names derived from the construction site
-so they stay a pure function of the source, and a per-instance port allocation for
-multi-writer wires.
+an object that owns its wires and arbiter MAIN), and names derived from the construction
+site so they stay a pure function of the source. A per-instance port allocation for
+multi-writer wires would be a large change that the bus plan does not need
+([instance arrays](shared_resource_bus_planning.md#1-instance-arrays-in-the-compiler)).
 
-## 4. RISC-V CPU, memory map and firmware memories
+## 4. Multi-cycle RISC-V CPU and block-RAM memories
 
-**Size M left. Required.**
+**Size M. Required.**
 
-The single-cycle part is built. It is an RV32I core with optional machine-mode traps, the
-memory map (gap 8), firmware that GCC compiles during the design import into the IMEM
-and DMEM contents (gap 9), the riscv-tests, a UART console, and board tops for the Arty
-and the pico-ice ([RISC-V guide](../include/pypeline/riscv/pypeline_riscv_guide.md),
-[example](../examples/pypeline/riscv/README.md)). The port needed no new language
+The single-cycle core and its SoC are done and listed under
+[What already maps](#what-already-maps): an RV32I core with optional machine-mode traps,
+the riscv-tests, a UART console, and board tops for the Arty and the pico-ice
+([RISC-V guide](../include/pypeline/riscv/pypeline_riscv_guide.md),
+[example](../examples/pypeline/riscv/README.md)). That port needed no new language
 feature, only workarounds for a few known bugs
-([CPU plan](cpu_planning.md#known-issues-on-the-cpus-path)). It replaced `risc-v.h`'s
-decode and RV32I execute, `reg_file.h`, `mem_decl.h`'s combinational memories,
-`mem_map.h`, `bin2vhdl.py` and the `*_mem_init.h` headers.
+([CPU plan](cpu_planning.md#known-issues-on-the-cpus-path)).
 
 StreamSoC's CPU needs more:
 
@@ -233,6 +316,12 @@ StreamSoC's CPU needs more:
   of data RAM are block RAM. They use `mem_decl.h`'s registered-read memories, which a
   multi-cycle core fits. The single-cycle core's memories read combinationally.
 - **AXI windows** for the DDR3 and the shared bus: gap 2.
+- **A clock of its own.** M6 and M7 run each RISC-V board top on the board's pin clock.
+  StreamSoC's CPU runs on a 62.5 MHz clock from the wrapper (gap 8), and devices on other
+  clocks reach its memory map through FIFOs on handshake registers (SCCB operations,
+  audio descriptors) and through async flags, synchronized where they are read
+  (`cam_init_done`, `cam_frame_size_valid`). In Pypeline those are `Fifo[T]` ends and
+  `Wire[T, ASYNC]` wires, used on the CPU clock by the `@MAIN` that connects the map.
 - **Risk:** the elaboration and synthesis time of a CPU-sized FSM have not been tried in
   Pypeline.
 
@@ -241,20 +330,21 @@ StreamSoC's CPU needs more:
 **Size M each, L in total. Required.**
 
 Library code the SoC's devices use that has no Pypeline version. The language supports all
-of it; this is porting work.
+of it; this is porting work. Each device keeps its C clock and crossings
+([Clock domains](#clock-domains)); the VGA reader's async pixel FIFO, which the C VGA
+library declares, moves to the design module (gap 3).
 
 | Device | C to port | Notes |
 |---|---|---|
 | Ethernet frame RX/TX | `include/net/eth_32.c` (410 lines), MAC filter, `axis32_max_len_limiter` | Width converters and struct-from-AXIS already exist. The 8 bit TX framing (`eth_8_tx`) and the RMII MACs are ported in [`include/pypeline/net`](../include/pypeline/net); `eth_8_rx` and `eth_32.c` are not |
 | Audio over Ethernet | `include/i2s/i2s_32b.h` (91), `eth_to_i2s/hardware/device.c` | Sample types and the deserializer glue. The I2S MAC, the sample types and the transmit side (the [pico-ice example](../examples/pypeline/pico_ice/README.md#i2s-audio-to-ethernet)) are ported in [`include/pypeline/i2s`](../include/pypeline/i2s); the receiving device (`eth_to_i2s`) is not |
-| FFT engine | `fft/hardware/device.c` (521: FSM, RAM 2:1 packing, butterfly), the shared parts of `fft/software/fft.h` | Omega ROM can be computed in Python; `rev()` needs a bit-reverse helper (gap 11) |
+| FFT engine | `fft/hardware/device.c` (521: FSM, RAM 2:1 packing, butterfly), the shared parts of `fft/software/fft.h` | Omega ROM can be computed in Python; `rev()` needs a bit-reverse helper (gap 9) |
 | Power spectrum | `power/software/power.h` (`fixed_sqrt`, 111) | `limited_while` loops become `for` loops with an exit flag; `dsp/magnitude.py` computes I²+Q² but has no square root |
-| Camera control | `include/sccb/sccb.h` (571), `sccb/hardware/device.c` | I²C-like FSM; SIO_D needs separate `_o`/`_i`/`_t` ports (gap 10) |
+| Camera control | `include/sccb/sccb.h` (571), `sccb/hardware/device.c` | I²C-like FSM; SIO_D needs separate `_o`/`_i`/`_t` ports (gap 8) |
 | Camera video | `dvp/hardware/dvp.h` decoder (113) | Small |
 | Video pipeline | `frame_decoder`, `crop2d`, `scale2d`, `fb_pos` (about 330) | Straightforward; the writes into DDR3 need gap 2 |
 | GPU | `gpu/hardware/device.c` (90) | Rectangle FSM; DDR3 writes need gap 2 |
 | VGA from DDR3 | `vga/hardware/device.c` reader (205) | Uses the priority read port from gap 2 |
-| LEDs, buttons, switches, cycle counter | a few lines each | Done as the RISC-V example's `gpio` and `clock` devices. Their memory-mapped register banks take the place of StreamSoC's AXI-Lite button device |
 
 ## 6. Functions shared by hardware and software
 
@@ -263,8 +353,9 @@ of it; this is porting work.
 StreamSoC compiles some C both as hardware and as CPU software. `fft/software/fft.h` holds
 `fft_2pt_w_omega_lut`, `next_iters`, `rev` and the fixed-point helpers; the CPU version
 `compute_fft_cc` and the hardware FSM run the same iterator code, and `power.h`'s
-`sample_power` is the same. The memory-map header is also shared (gap 9). Pypeline
-hardware is Python, so a C program cannot call it. Options:
+`sample_power` is the same. The memory-map header is shared too, and Pypeline generates
+its C version ([C header](../include/pypeline/riscv/pypeline_riscv_guide.md#c-header)).
+Pypeline hardware is Python, so a C program cannot call it. Options:
 
 - Duplicate the functions in C by hand. Cheapest, and drift is caught only by testing.
 - Emit C from Pypeline functions. The elaborated function bodies are typed and loop-free,
@@ -280,6 +371,16 @@ hardware is Python, so a C program cannot call it. Options:
 - **Models for vendor IP.** The MIG DDR3 controller and the Xilinx TEMAC sit outside the
   generated VHDL. A testbench needs `@sim_model` versions: an AXI memory model and an
   Ethernet frame source.
+- **Several clocks.** Native simulation and the generated cocotb testbenches run one clock
+  ([simulation across clocks](pypeline_guide.md#simulation-across-clocks)). The bus plan's
+  one-clock build ([testing several clocks](shared_resource_bus_planning.md#testing-several-clocks))
+  extends to the whole SoC: a `param()` puts every `@MAIN` on one clock, and crossings
+  declared with `global_fifo`, not `global_async_fifo`, become synchronous FIFOs. That
+  checks function but not the rates: the FFT's RAM, for one, no longer runs at twice the
+  FFT's rate. The real clocks need a generated-VHDL simulator and a testbench that drives
+  each clock, as the suite's `multi_clock_ghdl_test` does for two clocks in GHDL. Only
+  Vivado elaborates `xpm_fifo_async`, so there the async FIFOs are the built-in ones
+  (`impl="builtin"`).
 - **Speed.** The native simulator's own benchmark is a small VGA design: a 1280x720 frame
   (about 1.2 million cycles) takes about 3 s in raw mode and 15 s in strict mode
   ([pypeline_sim_DESIGN.md](pypeline_sim_DESIGN.md)). StreamSoC has dozens of MAINs and a
@@ -292,55 +393,7 @@ hardware is Python, so a C program cannot call it. Options:
   `--verilator --run all` crashes ([#406](https://github.com/JulianKemmerer/PipelineC/issues/406)). CPU output
   there needs a C++ driver that prints the console device's ports.
 
-## 8. Register map builder
-
-**Done, apart from the AXI windows of gap 2. Required.**
-
-The CPU's memory-mapped registers are one `mm_regs_t` struct assembled from per-device
-fragments (`#include "../i2s/i2s_mm_regs.h"` inside the struct), and devices hook into it
-with macros: `MM_STREAM`, `HANDSHAKE_MM_READ`/`_WRITE`, `STRUCT_MM_ENTRY_NEW` (a
-byte-addressed read and byte-enabled write of the whole struct), and
-`MM_SHARED_AXI_TO_FROM_HOST`.
-
-The [RISC-V memory map](../include/pypeline/riscv/pypeline_riscv_guide.md#memory-map) covers all but the last.
-
-- Each device has its own control and status structs, which the map places in the MMIO
-  window and maps whole through bytes, as `STRUCT_MM_ENTRY_NEW` does.
-- Its handshake registers keep `MM_STREAM`'s valid/ready handshake and the C
-  `mm_handshake_*` helpers.
-- The map and its handshake devices use string subscripts to select fields whose names
-  are known at elaboration.
-
-`MM_SHARED_AXI_TO_FROM_HOST` waits for gap 2.
-
-## 9. Exporting the hardware interface to C software
-
-**Done. Required while firmware is C.**
-
-In C StreamSoC, `cpu/mem_map.h` and each device's `mem_map.h` are compiled by both
-PipelineC and gcc, so the register layout, addresses and constants (`FRAME_WIDTH`, `NFFT`,
-`MM_ENTRIES`, `draw_rect_t`, `axi_descriptor_t` ...) cannot drift. With Pypeline hardware
-there is no shared source, so the RISC-V library generates the C side during the design
-import ([C header](../include/pypeline/riscv/pypeline_riscv_guide.md#c-header), [Building firmware](../include/pypeline/riscv/pypeline_riscv_guide.md#building-firmware)):
-
-- **A C header**, `mem_map.h`, with typedefs, register addresses, the constants devices
-  register (`MemoryMap.add_constant`) and the handshake helpers.
-  - It is the fourth consumer of the leaf walk in `src/pypeline_host.py`, beside
-    `host_export`'s Python module.
-  - Its structs use natural alignment, not `-fpack-struct=1`. GCC 12.1 (`-march=rv32i`)
-    writes a `uint32_t` field of a packed struct through a pointer as four byte reads
-    and four byte writes, while a constant address keeps one `sw`. A register with side
-    effects would see each access.
-  - StreamSoC's register structs need explicit padding where they are not naturally
-    aligned.
-- **The linker script and startup code** come from the same address layout as the
-  hardware. `link.ld` no longer repeats the IMEM and DMEM sizes by hand ("TODO how to
-  share variables?").
-- **The software build runs on each design import.** It supplies the RAM words before
-  elaboration and declares its sources with `depends_on`, so editing them makes the next
-  build build again.
-
-## 10. Board support and vendor IP
+## 8. Board support and vendor IP
 
 **Size S. Partly required.**
 
@@ -351,38 +404,49 @@ import ([C header](../include/pypeline/riscv/pypeline_riscv_guide.md#c-header), 
   pairs and for the on-board LEDs, RGB LED 0, switches, buttons and USB-UART
   (`board.arty.leds`, `rgb_led0`, `switches`, `buttons`, `usb_uart`), plus `examples/pypeline/arty` (an MMCM in
   `board.vhd`, with the PLL lock made into a reset). A device can declare its own `Input`/`Output` ports with the board pin
-  names, but that ties the device to specific pins.
-- **Board tops can choose ports by condition.** Declare the selected pins inside a
-  [module-level `if`](pypeline_guide.md#choosing-board-pins).
+  names, but that ties the device to specific pins. The RISC-V example instead gives
+  each device one pin file per board, which connects the device's wires to the board's
+  pin modules ([Adding a device](../examples/pypeline/riscv/README.md#adding-a-device)).
+  Pypeline ports are one-directional, so a tristate pin needs a wrapper or a new port
+  kind ([bitstream planning](bitstream_planning.md#later-programming-and-io-primitives)).
 - **No `FUNC_BLACKBOX`.** The TEMAC Ethernet IP is a `__vhdl__` component in C, marked
   `FUNC_BLACKBOX` so timing synthesis replaces it with IO registers. Pypeline has no such
   marker. Vendor primitives inside `vhdl()` (a PLL and its `BUFG`) resolve in Vivado and
   nextpnr and are timed ([bitstream planning](bitstream_planning.md#spikes)), but what
   timing synthesis does with an IP core whose files are not in the run has not been
   tested. The workaround is the one the DDR3 already uses: instantiate
-  the IP in the board's `board.vhd` and connect it through `@MAIN` ports.
+  the IP in the board's `board.vhd` and connect it through `@MAIN` ports. Its receive and
+  transmit clocks then arrive as clock pins, and its data ports as pins on those clocks
+  (`Input[T, clk]`, [pins with a stated clock](pypeline_guide.md#pins-with-a-stated-clock)),
+  with no async wires.
+- **Clock sources.** StreamSoC's clocks come from outside the generated VHDL: the MIG
+  makes its user-interface clock, the TEMAC its receive and transmit clocks, and the
+  wrapper project the rest ([Clock domains](#clock-domains)). A Pypeline port can keep
+  that split, as `examples/pypeline/arty`'s MMCM in `board.vhd` does. Bitstream planning
+  makes PLLs Pypeline library code later
+  ([clocks, PLLs and resets](bitstream_planning.md#clocks-plls-and-resets)); a `@MAIN`
+  whose only sequential cell is an MMCM in `vhdl()` stops a Vivado build (gap 9).
 
-## 11. Small language gaps and bugs
+## 9. Small language gaps and bugs
 
 **Size XS each.** The [issues inventory](issues_inventory.md) tracks
 [#405](https://github.com/JulianKemmerer/PipelineC/issues/405) and its
-`reversed_bit_slice_known_issue` reproducer.
+`reversed_bit_slice_known_issue` reproducer, and [#420](issues_inventory.md#issue-420)
+and its two Vivado reproducers.
 
 | Item | Status | Workaround |
 |---|---|---|
-| `Output[T]` or another global declaration inside a module-level `if` | **Fixed ([#404](https://github.com/JulianKemmerer/PipelineC/issues/404)).** Elaboration and native simulation include the declarations from the branch that runs | — |
 | Reversed bit slice `x[0:7]`, which FFT `rev()` uses in C as `v(0, 31)` | **Bug ([#405](https://github.com/JulianKemmerer/PipelineC/issues/405)):** hardware silently emits `x(7 downto 0)`, not reversed; native simulation raises `ValueError: negative shift count` | Split to bits with `uint_to_array_le`, reverse them in a loop, rejoin with `array_to_uint_le` (native simulation and GHDL agree). A `bit_reverse()` helper would be better |
 | `limited_while(cond, i, N)` loops with a hardware condition (`fixed_sqrt`) | Not supported, as documented | `for i in range(N):` with an exit flag |
-| Selecting a struct field by name string in hardware | Supported with `record[name]` when the name is known at elaboration | — |
+| A `@MAIN` whose registers only untimed paths reach: its only register samples an async wire from another clock, or its only sequential cell is an MMCM in `vhdl()` | **Bug ([#420](issues_inventory.md#issue-420)):** the Vivado build stops with `ValueError: could not convert string to float: ''` | Give the `@MAIN` a register-to-register path on its own clock, such as a second synchronizer register; or build with `--no_synth` and run Vivado yourself |
 
 ## Suggested order of work
 
-1. Gap 11 fixes as the port reaches them. Gaps 8 and 9 and the single-cycle half of
-   gap 4 are done: a CPU runs C firmware with clock, LED, switch and button devices.
-2. The rest of gap 4: a multi-cycle core with block-RAM memories, as
+1. Gap 9 fixes as the port reaches them.
+2. Gap 4: a multi-cycle core with block-RAM memories, as
    [cpu_planning.md](cpu_planning.md)'s milestones plan.
-3. Gap 2 on one clock, written with hand-made wiring. Writing it shows exactly which parts
-   of gap 3 matter.
+3. Gap 2 on one clock, written with hand-made wiring, then across its three clocks.
+   Writing it shows exactly which parts of gap 3 matter.
 4. Gap 3, scoped by what step 3 needed.
 5. Gap 5 devices one at a time, then gap 7 for whole-SoC testing.
 6. Gaps 6 and 1 last, as their own projects.
