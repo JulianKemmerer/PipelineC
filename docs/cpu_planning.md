@@ -43,6 +43,7 @@ Delete this file when its milestones are done.
   - [StreamSoC's core](#streamsocs-core)
   - [Where the clock edges fall](#where-the-clock-edges-fall)
   - [Configurations](#configurations)
+  - [Bars on only some lines](#bars-on-only-some-lines)
   - [A latency the build picks](#a-latency-the-build-picks)
   - [Two coding styles](#two-coding-styles)
   - [Handshakes](#handshakes)
@@ -408,7 +409,7 @@ a configuration is a set of such lines ([Configurations](#configurations)).
   - A bypassed register cuts no path for static timing: the path through the bypass stays
     in the hardware, whichever class takes it. A bar on only some lines saves the other
     classes a cycle, but raises the clock only if their bypass leaves out the logic the
-    bar cuts ([open question 1](#open-questions)).
+    bar cuts ([Bars on only some lines](#bars-on-only-some-lines)).
   - An instruction takes as many cycles as its line has bars, as a unit's latency is the
     number of bars between its START and END.
 - **A line leaves out the units its instructions don't use, and they skip them.** An `add`
@@ -476,14 +477,14 @@ The registers a configuration can add, where their bars go, and who pays for eac
 | Execute's output register, as StreamSoC's execute has | Right after `EXE_END`, on every line | Every instruction | The paths out of execute: to write-back, the next PC and the data memory's address |
 | A register in front of the data memory | Between `EXE_END` and `MEM_START`, with no bar after `EXE_END` on the other lines | Loads and stores | The address add, from the path into the data memory's and the memory map's address decode |
 | A memory's output register (`out_regs=1`) | A second one between the memory's START and END | The instructions that use that memory | The block RAM's clock-to-output delay. Xilinx block RAMs have this register built in |
-| A PC register, as in StreamSoC | Between `NEXT_PC` and `INST_END`, on every line or only on some, such as branches and jumps | The classes whose line has it | The next-PC mux, from the path into the IMEM's address: on only some lines, if their bypass leaves the mux out ([open question 1](#open-questions)) |
+| A PC register, as in StreamSoC | Between `NEXT_PC` and `INST_END`, on every line or only on some, such as branches and jumps | The classes whose line has it | The next-PC mux, from the path into the IMEM's address: on only some lines, only if the other lines get a next-PC mux of their own ([Bars on only some lines](#bars-on-only-some-lines)) |
 | A store's wait for its answer | Between `MEM_START` and `MEM_END`, on the store line | Stores | None. A device that finishes a write after accepting it needs the wait ([Handshakes](#handshakes)) |
 
-- **Any pure block can become a unit.** A fixed-latency `AUTO_PIPELINE` fits any block
-  without state: execute, and also `DECODE`, the next-PC mux, or the memory map's address
-  decode, which the StreamSoC wiki names as its critical path. Such a block then gets a
-  START and an END, like `EXE`, and the same wrapper as execute
-  ([Handshakes](#handshakes)).
+- **Any pure block can become a unit** when the critical paths run through it. A
+  fixed-latency `AUTO_PIPELINE` fits any block without state: execute, and also
+  `DECODE`, the next-PC mux, or the memory map's address decode, which the StreamSoC wiki
+  names as its critical path. Such a block then gets a START and an END, like `EXE`, and
+  the same wrapper as execute ([Handshakes](#handshakes)).
 
 Some configurations, in cycles per instruction:
 
@@ -531,7 +532,8 @@ take knowing the design, and keeping them consistent by hand.
   [boundary registers](pypeline_guide.md#boundary-registers-around-an-auto_pipelined-call)
   around the `AUTO_PIPELINE` call, they are a knob of their own in the search for the most
   instructions per second, beside its latency. A bar there on only some lines is a
-  register with a bypass, as anywhere else.
+  register with a bypass, as anywhere else
+  ([Bars on only some lines](#bars-on-only-some-lines)).
 - **The checks,** each with an error that quotes the line:
   - each line lists the blocks of the classes it names, in order, between `INST_START`
     and `INST_END`;
@@ -540,12 +542,81 @@ take knowing the design, and keeping them consistent by hand.
   - each memory's own latency lies between its START and END on the lines that read it,
     such as a load's bar at a block RAM data memory. A store's line may leave its wait
     out.
-- **Per-class registers need nothing more from the build,** such as a PC register on the
-  branch and jump lines only. Whether such a register raises the clock is
-  [open question 1](#open-questions).
+- **A per-class register at a place every line passes,** such as a PC register on the
+  branch and jump lines only, raises the clock only with logic of the other lines' own
+  ([Bars on only some lines](#bars-on-only-some-lines)).
 - **Each configuration has a name,** and a `-D` parameter picks one, so that each board
   top can name its own. The first spike can fill the table by hand, before the parser
   exists.
+
+### Bars on only some lines
+
+A bar on only some lines, at a place every line passes, builds a register that those
+lines' classes wait at and the other classes bypass. Such a register can cost its classes
+a cycle and still not raise the clock. An example: the 2-cycle configuration of
+[Where the clock edges fall](#where-the-clock-edges-fall), with a PC register on the
+branch and jump lines only. The load and store lines stay as they were.
+
+```text
+alu:
+  INST_START FETCH_START | FETCH_END DECODE REG_RD_START | REG_RD_END EXE_START EXE_END WRITE_BACK TRAP NEXT_PC INST_END
+branch, jump:
+  INST_START FETCH_START | FETCH_END DECODE REG_RD_START | REG_RD_END EXE_START EXE_END WRITE_BACK TRAP NEXT_PC | INST_END
+```
+
+- **The aim:** suppose the longest path of an instruction's last cycle runs from the
+  register file's output, through the branch compare and the next-PC mux, to the IMEM's
+  address. Only branches and jumps need the compare or a computed target for their next
+  PC, so only they wait a cycle at the PC register, and the other classes keep their
+  cycle counts.
+- **What the lines build:** the next-PC mux feeds the PC register, and a mux in front of
+  the IMEM's address picks the PC register after a branch or jump, and the next-PC mux's
+  output itself after any other class: the bypass. Three paths go through the next-PC
+  mux:
+
+  ```text
+  register file -> branch compare -> next-PC mux -> PC register             branch, jump
+  instruction's PC -> + 4 -> next-PC mux -> bypass -> IMEM address          the others
+  register file -> branch compare -> next-PC mux -> bypass -> IMEM address  no class
+  ```
+
+- **Static timing analysis times all three.** It times every path between two
+  registers, whatever a mux selects, since it can't know which instruction is in flight.
+  No instruction uses the third path: branches and jumps don't take the bypass, and the
+  others don't need the compare. Such a path is called a false path. This one is as long
+  as the path the PC register was meant to cut, so the clock stays where it was, and
+  branches and jumps pay their extra cycle for nothing.
+- **The bypass needs a next-PC mux of its own.** For the classes that take the bypass,
+  the next PC is PC + 4, or a trap's vector. A second next-PC mux, built for those
+  classes only, feeds the bypass, and the first then feeds only the PC register:
+
+  ```text
+  register file -> branch compare -> next-PC mux -> PC register              branch, jump
+  instruction's PC -> + 4 -> bypass's next-PC mux -> bypass -> IMEM address  the others
+  ```
+
+  The compare's path now ends at the PC register. This changes the hardware, not what
+  the timing analysis sees of it: the false path is gone, not hidden. The second mux
+  costs an adder and a mux.
+- **In the source,** the core calls the next-PC function a second time, with the class
+  flags of the bar's lines (here the branch and jump flags) tied to 0. That call's result
+  is right for every class that takes the bypass, whatever synthesis does with it.
+  Synthesis then removes what the constant flags can't select, which leaves PC + 4 and
+  the trap vector, and the configuration's timing report shows whether the compare's
+  path to the IMEM's address is gone.
+- **Not a timing constraint:** a false-path constraint would take the third path out of
+  the timing report and leave it in the hardware. It is right only if no instruction ever
+  takes that path, which no tool checks, and a wrong one fails only on the board. The
+  build writes no such constraints.
+- **Each place needs its own split** of the logic by class. At the PC register, the
+  bypass's classes need only PC + 4. For a bar right before `EXE_START` on the load and
+  store lines only, loads and stores would need an address adder of their own, fed from
+  the register, so that the data memory's address no longer comes out of execute. Where
+  to allow such bars is [open question 1](#open-questions).
+- **What it can be worth:** if a quarter of the instructions are loads and 15% are
+  branches and jumps, a PC register on every line averages 3.25 cycles per instruction,
+  and one on the branch and jump lines only 2.4. At the same clock rate, the second runs
+  about a third more instructions per second.
 
 ### A latency the build picks
 
@@ -978,22 +1049,19 @@ M7 is done when:
 
 ## Open questions
 
-1. **Per-class bars at places every line has (M6):** a bar on only some lines builds a
-   register with a bypass, and the path through the bypass stays for static timing
-   ([Where the clock edges fall](#where-the-clock-edges-fall)). A PC register on the
-   branch and jump lines saves the other classes a cycle, but the branch compare still
-   reaches the IMEM's address through their bypass. Two ways:
-   - **The bypass from the other classes' logic** (recommended): the core feeds the
-     bypass from a second copy of the block before the bar, with the bar's classes ruled
-     out of its control signals, so synthesis drops their logic from the copy. The other
-     classes' next PC is then PC + 4, or a trap's vector. It costs a copy of that block,
-     and keeps the per-class lines meaningful for timing.
-   - **Such bars on every line or on none:** the lines then differ by class only where
-     classes do: which units they use, and a store's wait. The search loses
-     configurations such as a PC register on branches only.
-
-   Either way, a configuration with a PC register on branches only shows in its timing
-   report whether the branch compare's path to the IMEM's address remains.
+1. **Bars on only some lines, at places every line passes (M6):** such a bar raises the
+   clock only when the logic around it is split by class, as
+   [Bars on only some lines](#bars-on-only-some-lines) works through for a PC register on
+   the branch and jump lines only. Two ways:
+   - **Only at the PC register** (recommended): there, the split is a second call of the
+     next-PC function, an adder and a mux in hardware. It keeps the configuration with a
+     PC register on the branch and jump lines only, which that example puts at about a
+     third more instructions per second than a PC register on every line, at the same
+     clock rate. At other places, the build stops with an error that quotes the lines,
+     until a measurement calls for a split there.
+   - **On every line or on none, as in StreamSoC:** the lines then differ by class only
+     in the units they use and a store's wait, and the cores need no split. The search
+     loses the PC register on the branch and jump lines only.
 
 The boards' own questions for M7 are in
 [bitstream planning](bitstream_planning.md#open-questions): reset on a pin clock, pin
