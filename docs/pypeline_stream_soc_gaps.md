@@ -162,7 +162,7 @@ Two language points make this harder than a straight port:
 On the CPU side, a bus attaches as a window of the [memory map](../include/pypeline/riscv/pypeline_riscv_guide.md#memory-map),
 through an adapter on the core's fixed memory port. That port answers in the same cycle
 today. A window that answers later needs a way to wait: the CPU plan's
-[M6](cpu_planning.md#m6-multi-cycle-core-at-the-boards-pin-clocks) gives the port
+[M6](cpu_planning.md#m6-multi-cycle-cores-at-the-boards-pin-clocks) gives the port
 StreamSoC's valid/ready handshake.
 
 A single-clock version of the bus can be built and tested before the multi-clock work
@@ -227,8 +227,8 @@ StreamSoC's CPU needs more:
 - **The multi-cycle core.** StreamSoC runs the FSM core of `fsm_riscv_decl.h`
   (357 lines) at 62.5 MHz. The single-cycle core's estimate on the Arty is below that
   ([baselines](cpu_planning.md#single-cycle-baselines)).
-  [M6](cpu_planning.md#m6-multi-cycle-core-at-the-boards-pin-clocks) plans a multi-cycle
-  core.
+  [M6](cpu_planning.md#m6-multi-cycle-cores-at-the-boards-pin-clocks) plans two
+  multi-cycle cores, one per coding style.
 - **Memories that read on a clock edge.** StreamSoC's 64 KiB instruction ROM and 32 KiB
   of data RAM are block RAM. They use `mem_decl.h`'s registered-read memories, which a
   multi-cycle core fits. The single-cycle core's memories read combinationally.

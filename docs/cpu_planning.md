@@ -39,11 +39,11 @@ Delete this file when its milestones are done.
   - [Single-cycle baselines](#single-cycle-baselines)
 - [The bench](#the-bench)
 - [Milestones](#milestones)
-- [M6: Multi-cycle core at the boards' pin clocks](#m6-multi-cycle-core-at-the-boards-pin-clocks)
+- [M6: Multi-cycle cores at the boards' pin clocks](#m6-multi-cycle-cores-at-the-boards-pin-clocks)
   - [StreamSoC's core](#streamsocs-core)
   - [Where the clock edges fall](#where-the-clock-edges-fall)
   - [Configurations](#configurations)
-  - [Two designs](#two-designs)
+  - [Two coding styles](#two-coding-styles)
   - [Handshakes](#handshakes)
   - [Memories](#memories)
   - [What it reuses](#what-it-reuses)
@@ -112,7 +112,7 @@ The constraints below hold until a milestone lifts them:
 | Topic | Today |
 |---|---|
 | Clocks | One clock domain |
-| Execution | One instruction per clock. [M6](#m6-multi-cycle-core-at-the-boards-pin-clocks) adds a multi-cycle core. Pipelined cores are [deferred](#deferred) |
+| Execution | One instruction per clock. [M6](#m6-multi-cycle-cores-at-the-boards-pin-clocks) adds two multi-cycle cores. Pipelined cores are [deferred](#deferred) |
 | Memory | On-chip, separate instruction and data memories (Harvard), with combinational reads. They become LUT RAM on Arty, and flip-flops and logic on iCE40 |
 | Memory port | It answers in the same cycle, with no `valid` or `ready` and no stall |
 | ISA | RV32I, little-endian, machine mode only, no interrupts. FENCE is a no-op. Traps are optional, and on by default in the example |
@@ -138,7 +138,7 @@ The constraints below hold until a milestone lifts them:
 - **What this means for M6:** a multi-cycle core multiplies each count by its cycles per
   instruction. `MAX_CYCLES` and the native test times grow with it, unless each cycle
   simulates faster, as it can when it runs only its own blocks
-  ([M6's designs](#two-designs)).
+  ([M6's coding styles](#two-coding-styles)).
 - **GHDL comparisons:** the 97 RISC-V `native_vs_vhdl_sim` comparisons took 1,965 s on
   three workers, or 7,378 CPU-seconds. Each took 28 to 177 s, with a median of 52 s.
   - Conditions: GHDL 4.0.0-dev (mcode), Python 3.8, on the same machine.
@@ -238,16 +238,16 @@ rewiring them. The user runs the checks.
 
 | Milestone | Delivers | Before it starts | Done when |
 |---|---|---|---|
-| [M6](#m6-multi-cycle-core-at-the-boards-pin-clocks) | A multi-cycle RV32I core whose timing estimate meets each bench board's pin clock: 100 MHz on Arty, 12 MHz on pico-ice. Where its clock edges fall is configurable, and M6 finds the configuration that runs the most instructions per second on each FPGA at its own clock estimate | To be planned | Each board has a configuration that meets its pin clock, the ISA tests pass in native simulation and GHDL, and the configurations tried are recorded here with their estimates, cycles per instruction and instructions per second. The rest is to be planned |
-| [M7](#m7-one-command-board-bitstreams) | RISC-V board tops on M6's core and the boards' pin clocks, built to bitstreams by one command with the pin-clock phases of [bitstream planning](bitstream_planning.md#phases) | M6 done, and bitstream planning's pin-clock phases for iCE40 and Vivado | One command per board builds the bitstream for the same firmware on Arty and on pico-ice, with no hand-written wrapper or constraint file |
+| [M6](#m6-multi-cycle-cores-at-the-boards-pin-clocks) | Two multi-cycle RV32I cores, examples of two coding styles, with configurations whose timing estimates meet each bench board's pin clock: 100 MHz on Arty, 12 MHz on pico-ice. Where their clock edges fall is configurable, and M6 finds the configuration that runs the most instructions per second on each FPGA at its own clock estimate | To be planned | Each board has a configuration that meets its pin clock, both cores pass the ISA tests in native simulation and GHDL, and the configurations tried are recorded here with their estimates, cycles per instruction and instructions per second. The rest is to be planned |
+| [M7](#m7-one-command-board-bitstreams) | RISC-V board tops on an M6 core and the boards' pin clocks, built to bitstreams by one command with the pin-clock phases of [bitstream planning](bitstream_planning.md#phases) | M6 done, and bitstream planning's pin-clock phases for iCE40 and Vivado | One command per board builds the bitstream for the same firmware on Arty and on pico-ice, with no hand-written wrapper or constraint file |
 
-## M6: Multi-cycle core at the boards' pin clocks
+## M6: Multi-cycle cores at the boards' pin clocks
 
 **Goals:**
 
-1. **Meet the pin clocks.** A multi-cycle RV32I core whose timing estimate meets each
-   bench board's pin clock. It runs the same firmware, memory map and devices as the
-   single-cycle core, and the ISA tests pass in native simulation and GHDL.
+1. **Meet the pin clocks.** For each bench board, a configuration whose timing estimate
+   meets the board's pin clock. Both cores run the same firmware, memory map and devices
+   as the single-cycle core, and pass the ISA tests in native simulation and GHDL.
 2. **Find the most instructions per second each FPGA can run.** With a PLL, a core can
    run at its own clock estimate, so a configuration's instructions per second are its
    estimate divided by its average cycles per instruction. Where the core's clock edges
@@ -259,7 +259,12 @@ rewiring them. The user runs the checks.
    block RAM, 64 KiB of IMEM and 32 KiB of DMEM on the Arty, and memory-mapped devices
    that take several cycles to answer. StreamSoC's FSM core, which runs on both boards,
    is the reference: its valid/ready handshakes, its descriptive state names and its
-   skipped states carry over.
+   skipped states carry over, and where this plan leaves a detail open, the cores do as
+   StreamSoC does.
+4. **Show two coding styles** ([Two coding styles](#two-coding-styles)): a monolithic core,
+   one function with a state register as StreamSoC's is, and a modular one, a chain of
+   stage functions. Unlike the single-cycle core, which follows the textbook, neither is
+   *the* multi-cycle core: each is one of many ways to build one.
 
 **Why it comes first:** the single-cycle core does fetch, decode, execute, memory and
 write-back in one clock, and that critical path keeps it below each board's pin clock:
@@ -280,8 +285,7 @@ write-back in one clock, and that critical path keeps it below each board's pin 
 **Before it starts:** M5 is done. M6's plan lists any known bugs on its path.
 
 The rest of M6 is to be planned. The sections below collect what it starts from and what
-is decided so far, and [open questions](#open-questions) 1 and 2 hold the decisions
-left.
+is decided so far, and [open question 1](#open-questions) holds the decision left.
 
 ### StreamSoC's core
 
@@ -304,6 +308,12 @@ calls it "a finite state machine with one instruction in flight at a time".
 - **One function:** `riscv_name()` holds a state register and every block of the
   datapath, each under `if(state==...)`. It calls `risc-v.h`'s decode, execute and
   write-back helpers.
+- **Every unit is called every cycle,** at its place in the source: the IMEM above
+  decode, with the PC register's value as its address; the register file below decode,
+  its write port's inputs coming up from write-back through `#pragma FEEDBACK`; and the
+  data memory between `MEM_START` and `MEM_END` ("DMEM always in use regardless of
+  stage"). The IMEM's request `valid` is always 1 and the register file reads every
+  cycle, while the data memory's `valid` is 0 in the cycles that don't use it.
 - **Execute** is an autopipelined instance with an input and an output register
   (`GLOBAL_PIPELINE_INST_W_VALID_ID`). The FSM sets its input `valid` and waits for its
   output `valid`, with no `ready`: the FSM is always waiting when a result comes. With
@@ -321,7 +331,8 @@ calls it "a finite state machine with one instruction in flight at a time".
   FSMs of their own. A request carries `valid` and gets `ready_for_inputs` back; a
   response carries `valid` and gets `ready_for_outputs` back (`RISCV_MEM_MAP_MOD_INPUTS`
   in [`mem_map.h`](../include/risc-v/mem_map.h)). Registers and block RAM answer one cycle
-  after the request, and the AXI windows to the DDR3 when the bus does.
+  after the request, and the AXI windows to the DDR3 when the bus does. The FSM passes 1
+  as the data memory's `ready_for_outputs`, since it is always waiting for the answer.
 - **Errors:** an out-of-range PC or data address, or an unknown instruction, sends the
   FSM to its `WTF` state, which stops it.
 
@@ -352,60 +363,81 @@ calls it "a finite state machine with one instruction in flight at a time".
 
 The idea of writing the stages with a bar at each register, `PC IF ID | EX MEM WB TRP`
 for a 2-cycle core, works once each unit is split at its clock edges, as StreamSoC's
-state names split them. Each line then says what every cycle of an instruction does.
+state names split them. Each line then says what every cycle of an instruction does, and
+a configuration is a set of such lines ([Configurations](#configurations)).
 
-- **Every line lists the same blocks, in this order,** whether the instruction uses them
-  or not:
+- **A line lists the blocks its instructions go through,** in this order:
 
   ```text
-  FETCH_START FETCH_END DECODE REG_RD_START REG_RD_END EXE_START EXE_END MEM_START MEM_END WRITE_BACK TRAP NEXT_PC
+  INST_START FETCH_START FETCH_END DECODE REG_RD_START REG_RD_END EXE_START EXE_END MEM_START MEM_END WRITE_BACK TRAP NEXT_PC INST_END
   ```
 
+  - **`INST_START` and `INST_END` mark where an instruction begins and ends,** as a
+    unit's START and END do. They are not blocks and do nothing. The previous
+    instruction's `NEXT_PC` hands this one its PC at `INST_START`, and this one's
+    `NEXT_PC` hands the next one its PC at `INST_END`.
   - **A unit has a START and an END:** the IMEM (`FETCH`), the register file (`REG_RD`),
     execute (`EXE`), and the data memory or a device (`MEM`). START sends the unit a
     request and END takes its answer, each with a valid/ready handshake
     ([Handshakes](#handshakes)).
   - **The other blocks keep StreamSoC's names:** `DECODE` (the control unit and the
     immediate generator), `WRITE_BACK` (the result mux and the register file's write
-    port), `TRAP` (the trap unit, when traps are on) and `NEXT_PC` (the next PC, to a PC
-    register or straight to the IMEM's address).
+    port), `TRAP` (the trap unit, when traps are on) and `NEXT_PC` (the next-PC mux).
+  - **Which blocks a line lists:** every instruction goes through fetch, decode, the
+    register read, execute, write-back, the trap unit and the next PC. Only loads and
+    stores use the data memory, so only their lines list `MEM_START` and `MEM_END`.
   - **Blocks are named after components, not stages.** With the register file in block
     RAM, ID's register read ends in EX's cycle, so the textbook stages no longer stay
     whole.
 - **A bar is a clock edge.** The blocks between two bars run in one cycle, and joined with
-  `_` they name it, as StreamSoC's long state names do. A bar between a unit's START and
-  END is a cycle of the unit's latency. A bar anywhere else is an added register.
-- **No bar at the start, and one at the end only for a PC register.** Every line starts at
-  `FETCH_START` and ends at `NEXT_PC`. A bar after `NEXT_PC` is a PC register. Without it,
-  the next PC goes straight to the IMEM's address, and the next instruction's
-  `FETCH_START` runs in this one's last cycle. Either way, an instruction takes as many
-  cycles as its line has bars.
-- **An instruction passes through the blocks it doesn't use** in the same cycle, so its
-  line has no bar inside them: an `add` passes through `MEM_START MEM_END`, while a load
-  waits there for the data memory's edge. That is how states are skipped.
+  `_` they name it, as StreamSoC's long state names do.
+  - Between a unit's START and END, a bar is a cycle of the unit's latency.
+  - Anywhere else, a bar is a register on what passes between the blocks on either side
+    of it. The lines without that bar bypass the register.
+  - So a bar between `NEXT_PC` and `INST_END` is a register on the next PC: a PC
+    register, as StreamSoC has. Without one, the next PC goes straight to the IMEM's
+    address, and the next instruction's `FETCH_START` runs in this one's last cycle.
+  - An instruction takes as many cycles as its line has bars, as a unit's latency is the
+    number of bars between its START and END.
+- **A line leaves out the units its instructions don't use, and they skip them.** An `add`
+  sends the data memory no request and doesn't wait for it, as StreamSoC's `add` goes
+  from `EXE_END` straight to `WRITE_BACK_NEXT_PC`. Both coding styles skip that way: the
+  monolithic core with a same-cycle transition, the modular core with a stage that passes
+  the instruction on in the same cycle ([Two coding styles](#two-coding-styles)). Neither
+  puts the memory's read on the `add`'s path.
+  - A unit listed with no bar between its START and END answers in the cycle it is
+    asked: a combinational read, as the single-cycle core's memories do, or a store
+    that goes on once its write is accepted ([Handshakes](#handshakes)).
 - **One line per instruction class,** since a bar can cost one class a cycle and not
   another. Classes with the same line share it. With the register file in block RAM and
   the next PC straight to the IMEM:
 
   ```text
-  alu, branch, jump, store:
-    FETCH_START | FETCH_END DECODE REG_RD_START | REG_RD_END EXE_START EXE_END MEM_START MEM_END WRITE_BACK TRAP NEXT_PC
+  alu, branch, jump:
+    INST_START FETCH_START | FETCH_END DECODE REG_RD_START | REG_RD_END EXE_START EXE_END WRITE_BACK TRAP NEXT_PC INST_END
+  store:
+    INST_START FETCH_START | FETCH_END DECODE REG_RD_START | REG_RD_END EXE_START EXE_END MEM_START MEM_END WRITE_BACK TRAP NEXT_PC INST_END
   load:
-    FETCH_START | FETCH_END DECODE REG_RD_START | REG_RD_END EXE_START EXE_END MEM_START | MEM_END WRITE_BACK TRAP NEXT_PC
+    INST_START FETCH_START | FETCH_END DECODE REG_RD_START | REG_RD_END EXE_START EXE_END MEM_START | MEM_END WRITE_BACK TRAP NEXT_PC INST_END
   ```
 
   That is 2 cycles, and 3 for a load. StreamSoC as built, with N = 0, has no trap unit,
-  execute's input and output registers, and a PC register:
+  execute's input and output registers, stores that wait for their answer, and a PC
+  register:
 
   ```text
   alu, branch, jump:
-    FETCH_START | FETCH_END DECODE REG_RD_START | REG_RD_END EXE_START | | EXE_END MEM_START MEM_END WRITE_BACK NEXT_PC |
+    INST_START FETCH_START | FETCH_END DECODE REG_RD_START | REG_RD_END EXE_START | | EXE_END WRITE_BACK NEXT_PC | INST_END
   load, store:
-    FETCH_START | FETCH_END DECODE REG_RD_START | REG_RD_END EXE_START | | EXE_END MEM_START | MEM_END WRITE_BACK NEXT_PC |
+    INST_START FETCH_START | FETCH_END DECODE REG_RD_START | REG_RD_END EXE_START | | EXE_END MEM_START | MEM_END WRITE_BACK NEXT_PC | INST_END
   ```
 
   That is 5 cycles, and 6 for a load or store. Two bars with no block between them are a
   cycle the instruction spends inside a unit.
+- **Decode is where the class becomes known,** so every line has the same bars up to
+  `DECODE`, and none right after `INST_START`. Whether an instruction's fetch waits for a
+  PC register is set by the instruction before it, whose class is known, with a bar
+  before its `INST_END`.
 - **A unit that answers late adds cycles at its END.** The bars count the cycles when each
   unit answers in its fixed latency. A device that takes longer, or later a divider,
   holds the instruction at its END until its `valid` comes.
@@ -427,15 +459,16 @@ The registers a configuration can add, where their bars go, and who pays for eac
 |---|---|---|---|
 | The register file in block RAM | Between `REG_RD_START` and `REG_RD_END` | Every instruction | The register read, from the path between the IMEM and execute |
 | Registers in execute: an input and an output register, as StreamSoC's execute has, and [`AUTO_PIPELINE(latency=N)`](pypeline_guide.md#auto_pipeline) inside | One each between `EXE_START` and `EXE_END` | Every instruction, a cycle per register | The paths into and out of execute, and the ALU and the branch compare inside it |
-| A register in front of the data memory | Between `EXE_END` and `MEM_START`, on the load and store lines | Loads and stores | The address add, from the path into the data memory's and the memory map's address decode |
+| A register in front of the data memory | Between `EXE_END` and `MEM_START` | Loads and stores | The address add, from the path into the data memory's and the memory map's address decode |
 | A memory's output register (`out_regs=1`) | A second one between the memory's START and END | The instructions that use that memory | The block RAM's clock-to-output delay. Xilinx block RAMs have this register built in |
-| A PC register, as in StreamSoC | After `NEXT_PC`, on every line or only on some, such as branches and jumps | The classes whose line has it | The next-PC mux, from the path into the IMEM's address |
+| A PC register, as in StreamSoC | Between `NEXT_PC` and `INST_END`, on every line or only on some, such as branches and jumps | The classes whose line has it | The next-PC mux, from the path into the IMEM's address |
 | A store's wait for its answer | Between `MEM_START` and `MEM_END`, on the store line | Stores | None. A device that finishes a write after accepting it needs the wait ([Handshakes](#handshakes)) |
 
 - **Any pure block can become a unit.** A fixed-latency `AUTO_PIPELINE` fits any block
   without state: execute, and also `DECODE`, the next-PC mux, or the memory map's address
   decode, which the StreamSoC wiki names as its critical path. Such a block then gets a
-  START and an END, like `EXE`.
+  START and an END, like `EXE`, and the same wrapper as execute
+  ([Handshakes](#handshakes)).
 
 Some configurations, in cycles per instruction:
 
@@ -468,37 +501,48 @@ Some configurations, in cycles per instruction:
   places. Add each register where the critical path of the configuration before it says
   to.
 
-**How a configuration is given** is open between two forms
-([open question 1](#open-questions)). Both fill one table, which is all a core reads: for
-each place between two blocks, the classes whose line has a bar there, and each unit's
-latency. Neither form holds up the cores, and the first spike writes the table by hand.
+**A configuration is given as its lines,** one per class, and the build derives the
+registers from them. Writing a line takes only the block names and where each cycle ends,
+while each bar stands for specific hardware: a register and its bypass for the classes
+without the bar, or a cycle of a unit's latency. Setting those registers one by one would
+take knowing the design, and keeping them consistent by hand.
 
-- **Options, one per register,** such as `REG_FILE_LATENCY`, `EXE_LATENCY` and
-  `MEM_START_REGISTER` as `-D` parameters, with a named set for each board. Every
-  combination is valid hardware, and the build log prints each class's line.
-- **The lines themselves,** one per class, from which the build derives the registers: a
-  bar inside a unit sets its latency, and a bar anywhere else adds a register, which the
-  classes without that bar bypass. This reverses the first form: the build checks the
-  lines instead of printing them.
-  - The checks: every block present and in order, a unit's latency the same on every line
-    that uses the unit, and each memory's own latency between its START and END on the
-    lines that use it, such as a load's bar at a block RAM data memory.
-  - Per-class registers come free, such as a PC register for branches and jumps only.
-    Options need one option for each.
+- **The build fills one table from the lines,** and that table is all a core reads: for
+  each place between two blocks, the classes whose line has a bar there, and each unit's
+  latency. The build log prints the registers the lines add.
+- **The checks,** each with an error that quotes the line:
+  - each line lists the blocks of the classes it names, in order, between `INST_START`
+    and `INST_END`;
+  - every line has the same bars up to `DECODE`, and none right after `INST_START`;
+  - a unit's latency is the same on every line that uses it;
+  - each memory's own latency lies between its START and END on the lines that read it,
+    such as a load's bar at a block RAM data memory. A store's line may leave its wait
+    out.
+- **Per-class registers come free,** such as a PC register on the branch and jump lines
+  only.
+- **Each configuration has a name,** and a `-D` parameter picks one, so that each board
+  top can name its own. The first spike can fill the table by hand, before the parser
+  exists.
 
-### Two designs
+### Two coding styles
 
-Both designs use the same units, configuration table and stage logic, and both use
-valid/ready handshakes ([Handshakes](#handshakes)). They differ in how the control is
-written: one function with a state register, as StreamSoC's core is written, or a chain
-of stage functions wired by an interface function, each stage holding the instruction for
-its own bars. The chain is the preferred style. The first spike writes one configuration
-both ways ([Measuring and testing](#measuring-and-testing)).
+M6 writes two multi-cycle cores, as examples of two coding styles that Pypeline supports.
+The single-cycle core follows the textbook's single-cycle processor, but neither of these
+is *the* multi-cycle core: each is one of many ways to build one. Both take the same
+configurations, units and stage logic, and both use valid/ready handshakes
+([Handshakes](#handshakes)). They differ in where the control lives:
+
+- **Monolithic:** one function with a state register, as StreamSoC's core is written.
+- **Modular:** a chain of stage functions wired by an interface function, each stage
+  holding the instruction for its own bars.
+
+The first spike writes one configuration in both styles
+([Measuring and testing](#measuring-and-testing)).
 
 **Shared by both:**
 
 - **The units,** with valid/ready ports: `make_stream_ram` for the IMEM, the register file
-  and the data memory, execute's stream wrapper, and the device port.
+  and the data memory, execute's wrapper, and the device port.
 - **The stage logic:** today's stage functions, split at their unit into the pure logic
   before it and the pure logic after it ([What it reuses](#what-it-reuses)).
 - **A CPU's two loops:** the next PC back to the IMEM, and the register write back to the
@@ -507,7 +551,7 @@ both ways ([Measuring and testing](#measuring-and-testing)).
   (`#pragma FEEDBACK reg_wr_addr`), as do the single-cycle core's `next_pc` and
   `rd_write`.
 
-**The StreamSoC style: one function with a state register.** It is also the textbook's
+**The monolithic style: one function with a state register.** It is also the textbook's
 multicycle processor: a controller FSM over the datapath's blocks, whose states depend on
 the instruction (Harris & Harris, *Digital Design and Computer Architecture, RISC-V
 Edition*, section 7.4).
@@ -530,12 +574,13 @@ Edition*, section 7.4).
   state = next_state                # the last line: the next cycle's state
   ```
 
-- **Each unit's call sits between its START block,** which makes the request, **and its
-  END block,** which uses the answer. The IMEM is the exception: `FETCH_START`'s block
-  sits at the bottom, after `NEXT_PC`, so that a line without a PC register sends the
-  next PC to the IMEM in the same cycle. Its request reaches the IMEM's call, at the top
-  above `FETCH_END`, through a `Feedback`: the next-PC loop above.
-- **Skipping a block is one assignment,** as in StreamSoC.
+- **Each unit is called every cycle, between its START and END blocks,** as StreamSoC
+  calls its memories ([StreamSoC's core](#streamsocs-core)). In a cycle whose START block
+  doesn't run, the call gets no request.
+- **Without a PC register, the next PC reaches the IMEM through a `Feedback`,** as
+  StreamSoC's register write reaches the register file. `FETCH_START` then runs after
+  `NEXT_PC` in the same cycle, so its block sits last in the source.
+- **Skipping a unit is one assignment,** as in StreamSoC.
 - **Native simulation runs only the branch an `if` takes,** so each cycle runs only its
   own blocks' code. That may offset the extra cycles per instruction
   ([Simulation and test cost](#simulation-and-test-cost)).
@@ -549,9 +594,9 @@ Edition*, section 7.4).
     [parameterizable enum](pypeline_guide.md#parameterizable-enums) could instead give
     each configuration only the states that start a cycle.
 
-**The chain: stage functions wired by an interface function.** Five stages, each a
-`@hw_func` with a valid/ready stream in and out, and its unit's request and answer as two
-more streams:
+**The modular style: stage functions wired by an interface function.** Five stages, each
+a `@hw_func` with a valid/ready stream in and out, and its unit's request and answer as
+two more streams:
 
 | Stage | Blocks | Unit |
 |---|---|---|
@@ -562,15 +607,15 @@ more streams:
 | Write-back | `WRITE_BACK`, `TRAP`, `NEXT_PC` | None. It drives the register file's write port |
 
 - **Each stage holds an instruction for its own bars, and passes it on otherwise.** An
-  instruction whose class uses the stage's unit starts the unit, waits in the stage for
+  instruction whose line lists the stage's unit starts the unit, waits in the stage for
   the unit's `valid`, and leaves with the answer. Any other passes through in the same
-  cycle, as an `add` passes through memory. A bar in front of a stage's first block is a
-  register at the stage's input, for the classes whose line has it.
-- **That hold is all the control a chain needs.** It is a register for the instruction, a
-  `valid` bit and a few muxes, the same in every stage, so one factory can build each
+  cycle, as an `add` passes through memory. A bar between two stages' blocks is a
+  register between the stages, for the classes whose line has it.
+- **That hold is all the control the chain needs.** It is a register for the instruction,
+  a `valid` bit and a few muxes, the same in every stage, so one factory can build each
   stage from its unit and the logic before and after it. With one instruction in flight,
-  the stages' `valid` bits are a one-hot state register: the same FSM as above, encoded
-  one-hot.
+  the stages' `valid` bits are a one-hot state register: the same FSM as the monolithic
+  core's, encoded one-hot.
 - **No stage reaches into another.** Trap causes travel with the instruction to the trap
   unit in write-back: a fetch fault from fetch, an illegal instruction from decode, a
   misaligned or unmapped access from memory. The register file and the next PC are the
@@ -590,7 +635,8 @@ more streams:
   the ring combinationally, which Vivado would report as a timing loop
   ([#318](issues_inventory.md#issue-318)).
 - **Native simulation:** a stage can put its logic under an `if` on holding or receiving
-  an instruction, so idle stages skip their code, as the FSM skips other states' blocks.
+  an instruction, so idle stages skip their code, as the monolithic core skips other
+  states' blocks.
 - **Costs:** an instruction register in each stage with a unit, the hold's muxes, and two
   more ports per stage for its unit.
 
@@ -613,17 +659,19 @@ more streams:
 - **The memories:** `make_stream_ram`, which uses `ready` as a clock enable, so a stalled
   port holds its read. A write port answers too, so the memory stage takes a store's
   answer even when the store doesn't wait for it.
-- **Execute:** an `AUTO_PIPELINE(latency=N)` call with a `valid` carried through it, like
-  StreamSoC's `_in_valid` and `_out_valid`, behind valid/ready ports.
-  - `make_stream_auto_pipeline` as written always registers its input and output and adds
-    a FIFO, so its answer comes L + 4 cycles after the request, for a core latency of L
-    ([guide](pypeline_guide.md#pipelined-stream-wrappers-make_stream_auto_pipeline)).
-    That buys a word every cycle, which execute doesn't use.
-  - Execute takes one instruction at a time, so its wrapper needs no FIFO. It holds its
-    result in a register until the stage takes it, and takes each boundary register as an
-    option, as `make_stream_auto_pipeline`'s helper `_auto_pipeline_with_io_regs` already
-    does. That means new options on `make_stream_auto_pipeline`, or a small wrapper
-    beside it.
+- **Execute:** a small wrapper puts valid/ready ports on an `AUTO_PIPELINE(latency=N)`
+  call, as StreamSoC's `GLOBAL_PIPELINE_INST_W_VALID_ID` puts `_in_valid` and
+  `_out_valid` on its execute.
+  - The `valid` flows through beside the data, in step with the pipeline.
+  - Its input `ready` is always 1, and it takes the stage as always ready for the answer.
+    With one instruction in flight, the stage is waiting when the answer comes, as
+    StreamSoC's FSM is for its execute, and for its data memory, whose
+    `ready_for_outputs` it ties to 1.
+  - Execute's input and output registers, as StreamSoC's has, are `Reg`s around the call
+    ([boundary registers](pypeline_guide.md#boundary-registers-around-an-auto_pipelined-call)),
+    each a bar of execute's latency.
+  - The wrapper lives with the cores in `include/pypeline/riscv/`. It needs no FIFO, so
+    the cores don't use `make_stream_auto_pipeline`.
 - **The device port gets StreamSoC's handshake.** The core sends `mem_map_req_t` as a
   request stream and takes `mem_map_rsp_t` as an answer stream, in `make_stream_ram`'s
   port shape. StreamSoC's request `valid` and `ready_for_inputs`, and its answer `valid`
@@ -675,8 +723,8 @@ See [The single-cycle system](#the-single-cycle-system).
   - Today's stage functions each call a memory in their middle: `if_stage` the IMEM,
     `id_stage` the register file, and `mem_stage` the data memory and the device port.
     Split at the memory into the logic before it and the logic after, they serve both
-    designs. The single-cycle core's stages then call the two halves with a combinational
-    memory between them, and its wiring stays as it is.
+    coding styles. The single-cycle core's stages then call the two halves with a
+    combinational memory between them, and its wiring stays as it is.
 - **The trap unit,** in write-back, in an instruction's last cycle. The faults it handles
   travel with the instruction from the blocks that find them.
 - **Everything around the core:** the memory map and devices, the firmware build, the ISA
@@ -684,17 +732,19 @@ See [The single-cycle system](#the-single-cycle-system).
 - **Starting points from the C front end:** the FSM core above; `mem_decl.h`'s
   registered-read memories and `riscv_dmem()`; and the legacy mem map module's `valid`
   and `ready` signals, which the single-cycle port left out.
-- **Location:** the new cores go in `include/pypeline/riscv/`, beside `single_cycle.py`.
+- **Location:** the two cores, execute's wrapper and the configuration parser go in
+  `include/pypeline/riscv/`, beside `single_cycle.py`. The library guide presents the
+  cores as examples of the two coding styles.
 
 ### Measuring and testing
 
 - **A first spike:** the configuration with the register file in block RAM (2 cycles, 3
-  for a load), in both designs, from a configuration table written by hand. Each runs one
-  ISA program natively and gets each board's estimate. That compares the two designs'
-  source, native time per cycle and estimates, and shows which path sets each board's
-  clock, before more configurations are written. M6 then goes on with the chain
-  ([open question 2](#open-questions)).
-- **The numbers to record, per board, configuration and design:** the clock estimate, the
+  for a load), in both coding styles. Each runs one ISA program natively and gets each
+  board's estimate. That compares the two styles' source, native time per cycle and
+  estimates, and shows which path sets each board's clock, before more configurations
+  are written. Both styles then take each configuration tried, since they read the same
+  lines.
+- **The numbers to record, per board, configuration and style:** the clock estimate, the
   cycles per instruction on one reference program, such as the example's default
   `checksum.c`, and their ratio, the instructions per second. The configurations tried
   go in a table here, like the [baselines](#single-cycle-baselines). Each board's best
@@ -717,13 +767,13 @@ See [The single-cycle system](#the-single-cycle-system).
   whatever the cycle counts. That checks every configuration against a known-good core.
 - **Test cost:** native test times and `MAX_CYCLES` grow with the cycles per instruction
   ([Simulation and test cost](#simulation-and-test-cost)). Run the full ISA set in native
-  simulation and GHDL for each board's chosen configurations, and a few programs for the
-  others: each load and store width, branches, jumps, and a trap.
+  simulation and GHDL for each board's chosen configurations in both styles, and a few
+  programs for the others: each load and store width, branches, jumps, and a trap.
 - **Comparisons with the single-cycle core** follow
   [Measuring the hardware](#measuring-the-hardware): the same tree, firmware, memory
   sizes and tool settings.
-- **Risk:** the elaboration and synthesis time of a CPU-sized FSM or chain in Pypeline is
-  untried
+- **Risk:** the elaboration and synthesis time of a CPU-sized FSM or stage chain in
+  Pypeline is untried
   ([StreamSoC gap 4](pypeline_stream_soc_gaps.md#4-risc-v-cpu-memory-map-and-firmware-memories)).
 - **Goal 2's numbers are estimates** until a PLL clocks a board at them
   ([bitstream planning's later phases](bitstream_planning.md#phases)). nextpnr's iCE40
@@ -752,21 +802,19 @@ What M7 adds for the CPU:
     `PLL_CLK_MHZ`.
 - **Reset:** with no PLL lock, the reset comes from the source that bitstream planning
   chooses for pin clocks ([its open question 3](bitstream_planning.md#open-questions)).
-- **VGA on Arty:** the run report's display needs a 25 MHz pixel rate. M5 runs the CPU
-  and the screen on one 25 MHz clock. On the 100 MHz pin clock, the display either
-  advances one pixel every fourth cycle or waits for the PLL phase
-  ([open question 3](#open-questions)).
+- **No VGA on the Arty yet:** the run report's display needs a 25 MHz pixel rate, and M5
+  runs the CPU and the screen on one 25 MHz clock. The Arty's pin-clock top leaves the
+  display out, so its checks read RGB LED 0 and the green LEDs, without the cycle count
+  and signature ([Deferred](#deferred)).
 - **Devices to pins:** the example's device pin files (`gpio/hardware/gpio_arty_pins.py`
   and the like) already connect devices to board pin modules. The run report's pins are
-  still wired in the board tops, and move to pin files too.
-  - `board.arty.vga_pmod_ja_jb` names its ports `ja_0` to `jb_5`, where the `.xdc` has
-    `ja[0]` to `jb[5]`, and M5's `board.vhd` port map bridges the two.
-  - Generated constraints place the module's own ports, so no names need to match.
+  still wired in the board tops, and move to pin files too. Generated constraints place
+  the modules' own ports, so no names need to match the boards' constraint files.
 - **Firmware rebuilds:** a firmware edit needs the one command again, because the
   firmware is in the IMEM and DMEM contents. The up-to-date check already declares the
   firmware files.
 - **Timing:** a build that fails timing writes no bitstream
-  ([bitstream planning](bitstream_planning.md#command-line)). M6's core is what lets
+  ([bitstream planning](bitstream_planning.md#command-line)). M6's cores are what let
   these builds pass. M5's manual flows keep their PLL clocks and the pico-ice's
   `--timing-allow-fail`.
 - **Native simulation:** a board top on a pin clock has one clock, so it simulates
@@ -775,7 +823,8 @@ What M7 adds for the CPU:
 M7 is done when:
 
 - one `pypelinec` command per board turns the firmware of M5's bench checks into a
-  bitstream for Arty and for pico-ice, and the checks pass;
+  bitstream for Arty and for pico-ice, and the checks pass, the Arty's without the VGA
+  display;
 - no wrapper or constraint file for those boards is written by hand;
 - each RISC-V board top has a registered synthesis test;
 - the board READMEs give the one command beside the manual steps.
@@ -785,6 +834,10 @@ M7 is done when:
 - **Cores and devices:**
   - pipelined cores;
   - multi-cycle devices with stalls, beyond what M6 needs.
+- **The run report's VGA display on the Arty's 100 MHz pin clock:** the display advances
+  one pixel every fourth cycle, or waits for a PLL to give it 25 MHz. Its PMOD module,
+  `board.arty.vga_pmod_ja_jb`, names its ports `ja_0` to `jb_5`, where the `.xdc` has
+  `ja[0]` to `jb[5]`, and M5's `board.vhd` port map bridges the two.
 - **Privileged architecture:**
   - interrupts, timers and counters (`mtime`, `mcycle`, Zicntr);
   - privilege modes below machine mode.
@@ -837,17 +890,9 @@ M7 is done when:
 
 ## Open questions
 
-1. **How a configuration is given (M6):** options, one per register, with the build
-   printing each instruction class's line; or the lines themselves, one per class, from
-   which the build derives the registers ([Configurations](#configurations)). Both stay
-   under consideration. The cores read only the table that either form fills, so the
-   choice doesn't hold them up.
-2. **Whether the StreamSoC-style core stays (M6):** after the spike writes one
-   configuration in both designs, M6 goes on with the chain ([Two designs](#two-designs)).
-   Recommended: keep the StreamSoC-style core as a second core only if the spike shows it
-   ahead on a board's estimate or on native simulation time.
-3. **VGA on the Arty's 100 MHz pin clock (M7):** the display either advances one pixel
-   every fourth cycle or waits for the PLL phase.
+1. **The coding styles' names (M6):** this plan calls them monolithic and modular
+   ([Two coding styles](#two-coding-styles)). Other pairs: FSM and stage chain,
+   one-function and chained, or centralized and distributed control.
 
 The boards' own questions for M7 are in
 [bitstream planning](bitstream_planning.md#open-questions): reset on a pin clock, pin

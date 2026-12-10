@@ -6,10 +6,10 @@ covers what exists today, small experiments (spikes) that put the clock generato
 the design, related projects, the recommended design, and phases in order. The phases
 start with designs on one clock from a pin, tested on blink builds. The CPU plan's
 [M7](cpu_planning.md#m7-one-command-board-bitstreams) then builds the RISC-V board tops with
-them, once [M6](cpu_planning.md#m6-multi-cycle-core-at-the-boards-pin-clocks)'s
-multi-cycle core meets the boards' pin clocks. Keep the plan current: when a phase lands,
-change its section to say what was built and where, and remove answered questions from
-[Open questions](#open-questions).
+them, once a multi-cycle core from
+[M6](cpu_planning.md#m6-multi-cycle-cores-at-the-boards-pin-clocks) meets the boards' pin
+clocks. Keep the plan current: when a phase lands, change its section to say what was
+built and where, and remove answered questions from [Open questions](#open-questions).
 
 Statements about current behavior say how they were checked. The checks ran against the
 working tree based on commit `ce350cd6`, with the OSS CAD Suite (Yosys 0.48+51 with the
@@ -73,7 +73,7 @@ Who needs it:
 |---|---|---|
 | `openxc7_bitstream_test` | `--pins` with a hand-written Basys 3 XDC | The same build with the pins in a board module (phase 1) |
 | A blink on the pico-ice and Arty pin clocks | None | One command each (phases 2 and 3) |
-| CPU board tops, [M7](cpu_planning.md#m7-one-command-board-bitstreams) | M5 uses the two examples' wrappers and PLL clocks: 25 MHz on Arty, 15.9375 MHz on pico-ice with `--timing-allow-fail`. The single-cycle board tops estimate 44.82 MHz against the Arty's 100 MHz oscillator and 10.56 MHz against the pico-ice's 12 MHz | One command per board on the pin clocks, after the CPU plan's [M6](cpu_planning.md#m6-multi-cycle-core-at-the-boards-pin-clocks) multi-cycle core meets them |
+| CPU board tops, [M7](cpu_planning.md#m7-one-command-board-bitstreams) | M5 uses the two examples' wrappers and PLL clocks: 25 MHz on Arty, 15.9375 MHz on pico-ice with `--timing-allow-fail`. The single-cycle board tops estimate 44.82 MHz against the Arty's 100 MHz oscillator and 10.56 MHz against the pico-ice's 12 MHz | One command per board on the pin clocks, after a multi-cycle core from the CPU plan's [M6](cpu_planning.md#m6-multi-cycle-cores-at-the-boards-pin-clocks) meets them |
 | `examples/pypeline/arty` (blink and VGA, 25 MHz) | `board.vhd` (an `MMCME2_BASE` and the port map), `arty.xdc`, Makefile with `build.tcl` | One command; Vivado; PLL phase (4) |
 | `examples/pypeline/pico_ice` (blink and VGA at 25 MHz) | `top.sv` (an `icepll` PLL), `ice40.pcf`, Makefile | One command; OSS CAD Suite; PLL phase (4) |
 | `examples/pypeline/pico_ice/i2s_rx_eth_tx` (two clocks) | The same wrapper, plus a hand-written nextpnr clocks file | Stays manual |
