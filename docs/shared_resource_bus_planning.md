@@ -9,8 +9,7 @@ of the StreamSoC port). The plan describes how the C bus works, small experiment
 (spikes) with Pypeline's features, how hosts connect to a bus (compiler instance arrays
 compared with plain wires), the bus on one clock, the bus across clocks, the compiler
 features that would make it easier, and phases in order. Keep the plan current: when a
-phase lands, change its section to say what was built and where, and remove answered
-questions from [Open questions](#open-questions).
+phase lands, change its section to say what was built and where.
 
 Statements about current behavior say how they were checked. The spikes, small designs
 kept outside the repository and described in [Spikes](#spikes), ran against commit
@@ -53,21 +52,21 @@ bugs they found ([Known issues on the path](#known-issues-on-the-path)) ran agai
   - [The crossing](#the-crossing)
   - [Ids across levels](#ids-across-levels)
   - [Testing several clocks](#testing-several-clocks)
+- [Bursts and several responses](#bursts-and-several-responses)
 - [The CPU window](#the-cpu-window)
 - [Compiler features](#compiler-features)
 - [Known issues on the path](#known-issues-on-the-path)
 - [Phases](#phases)
 - [Deferred](#deferred)
-- [Open questions](#open-questions)
 
 ## Goal and scope
 
 A shared resource bus connects several hosts to one device. Hosts send requests, an
 arbiter passes one request at a time to the device, and each response goes back to the
-host that asked. A bus has the channels its design declares, each a request and a
-response with names the design chooses: AXI's read and write for the DDR3, one generic
+host that asked. A bus has the channels its design declares, each with requests and a
+response named by the design: AXI's read and write for the DDR3, one generic
 request/response channel for a shared pipeline, or a read channel alone for a read-only
-device ([Types](#types)).
+device ([Types](#types)). Each host's port has only the channels that host uses.
 
 The users, counted:
 
@@ -84,10 +83,14 @@ So the plan covers the generic bus with the parts StreamSoC uses: the bus types 
 their declared channels and the round-robin arbiter on one clock; the AXI channels and
 payload types, the adapter to the MIG's AXI port and StreamSoC's read-priority port; the
 host helpers and data movers; the bus across clocks; and the CPU's window into the bus.
-Left out, as in C: bursts and ids chosen by hosts (C's header warns that "User cannot use
-IDs" and "bursts are not supported yet"), and more than one device port. A pipeline
-shared as a resource needs only a generic channel; a library device for it waits for a
-user ([Deferred](#deferred)).
+Left out, as in C: bursts (C's header warns that "bursts are not supported yet") and more
+than one device port. Also left out: channels with more than one response. The types,
+arbiter and crossings leave room for bursts and extra responses
+([Bursts and several responses](#bursts-and-several-responses)). C's header also warns
+that the "User cannot use IDs". Here ids belong to the arbiters, and a host's port has
+none unless the host declares its own ([Types](#types)). A pipeline shared as a resource
+needs only a generic channel; a library device for it waits for a user
+([Deferred](#deferred)).
 
 ## Principles
 
@@ -100,15 +103,18 @@ user ([Deferred](#deferred)).
   map ([Adding a device](../examples/pypeline/riscv/README.md#adding-a-device)). Library
   code that makes a bus's `@MAIN`s, wires and FIFOs is future work
   ([Deferred](#deferred)).
-- **Only what is declared is built.** A bus has the channels its design declares, and a
-  host port carries only those.
+- **Only what is used is built.** A bus has the channels its design declares, and a
+  host's port has only the channels and response fields that host uses. No field is
+  there to be tied off: no id where nothing sets one, no `last` until a stream carries
+  bursts, and no weight except between arbiters. C has `uint1_t` "Dummy write signals"
+  for read-only uses, and its host ports carry ids that the arbiter overwrites.
 - **One clock first, then crossings.** The bus across clocks is the one-clock arbiter
   with clock-crossing FIFOs between arbiter levels, not a second design.
 - **Do as StreamSoC does unless this plan says otherwise:** the same channels, field
   names, arbitration policy and in-flight limit. [What to keep and what to
   change](#what-to-keep-and-what-to-change) lists each departure with its reason.
-- **Names a hardware engineer recognizes.** Ports are named after their hosts
-  (`gpu.ddr_port`) and channels after AXI's.
+- **Names a hardware engineer recognizes.** Ports and the arbiter's inputs are named
+  after their hosts (`gpu.ddr_port`, `from_hosts.gpu`), and channels after AXI's.
 - **Tested like other libraries:** native simulation, GHDL for the generated VHDL, and a
   synthesis test for each reusable block and for the composed top
   ([AGENTS.md](../AGENTS.md#writing-pypeline-designs-and-libraries)).
@@ -146,7 +152,10 @@ and groups the channels by direction:
 ```
 
 `id_t` is `uint16_t`. The header warns: "User cannot use IDs (only used internally by
-arb), and bursts are not supported yet (1 cycle tlast=1 xfers only)".
+arb), and bursts are not supported yet (1 cycle tlast=1 xfers only)". The host-side types
+still carry the fields: every channel has an `id`, write data's marked "AXI3 only", which
+the arbiter overwrites ("Overides/ignores host value"), and both data channels have a
+`last`, which the host helpers set to 1.
 
 ### Declaring a bus
 
@@ -264,25 +273,34 @@ Keep:
 - an equal share of the device for each host port;
 - in-flight limits and a response buffer per host port (C's per-port FIFOs), so a slow
   host never stalls the device;
+- a clock-crossing FIFO per request and response stream, so reads and writes cross
+  independently ([The crossing](#the-crossing));
 - the per-cycle host helpers and the data movers.
 
 Change:
 
 - **Channels are declared.** A bus has the request/response channels its design names,
-  each with one or more requests (a write's request and data word) and one response. C's
-  bus always has the five, so a read-only use carries dummy write channels
+  each with one or more requests (a write's request and data word) and, for now, one
+  response. C's bus always has the five, so a read-only use carries dummy write channels
   ([Types](#types)).
+- **A host's port has only what the host uses.** A write-only host's port has no read
+  channel, and a host that drops a channel's responses has no response fields for it
+  ([Types](#types)).
+- **Ids are the arbiters', not the hosts'.** A host's port has no id field; each arbiter
+  puts its input's number above the incoming id, so arbiters nest and responses find
+  their way back through several levels ([Ids across levels](#ids-across-levels)). The
+  priority port gets an ordinary input number instead of id `0xFF`. A host that sets
+  its own ids declares id bits, and the arbiter extends them like any input's.
 - **No instance arrays.** Hosts connect through plain wires
   ([Connecting hosts to a bus](#connecting-hosts-to-a-bus)).
+- **An arbiter's inputs are named, and each channel has its own.** The arbiter takes a
+  struct with a field per host (`from_hosts.gpu`), and a channel arbitrates only between
+  the hosts that use it, so a channel used by one host has no mux and no id bits.
 - **Shares are weights.** Each host port has a weight, 1 by default, and nested arbiters
   pass the weights of their busy hosts up, so ports keep equal shares when some cross
   clocks through a shared arbiter ([Shares across levels](#shares-across-levels)).
 - **Response buffers are optional per host,** on by default; a host that always takes
   its responses can do without ([The arbiter](#the-arbiter)).
-- **Ids are extended, not replaced.** Each arbiter puts its port number above the
-  incoming id, so arbiters nest and responses find their way back through several
-  levels ([Ids across levels](#ids-across-levels)). The priority port gets an ordinary
-  port number instead of id `0xFF`.
 - **Cross once per clock domain, not once per host port.** Hosts on one clock share an
   arbiter and one crossing ([Where to cross](#where-to-cross)).
 - **Write-done flags per device port,** if the arbiter ever serves more than one.
@@ -432,18 +450,17 @@ and the bus module imports the hosts and connects them, one line per host and di
 
 ```python
 # gpu.py
-ddr_port: Wire[ddr_types.ddr_bus.port_if_t]   # this device's DDR3 port; the bus drives .to_host
+ddr_port: Wire[ddr_types.ddr_posted_write_bus.port_if_t]   # this device's DDR3 port; the bus drives .to_host
 
 # ddr.py, the SoC's bus module
-from_hosts[2] = gpu.ddr_port.to_dev      # port 2: the GPU
+from_hosts.gpu = gpu.ddr_port.to_dev
 ...
-gpu.ddr_port.to_host = r.to_hosts[2]
+gpu.ddr_port.to_host = r.to_hosts.gpu
 ```
 
 - Hosts know neither the bus nor each other, so a GPU module can go into another SoC.
 - The VHDL shows `gpu_ddr_port`.
-- The bus module's list sets the port numbers, which are the arbitration order and the
-  ids.
+- The bus module's host list sets the arbitration order and the ids.
 - A loop over the host modules doesn't build yet (S8, [#429](issues_inventory.md#issue-429));
   [CF2](#compiler-features) would make the wiring one loop
   ([Wiring a bus](#wiring-a-bus)).
@@ -462,7 +479,7 @@ its ports can't be arrays of interface halves
 |---|---|---|---|---|---|
 | Works today | No: L compiler work | Yes (S2) | Not spiked | Yes (S8) | Yes (S6) |
 | A host names | nothing | its index | the bus and its name | its own wire | the instance and its index |
-| Adding a host | the host; the size | an index; the size | a name | the host's wire; 2 lines in the bus | an index; the size |
+| Adding a host | the host; the size | an index; the size | a name | the host's wire; a list entry and 2 lines in the bus | an index; the size |
 | VHDL shows | `ddr_port(3)` | `ddr_hosts(3)` | `ddr_ports.gpu` | `gpu_ddr_port` | `ddr_arb.from_hosts(3)` |
 | Per-host options | no place | by index | by name | in the bus module's list | by index |
 | Reusable host modules | yes | no: bound to an index | no: bound to the bus | yes | no |
@@ -488,14 +505,15 @@ The library goes in `include/pypeline/shared_bus/` (generic bus) and
 
 ### Types
 
-A bus is a list of named channels. A channel is one or more named requests, which a host
-sends together, and one named response; the names are pairs like the fields of a
-`NamedTuple`:
+A bus is a list of named channels. A channel is a list of named requests, which a host
+sends together, and a list of named responses, one for now
+([Bursts and several responses](#bursts-and-several-responses)). The names are pairs like
+the fields of a `NamedTuple`:
 
 ```python
-read = shared_bus.channel([("req", axi_read_req_t)], ("data", axi_read_data_t))
+read = shared_bus.channel([("req", axi_read_req_t)], [("data", axi_read_data_t)])
 write = shared_bus.channel(
-    [("req", axi_write_req_t), ("data", axi_write_data_t)], ("resp", axi_write_resp_t)
+    [("req", axi_write_req_t), ("data", axi_write_data_t)], [("resp", axi_write_resp_t)]
 )
 ddr_bus = shared_bus.make_bus_t("ddr_bus", [("write", write), ("read", read)])
 ```
@@ -505,15 +523,44 @@ gives:
 - `ddr_bus.to_dev_t`, the host's outputs: each request and the response's ready, under
   the channel's name. For the bus above these are C's field paths: `write.req`,
   `write.data`, `write.resp_ready`, `read.req`, `read.data_ready`. Each request and
-  response is a [`stream_t`](pypeline_guide.md#streams-stream_t) whose data holds the
-  id and the payload.
+  response is a [`stream_t`](pypeline_guide.md#streams-stream_t) whose data is the
+  payload.
 - `ddr_bus.to_host_t`, the bus's outputs: each request's ready and the response:
   `write.req_ready`, `write.data_ready`, `write.resp`, `read.req_ready`, `read.data`.
 - `ddr_bus.port_if_t`, an [`@interface`](pypeline_guide.md#bidirectional-ports-interface)
   with two fields, `to_dev: ddr_bus.to_dev_t` and `to_host: Feedback[ddr_bus.to_host_t]`.
   A port wire is `Wire[ddr_bus.port_if_t]`: the host drives `to_dev` and the bus drives
   `to_host`. A host written as a stream module has it as an output port.
-- `ddr_bus.with_id_bits(n)`, the same bus with wider ids, for an arbiter's device side.
+- `ddr_bus.view(...)`, a host's view of the bus, with the same members.
+- `ddr_bus.with_id_bits(n)` and `ddr_bus.with_weight_bits(n)`, the same bus with an id
+  or a weight, for an arbiter's device side.
+
+**A host's view** has only what the host uses. `ddr_bus.view("write")` has only the write
+channel, for a host that only writes. `ddr_bus.view("write", responses=False)` also
+leaves out the write response and its ready, for a host that drops its responses. The
+design's types module names each view it uses once. StreamSoC's hosts use four:
+
+| Host | View |
+|---|---|
+| CPU window | `ddr_bus` |
+| Power and audio writers | `ddr_write_bus = ddr_bus.view("write")` |
+| GPU and frame-buffer writer | `ddr_posted_write_bus = ddr_bus.view("write", responses=False)` |
+| VGA reader | `ddr_read_bus = ddr_bus.view("read")` |
+
+**Fields only where they are used:**
+
+- **Ids.** A host's port has no id field. An arbiter's device side has one, and each
+  arbiter extends it ([The arbiter](#the-arbiter)). A host that sets its own ids, to
+  take responses out of order as AXI allows between ids, uses a view with id bits
+  (`ddr_bus.view("read", id_bits=2)`). The arbiter extends them as it extends another
+  arbiter's. No StreamSoC host does. Where a channel has an id, it rides on the
+  channel's first request and on its response, not on its other requests: a write's
+  data word follows its request in order, as in AXI4, whose write data has no id.
+- **`last`** only on a stream declared as a burst stream
+  ([Bursts and several responses](#bursts-and-several-responses)). The AXI adapter
+  drives the MIG's `wlast` to 1.
+- **Weights** only on the device side of an arbiter that feeds another arbiter
+  ([Shares across levels](#shares-across-levels)).
 
 Other buses declare other channels:
 
@@ -522,7 +569,7 @@ Other buses declare other channels:
 rom_bus = shared_bus.make_bus_t("rom_bus", [("read", read)])
 
 # A shared pipeline: one generic request/response channel, named for what it does.
-# shared_bus.req_resp(a, b) is shared_bus.channel([("req", a)], ("resp", b)).
+# shared_bus.req_resp(a, b) is shared_bus.channel([("req", a)], [("resp", b)]).
 div_bus = shared_bus.make_bus_t("div_bus", [("div", shared_bus.req_resp(div_args_t, div_result_t))])
 ```
 
@@ -539,35 +586,52 @@ CF3), and the flat shape already makes a write-only host one assignment per dire
 
 ### The arbiter
 
-`shared_bus.make_arbiter(bus, n_hosts, weights=None, resp_buffers=None, max_in_flight=16)`
-returns a `@hw_func` taking `from_hosts: bus.to_dev_t[n_hosts]` and
-`from_dev: dev_bus.to_host_t`, and returning `to_hosts` and `to_dev`, like C's
-`dev_arb_pipelined` with one device port:
+`shared_bus.make_arbiter(bus, hosts, weights=None, resp_buffers=None, max_in_flight=16, send_weights=False)`
+returns a `@hw_func` like C's `dev_arb_pipelined` with one device port. It takes
+`from_hosts` and `from_dev: arbiter.dev_bus.to_host_t`, and returns `to_hosts` and
+`to_dev`. `hosts` lists each host's name and view, and `from_hosts` and `to_hosts` are
+structs with a field per host of its view's `to_dev_t` and `to_host_t`
+(`arbiter.from_hosts_t`). For N copies of one host on a plain array wire, `hosts` is a
+number and they are arrays of the bus's types.
 
 ```python
-arbiter = shared_bus.make_arbiter(ddr_bus, 4)   # equal shares, response buffers
-arbiter = shared_bus.make_arbiter(ddr_bus, 4, weights=(2, 1, 1, 1))  # host 0: 2 turns a round
-arbiter = shared_bus.make_arbiter(ddr_bus, 4, resp_buffers=(True, False, False, True))
+DDR_HOSTS = [   # name and view; the order is the arbitration order and the ids
+    ("cpu_window", ddr_bus),
+    ("fb_pos", ddr_posted_write_bus),
+    ("gpu", ddr_posted_write_bus),
+    ("power", ddr_write_bus),
+]
+arbiter = shared_bus.make_arbiter(ddr_bus, DDR_HOSTS)   # equal shares, response buffers
+arbiter = shared_bus.make_arbiter(ddr_bus, DDR_HOSTS, weights={"cpu_window": 2})  # 2 turns a round
+arbiter = shared_bus.make_arbiter(ddr_bus, DDR_HOSTS, resp_buffers={"cpu_window": False})
 ```
 
 - **C's policy, per channel:** each channel has its own selection (C's read and write
-  selections), which moves round robin and stays on a host that is the only one
-  requesting. A channel's requests come from one host: the selection holds until each of
-  them (a write's request and data word) has gone through.
+  selections) among the hosts whose views have the channel. It moves round robin and
+  stays on a host that is the only one requesting. A channel's requests come from one
+  host: the selection holds until each of them (a write's request and data word) has
+  gone through. A channel only one host uses has no selection and no mux, such as the
+  read channel above, which only the CPU window has.
 - **Weights:** a selected host keeps its turn for up to its weight in transfers while it
-  has requests. `weights=None` gives every host weight 1, C's policy, or, for an input
-  that is another arbiter's device side, the weight its requests carry
-  ([Shares across levels](#shares-across-levels)). A tuple sets fixed weights instead.
-- **Extended ids:** the device side is `dev_bus = bus.with_id_bits(bus.id_bits +
-  ceil(log2(n_hosts)))`. A request leaves with the port number above the host's id, and
-  a response is routed by those bits and returned with the host's id.
+  has requests. `weights=None` gives every host weight 1, C's policy. An input whose
+  type has a weight (another arbiter's device side) uses the weight its requests carry
+  ([Shares across levels](#shares-across-levels)). A dict by host name sets fixed weights
+  instead (a tuple for an array of hosts). `send_weights=True` gives the device side a
+  weight field for an arbiter that feeds another one.
+- **Extended ids, per channel:** a channel's device side has `ceil(log2(n))` more id bits
+  than the widest of its n inputs. A request leaves with its input's number above the
+  input's own id, if it has one, and a response is routed by those bits and returned
+  with the input's id. Hosts' views have no id, so for a host the id is its input's
+  number: 2 bits for the four writers above, none for the one reader. `arbiter.dev_bus`
+  is the device side's bus type.
 - **In-flight limits and response buffers per host,** `max_in_flight` deep, so the
   device never waits for a slow host. This is StreamSoC's behavior, which gets it from
-  its per-port FIFOs, and the default (`resp_buffers=None`, a buffer for every host). A
-  host given `False` has no buffer and no limit: it must take each response in the cycle
-  it arrives, as StreamSoC's GPU and frame-buffer writer do by holding `resp_ready` at 1,
-  and a response it doesn't take stalls the device's response channel. The arbiter
-  checks that with a `sim_assert`.
+  its per-port FIFOs, and the default (`resp_buffers=None`, a buffer for every host that
+  takes responses). A host given `False` has no buffer and no limit. It must take each
+  response in the cycle it arrives, and a response it doesn't take stalls the device's
+  response channel. The arbiter checks that with a `sim_assert`. A host whose view
+  drops a channel's responses needs neither: the arbiter takes them for it, as
+  StreamSoC's GPU and frame-buffer writer take theirs by holding `resp_ready` at 1.
 - **Its own registers on the device side.** The arbiter has state, and stateful code
   finishes in one cycle, so the sweep adds no pipeline stages to its `@MAIN`
   ([`AUTO_PIPELINE`](pypeline_guide.md#auto_pipeline)). Skid buffers on its device-side
@@ -589,15 +653,14 @@ StreamSoC's GPU, ported:
 
 ```python
 # gpu.py (sketch)
-ddr_write = shared_bus.make_start(ddr_types.ddr_bus, "write")
-ddr_port: Wire[ddr_types.ddr_bus.port_if_t]   # this device's DDR3 port; the bus drives .to_host
+ddr_write = shared_bus.make_start(ddr_types.ddr_posted_write_bus, "write")
+ddr_port: Wire[ddr_types.ddr_posted_write_bus.port_if_t]   # this device's DDR3 port; the bus drives .to_host
 
 @MAIN(cpu_clk)
 def gpu_main():
     ...
     w = ddr_write(wr_req, wr_data, start, ddr_port.to_host.write)
-    ddr_port.to_dev.write = w.to_dev
-    ddr_port.to_dev.write.resp_ready = 1    # responses are dropped, as in StreamSoC
+    ddr_port.to_dev.write = w.to_dev    # no response fields: the GPU drops them, as in StreamSoC
 ```
 
 ### Wiring a bus
@@ -608,38 +671,50 @@ return value:
 
 ```python
 # ddr.py (sketch, one clock)
-arbiter = shared_bus.make_arbiter(ddr_types.ddr_bus, 4)
+DDR_HOSTS = [   # name and view; the order is the arbitration order and the ids
+    ("cpu_window", ddr_types.ddr_bus),
+    ("fb_pos", ddr_types.ddr_posted_write_bus),
+    ("gpu", ddr_types.ddr_posted_write_bus),
+    ("power", ddr_types.ddr_write_bus),
+]
+arbiter = shared_bus.make_arbiter(ddr_types.ddr_bus, DDR_HOSTS)
 
 @MAIN(clk)
 def ddr_main(from_mig: axi32_dev_to_host_t) -> axi32_host_to_dev_t:
-    from_hosts: ddr_types.ddr_bus.to_dev_t[4]    # the order is the arbitration order and the id
-    from_hosts[0] = cpu_window.ddr_port.to_dev
-    from_hosts[1] = fb_pos.ddr_port.to_dev
-    from_hosts[2] = gpu.ddr_port.to_dev
-    from_hosts[3] = power.ddr_port.to_dev
+    from_hosts: arbiter.from_hosts_t
+    from_hosts.cpu_window = cpu_window.ddr_port.to_dev
+    from_hosts.fb_pos = fb_pos.ddr_port.to_dev
+    from_hosts.gpu = gpu.ddr_port.to_dev
+    from_hosts.power = power.ddr_port.to_dev
     r = arbiter(from_hosts, axi_bus.from_axi32(from_mig))
-    cpu_window.ddr_port.to_host = r.to_hosts[0]
-    fb_pos.ddr_port.to_host = r.to_hosts[1]
-    gpu.ddr_port.to_host = r.to_hosts[2]
-    power.ddr_port.to_host = r.to_hosts[3]
+    cpu_window.ddr_port.to_host = r.to_hosts.cpu_window
+    fb_pos.ddr_port.to_host = r.to_hosts.fb_pos
+    gpu.ddr_port.to_host = r.to_hosts.gpu
+    power.ddr_port.to_host = r.to_hosts.power
     return axi_bus.to_axi32(r.to_dev)
 ```
 
-Each host takes two lines, one per direction. With [CF2](#compiler-features) the same
-wiring is a loop over a tuple of the host modules, whose order sets the port numbers:
+Each host takes a list entry and two lines, one per direction. With
+[CF2](#compiler-features) the two lines become loops over a list that also holds the
+host modules:
 
 ```python
-DDR_HOSTS = (cpu_window, fb_pos, gpu, power)   # the arbitration order and the ids
-arbiter = shared_bus.make_arbiter(ddr_types.ddr_bus, len(DDR_HOSTS))
+DDR_HOSTS = [   # name, module and view; the order is the arbitration order and the ids
+    ("cpu_window", cpu_window, ddr_types.ddr_bus),
+    ("fb_pos", fb_pos, ddr_types.ddr_posted_write_bus),
+    ("gpu", gpu, ddr_types.ddr_posted_write_bus),
+    ("power", power, ddr_types.ddr_write_bus),
+]
+arbiter = shared_bus.make_arbiter(ddr_types.ddr_bus, [(name, view) for name, _, view in DDR_HOSTS])
 
 @MAIN(clk)
 def ddr_main(from_mig: axi32_dev_to_host_t) -> axi32_host_to_dev_t:
-    from_hosts: ddr_types.ddr_bus.to_dev_t[len(DDR_HOSTS)]
-    for i, host in enumerate(DDR_HOSTS):
-        from_hosts[i] = host.ddr_port.to_dev
+    from_hosts: arbiter.from_hosts_t
+    for name, host, _ in DDR_HOSTS:
+        from_hosts[name] = host.ddr_port.to_dev
     r = arbiter(from_hosts, axi_bus.from_axi32(from_mig))
-    for i, host in enumerate(DDR_HOSTS):
-        host.ddr_port.to_host = r.to_hosts[i]
+    for name, host, _ in DDR_HOSTS:
+        host.ddr_port.to_host = r.to_hosts[name]
     return axi_bus.to_axi32(r.to_dev)
 ```
 
@@ -649,11 +724,14 @@ def ddr_main(from_mig: axi32_dev_to_host_t) -> axi32_host_to_dev_t:
 a traffic checker) sharing a `make_bus_ram`, and N copies of one host on a plain array
 wire. Its tests:
 
+- **Types:** a view has only its channels' fields, and a host's view has no id, `last`
+  or weight field (checked on the types' `_fields`). A channel declared with two
+  responses stops elaboration with an error naming the channel.
 - **Native simulation:** every response reaches its host with the right data, the
   selection goes round robin and keeps each weight's share, no host exceeds its
   in-flight limit, a host that stops taking responses doesn't stall the others, a host
-  without a response buffer gets its responses, and a read-only bus and a one-channel
-  generic bus build.
+  without a response buffer gets its responses, a host whose view drops responses never
+  stalls the device, and a read-only bus and a one-channel generic bus build.
 - **GHDL comparison** (`native_vs_vhdl_sim`): the arbiter's per-host buffers are calls
   inside unrolled loops, and native simulation and the VHDL must keep each iteration's
   state apart ([#353](issues_inventory.md#issue-353) is the same-line case).
@@ -670,19 +748,23 @@ the device clock takes the crossings and the hosts that are already on that cloc
 StreamSoC's bus becomes:
 
 ```
-CPU, 62.5 MHz:         CPU window, fb_pos, GPU, power -> arbiter (4 ports) -> crossing
+CPU, 62.5 MHz:         CPU window, fb_pos, GPU, power -> arbiter (4 hosts) -> crossing
 Ethernet rx, 25 MHz:   audio writer ------------------------------------------> crossing
-MIG, 83.33 MHz:        both crossings -> arbiter (2 ports) -> read-priority arbiter <- VGA
+MIG, 83.33 MHz:        both crossings -> arbiter (2 inputs) -> read-priority arbiter <- VGA
                        -> AXI adapter -> MIG
 ```
 
 A domain with one host, the audio writer, needs no arbiter: its port goes straight into
-the crossing.
+the crossing. Each arbiter's channels have only the inputs that use them: the CPU
+domain's write channel has four hosts and its read channel one, the CPU window, and the
+device arbiter's read channel has only the CPU crossing, since the audio writer only
+writes.
 
-Compared with C's per-port crossings: two crossings instead of five, and with the packing
-below 4 FIFOs instead of 25. The CPU-domain hosts pass one more arbiter. Each host port
-keeps an equal share of the device, as in C ([Shares across levels](#shares-across-levels)).
-A design that wants C's shape gives each host its own crossing; the library is the same.
+Compared with C's per-port crossings: two crossings instead of five, and 8 FIFOs instead
+of 25 ([The crossing](#the-crossing)). The CPU-domain hosts pass one more arbiter. Each
+host port keeps an equal share of the device, as in C
+([Shares across levels](#shares-across-levels)). A design that wants C's shape gives each
+host its own crossing; the library is the same.
 
 ### Shares across levels
 
@@ -692,76 +774,112 @@ when two are. With an arbiter per clock domain, plain round robin at the device 
 give each domain an equal turn instead: with every host busy, the audio writer would get
 half of the device and each CPU-domain host an eighth. Weights keep C's shares:
 
-- Every request leaving an arbiter's device side carries a weight: the sum of the
-  weights of that arbiter's inputs that have a request in that cycle. A host port's
-  weight is 1, or what the arbiter's `weights=` gives it; a host that goes straight into
-  a crossing sends 1.
+- An arbiter built with `send_weights=True` gives each channel's first request a weight
+  as it leaves the device side: the sum of the weights of that channel's inputs that
+  have a request in that cycle. A host port's weight is 1, or what the arbiter's
+  `weights=` gives it. An input without a weight field, such as the audio crossing,
+  counts as 1.
 - An arbiter lets the input it selects keep its turn for as many transfers as the weight
   its request carries, then moves round robin.
-- With every StreamSoC host busy, the CPU crossing's requests carry 4 and the audio
-  crossing's 1, so the device arbiter takes four CPU-domain transfers for each audio
-  transfer, and the domain arbiter spreads its four round robin: a fifth each, as in C.
-  With only the GPU and the audio writer busy, the CPU crossing carries 1 and each gets
-  half.
+- With every StreamSoC host writing, the CPU crossing's write requests carry 4 and the
+  audio crossing's count as 1. So the device arbiter takes four CPU-domain writes for
+  each audio write, and the domain arbiter spreads its four round robin: a fifth each,
+  as in C. With only the GPU and the audio writer busy, the CPU crossing carries 1 and
+  each gets half.
 - A weight is the one its request was sent with, so after a host starts or stops, the
   shares settle once the requests already in the crossing (at most its depth, 16) have
   gone through.
-- Other splits are parameters: `weights=(2, 1, 1, 1)` on the CPU domain's arbiter gives
-  the CPU window two shares, and fixed `weights=(1, 1)` on the device arbiter gives each
-  clock domain half, whatever its number of hosts.
+- Other splits are parameters: `weights={"cpu_window": 2}` on the CPU domain's arbiter
+  gives the CPU window two shares, and fixed `weights={"cpu": 1, "audio": 1}` on the
+  device arbiter gives each clock domain half, whatever its number of hosts.
 - Each channel has its own selection, so reads and writes share separately, as in C.
-- Cost per arbiter and channel: an adder of the input weights and a turn counter, and the
-  weight in each crossing's request word (3 bits for the CPU crossing, whose weights sum
-  to at most 4).
+- Cost per arbiter and channel: an adder of the input weights and a turn counter. The
+  weight adds 3 bits to the CPU crossing's write requests (its four writers' weights sum
+  to at most 4). A channel with one input sends no weight, so its read requests carry
+  none.
 
 ### The crossing
 
-- **Two FIFOs per crossing:** requests (all of one channel's requests, such as a write's
-  request and data word, with the channel's number, the id and the weight) and responses
-  (one channel's response with its number and id). The bus has no bursts, so each of a
-  channel's requests is one word, and the domain arbiter already sends them together;
-  packing loses nothing. It does allow only one request per cycle through a crossing,
-  where a FIFO per request and response (C's five) passes a read and a write together.
-- **In-flight limit on the host side** at the response FIFO's depth, as C's
-  `SHARED_BUS_ASYNC_FIFO_HOST_WIRING_PIPELINED` does, so responses always fit.
-- **Declared by the design.** The bus module declares two
-  [global FIFOs](pypeline_guide.md#fifot--global-fifos) per crossing and writes a
-  `@MAIN` per clock, and library functions on each side do the arbitration, packing and
-  limiting. Library code can't declare a `Fifo[T]`
+- **A FIFO per request and response stream,** as C has per host port. The CPU crossing
+  has one for each of `write.req`, `write.data`, `write.resp`, `read.req` and
+  `read.data`. Reads and writes cross independently, in the same cycle, and a stream
+  that later carries bursts crosses beat by beat
+  ([Bursts and several responses](#bursts-and-several-responses)). Packing a channel's
+  requests into one FIFO word would serialize reads and writes and couldn't hold a write
+  whose data is a burst.
+- **FIFOs only for the channels a crossing's hosts use:** the audio crossing has the
+  write channel's three. With the CPU crossing's five, that is 8 FIFOs where C has 25.
+- **A channel's request streams stay paired by order.** The domain arbiter sends each of
+  a channel's requests from the same host in the same order, and the device arbiter
+  holds its selection until each has gone through. So a write's data word meets its
+  request without an id, as in AXI4.
+- **In-flight limits on the host side,** per channel, at its response FIFO's depth, so
+  responses always fit and the device never waits for a slow clock domain. C's
+  `SHARED_BUS_ASYNC_FIFO_HOST_WIRING_PIPELINED` keeps a counter per request stream for
+  the same reason. `make_host_side(bus, hosts, depth)` is the domain's arbiter with
+  `send_weights=True` and these limits.
+- **Declared by the design.** The bus module declares a
+  [global FIFO](pypeline_guide.md#fifot--global-fifos) per stream and writes a `@MAIN`
+  per clock, and library functions on each side do the arbitration and limiting.
+  Library code can't declare a `Fifo[T]`
   ([Limitations](pypeline_guide.md#limitations--not-yet-supported)), and making a bus's
   FIFOs and `@MAIN`s in library code is future work ([Deferred](#deferred)).
 
 ```python
 # ddr.py, the CPU domain's side (sketch)
-cpu_side = shared_bus.make_host_side(ddr_types.ddr_bus, 4, depth=16)
-cpu_reqs: Fifo[cpu_side.req_t] = global_fifo(16)
-cpu_rsps: Fifo[cpu_side.rsp_t] = global_fifo(16)
+cpu_side = shared_bus.make_host_side(ddr_types.ddr_bus, DDR_HOSTS, depth=16)
+cpu_write_req: Fifo[cpu_side.dev_bus.write.req_t] = global_fifo(16)
+cpu_write_data: Fifo[cpu_side.dev_bus.write.data_t] = global_fifo(16)
+cpu_write_resp: Fifo[cpu_side.dev_bus.write.resp_t] = global_fifo(16)
+cpu_read_req: Fifo[cpu_side.dev_bus.read.req_t] = global_fifo(16)
+cpu_read_data: Fifo[cpu_side.dev_bus.read.data_t] = global_fifo(16)
 
 @MAIN(clocks.cpu_clk)
 def ddr_cpu_side():
-    from_hosts: ddr_types.ddr_bus.to_dev_t[4]
-    from_hosts[0] = cpu_window.ddr_port.to_dev
+    # The hosts
+    from_hosts: cpu_side.from_hosts_t
+    from_hosts.cpu_window = cpu_window.ddr_port.to_dev
     ...
-    r = cpu_side(from_hosts, cpu_reqs.wr.ready, cpu_rsps.rd.stream)
-    cpu_reqs.wr.stream = r.reqs
-    cpu_rsps.rd.ready = r.rsps_ready
-    cpu_window.ddr_port.to_host = r.to_hosts[0]
+    # The crossing's write ends' readies and read ends' responses
+    from_fifos: cpu_side.dev_bus.to_host_t
+    from_fifos.write.req_ready = cpu_write_req.wr.ready
+    from_fifos.write.data_ready = cpu_write_data.wr.ready
+    from_fifos.write.resp = cpu_write_resp.rd.stream
+    from_fifos.read.req_ready = cpu_read_req.wr.ready
+    from_fifos.read.data = cpu_read_data.rd.stream
+    r = cpu_side(from_hosts, from_fifos)
+    # Requests into the crossing, responses back to the hosts
+    cpu_write_req.wr.stream = r.to_dev.write.req
+    cpu_write_data.wr.stream = r.to_dev.write.data
+    cpu_write_resp.rd.ready = r.to_dev.write.resp_ready
+    cpu_read_req.wr.stream = r.to_dev.read.req
+    cpu_read_data.rd.ready = r.to_dev.read.data_ready
+    cpu_window.ddr_port.to_host = r.to_hosts.cpu_window
     ...
 ```
 
-The device side is a `@MAIN` on the MIG clock that unpacks each crossing's read end into
-a port of the device arbiter, packs the responses into the crossings' write ends, and
-continues as in [Wiring a bus](#wiring-a-bus). The crossings use `global_fifo`, not
+The device side is a `@MAIN` on the MIG clock. It connects each crossing's read ends to
+an input of the device arbiter (`("cpu", cpu_side.dev_bus)`,
+`("audio", ddr_types.ddr_write_bus)`) and the responses to the crossings' write ends,
+and continues as in [Wiring a bus](#wiring-a-bus). The crossings use `global_fifo`, not
 `global_async_fifo`, so the same bus module also builds on one clock
 ([Testing several clocks](#testing-several-clocks)).
 
 ### Ids across levels
 
-Each arbiter adds `ceil(log2(n))` id bits, and Python computes every level's types: the
-CPU domain's 4 hosts give 2 bits, the device arbiter's 2 crossings 1 more, and the
-read-priority arbiter 1 more, 4 in all. The inputs of one arbiter are padded to the
-widest id (the CPU crossing carries 2 bits, the audio crossing none). The AXI adapter
-checks at elaboration that the final width fits the AXI port's id field.
+Each arbiter adds `ceil(log2(n))` id bits to a channel with n inputs, and Python computes
+every level's types:
+
+- **Write ids:** the CPU domain's four writers give 2 bits and the device arbiter's two
+  crossings 1 more, 3 in all.
+- **Read ids:** only the CPU window reads in the CPU domain, and only the CPU crossing
+  at the device arbiter, so neither adds a bit. The read-priority arbiter adds 1 for the
+  VGA reader, 1 in all.
+
+An arbiter's inputs may have different id widths (the CPU crossing's writes carry 2 bits,
+the audio crossing's none), and its device side is as wide as the widest plus its own
+bits. The AXI adapter pads each channel's ids to the AXI port's id field and checks at
+elaboration that they fit.
 
 ### Testing several clocks
 
@@ -770,14 +888,42 @@ Native simulation and generated cocotb testbenches run one clock
 
 - **A one-clock build of the same design.** A `param()` in the SoC's clock module puts
   every `@MAIN` on one clock. The crossings' `global_fifo`s then build synchronous FIFOs,
-  and native simulation and GHDL run the whole bus: both arbiter levels, the packing,
-  the in-flight limits and the ids. Only the FIFOs' latency differs from the real build,
+  and native simulation and GHDL run the whole bus: both arbiter levels, the crossings'
+  streams, the in-flight limits and the ids. Only the FIFOs' latency differs from the real build,
   and valid/ready logic doesn't depend on it.
 - **The real build** is checked by elaboration and synthesis, whose
   [crossing report](pypeline_guide.md#the-crossing-report) lists each async FIFO and its
   depth, then on the board.
 - **A hand-written VHDL testbench** driving `top` with three clocks, as the guide
   suggests, is the fallback if the board shows a problem the one-clock build doesn't.
+
+## Bursts and several responses
+
+No user needs these yet, and the first phases build neither. The shapes above leave room
+for both, and a host that uses single words keeps its code when they come:
+
+- **Lists of streams.** A channel already takes lists of requests and responses, and a
+  channel can mix single-word and burst streams: an AXI write is a single-word request,
+  a burst of data words and a single-word response. The first phases accept one response
+  per channel and stop elaboration with an error naming the channel otherwise. Each
+  extra response is routed by its id as the first one is, and needs its own buffer and
+  in-flight count.
+- **Burst streams.** A request or response declared as a burst stream (say
+  `shared_bus.burst("data", axi_write_data_t)`) gets a `last` field; a single-word
+  stream has none.
+- **The arbiter holds a burst.** A channel's selection holds until the last beat of each
+  burst request has gone through, as it holds now until each request word has. Response
+  beats are routed by id one beat at a time, so a device that interleaves read bursts
+  of different ids, as AXI4 allows, needs nothing more.
+- **In-flight limits count beats.** A response buffer holds beats, so a burst response
+  needs the number of beats a request asks for: the channel gives it as a `@hw_func` of
+  the request (`arlen + 1` for AXI). C's counters go up one per request and down one per
+  response word, which holds only for single words.
+- **Crossings pass beats.** A FIFO per stream carries a burst beat by beat, and a write's
+  data burst follows its request in order ([The crossing](#the-crossing)).
+- **Shares count transfers.** A host with long bursts would get more of the device's time
+  than one with single words. Counting beats instead needs each request's beat count at
+  the arbiter, a choice for when bursts come.
 
 ## The CPU window
 
@@ -820,7 +966,7 @@ None of these blocks StreamSoC: each has a workaround the plan already uses.
 - [#411](issues_inventory.md#issue-411): a local first assigned inside a runtime `if` is
   unknown after it. Arbiter code declares its locals first.
 - [#350](https://github.com/JulianKemmerer/PipelineC/discussions/350): no hardware-index
-  writes into a wire with several writers. The wiring uses constant indices.
+  writes into a wire with several writers. The wiring uses fields and constant indices.
 - [#428](issues_inventory.md#issue-428) and [#429](issues_inventory.md#issue-429): no
   library function holds a design module, and the bus module names each host module.
 - [#430](issues_inventory.md#issue-430): the port is a flat interface.
@@ -832,20 +978,38 @@ None of these blocks StreamSoC: each has a workaround the plan already uses.
   instances, which elaboration rejects with a clear error. Elaborate new wiring before
   trusting a native run.
 
+Suggested order for fixing the bus's five:
+
+1. **#428:** the worst failure, a hang with no message, and the smallest fix
+   (`_stable_key`). Until it is fixed, nothing can test a factory that holds a module.
+   That rules out CF7's shape, and #429's closure form with a module that imports all of
+   `pypeline`.
+2. **#431:** a small fix in the first step of resolving `module.wire` in elaboration.
+   `_parse_ref_toks` renames the base before `_fold_module_wire_ref_toks` looks it up, so
+   the lookup has to use the Python name.
+3. **#429:** its native half, the rewriter's `(alias, attribute)` keys, is a silent
+   mismatch between simulation and hardware. Its elaboration half widens the step #431
+   fixes, from a module named in `scope_globals` (`_wire_module`) to one held in a tuple
+   or a loop variable. That half gives the bus CF2's loop.
+4. **#432:** one function (`_wire_ann_inner_ctype`) with nothing depending on it. Fix it
+   before an array of ports gets its first user.
+5. **#430:** a library fix (`include/pypeline/interface.py`), needed only once ports nest
+   interfaces.
+
 ## Phases
 
 Each phase passes its own tests and updates its own docs.
 
-1. **The generic bus on one clock:** `include/pypeline/shared_bus/` with channels and the
-   bus types, `make_arbiter` with weights and optional response buffers, the host
-   helpers, `make_bus_ram` and the traffic host; `examples/pypeline/shared_bus/`; the
+1. **The generic bus on one clock:** `include/pypeline/shared_bus/` with channels, the
+   bus types and host views; `make_arbiter` with named inputs, per-channel ids, weights
+   and optional response buffers; the host helpers, `make_bus_ram` and the traffic host; `examples/pypeline/shared_bus/`; the
    native, GHDL and synthesis tests of [Example and tests](#example-and-tests); a guide
    section for users.
 2. **AXI:** the AXI channels and payload types, the adapter to the MIG's 32-bit AXI port
    shape, the read-priority arbiter, the data movers (stream to writes, reads to stream)
    with their descriptors, and `axi_descriptor_t` in the generated `mem_map.h`. Tests run
    against `make_bus_ram` behind the AXI adapter, the AXI memory model gap 7 also needs.
-3. **Several clocks:** `make_host_side` and the device-side unpacking, nested ids and
+3. **Several clocks:** `make_host_side`, a crossing FIFO per stream, nested ids and
    weights, and the one-clock build. Tested natively and in GHDL on one clock, then
    elaborated and synthesized with three clocks (Vivado, Arty part).
 4. **StreamSoC's hosts:** the CPU window after the CPU plan's M6, then each host as its
@@ -861,12 +1025,8 @@ Each phase passes its own tests and updates its own docs.
   its own `@MAIN`s and wiring, which phase 3 sizes.
 - **More than one device port,** which C's arbiter supports with shared write-done flags.
   No user needs it.
-- **Bursts and ids chosen by hosts,** as in C.
+- **Bursts and channels with several responses**
+  ([Bursts and several responses](#bursts-and-several-responses)).
 - **A library device for pipelines shared as resources** (`shared_resource_bus_pipeline.h`):
   the generic channel carries one, but no user needs it.
 - **Blocking `read()` and `write()` calls:** they need FSM threads, which Pypeline lacks.
-
-## Open questions
-
-1. **Two FIFOs per crossing** (recommended: fewer FIFOs and declarations, one request per
-   cycle) **or a FIFO per request and response, as in C** (a read and a write together)?

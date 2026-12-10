@@ -200,7 +200,8 @@ port. Pypeline has none of this; it has AXI-Stream only. The C code to replace i
 - **Bus types.** C's bus always has five channels (write request, write data, write
   response, read request, read data; each data, id, valid, ready), built from user
   payload types. The Pypeline bus has the request/response channels a design declares,
-  so a read-only or one-channel bus carries no dummy write channels
+  so a read-only or one-channel bus carries no dummy write channels. Each host's port
+  has only the channels it uses, and no id field: ids belong to the arbiters
   ([bus types](shared_resource_bus_planning.md#types)). Also the AXI4 memory-mapped
   payload types (`axi_write_req_t` ... `axi_read_data_t`, `axi32_host_to_dev_t`). Struct
   factories cover this well.
@@ -246,9 +247,9 @@ The bus spans three clocks ([Clock domains](#clock-domains)): four hosts on the 
 clock, the audio writer on the Ethernet receive clock, and the arbiter, the VGA reader and
 the MIG adapter on the MIG's clock. C crosses each host port through five async FIFOs, 25
 in all, which the bus's macros declare. A Pypeline library can't declare a `Fifo[T]`
-(gap 3), so the design module declares them, and the bus plan crosses once per clock
-domain instead, through two FIFOs each, with weights that keep each host port's equal
-share of the device
+(gap 3), so the design module declares them. The bus plan crosses once per clock domain
+instead, with a FIFO per request and response stream as in C, 8 in all, and with
+weights that keep each host port's equal share of the device
 ([several clock domains](shared_resource_bus_planning.md#several-clock-domains)).
 
 [shared_resource_bus_planning.md](shared_resource_bus_planning.md) plans the bus: a
