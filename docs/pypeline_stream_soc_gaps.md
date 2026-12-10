@@ -197,10 +197,13 @@ port. Pypeline has none of this; it has AXI-Stream only. The C code to replace i
 (1,219, mostly repetition), `multi_host_clk_shared_resource_bus_decl.h`,
 `include/axi/axi_shared_bus.h` (1,149) and `include/axi/axi.h` (369). Pieces needed:
 
-- **Bus types.** The generic five-channel bus (write request, write data, write response,
-  read request, read data; each data, id, valid, ready) built from user payload types, and
-  the AXI4 memory-mapped payload types (`axi_write_req_t` ... `axi_read_data_t`,
-  `axi32_host_to_dev_t`). Struct factories cover this well.
+- **Bus types.** C's bus always has five channels (write request, write data, write
+  response, read request, read data; each data, id, valid, ready), built from user
+  payload types. The Pypeline bus has the request/response channels a design declares,
+  so a read-only or one-channel bus carries no dummy write channels
+  ([bus types](shared_resource_bus_planning.md#types)). Also the AXI4 memory-mapped
+  payload types (`axi_write_req_t` ... `axi_read_data_t`, `axi32_host_to_dev_t`). Struct
+  factories cover this well.
 - **The arbiter.** `dev_arb_pipelined`, the multiple-in-flight round-robin arbiter from M
   hosts to N device ports, with id tagging and response routing by id.
 - **Host-side helpers.** `write_start_logic`, `read_start_logic` and the finish halves:
@@ -228,7 +231,8 @@ Two language points make this harder than a straight port:
   module connects them
   ([bus plan](shared_resource_bus_planning.md#connecting-hosts-to-a-bus)).
 - **A bus is a bundle of global wires plus an arbiter MAIN.** A library factory cannot
-  declare those (gap 3), so every bus instance needs a hand-written wiring module.
+  declare those (gap 3), so every bus instance needs a hand-written wiring module. The
+  bus plan keeps it that way at first: the design writes its bus `@MAIN`s and wiring.
 
 On the CPU side, StreamSoC's `MM_SHARED_AXI_TO_FROM_HOST` maps the DDR3 bus into the
 CPU's address space. In Pypeline, a bus attaches as a window of the
@@ -243,7 +247,8 @@ clock, the audio writer on the Ethernet receive clock, and the arbiter, the VGA 
 the MIG adapter on the MIG's clock. C crosses each host port through five async FIFOs, 25
 in all, which the bus's macros declare. A Pypeline library can't declare a `Fifo[T]`
 (gap 3), so the design module declares them, and the bus plan crosses once per clock
-domain instead, through two FIFOs each
+domain instead, through two FIFOs each, with weights that keep each host port's equal
+share of the device
 ([several clock domains](shared_resource_bus_planning.md#several-clock-domains)).
 
 [shared_resource_bus_planning.md](shared_resource_bus_planning.md) plans the bus: a
@@ -289,7 +294,8 @@ module declares its own wires, and the SoC module connects them to the memory ma
 What closing it probably looks like: wires, ports, FIFOs and instances that register
 themselves by value when constructed (for example `bus = make_shared_bus(...)` returning
 an object that owns its wires and arbiter MAIN), and names derived from the construction
-site so they stay a pure function of the source. A per-instance port allocation for
+site so they stay a pure function of the source. The bus plan leaves such a bus factory
+as future work ([Deferred](shared_resource_bus_planning.md#deferred)). A per-instance port allocation for
 multi-writer wires would be a large change that the bus plan does not need
 ([instance arrays](shared_resource_bus_planning.md#1-instance-arrays-in-the-compiler)).
 
@@ -431,13 +437,14 @@ Pypeline hardware is Python, so a C program cannot call it. Options:
 
 **Size XS each.** The [issues inventory](issues_inventory.md) tracks
 [#405](https://github.com/JulianKemmerer/PipelineC/issues/405) and its
-`reversed_bit_slice_known_issue` reproducer, and [#420](issues_inventory.md#issue-420)
-and its two Vivado reproducers.
+`reversed_bit_slice_known_issue` reproducer, [#420](issues_inventory.md#issue-420)
+and its two Vivado reproducers, and the bus's bugs with theirs.
 
 | Item | Status | Workaround |
 |---|---|---|
 | Reversed bit slice `x[0:7]`, which FFT `rev()` uses in C as `v(0, 31)` | **Bug ([#405](https://github.com/JulianKemmerer/PipelineC/issues/405)):** hardware silently emits `x(7 downto 0)`, not reversed; native simulation raises `ValueError: negative shift count` | Split to bits with `uint_to_array_le`, reverse them in a loop, rejoin with `array_to_uint_le` (native simulation and GHDL agree). A `bit_reverse()` helper would be better |
 | `limited_while(cond, i, N)` loops with a hardware condition (`fixed_sqrt`) | Not supported, as documented | `for i in range(N):` with an exit flag |
+| Bus wiring through module references and interface wires: a factory holding a module hangs ([#428](issues_inventory.md#issue-428)); a wire reached through a module in a Python value ([#429](issues_inventory.md#issue-429)); nested interfaces' `.wire_t` ([#430](issues_inventory.md#issue-430)); a module named like a VHDL reserved word ([#431](issues_inventory.md#issue-431)); `Wire[iface[N]]` ([#432](issues_inventory.md#issue-432)) | **Bugs**, none blocking | The bus plan's [known issues on the path](shared_resource_bus_planning.md#known-issues-on-the-path) |
 | A `@MAIN` whose registers only untimed paths reach: its only register samples an async wire from another clock, or its only sequential cell is an MMCM in `vhdl()` | **Bug ([#420](issues_inventory.md#issue-420)):** the Vivado build stops with `ValueError: could not convert string to float: ''` | Give the `@MAIN` a register-to-register path on its own clock, such as a second synchronizer register; or build with `--no_synth` and run Vivado yourself |
 
 ## Suggested order of work

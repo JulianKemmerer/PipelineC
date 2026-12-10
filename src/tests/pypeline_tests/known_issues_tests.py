@@ -721,6 +721,100 @@ def get_tests() -> list:
             expect_fail=True,
         )
     )
+    # #428: a @hw_func made by a factory that holds a module (a closure
+    # variable, a module inside an object, a default value) never finishes
+    # building: pypeline._stable_key walks the module's __dict__. The module
+    # times each form out with SIGALRM and exits nonzero
+    # (issues_inventory.md#issue-428).
+    tests.append(
+        Test(
+            "factory_module_closure_known_issue",
+            "known_issues",
+            [INST_DIR / "factory_module_closure_test.py"],
+            expect_fail=True,
+        )
+    )
+    # #429: a wire reached through a module held in a Python value. Native
+    # simulation loses the writes in every form; elaboration stops on the
+    # tuple and loop forms and builds the closure form, so there the two
+    # simulations disagree. One native/GHDL comparison per form
+    # (issues_inventory.md#issue-429).
+    for form in ("tuple", "loop", "closure"):
+        tests.append(
+            Test(
+                f"module_value_wire_ref_{form}_known_issue",
+                "known_issues",
+                [
+                    PYPELINE_SIM_DEBUG,
+                    INST_DIR / "module_value_wire_ref_design.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+                requires=["ghdl"],
+            )
+        )
+    # #430: the .wire_t of an interface with nested interface fields (or an
+    # array of them) keeps one half of each. Checked in process by field name
+    # (issues_inventory.md#issue-430).
+    tests.append(
+        Test(
+            "nested_interface_wire_known_issue",
+            "known_issues",
+            [INST_DIR / "nested_interface_wire_test.py"],
+            expect_fail=True,
+        )
+    )
+    # #431: an index or field of a wire, reached through a module named like a
+    # VHDL reserved word (`import ... as bus`), stops elaboration with
+    # "Unknown reference base 'bus_v'". One native/GHDL comparison per form,
+    # since elaboration stops at the first error
+    # (issues_inventory.md#issue-431).
+    for form in ("index_store", "field_read"):
+        tests.append(
+            Test(
+                f"reserved_module_name_{form}_known_issue",
+                "known_issues",
+                [
+                    PYPELINE_SIM_DEBUG,
+                    INST_DIR / "reserved_module_name_design.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+                requires=["ghdl"],
+            )
+        )
+    # #432: `Wire[iface[N]]` is not read as `Wire[iface.wire_t[N]]`: native
+    # simulation stops with KeyError and elaboration with "has no field
+    # 'stream'" (issues_inventory.md#issue-432).
+    tests.append(
+        Test(
+            "interface_array_wire_known_issue",
+            "known_issues",
+            [
+                PYPELINE_SIM_DEBUG,
+                INST_DIR / "interface_array_wire_design.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+            ],
+            needs_out_dir=True,
+            expect_fail=True,
+            requires=["ghdl"],
+        )
+    )
     return tests
 
 

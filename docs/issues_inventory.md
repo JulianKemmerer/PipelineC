@@ -8,7 +8,7 @@ as the heading to give it a stable `#issue-<number>` anchor.
 
 Feature ideas and design questions live in [Discussions][discussions]. Requests for new C front end features (language constructs, platforms) are not listed: the C front end only gets bug fixes, and Pypeline is where new features go. Before starting on code, read [`CONTRIBUTING.md`](../CONTRIBUTING.md): changes usually start with a discussion.
 
-- **Baseline:** commit `5d2a9ca62616932aa401c8a3b07973afbb357ce5`. Every `file:line` reference points into that commit, except references into `src/C_TO_LOGIC.py`, `src/LOGIC.py` and `src/RAW_VHDL.py`, which point into commit `5f81adf4` (`LOGIC.py` was split out of `C_TO_LOGIC.py` before it). The entries for [#353][i353], [#358][i358], [#369][i369], [#370][i370], [#371][i371], [#372][i372], [#379][i379], [#381][i381], [#383][i383], [#385][i385], [#386][i386], [#389][i389] to [#391][i391] and [#393][i393] to [#402][i402], [#405][i405] and [#406][i406], [#410][i410], [#411][i411] and [#416][i416] cite code newer than the baseline, so they name functions instead. [#390][i390] was verified on commit `16f70fd2`.
+- **Baseline:** commit `5d2a9ca62616932aa401c8a3b07973afbb357ce5`. Every `file:line` reference points into that commit, except references into `src/C_TO_LOGIC.py`, `src/LOGIC.py` and `src/RAW_VHDL.py`, which point into commit `5f81adf4` (`LOGIC.py` was split out of `C_TO_LOGIC.py` before it). The entries for [#353][i353], [#358][i358], [#369][i369], [#370][i370], [#371][i371], [#372][i372], [#379][i379], [#381][i381], [#383][i383], [#385][i385], [#386][i386], [#389][i389] to [#391][i391] and [#393][i393] to [#402][i402], [#405][i405] and [#406][i406], [#410][i410], [#411][i411], [#416][i416] and [#428][i428] to [#432][i432] cite code newer than the baseline, so they name functions instead. [#390][i390] was verified on commit `16f70fd2`.
 - **Verified** means reproduced on that commit, in some cases by simulating the generated VHDL in GHDL. Unverified entries come from reading the code or from the issue thread.
 
 ## Before you start
@@ -67,7 +67,7 @@ Issues #353 and later include their reproducers in the issue itself.
 
 - `python3 src/tests/pypeline_tests/run_all.py` runs the Python suites. It accepts `-j N` and `--category …`.
 - `src/tests/c_tests/test_builds.sh "--comb --no_synth"` builds the C examples.
-- `python3 src/tests/pypeline_tests/known_issues_tests.py` runs expect-fail reproducers of known bugs, including those for [#358][i358], [#369][i369] to [#372][i372], [#376][i376], [#378][i378], [#379][i379], [#381][i381], [#383][i383], [#385][i385], [#386][i386], [#389][i389], [#391][i391], [#401][i401] to [#406][i406], [#410][i410], [#411][i411] and [#416][i416]. A fixed bug shows up as XPASS.
+- `python3 src/tests/pypeline_tests/known_issues_tests.py` runs expect-fail reproducers of known bugs, including those for [#358][i358], [#369][i369] to [#372][i372], [#376][i376], [#378][i378], [#379][i379], [#381][i381], [#383][i383], [#385][i385], [#386][i386], [#389][i389], [#391][i391], [#401][i401] to [#406][i406], [#410][i410], [#411][i411], [#416][i416] and [#428][i428] to [#432][i432]. A fixed bug shows up as XPASS.
 
 ## Ranking
 
@@ -107,6 +107,7 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 | [#355](#issue-355) | Python | `@sim_input` ignores its arguments and call site within a cycle | Yes |
 | [#379](#issue-379) | Python | Native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module | Yes, in process |
 | [#401](#issue-401) | Python | Native simulation keeps the Python values of a struct built with `_replace()` or `_make()` | Yes |
+| [#429](#issue-429) | Python | Native simulation loses a write to a wire reached through a module held in a Python value; elaboration builds it from a closure and stops on a tuple or loop | Yes, GHDL |
 | [#356](#issue-356) | Both | String literals containing `_` produce invalid VHDL | Yes, GHDL |
 | [#357](#issue-357) | Both | A `char` register with an integer initial value: invalid VHDL in C, rejected in Python | Yes, GHDL |
 | [#371](#issue-371) | Both | `@pipeline_latency`/`FUNC_LATENCY` on a wire-only body produces invalid VHDL | Yes, GHDL |
@@ -133,6 +134,10 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 | TBD | Python | Printing a whole multidimensional character array produces invalid VHDL | Yes, GHDL |
 | [#423](#issue-423) | Python | A keyword argument for a parameter that Pypeline renames (a VHDL reserved word, a trailing underscore) stops elaboration | Yes |
 | [#421](#issue-421) | Python | A called function defined at an indented level fails when a multi-line string in it starts further left | Yes |
+| [#428](#issue-428) | Python | A function made by a factory that holds a module object never finishes building | Yes |
+| [#430](#issue-430) | Python | The `.wire_t` of an interface with interface fields keeps one half of each | Yes |
+| [#432](#issue-432) | Python | `Wire[iface[N]]`, an array of an interface, fails with misleading errors | Yes |
+| [#431](#issue-431) | Python | An index or field of a wire reached through a module named like a VHDL reserved word stops elaboration | Yes |
 | [#366](#issue-366) | Python | AUTO_FSM deeply opened schedules may fail to elaborate | No, needs a long AUTO_FSM search |
 | [#175](#issue-175) | C | IO registers on functions that touch global wires break the build (Python fixed) | No |
 | [#388](#issue-388) | C | Any C float `+` or `*` stops the build at `GET_RAW_HDL_WIRES_DECL_TEXT` | Yes |
@@ -619,6 +624,16 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t native_struct_replace_cast_known_issue -j 1` (XFAIL while the bug is present). `src/tests/pypeline_tests/inst/native_struct_replace_cast_test.py` asserts the hardware's values for a wire, a typed local and a `Reg`.
 - **Workaround:** build the struct with its constructor (`pair_t(a=..., lanes=...)`), or write the field (`w.a = 300`), which native simulation casts to the field's type. WireGuard needs no workaround: its sources call neither `_replace` nor `_make`.
 
+### Issue #429
+
+**[native simulation can't follow wire references through a module held in a Python value][i429]**
+
+- **Front end:** Python. Native simulation for every form; elaboration for the tuple and loop forms.
+- **What happens:** a function writes a wire through a module object held in a Python value: a closure variable of a factory-made function (`module.port = x`), a tuple element (`MODULES[0].port = x`) or a loop variable (`for module in MODULES: module.port = x`). Native simulation sets a plain attribute of the module object instead, so the wire keeps its old value, with no error. Elaboration builds the closure form, whose hardware has the write: GHDL prints `port=1`, `2`, `3` where native simulation prints `port=0`. It stops on the tuple and loop forms with `Unknown reference base 'MODULES'` (or `'module'`), which doesn't say that the base holds a module. In the spike that found the bug, reading a field of a wire this way (`HOSTS[i].port.h2d`) raised `AttributeError: module 'host0' has no attribute 'port'` in native simulation. The tuple and loop forms would let a bus module connect N host modules in one loop ([shared resource bus plan](shared_resource_bus_planning.md#compiler-features)).
+- **Where to look:** elaboration: `FuncElaborator._wire_module` finds a module only in `scope_globals` by the base's name, so `_fold_module_wire_ref_toks` can't resolve a subscript or a loop variable whose value is a module. Native simulation (suspected, from the issue): wire accesses are rewritten only for module names resolved when the function is decorated, so a module reached another way keeps its plain Python attributes.
+- **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -k module_value_wire_ref -j 3` runs `module_value_wire_ref_tuple_known_issue`, `_loop_known_issue` and `_closure_known_issue`, native simulation against GHDL; each is XFAIL while the bug is present. The held module in `inst/module_value_wire_ref_ports_design.py` imports only `Wire` and `uint8_t`: a module that imports all of `pypeline` hangs the closure form on [#428](#issue-428) first.
+- **Workaround:** name each module in the function (`host0.port = ...`, one line per module).
+
 ## Invalid HDL, crashes and misleading errors
 
 ### Issue #356
@@ -1005,6 +1020,46 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 - **Reproduce:** `run_all.py --category known_issues -t indented_func_string_if_block_known_issue -j 1`; the `factory` and `docstring` forms have registrations of the same pattern, and `indented_func_string_stateful_native_known_issue` runs native simulation.
 - **Workaround:** indent every line of the string at least as far as the `def` (VHDL ignores the extra whitespace), or define the function at module level.
 
+### Issue #428
+
+**[a function made by a factory that closes over a module object never finishes building][i428]**
+
+- **Front end:** Python. The build prints nothing and runs until it is stopped.
+- **What happens:** a library factory is handed a module object, to reach the design's wires or constants, and returns a `@hw_func` that holds it: as a closure variable, inside another object (`holder.module`), or as a parameter's default. Decorating the function names it from those values (`pypeline._name_identity`, through `_describe` from `hw_func`), and `pypeline._stable_key` walks an object it doesn't know through its `__dict__`. A module's `__dict__` reaches every name it imported, and `_stable_key`'s cycle guard (`seen`) is kept per path, so objects shared by many paths are walked again on each one. All three forms hang for a module that does `from pypeline import *`; a module that imports only a few names builds.
+- **Where to look:** `_stable_key` in `src/pypeline.py`. Keying a module by its name (`if isinstance(value, types.ModuleType): return ("module", value.__name__)`) removed the hang in a copy, and a factory-made `@MAIN` holding a bus module then elaborated. Another large shared graph that isn't a module would still be walked once per path.
+- **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t factory_module_closure_known_issue -j 1` (XFAIL while the bug is present). `inst/factory_module_closure_test.py` builds each form under a 20 s deadline, and checks that two modules with different names give two identities.
+- **Workaround:** don't hand modules to factories: write the function that reaches the wires in the design's own module.
+
+### Issue #430
+
+**[`.wire_t` of an interface with nested interface fields drops their reverse halves][i430]**
+
+- **Front end:** Python (`include/pypeline/interface.py`).
+- **What happens:** `iface.wire_t`, the struct behind `Wire[iface]`, should hold both halves of every field. For a field whose type is an interface, or an array of one, it keeps only one half: a nested stream interface keeps `stream` and loses `ready`; a nested interface whose response comes back (`Feedback` data and valid, a forward ready) keeps only `rsp_ready`; an array of stream interfaces keeps `stream` in each element. A `Wire[iface]` of such an interface has no wires for the lost halves.
+- **Where to look:** `_derive_wire` takes each field's halves from `_split_field` and keeps the forward one when there is one, else the reverse one. That is the whole field for a plain or `Feedback` field, but for an interface field it should be the field's own `.wire_t`, and for an array of interfaces an array of the element's `.wire_t`.
+- **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t nested_interface_wire_known_issue -j 1` (XFAIL while the bug is present). `inst/nested_interface_wire_test.py` compares the field names of the three forms with the nested interface's `.wire_t`.
+- **Workaround:** flat interfaces: plain fields and `Feedback` fields whose types are structs.
+
+### Issue #432
+
+**[arrays of interfaces in `Wire[...]` fail with misleading errors][i432]**
+
+- **Front end:** Python.
+- **What happens:** `chans: Wire[chan_if_t[2]]`, with `chan_if_t = make_stream_interface(uint8_t)`, stops native simulation with `KeyError: Feedback[uint1_t]` (then `TypeError: object of type '_FeedbackType' has no len()`), and elaboration with `'stream_if_t' has no field 'stream'`. Neither names the wire or the cause. `Wire[iface]` means `Wire[iface.wire_t]`, but an array of an interface is not converted the same way. The spelled-out form, `Wire[chan_if_t.wire_t[2]]`, works natively and in GHDL.
+- **Where to look:** `pypeline._wire_ann_inner_ctype`, which `PY_TO_LOGIC._discover_global_wires` also calls, replaces the annotation's type with its `.wire_t` only when that type is itself an interface, not an array's element.
+- **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t interface_array_wire_known_issue -j 1` (XFAIL while the bug is present; native simulation against GHDL). The issue allows either fix, reading `Wire[iface[N]]` as `Wire[iface.wire_t[N]]` or a clear error naming the declaration; the reproducer asserts the first. A clear error instead would need it to assert the message.
+- **Workaround:** `Wire[iface.wire_t[N]]`.
+
+### Issue #431
+
+**[a module named like a VHDL reserved word breaks `module.wire` in elaboration][i431]**
+
+- **Front end:** Python, elaboration only. Native simulation runs.
+- **What happens:** a function reaches a module's wire through a name that is a VHDL reserved word: a module named `bus`, or one imported `as bus`. Elaboration warns `variable 'bus' is not a legal VHDL identifier; auto-mangled to 'bus_v'`, and an index or field of the wire, read or written (`bus.hosts[0] = x`, `a = bus.rec.a`), stops it with `Unknown reference base 'bus_v' in func 'writer'`. A whole wire (`bus.rec = ...`, `x = bus.value`) elaborates. `signal` fails like `bus`.
+- **Where to look:** `FuncElaborator._elab_assign`'s two-token path for `module.wire = x` calls `_resolve_module_wire_name` with the Python name. A longer reference goes through `_parse_ref_toks`, which renames its base (`_hw_name`), and `_fold_module_wire_ref_toks` then looks up `bus_v` in `scope_globals`, where no module has that name (from the code). The lookup has to use the Python name.
+- **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -k reserved_module_name -j 2` runs `reserved_module_name_index_store_known_issue` and `_field_read_known_issue`, native simulation against GHDL; each is XFAIL while the bug is present.
+- **Workaround:** use a module name, or an `import ... as` name, that is not a VHDL reserved word.
+
 ### Issue #366
 
 **[AUTO_FSM deeply opened schedules may fail to elaborate][i366]**
@@ -1243,6 +1298,11 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 [i422]: https://github.com/JulianKemmerer/PipelineC/issues/422
 [i423]: https://github.com/JulianKemmerer/PipelineC/issues/423
 [i425]: https://github.com/JulianKemmerer/PipelineC/issues/425
+[i428]: https://github.com/JulianKemmerer/PipelineC/issues/428
+[i429]: https://github.com/JulianKemmerer/PipelineC/issues/429
+[i430]: https://github.com/JulianKemmerer/PipelineC/issues/430
+[i431]: https://github.com/JulianKemmerer/PipelineC/issues/431
+[i432]: https://github.com/JulianKemmerer/PipelineC/issues/432
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

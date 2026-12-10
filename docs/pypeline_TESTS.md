@@ -1070,6 +1070,20 @@ stubbing out `pypeline._check_no_local_binds_wire_name`.
 
 All cases except the positive control fail on the tree before the fix.
 
+**Modules reached another way.** Two known issues reach a wire through a module that
+is not named plainly, each a native simulation against GHDL (`known_issues`, needs
+GHDL) that asserts the writer's count:
+
+- `module_value_wire_ref_{tuple,loop,closure}_known_issue` hold the module in a Python
+  value: a tuple element, a loop variable and a factory's closure variable. Native
+  simulation loses the writes; elaboration stops on the tuple and loop forms, and
+  builds the closure form, whose hardware differs from native simulation
+  ([#429](issues_inventory.md#issue-429)).
+- `reserved_module_name_{index_store,field_read}_known_issue` import the module as
+  `bus`, a VHDL reserved word: an element store and a field read below the wire stop
+  elaboration with "Unknown reference base 'bus_v'"
+  ([#431](issues_inventory.md#issue-431)).
+
 ## Global wire semantics and pipeline timing coverage
 
 **Combinational semantics.** These run native sim and the `--comb` native-vs-VHDL
@@ -1096,6 +1110,12 @@ The remaining global wire tests:
   connections still come out in hash order (XFAIL while that bug is present).
 - `global_wire_errors_test` (`elab_introspect`) covers the ownership, direction,
   overlap and dynamic-index errors.
+- Two known issues cover interface wires. `nested_interface_wire_known_issue`
+  (`known_issues`, in process) checks that the `.wire_t` of an interface keeps both
+  halves of a nested interface field and of an array of interfaces
+  ([#430](issues_inventory.md#issue-430)). `interface_array_wire_known_issue`
+  (`known_issues`, needs GHDL) builds `Wire[chan_if_t[2]]` and compares native
+  simulation with GHDL ([#432](issues_inventory.md#issue-432)).
 - `global_wire_bit_select_test_comb` (`native_vs_vhdl_sim`, needs GHDL) is the cycle
   diff of
   [`inst/global_wire_bit_select_test.py`](../src/tests/pypeline_tests/inst/global_wire_bit_select_test.py):
@@ -1402,6 +1422,7 @@ covered:
 | `factory_main_pipeline_latency_test` | `native_sim` | two lanes reaching one `@pipeline_latency` helper from one source line, with build timing that differs per lane, each dispatch to their own stage graph |
 | `self_check_factory_main_test` | `native_vs_vhdl_sim` (`--comb`), `synth_device_models` (`--comb`) | counter lanes on one wire's elements, two FIFO lanes from one `make_stream_fifo`, and a factory closure writing a wire: native sim and GHDL match cycle by cycle, and sky130 synthesizes it |
 | `stateless_caller_sim_state_test_comb`, `stateless_caller_sim_state_loose_test` | `native_vs_vhdl_sim` (`--comb`), `native_sim` | the case root frames do not cover: inside one `@MAIN`, a stateless wrapper called twice, two `make_stream_fifo` FIFOs and one AUTO_PIPELINE behind a stateless wrapper called twice each keep their own native-sim state, cycle by cycle against GHDL and by the checker's asserts in loose mode (`stateless_caller_sim_state_test.py`, [#382](https://github.com/JulianKemmerer/PipelineC/issues/382)) |
+| `factory_module_closure_known_issue` | `known_issues` | a `@hw_func` made by a factory that holds a module object (a closure variable, inside an object, a default value) never finishes building; each form has a 20 s deadline, and two modules must give two identities (`factory_module_closure_test.py`, [#428](issues_inventory.md#issue-428)) |
 | `live_root_submodule_labels_known_issue` | `known_issues` | native sim after a build: a sub-module MAIN's call to a same-module function is labeled without the build's module prefix, so its pipeline placement is not found (`live_root_submodule_labels_test.py`, [#379](https://github.com/JulianKemmerer/PipelineC/issues/379)) |
 
 ## Match statement coverage
