@@ -18,8 +18,7 @@ any part instead of needing a per-vendor IP core.
 pipeline stages, filter history, FIFOs and ROM requests in flight return to their initial
 state; under the default `"requested"` nothing in it resets. The blocks with their own
 `rst` argument (`make_lut_nco`, `make_log2_db`, `make_lut_atan2`) keep it for designs
-without resets; with automatic reset, pass `rst=0` explicitly (an omitted default
-argument is [#386](https://github.com/JulianKemmerer/PipelineC/issues/386)).
+without resets; with automatic reset, pass `rst=0` explicitly.
 `self_check_reset_dsp_test.py` checks this for every block family: a chain reset
 mid-traffic gives the same outputs as one held in reset until then, in native and GHDL
 simulation.

@@ -1396,7 +1396,8 @@ covered:
   `sim_assert_fail_print_test`, `main_args_sim_test`);
 - elaboration-rule, error and API tests, whose designs are rejected or whose subject is a
   call form or a naming or clock rule (`interface_type_error_test`,
-  `bit_store_error_test`, `global_wire_errors_test`, `wires_contract_test`,
+  `bit_store_error_test`, `hw_func_default_arg_error_test`, `global_wire_errors_test`,
+  `wires_contract_test`,
   `multi_rate_sim_refusal_test`,
   `clock_domains_elab_test`, `clock_api_unit_test`, `global_inst_api_unit_test`,
   `factory_main_api_unit_test`, `factory_main_elab_test`, `global_inst_elab_test`,

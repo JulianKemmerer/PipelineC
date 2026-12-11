@@ -840,6 +840,9 @@ add(a=x, b=y)
 add(x, b=y)
 ```
 
+An argument may be omitted when the parameter has a default that is an int, bool or
+string constant, as in `def add(a: uint8_t, b: uint8_t = 0)`.
+
 An unrolled loop can pick the hardware function to call from a tuple or list.
 Both the loop variable and an indexed element can provide the callable.
 Each iteration instantiates its own hardware:

@@ -5664,6 +5664,40 @@ class FuncElaborator:
                     f"'{kw.arg}'"
                 )
             bound_args.append((kw.arg, kw.value))
+        # An omitted input takes the callee's Python signature default, as native
+        # sim does. Only an int or str constant default can be lowered here; the port
+        # name is the sanitized parameter name.
+        bound_ports = {p for p, _ in bound_args}
+        missing = [p for p in callee_def.inputs if p not in bound_ports]
+        if missing:
+            live_callee = self.parser_state.pypeline_entity_callables.get(
+                callee_def.func_name
+            )
+            try:
+                sig_params = inspect.signature(inspect.unwrap(live_callee)).parameters
+            except (TypeError, ValueError):
+                sig_params = {}
+            sig_params = {
+                _pypeline_mod._sanitize_vhdl_name(n): v for n, v in sig_params.items()
+            }
+            for port_name in missing:
+                param = sig_params.get(port_name)
+                default = (
+                    param.default if param is not None else inspect.Parameter.empty
+                )
+                if type(default) not in (int, str):
+                    why = (
+                        "has no default"
+                        if default is inspect.Parameter.empty
+                        else "has a default that is not an int or str constant"
+                    )
+                    raise ElaborationError(
+                        f"call to '{callee_name}' is missing argument '{port_name}', "
+                        f"which {why}",
+                        expr,
+                    )
+                default_node = ast.copy_location(ast.Constant(value=default), expr)
+                bound_args.append((port_name, default_node))
         for port_name, arg_expr in bound_args:
             if isinstance(arg_expr, ast.Constant) and isinstance(arg_expr.value, str):
                 port_typ = callee_def.wire_to_c_type.get(port_name)

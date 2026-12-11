@@ -2090,6 +2090,13 @@ call site — not a downstream `KeyError`.
   Regression test: `keyword_call_test.py` (elab tier, `--no_synth`) — an all-keyword call, the
   same call with arguments in reversed source order, and a mixed positional+keyword call, each
   checked both for correct elaboration and (via `sim_call`) for landing on the intended port.
+- After binding, `_elab_call` fills each input still without an argument from the callee's
+  Python signature default (read from the live callable in `pypeline_entity_callables`), as
+  native sim does; the default is lowered like a literal argument. A missing argument with no
+  default, or a default that is not an int or str constant, is an `ElaborationError`
+  naming the argument (an undriven input otherwise surfaces as the same trimming `KeyError`).
+  Regression tests: `hw_func_default_arg_design.py` (`elab`) and
+  `hw_func_default_arg_error_test.py` (`elab_introspect`).
 
 **Core touchpoints.** Interfaces are library-level, but three small changes were needed:
 
