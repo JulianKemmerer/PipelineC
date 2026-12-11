@@ -48,7 +48,9 @@ COMB_TEST_FILES = [
     # comparison compiles in GHDL and agrees with native simulation.
     ("enum_int_compare_test.py", INST_DIR, []),
     # Library factories build n values of an array element type with
-    # make_array_t (#378); a wrong shape stops VHDL emission.
+    # make_array_t (#378): a shift window, a kept-data bus, a serializer ->
+    # deserializer loopback and a zero_pad deserializer. A wrong shape, or a
+    # plain 0 written to an array element, stops VHDL emission.
     ("library_factory_array_elem_test.py", INST_DIR, []),
     ("self_check_auto_pipeline_ram_target_test.py", INST_DIR, []),
     ("self_check_dsp_rom_test.py", INST_DIR, []),

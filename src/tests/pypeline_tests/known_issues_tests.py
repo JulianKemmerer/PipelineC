@@ -672,10 +672,16 @@ def get_tests() -> list:
     # (issues_inventory.md#issue-425).
     # A struct declared again in an unrolled loop keeps the previous iteration's
     # fields in hardware; a scalar declared again keeps its value in native
-    # simulation; an unannotated local bound to a wider value keeps the wider
-    # value in native simulation. One native/GHDL comparison per form, each
-    # asserting the intended answer.
-    for form in ("fresh_struct", "fresh_scalar", "wider_value"):
+    # simulation; a scalar declared without a value and read before any write
+    # is unbound in native simulation; an unannotated local bound to a wider
+    # value keeps the wider value in native simulation. One native/GHDL
+    # comparison per form, each asserting the intended answer.
+    for form in (
+        "fresh_struct",
+        "fresh_scalar",
+        "first_read_scalar",
+        "wider_value",
+    ):
         tests.append(
             Test(
                 f"local_one_type_{form}_known_issue",
@@ -703,6 +709,19 @@ def get_tests() -> list:
             "local_one_type_errors_known_issue",
             "known_issues",
             [INST_DIR / "local_one_type_test.py"],
+            expect_fail=True,
+        )
+    )
+    # #359: a value of another type written to an array or struct target (an
+    # array of another length, or a plain integer) passes elaboration, and
+    # GHDL or VHDL generation stops. Each form should be an elaboration error
+    # naming the target and its type; the fix is an error, so the module
+    # asserts each message in process (issues_inventory.md#issue-359).
+    tests.append(
+        Test(
+            "compound_target_type_known_issue",
+            "known_issues",
+            [INST_DIR / "compound_target_type_test.py"],
             expect_fail=True,
         )
     )

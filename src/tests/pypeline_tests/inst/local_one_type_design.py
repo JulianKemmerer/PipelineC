@@ -1,16 +1,21 @@
 """Known issue: a declaration executed again does not start the local fresh in
-both simulators, and an unannotated local bound to a wider value disagrees.
+both simulators, a scalar declared without a value is not zero in native
+simulation, and an unannotated local bound to a wider value disagrees.
 
-A local has one type. A declaration executed again (in a later unrolled
-iteration, or a second annotation of the same name) starts the local fresh, at
-zero or at its initializer, like the first one. A later binding without an
-annotation keeps the local's type, so an integer value is truncated to it, as
-for any typed local. Each FORM (-D FORM=...) asserts that behavior:
+A local has one type. A declaration without a value starts it at zero. A
+declaration executed again (in a later unrolled iteration, or a second
+annotation of the same name) starts the local fresh, at zero or at its
+initializer, like the first one. A later binding without an annotation keeps
+the local's type, so an integer value is truncated to it, as for any typed
+local. Each FORM (-D FORM=...) asserts that behavior:
 
 - fresh_struct: `record: pair_t` in each iteration. The hardware keeps the
   previous iteration's field write; native simulation reads zero.
 - fresh_scalar: `count: uint8_t` in each iteration. Native simulation keeps the
   previous iteration's value; the hardware reads zero.
+- first_read_scalar: `unset: uint8_t` read before any write, no loop. Native
+  simulation binds nothing and raises UnboundLocalError; the hardware reads
+  zero.
 - wider_value: `value = data` then `value = value + 128`, no loop. The hardware
   truncates to `value`'s first type, uint8_t; native simulation keeps the
   9-bit sum.
@@ -65,6 +70,9 @@ def top() -> uint16_t:
                 count = data
             else:
                 answer = count
+    elif FORM == "first_read_scalar":
+        unset: uint8_t
+        answer = unset
     elif FORM == "wider_value":
         value = data
         value = value + 128

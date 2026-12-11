@@ -3641,8 +3641,9 @@ def make_lane(b: bus4_t, i: int) -> uint8_t:
 | `.data` | `make_array_t(data_t, n)` | the N lanes of payload (`data_t[n]` for a scalar or struct) |
 | `.keep` | `uint1_t[n]` | per-lane "this lane is valid" flag |
 
-`data_t` can be any type, a struct included; with `uint8_t` it is AXI-Stream's shape. This
-layer has no `valid` bit and no end-of-transfer flag; the layers above add those.
+`data_t` can be any type, a struct or an array included; with `uint8_t` it is
+AXI-Stream's shape. This layer has no `valid` bit and no end-of-transfer flag; the
+layers above add those.
 
 ---
 
@@ -4210,6 +4211,10 @@ from stream.deserializer import make_deserializer
 ser = make_serializer(uint8_t, 13, 4)    # 13-element value -> 4-lane beats
 deser = make_deserializer(uint8_t, 4, 13)  # the inverse
 ```
+
+The first argument is the element type, which can be any type, a struct or an array
+included: `make_serializer(uint4_t[3], 5, 2)` sends values of five `uint4_t[3]` elements
+on a 2-lane bus.
 
 Both take the usual paired ports and return a callable with its complete result type at `.return_t`:
 
@@ -6002,7 +6007,7 @@ a feature discussion, or a reproducer.
 | Language | **Other `match` patterns** | Build error | Native simulation executes Python patterns. Hardware accepts value patterns, `\|` alternatives, `_` and guards (see [Control flow](#match--ifelif-chain)). | — |
 | Language | **A local first assigned inside a runtime `if` or `match`** | Build error | A name assigned in the arms of either statement, or introduced by an unannotated ternary, is unknown after it (`Unknown name`), even when every arm assigns it. Native simulation accepts it. Declare the local before the statement (see [Control flow](#if--else--hardware-mux)) | [#411](https://github.com/JulianKemmerer/PipelineC/issues/411) |
 | Language | **Casting to an `@enum` or an array type** | Not supported | Scalar int/uint and `char_t` casting, and compound (struct/`@interface`-half) casting via `@cast`/`register_cast`, are supported (see [Casting](#casting)). An array destination is rejected with a clear error. Any `state_t(...)` call inside a hardware function currently crashes with an internal `TypeError`; use the members (`state_t.RUN`) directly | [#362](https://github.com/JulianKemmerer/PipelineC/issues/362) |
-| Language | **Assigning or returning an array of a different length** | Invalid VHDL | A `uint2_t[4]` value assigned to a `uint2_t[16]` local, or returned from a function declared `-> uint2_t[16]`, is accepted. Native simulation passes the 4-element value through, and GHDL rejects the generated VHDL. Keep array lengths equal | [#359](https://github.com/JulianKemmerer/PipelineC/issues/359) |
+| Language | **Assigning or returning an array of a different length, or a plain integer, to an array or struct** | Invalid VHDL | A `uint2_t[4]` value assigned to a `uint2_t[16]` local, or returned from a function declared `-> uint2_t[16]`, is accepted. Native simulation passes the 4-element value through, and GHDL rejects the generated VHDL. Keep array lengths equal. A plain integer written to an array or struct (`x = 0`, `s.pair = 0`, `return 0`) is accepted too: the build stops while writing VHDL (`Cant support this assignment in vhdl?`), and native simulation raises a `TypeError` or `AttributeError`. For a zero, read a local declared without a value, which starts at zero | [#359](https://github.com/JulianKemmerer/PipelineC/issues/359) |
 | Language | **Arrays of `@enum` (`some_enum_t[N]`)** | Not supported | The subscript is `IntEnum` member lookup and raises `KeyError`. Wrap the enum in a `@struct` and make an array of that | [#362](https://github.com/JulianKemmerer/PipelineC/issues/362) |
 | Language | **`@enum` member names that are VHDL reserved words or port names** | Invalid VHDL | Member names are written into the VHDL unchanged (unlike locals and struct fields, which are renamed), so a member called `ON`, `OPEN`, `OUT`, `BUS`, `RELEASE`, `REGISTER`, `RANGE`, `NEXT`, `REM` or `SIGNAL` produces invalid VHDL. VHDL also ignores case, so in a function with a parameter `read_data` (or the implicit `return_output`), a member `READ_DATA` is hidden by the port. Rename the member or the parameter. Native simulation can't see this; a GHDL simulation or a synthesis run of the design can | [#358](issues_inventory.md#issue-358) |
 | Language | **Underscores in string literals** | Invalid VHDL | The literal is cut at the first `_` and loses its closing quote. The build and native simulation succeed; GHDL and synthesis tools reject the file. Use a string without `_`, or initialize the `char_t[N]` data numerically | [#356](https://github.com/JulianKemmerer/PipelineC/issues/356) |

@@ -898,10 +898,10 @@ in the directory, such as an ELF the current import loads, are preserved.
 `axis.h` conversion macros. Three design decisions are worth recording.
 
 **One algorithm, mirrored.** Both directions are a fill-index elastic buffer, not the old
-shift register: `buf: Reg[make_array_t(elem_t, buf_n)]` plus a fill count, output taken from the bottom
-`out_n` elements, input landing at `buf[fill + i]`. The sizing `buf_n = in_n + out_n - 1`
-is the exact value that makes "there is room for another input beat" and "the buffer does
-not already hold a whole output" the same condition —
+shift register: `buf: Reg[make_array_t(elem_t, buf_n)]` plus a fill count, output taken
+from the bottom `out_n` elements, input landing at `buf[fill + i]`. The sizing
+`buf_n = in_n + out_n - 1` is the exact value that makes "there is room for another input
+beat" and "the buffer does not already hold a whole output" the same condition —
 
 ```
 nbase + in_n <= buf_n   <=>   nbase <= out_n - 1   <=>   nbase < out_n
@@ -929,7 +929,13 @@ in a pure-Python module that runs during design import.
 One consequence worth noting for module authors: unkept lanes' data is explicitly zeroed
 rather than left holding stale buffer contents, because an unwritten register reads `'U'`
 in GHDL but `0` in native simulation, which would otherwise surface as a spurious
-mismatch in a cycle-by-cycle native-vs-VHDL diff.
+mismatch in a cycle-by-cycle native-vs-VHDL diff. Those zeros, and the fill of the
+deserializer's `on_eod="zero_pad"`, are element 0 of a one-element array local declared
+without a value (`zero_elems: zero_t`, with `zero_t = make_array_t(elem_t, 1)`), which
+starts at zero in both simulators for any `elem_t`. A plain `0` is not an `elem_t` when
+`elem_t` is an array ([#359](issues_inventory.md#issue-359)), and native simulation
+leaves a scalar declared without a value unbound
+([#425](issues_inventory.md#issue-425)).
 
 ---
 

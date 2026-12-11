@@ -7,7 +7,7 @@ deserializer.h`).
 Structure -- a fill-index elastic buffer, not the old shift register:
 
     buf:  Reg[make_array_t(elem_t, buf_n)]   buf_n = in_n + out_n - 1
-    fill: Reg[count_t]         elements currently held
+    fill: Reg[count_t]                       elements currently held
 
     output = the bottom out_n elements       valid <=> fill >= out_n
     input  lands at buf[fill + i]            ready <=> next_fill < out_n
@@ -139,6 +139,7 @@ def make_deserializer(
 
     buf_n = buffer_len(in_n, out_n)
     buf_t = make_array_t(elem_t, buf_n)
+    zero_t = make_array_t(elem_t, 1)  # holds on_eod="zero_pad"'s zero
     count_t = counter_t(in_n, out_n)
     packed = align == "packed"
     # How far a completed value can leave the buffer filled, in packed mode.
@@ -163,6 +164,11 @@ def make_deserializer(
         # next-state write below -- that is what lets a drain and an accept
         # share a cycle.
         cur_fill: count_t = fill
+        # on_eod="zero_pad"'s fill value. A declared array starts at zero in
+        # both simulators. A plain 0 is not an elem_t when elem_t is an array,
+        # and native simulation leaves a bare scalar local unbound
+        # (docs/issues_inventory.md#issue-425).
+        zero_elems: zero_t
         outw: out_if_t.stream_t
         for i in range(out_n):
             outw.data.frag[i] = buf[i]
@@ -225,7 +231,7 @@ def make_deserializer(
                     if (nbase < out_n) & (nbase > 0):
                         for i in range(out_n):
                             if i >= nbase:
-                                buf[i] = 0
+                                buf[i] = zero_elems[0]
                         nbase = out_n
                         o.runt = 1
                 eod_held = 1
