@@ -6,7 +6,7 @@ deserializer.h`).
 
 Structure -- a fill-index elastic buffer, not the old shift register:
 
-    buf:  Reg[elem_t[buf_n]]   buf_n = in_n + out_n - 1
+    buf:  Reg[make_array_t(elem_t, buf_n)]   buf_n = in_n + out_n - 1
     fill: Reg[count_t]         elements currently held
 
     output = the bottom out_n elements       valid <=> fill >= out_n
@@ -58,6 +58,7 @@ from pypeline import (
     NamedTuple,
     Reg,
     hw_func,
+    make_array_t,
     sim_assert,
     struct,
     uint1_t,
@@ -132,10 +133,12 @@ def make_deserializer(
     check_padding("make_deserializer", padding, in_n, out_n, "out_n")
 
     in_if_t = make_axis_interface(in_n, elem_t)
-    out_if_t = make_stream_interface(make_ndarray_fragment_t(elem_t[out_n], 1))
+    out_if_t = make_stream_interface(
+        make_ndarray_fragment_t(make_array_t(elem_t, out_n), 1)
+    )
 
     buf_n = buffer_len(in_n, out_n)
-    buf_t = elem_t[buf_n]
+    buf_t = make_array_t(elem_t, buf_n)
     count_t = counter_t(in_n, out_n)
     packed = align == "packed"
     # How far a completed value can leave the buffer filled, in packed mode.

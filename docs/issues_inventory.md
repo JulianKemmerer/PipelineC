@@ -67,7 +67,7 @@ Issues #353 and later include their reproducers in the issue itself.
 
 - `python3 src/tests/pypeline_tests/run_all.py` runs the Python suites. It accepts `-j N` and `--category …`.
 - `src/tests/c_tests/test_builds.sh "--comb --no_synth"` builds the C examples.
-- `python3 src/tests/pypeline_tests/known_issues_tests.py` runs expect-fail reproducers of known bugs, including those for [#358][i358], [#369][i369] to [#372][i372], [#376][i376], [#378][i378], [#379][i379], [#381][i381], [#383][i383], [#385][i385], [#386][i386], [#389][i389], [#391][i391], [#401][i401] to [#406][i406], [#410][i410], [#411][i411], [#416][i416] and [#428][i428] to [#432][i432]. A fixed bug shows up as XPASS.
+- `python3 src/tests/pypeline_tests/known_issues_tests.py` runs expect-fail reproducers of known bugs, including those for [#358][i358], [#369][i369] to [#372][i372], [#376][i376], [#379][i379], [#381][i381], [#383][i383], [#385][i385], [#386][i386], [#389][i389], [#391][i391], [#401][i401] to [#406][i406], [#410][i410], [#411][i411], [#416][i416] and [#428][i428] to [#432][i432]. A fixed bug shows up as XPASS.
 
 ## Ranking
 
@@ -121,7 +121,6 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 | [#406](#issue-406) | Both | `--verilator --run all` crashes, and the Verilator model ignores `sim_finish()` | Yes, Python design |
 | [#358](#issue-358) | Python | `@enum` members named like a VHDL reserved word, or like a port of a function that uses them, produce invalid VHDL | Yes, GHDL |
 | [#359](#issue-359) | Python | An array of a different length is accepted and produces invalid VHDL | Yes, GHDL |
-| [#378](#issue-378) | Python | Library factories build the wrong array shape when the element type is an array | Yes |
 | [#383](#issue-383) | Python | A `@struct` whose name starts with `signed` is converted as a VHDL `signed`, giving invalid VHDL | Yes, GHDL |
 | [#386](#issue-386) | Python | Omitting an `@hw_func` argument that has a default crashes the build | Yes |
 | [#391](#issue-391) | Python | `AUTO_PIPELINE(f, latency=2)` of a function with a variable multiply cannot realize 2 clocks | Yes |
@@ -820,16 +819,6 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 - **Where to look:** `_write_ref` (`src/PY_TO_LOGIC.py:6215`) and `_elab_return` (`:3608`) connect array wires without comparing their types.
 - **Reproduce:** in the issue.
 - **Workaround:** keep array lengths equal.
-
-### Issue #378
-
-**[library factories build the wrong array shape when the element type is an array][i378]**
-
-- **Front ends:** Python.
-- **What happens:** library factories that make "n values of the caller's type" write `elem_t[n]`, assuming it means n copies of `elem_t`. Pypeline arrays follow C order on purpose (`T[A][B]` is C's `T x[A][B]`, indexed like a Python list of lists), so when `elem_t` is itself an array, `elem_t[n]` adds the innermost dimension instead. The bug is in the factories, not the array order: `make_shift_into_top(uint2_t[4], 3)` declares `uint2_t[4][3]` (four `uint2_t[3]` values) instead of `uint2_t[3][4]`. Native simulation passes the values through and gives the intended result. VHDL emission stops with `Unhandled array assignment vhdl type resolve: uint2_t drives uint2_t`. Scalar and struct element types are not affected.
-- **Where to look:** `make_shift_into_top` (`include/pypeline/axi/axis.py:239`), `make_kept_data_bus_t` (`include/pypeline/kept_data_bus.py:14`), and the fragment and buffer types of `make_serializer` (`include/pypeline/stream/serializer.py:87`, `:91`) and `make_deserializer` (`include/pypeline/stream/deserializer.py:135`, `:138`), which declare the same shapes. `make_array_t(elem_t, n)` builds the intended type; AUTO_FSM's operand mux had this bug and uses it now. Elaboration does not catch the mismatch because of [#359][i359].
-- **Reproduce:** `python3 src/tests/pypeline_tests/known_issues_tests.py -k library_factory_array_elem` (XFAIL while the bug is present; needs GHDL). The design is `src/tests/pypeline_tests/inst/library_factory_array_elem_design.py`. Changing `make_shift_into_top` and `make_kept_data_bus_t` to `make_array_t` makes it pass in GHDL.
-- **Workaround:** wrap the array in an `@struct` and pass the struct as the element type.
 
 ### Issue #383
 

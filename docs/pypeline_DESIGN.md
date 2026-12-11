@@ -898,7 +898,7 @@ in the directory, such as an ELF the current import loads, are preserved.
 `axis.h` conversion macros. Three design decisions are worth recording.
 
 **One algorithm, mirrored.** Both directions are a fill-index elastic buffer, not the old
-shift register: `buf: Reg[elem_t[buf_n]]` plus a fill count, output taken from the bottom
+shift register: `buf: Reg[make_array_t(elem_t, buf_n)]` plus a fill count, output taken from the bottom
 `out_n` elements, input landing at `buf[fill + i]`. The sizing `buf_n = in_n + out_n - 1`
 is the exact value that makes "there is room for another input beat" and "the buffer does
 not already hold a whole output" the same condition —

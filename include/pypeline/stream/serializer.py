@@ -42,6 +42,7 @@ from pypeline import (
     NamedTuple,
     Reg,
     hw_func,
+    make_array_t,
     struct,
     uint1_t,
 )
@@ -84,11 +85,13 @@ def make_serializer(elem_t, in_n, out_n, align="beat", padding="pad"):
     check_choice("make_serializer", "align", align, ALIGN_MODES)
     check_padding("make_serializer", padding, in_n, out_n, "in_n")
 
-    in_if_t = make_stream_interface(make_ndarray_fragment_t(elem_t[in_n], 1))
+    in_if_t = make_stream_interface(
+        make_ndarray_fragment_t(make_array_t(elem_t, in_n), 1)
+    )
     out_if_t = make_axis_interface(out_n, elem_t)
 
     buf_n = buffer_len(in_n, out_n)
-    buf_t = elem_t[buf_n]
+    buf_t = make_array_t(elem_t, buf_n)
     count_t = counter_t(in_n, out_n)
     per_value_eod = align == "beat"
 
