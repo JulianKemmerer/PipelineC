@@ -840,7 +840,7 @@ add(a=x, b=y)
 add(x, b=y)
 ```
 
-An argument may be omitted when the parameter has a default that is an int, bool or
+An argument may be omitted when the parameter has a default that is an int or
 string constant, as in `def add(a: uint8_t, b: uint8_t = 0)`.
 
 An unrolled loop can pick the hardware function to call from a tuple or list.

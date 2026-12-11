@@ -45,7 +45,7 @@ def get_tests() -> list:
             cmd=[INST_DIR / "bit_store_error_test.py"],
         )
     )
-    # An omitted @hw_func argument with no int/bool/str default is an
+    # An omitted @hw_func argument with no int/str default is an
     # ElaborationError naming it (issue #386), not a KeyError in trimming.
     tests.append(
         Test(
