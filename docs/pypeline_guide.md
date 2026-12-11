@@ -649,10 +649,10 @@ keeps `a`'s width. A declaration that runs again, such as one inside an unrolled
 repeats the type and starts the local again at zero or at its initializer.
 
 > ⚠ **Not everywhere yet:** an unannotated local assigned a wider value, a repeated
-> declaration with no initializer, and a local assigned a value of another struct type
-> behave differently in native simulation and in hardware. Annotate a local whose value
-> can grow, give a repeated declaration an initializer, and use a new name for a value of
-> another type. See
+> struct declaration with no initializer, and a local assigned a value of another struct
+> type behave differently in native simulation and in hardware. Annotate a local whose
+> value can grow, give a repeated struct declaration an initializer, and use a new name
+> for a value of another type. See
 > [#425](issues_inventory.md#issue-425).
 
 ### Control flow

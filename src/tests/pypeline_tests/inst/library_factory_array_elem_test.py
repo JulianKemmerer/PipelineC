@@ -20,9 +20,10 @@ cannot hide in a square shape:
   * an on_eod="zero_pad" deserializer fed a full value and then a short
     packet. It must zero the short value's missing elements, which still hold
     the full value's; a uint8_t one fed the same beats is the control.
-Both zero writes read a zero-initialized one-element array of elem_t: a plain
-0 written to an array-typed element stops VHDL emission ("Cant support this
-assignment in vhdl?") and native simulation (a TypeError), #359.
+Both zero writes read a local of elem_t declared without a value, which starts
+at zero for any elem_t (the control's is a uint8_t): a plain 0 written to an
+array-typed element stops VHDL emission ("Cant support this assignment in
+vhdl?") and native simulation (a TypeError), #359.
 
 Registered in native_vs_vhdl_sim_tests.py (needs GHDL).
 """

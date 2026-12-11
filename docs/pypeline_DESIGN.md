@@ -930,12 +930,10 @@ One consequence worth noting for module authors: unkept lanes' data is explicitl
 rather than left holding stale buffer contents, because an unwritten register reads `'U'`
 in GHDL but `0` in native simulation, which would otherwise surface as a spurious
 mismatch in a cycle-by-cycle native-vs-VHDL diff. Those zeros, and the fill of the
-deserializer's `on_eod="zero_pad"`, are element 0 of a one-element array local declared
-without a value (`zero_elems: zero_t`, with `zero_t = make_array_t(elem_t, 1)`), which
-starts at zero in both simulators for any `elem_t`. A plain `0` is not an `elem_t` when
-`elem_t` is an array ([#359](issues_inventory.md#issue-359)), and native simulation
-leaves a scalar declared without a value unbound
-([#425](issues_inventory.md#issue-425)).
+deserializer's `on_eod="zero_pad"`, are a local declared without a value
+(`zero_elem: elem_t`), which starts at zero in both simulators for any `elem_t`. A plain
+`0` is not an `elem_t` when `elem_t` is an array
+([#359](issues_inventory.md#issue-359)).
 
 ---
 

@@ -92,7 +92,6 @@ def make_serializer(elem_t, in_n, out_n, align="beat", padding="pad"):
 
     buf_n = buffer_len(in_n, out_n)
     buf_t = make_array_t(elem_t, buf_n)
-    zero_t = make_array_t(elem_t, 1)  # holds the unkept lanes' zero
     count_t = counter_t(in_n, out_n)
     per_value_eod = align == "beat"
 
@@ -112,14 +111,14 @@ def make_serializer(elem_t, in_n, out_n, align="beat", padding="pad"):
 
         cur_fill: count_t = fill
         outw: out_if_t.stream_t
-        # A declared array starts at zero in both simulators. A plain 0 is not
-        # an elem_t when elem_t is an array, and native simulation leaves a
-        # bare scalar local unbound (docs/issues_inventory.md#issue-425).
-        zero_elems: zero_t
+        # A local declared without a value starts at zero, for any elem_t. A
+        # plain 0 is not an elem_t when elem_t is an array
+        # (docs/issues_inventory.md#issue-359).
+        zero_elem: elem_t
         for i in range(out_n):
             # Zero first, then overwrite the kept prefix: unkept lanes must
             # carry a defined value, not stale buffer contents (see docstring).
-            outw.data.frag.data[i] = zero_elems[0]
+            outw.data.frag.data[i] = zero_elem
             outw.data.frag.keep[i] = 0
             if i < cur_fill:
                 outw.data.frag.data[i] = buf[i]

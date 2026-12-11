@@ -361,15 +361,11 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
   another type, or a binding of a struct or array value of another type, is an
   elaboration error naming the local and both types.
 - **What happens:** each form below differs from that. A declaration with an initializer
-  and the same type starts fresh in both simulators.
+  and the same type starts fresh in both simulators, as does a scalar declaration without
+  one.
   - `record: pair_t` with no initializer in each iteration of an unrolled loop: the
     hardware still sees the field the previous iteration wrote (GHDL reads 128, native
     simulation reads zero).
-  - `count: uint8_t` with no initializer in each iteration: native simulation keeps the
-    previous iteration's value (128), while the hardware reads zero. A second annotation
-    in straight-line code does the same.
-  - `unset: uint8_t` with no initializer, read before any write: native simulation raises
-    `UnboundLocalError`, while the hardware reads zero.
   - `value = data` then `value = value + 128`, with no annotation and no loop: the
     hardware truncates the sum to `uint8_t` (0), and native simulation keeps the 9-bit
     sum (256). Any unannotated local bound to a wider value differs this way.
@@ -386,17 +382,13 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
   wire and a new zero driver, but keeps the earlier write aliases and descendant `env`
   entries, so `record.hi` resolves to the previous iteration's write. It never compares
   the new type with an existing declaration's. `_write_ref` types each alias from the base
-  wire's type and doesn't check a struct value's type. In native simulation,
-  `_TypedAnnAssignRewriter.visit_AnnAssign` in `src/pypeline.py` leaves a scalar
-  annotation without a value unchanged, so it binds nothing: the old value stays, or, on
-  a first declaration, the name stays unbound.
-  Rule 2's cast applies only to names that have an annotation, so an unannotated local is
-  never cast to the type of its first value.
+  wire's type and doesn't check a struct value's type. In native simulation, Rule 2's cast
+  (`_TypedAnnAssignRewriter` in `src/pypeline.py`) applies only to names that have an
+  annotation, so an unannotated local is never cast to the type of its first value.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -k local_one_type -j 4`
   (all XFAIL while the bug is present).
-  - `local_one_type_fresh_struct_known_issue`, `local_one_type_fresh_scalar_known_issue`,
-    `local_one_type_first_read_scalar_known_issue` and
-    `local_one_type_wider_value_known_issue` compare native simulation with GHDL on
+  - `local_one_type_fresh_struct_known_issue` and `local_one_type_wider_value_known_issue`
+    compare native simulation with GHDL on
     [`inst/local_one_type_design.py`](../src/tests/pypeline_tests/inst/local_one_type_design.py),
     one `-D FORM=` each, and assert the intended value.
   - `local_one_type_errors_known_issue` runs
@@ -404,8 +396,8 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
     which parses the three type-change forms in process and checks that each error names
     the local and both types.
 - **Workaround:**
-  - Give a declaration that runs again, and a scalar declaration read before any write,
-    an initializer (`record: pair_t = pair_t(lo=0, hi=0)`, `count: uint8_t = 0`).
+  - Give a struct declaration that runs again an initializer
+    (`record: pair_t = pair_t(lo=0, hi=0)`).
   - Annotate a local whose value can grow (`value: uint8_t = data`), so that both
     simulators truncate.
   - For a value of another type, use another name or a field of a declared results
@@ -825,7 +817,7 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
   - A plain integer: `x = 0` or `x: uint4_t[3] = 0` for an array local, `a[1] = 0` for an array-typed element, `s = 0` for a struct local, `h.pair = 0` for a struct field, `r = 0` for a `Reg` of an array, or `return 0` from a function declared `-> uint4_t[3]`. Elaboration passes, and VHDL generation exits with `Cant support this assignment in vhdl?`. Native simulation raises a `TypeError` or `AttributeError`, at the write or at a later read, that names neither the target nor its type.
 - **Where to look:** `_write_ref` (`src/PY_TO_LOGIC.py:6215`) and `_elab_return` (`:3608`) connect the value's wire to the target without comparing their types. A scalar driving an array or struct then reaches the last branch of `VHDL.py`'s assignment writer, which prints the message above.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t compound_target_type_known_issue -j 1` (XFAIL while the bug is present). [`inst/compound_target_type_test.py`](../src/tests/pypeline_tests/inst/compound_target_type_test.py) parses each form in process and asserts an error naming the target and its type.
-- **Workaround:** keep array lengths equal. For a zero of an array or struct type, read a local declared without a value, which starts at zero (`zero: pair_t`, then `s = zero`). When the type may also be a scalar, as in a library factory, declare a one-element array of it (`make_array_t(T, 1)`) and read element 0: a scalar declared without a value is not zero in native simulation ([#425][i425]). `make_serializer` and `make_deserializer` zero their lanes that way.
+- **Workaround:** keep array lengths equal. For a zero of an array or struct type, read a local declared without a value, which starts at zero for any type (`zero: pair_t`, then `s = zero`). A library factory can zero a value of the caller's type that way: `make_serializer` and `make_deserializer` zero their lanes with `zero_elem: elem_t`.
 
 ### Issue #383
 
@@ -1091,12 +1083,12 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 **[`--mode raw` native simulation crashes on struct and array locals][i415]**
 
 - **Front ends:** Python, native simulation only, and only `--mode raw`.
-- **What happens:** raw mode (`SIM_RAW_INTS`) skips `_TypedAnnAssignRewriter`, which zero-initializes a bare struct or array declaration and turns a field or element write into an update of the whole value. Without it:
-  - `o: pair_t` or `arr: uint8_t[4]` binds no name, so the first `o.lo = x`, `arr[1] = x` or `return o` raises `UnboundLocalError`;
+- **What happens:** raw mode (`SIM_RAW_INTS`) skips `_TypedAnnAssignRewriter`, which zero-initializes a declaration without a value and turns a field or element write into an update of the whole value. Without it:
+  - `o: pair_t`, `arr: uint8_t[4]` or `unset: uint8_t` binds no name, so the first `o.lo = x`, `arr[1] = x`, `return o` or read of `unset` raises `UnboundLocalError`. A scalar declared again, in a later iteration of a loop, keeps its earlier value;
   - `o: pair_t = pair_t(lo=1, hi=2)` then `o.lo = x` raises `AttributeError: can't set attribute`, because a `NamedTuple` field can't be assigned. A string-subscript store such as
     `o['lo'] = x` raises `TypeError` for the same immutable record.
 
-  Strict and loose modes run all four. Library code uses the first form, so raw mode can't run a design that calls `make_stream_fifo` (`stream_fifo` declares `o: stream_fifo_t`).
+  Strict and loose modes run all five. Library code uses the first form, so raw mode can't run a design that calls `make_stream_fifo` (`stream_fifo` declares `o: stream_fifo_t`).
 - **Where to look:** `_build_reg_sim_func` in `src/pypeline.py` (`if not SIM_RAW_INTS:` around `_TypedAnnAssignRewriter`) and [Raw Mode Detail](pypeline_sim_DESIGN.md#raw-mode-detail). Keeping the rewriter's zero-initialization and whole-value field and element writes in raw mode, and skipping only its casts, is the likely fix.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t raw_mode_compound_local_known_issue -j 1` (XFAIL while the bug is present). `inst/raw_mode_compound_local_test.py` has one test per form. Once it passes, also add `"raw"` to the `stateless_caller_sim_state` modes in `native_sim_tests.py`.
 - **Workaround:** `--mode loose`, which keeps the rewriter and skips only the width masking.

@@ -447,8 +447,9 @@ Regression test: `src/tests/pypeline_tests/inst/struct_ctor_narrow_test.py`.
 ### `_TypedAnnAssignRewriter` — Truncation at Every Typed Assignment
 
 An `ast.NodeTransformer` applied by `_build_reg_sim_func` to the function body AST.
-Rules 1–2 cast typed writes, Rules 3–4 handle struct/array locals and registers, Rule 5
-lowers augmented assignment onto Rules 2/4 and Rule 6 tracks typed parameters like locals.
+Rules 1–2 cast typed writes, Rule 3 zeroes locals declared without a value, Rules 3b–4
+handle struct/array locals and registers, Rule 5 lowers augmented assignment onto Rules 2/4
+and Rule 6 tracks typed parameters like locals.
 Rule 7 rewrites integer bit stores. Rule 8 handles field names supplied by an expression.
 
 **Rule 1 — Annotated assignment** (`AnnAssign` with value, scalar int type):
@@ -465,8 +466,8 @@ array = expr     →    array = _sim_cast_deep(expr, declared_type)
 
 Rule 2 covers loop-body re-assignments like `t = t + d` where `t: int16_t` was declared
 earlier — matching hardware where a signal's type is fixed at declaration and every write
-truncates. Bare declarations (`var: T` with no RHS) register `var`'s type for Rule 2 without
-generating an assignment.
+truncates. Bare declarations (`var: T` with no RHS) register `var`'s type for Rule 2, and
+Rule 3 binds them to zero.
 
 **This is the simulation-side mirror of the real elaborator's per-write width
 reconciliation** — see [`PY_TO_LOGIC_DESIGN.md`'s "Reassigning a Different Width"
@@ -504,27 +505,34 @@ top-to-bottom so declarations always precede uses in well-structured hardware co
 `__sim_ann_{lineno}_{col_offset}__` is a unique name per rewrite site; the ctype object is
 injected into the compiled function's `__globals__` at decoration time.
 
-**Rule 3 — Bare struct/array local declarations** (`AnnAssign`, no value, compound type):
+**Rule 3 — Bare local declarations** (`AnnAssign`, no value, scalar, struct or array type):
 
 ```python
+count: uint8_t     →    count = _make_sim_zero(uint8_t)
 rv: my_struct_t    →    rv = _make_sim_zero(my_struct_t)
 rv: keep_t          →    rv = _make_sim_zero(keep_t)        # keep_t = uint1_t[n]
 ```
 
-A bare struct or array declaration with no value binds no name in plain Python (`x: T`
-alone is annotation-only), so the canonical PipelineC idiom carried over into pypeline —
+A bare declaration with no value binds no name in plain Python (`x: T` alone is
+annotation-only), so the canonical PipelineC idiom carried over into pypeline —
 `rv: T` then field/index writes — raised `UnboundLocalError` on first use under simulation,
 even though the same source elaborates fine through the real AST elaborator
-(`PY_TO_LOGIC.py`, which has no such gap; see [`PY_TO_LOGIC_DESIGN.md`](PY_TO_LOGIC_DESIGN.md)).
-Rule 3 closes that gap by zero-initializing the variable, exactly mirroring how `Reg[T]`
-bare declarations are zero-initialized (see [`Reg[T]` Simulation](#regt-simulation--stateful-registers-across-clock-cycles)
+(`PY_TO_LOGIC.py`, whose `FuncElaborator._declare_var` drives a declared local from a zero
+constant; see [`PY_TO_LOGIC_DESIGN.md`](PY_TO_LOGIC_DESIGN.md)). A scalar read before any
+write raised the same error, and a scalar declared again (in a later iteration of a loop, or
+by a second annotation) kept its earlier value, where the hardware reads zero.
+Rule 3 closes that gap by zero-initializing the variable each time the declaration runs,
+exactly mirroring how `Reg[T]` bare declarations are zero-initialized (see
+[`Reg[T]` Simulation](#regt-simulation--stateful-registers-across-clock-cycles)
 below). `var: T = value` deep-casts the initializer and tracks the variable for
 later writes (Rules 2 and 4).
 
 `_is_compound_pypeline_type(ctype)` distinguishes struct (`hasattr(ctype, "_fields")`) and
-array (`hasattr(ctype, "_ctype_name") and "[" in ctype._ctype_name`) annotations from
-`Wire[T]`/`Input[T]`/`Output[T]` descriptor objects, none of which carry either attribute, so
-those continue to fall through to their own dedicated handling untouched. `Reg[T]`/`Feedback[T]`
+array (`hasattr(ctype, "_ctype_name") and "[" in ctype._ctype_name`) annotations, and
+`_is_scalar_pypeline_int(ctype)` scalar integer and `@enum` annotations, from
+`Wire[T]`/`Input[T]`/`Output[T]` descriptor objects, which match neither, so
+those continue to fall through to their own dedicated handling untouched. Annotations that
+are not Pypeline types (`x: int`) also match neither and are left as written. `Reg[T]`/`Feedback[T]`
 are also wrapper objects with neither attribute, but their `inner_ctype` is checked separately —
 see Rule 3b below — so a compound-typed register/feedback wire is tracked too.
 
@@ -738,7 +746,7 @@ hardware functions (including `make_*` factory-produced ones) must carry `@hw_fu
 that accept a caller-supplied `func` and then *call* it from inside their own `@hw_func`
 body — `make_auto_pipeline`, `make_stream_multi_cycle`, `make_stream_auto_pipeline` — must have
 `func` itself already `@hw_func`-decorated, or `func`'s own `Reg[T]`/`Feedback[T]`/bare
-struct-array locals silently fall through the gap above and raise `UnboundLocalError`
+locals silently fall through the gap above and raise `UnboundLocalError`
 deep inside `sim_call` (a confusing failure far from its cause). `_sim_type_wrap`/`hw_func`
 sets `wrapper._is_hw_func = True` on the wrapper it returns; `is_hw_func(func)` reads that
 marker (`pypeline.py`, next to `hw_arg_types`/`hw_return_type`). Each of these three
@@ -922,7 +930,7 @@ function body and compiles it via `exec`. Returns `(transformed_fn_or_None, has_
    the same body — e.g. `MC = MULTI_CYCLE[32]` then `data0: Reg[my_struct_t, MC.start]`: `MC`
    is a per-call local, not a module global or closure variable, so a bare `eval(..., _eval_ns)`
    raises `NameError` and the register would be silently skipped (`has_state` would come back
-   `False`, leaving the same `UnboundLocalError` Rule 3 above fixes for bare struct/array
+   `False`, leaving the same `UnboundLocalError` Rule 3 above fixes for bare
    locals — but for the register itself). The walk accumulates a `_local_const_ns` dict in
    parallel: for every plain `Assign` to a single `Name` target encountered before the current
    statement, it tries to eval the RHS against `{**_eval_ns, **_local_const_ns}` and stores the
@@ -1271,7 +1279,7 @@ conditionals always evaluating true regardless of the real bit (Python `~0`/`~1`
 truthy on plain ints; only a 1-bit-masked `SimVal` alternates correctly).
 
 `_make_sim_zero` is also used directly by `_TypedAnnAssignRewriter` Rule 3 (above) to
-zero-initialize bare struct/array **local variables**, not just `Reg[T]` defaults — the two
+zero-initialize bare **local variables**, not just `Reg[T]` defaults — the two
 share one implementation since both need the same "default value for this ctype" behavior.
 
 `sim_reset()` clears `_sim_reg_state`. The first `_sim_reg_read` after reset returns the
@@ -2869,9 +2877,9 @@ When `SIM_RAW_INTS=True`, three decoration-time changes are made:
 
 2. **`_TypedAnnAssignRewriter` skipped** — the AST rewriter that injects `_sim_cast(expr, T)`
    around typed local assignments is not applied. Generated sim body runs with plain
-   Python assignments. The rewriter also zero-initializes bare struct and array
-   declarations (Rule 3) and turns their field and element writes into whole-value updates,
-   so in raw mode `o: pair_t` binds no name and `o.lo = x` fails
+   Python assignments. The rewriter also zero-initializes bare declarations (Rule 3) and
+   turns struct and array field and element writes into whole-value updates, so in raw mode
+   `o: pair_t` and `count: uint8_t` bind no name and `o.lo = x` fails
    ([#415](issues_inventory.md#issue-415)).
 
 3. **`SimVal` arithmetic returns plain `int`** — all arithmetic dunder methods return a plain
@@ -2925,9 +2933,10 @@ One trap when writing a design that will be diffed against real VHDL:
   installs the built counts before the design import (and restarts construction ordinals,
   `pypeline.RESET_AUTO_MULTI_CYCLE_TRACKING`), so the handshake counts the constrained cycles.
 - **Feedback wires (`Feedback[T]`)** — supported via convergence loop; functions must carry `@hw_func`.
-- **Bare struct/array locals** (`rv: my_struct_t` / `rv: uint1_t[n]`, no initializer, followed
-  by `rv.field = ...` / `rv[i] = ...`) — supported (`_TypedAnnAssignRewriter` Rules 3-4,
-  `_make_sim_zero`, `_sim_lens_set` above); functions must carry `@hw_func` (or `@MAIN`), same
+- **Bare locals** (`count: uint8_t`, or `rv: my_struct_t` / `rv: uint1_t[n]` followed
+  by `rv.field = ...` / `rv[i] = ...`, no initializer) — supported, starting at zero each
+  time the declaration runs (`_TypedAnnAssignRewriter` Rules 3-4, `_make_sim_zero`,
+  `_sim_lens_set` above); functions must carry `@hw_func` (or `@MAIN`), same
   as `Reg[T]`/`Feedback[T]`.
 - **Global wires (`Wire[T]`, `Input[T]`, `Output[T]`)** — supported via `pypeline_sim.py`;
   multi-file designs supported (`_discover_wire_names` recursively scans *every* imported

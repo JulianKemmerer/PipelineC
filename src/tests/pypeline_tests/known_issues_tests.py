@@ -381,9 +381,9 @@ def get_tests() -> list:
         )
     )
     # Raw-mode native sim (SIM_RAW_INTS) skips _TypedAnnAssignRewriter, so a
-    # bare struct or array local is unbound and a struct field write raises
-    # AttributeError; strict and loose run them. The module exits nonzero
-    # while the bug is present. Issue TBD.
+    # bare struct, array or scalar local is unbound and a struct field write
+    # raises AttributeError; strict and loose run them. The module exits
+    # nonzero while the bug is present (issues_inventory.md#issue-415).
     tests.append(
         Test(
             name="raw_mode_compound_local_known_issue",
@@ -671,17 +671,11 @@ def get_tests() -> list:
     # A local has one type, and a declaration executed again starts it fresh
     # (issues_inventory.md#issue-425).
     # A struct declared again in an unrolled loop keeps the previous iteration's
-    # fields in hardware; a scalar declared again keeps its value in native
-    # simulation; a scalar declared without a value and read before any write
-    # is unbound in native simulation; an unannotated local bound to a wider
-    # value keeps the wider value in native simulation. One native/GHDL
-    # comparison per form, each asserting the intended answer.
-    for form in (
-        "fresh_struct",
-        "fresh_scalar",
-        "first_read_scalar",
-        "wider_value",
-    ):
+    # fields in hardware; an unannotated local bound to a wider value keeps the
+    # wider value in native simulation. One native/GHDL comparison per form,
+    # each asserting the intended answer. The scalar forms pass, in
+    # native_vs_vhdl_sim's local_scalar_zero_test.py.
+    for form in ("fresh_struct", "wider_value"):
         tests.append(
             Test(
                 f"local_one_type_{form}_known_issue",

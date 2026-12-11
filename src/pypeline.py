@@ -10607,14 +10607,17 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
     converted to Expr(Call) nodes by that pass, so this rewriter only sees non-wire
     annotations.
 
-    A third rule handles bare struct/array locals (the canonical `rv: T` then
-    `rv.field = ...` / `rv[i] = ...` idiom carried over from C PipelineC):
-    3. `var: struct_or_array_type` (no value)  →  `var = _make_sim_zero(T)`, so the
-       name is bound to a zero-valued instance instead of raising UnboundLocalError.
-    4. `var.field = expr` / `var[i] = expr` (and nested chains thereof) where `var` was
-       declared via rule 3 (or via `var: T = ...`)  →  `var = _sim_lens_set(var,
-       [path...], expr)`, since struct instances are immutable NamedTuples and can't
-       be mutated with plain attribute assignment.
+    A third rule handles locals declared without a value (the canonical `rv: T` then
+    `rv.field = ...` / `rv[i] = ...` idiom carried over from C PipelineC, and a
+    scalar `count: uint8_t`):
+    3. `var: T` (no value; T a scalar, struct or array type)  →  `var =
+       _make_sim_zero(T)`, so the name is bound to a zero value instead of raising
+       UnboundLocalError, and a declaration executed again (in a later iteration of
+       a loop) starts the local at zero, as in hardware.
+    4. `var.field = expr` / `var[i] = expr` (and nested chains thereof) where `var` is
+       a struct or array local declared via rule 3 (or via `var: T = ...`)  →  `var =
+       _sim_lens_set(var, [path...], expr)`, since struct instances are immutable
+       NamedTuples and can't be mutated with plain attribute assignment.
 
     Reg[T]/Feedback[T] descriptor objects carry neither `_fields` nor `_ctype_name`
     themselves, but when their `inner_ctype` is a struct/array, the variable is
@@ -10844,7 +10847,14 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
         # Always record: bare `var: T` declarations also type subsequent plain assigns.
         self._declared_types[node.target.id] = ann_val
         if node.value is None:
-            return node  # declaration-only: type recorded, nothing to rewrite
+            # Rule 3 for a scalar: zero, read before any write or declared
+            # again in a later loop iteration, as in hardware.
+            self.modified = True
+            new_node = _ast.Assign(
+                targets=[node.target],
+                value=self._make_zero_call(ann_val, node),
+            )
+            return _ast.copy_location(new_node, node)
         new_node = _ast.Assign(
             targets=[node.target],
             value=self._make_cast(node.value, ann_val, node),
