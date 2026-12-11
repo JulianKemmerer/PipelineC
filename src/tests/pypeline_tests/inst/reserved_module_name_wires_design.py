@@ -1,4 +1,4 @@
-"""Fixture for reserved_module_name_design.py, which imports this module under
+"""Fixture for reserved_module_name_test.py, which imports this module under
 the name `bus`, a VHDL reserved word (#431)."""
 
 from typing import NamedTuple

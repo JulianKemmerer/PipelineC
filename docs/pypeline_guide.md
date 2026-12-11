@@ -541,9 +541,11 @@ too: `@MAIN(name="top0")`, `@MAIN(100.0, name="top0")`.
   error: call the factory once per `@MAIN`.
 
 **Wires.** A made `@MAIN` uses global wires like any function. It can use the wires
-declared in its function's own module, and `module.w` for a module that module imports.
-So a factory in a library cannot reach the wires of the design that calls it. Write such
-a factory in the design's own module.
+declared in its function's own module, `module.w` for a module that module imports, and
+the wires of a module the factory is given (`make_writer(ports)`, then `module.w` in the
+body; see [`Wire[T]`](#wiret--shared-combinational-signal)). So a factory in a library
+reaches the wires of the design that calls it only through a module the design passes
+it, or is written in the design's own module.
 
 **Simulation.** Native simulation runs every `@MAIN`, including made ones. Each keeps its
 own registers and [`@sim_model`](#sim_model--python-simulation-models-for-hardware-functions)
@@ -681,6 +683,9 @@ def abs_val(x: int32_t) -> int32_t:
 > build stops with `Unknown name`. Native simulation accepts it. Write
 > `result: int32_t` (or `result: int32_t = x`, as above) first. A ternary that
 > introduces a name, `out = a if c else b`, needs its annotation for the same reason.
+> When the arms assign constants instead (`k = 3` and `k = 4`, or `k = 3 if c else 4`),
+> the build doesn't stop: the hardware always holds the last arm's constant, while
+> native simulation follows the condition. Declaring `k: uint8_t` first fixes this too.
 > See [#411](issues_inventory.md#issue-411).
 
 #### `match` → `if`/`elif` chain
@@ -2396,6 +2401,11 @@ Rules:
   annotated local, a loop variable, ...), and neither can the name of an imported module
   that declares wires; that is an error. Other files can use the name freely and reach
   the wire as `module.w`.
+- `module` can be any Python value holding the module: a closure variable (a factory
+  given the module), a tuple element (`MODULES[0].w`), a loop variable
+  (`for m in MODULES: m.w = x`) or a local assigned one (`m = MODULES[0]`). Hardware
+  can't pick a module by a run-time condition, so assigning one inside a runtime `if` or
+  ternary is an error: write each module's wire in its own branch instead.
 - Unpacking assignment writes wires like any other assignment:
   `w, count = x, count + 1`.
 
@@ -2637,7 +2647,7 @@ the function.
 |---|---|---|
 | argument `a` | `alu0.a` | your functions |
 | the return value | `alu0.out` | the instance |
-| an [interface port](#bidirectional-ports-interface) `x_if`: a `.fwd_t` or `.fb_t` argument plus the return field of the same name | `alu0.x_if`, one field holding both halves (`.stream` and `.ready` for a stream) | an input port: your functions drive the feedforward half and the instance the reverse half (`.ready`); an output port the other way round |
+| an [interface port](#bidirectional-ports-interface) `x_if`: a `.fwd_t` or `.fb_t` argument plus the return field of the same name | `alu0.x_if`, one field holding both halves (`.stream` and `.ready` for a stream; a field that is itself an interface holds both of its halves too, `alu0.x_if.wr_req.ready`) | an input port: your functions drive the feedforward half and the instance the reverse half (`.ready`), leaf by leaf through nested interfaces; an output port the other way round |
 | a plain field of a returned port bundle, such as an `idle` flag next to stream ports | `alu0.idle` | the instance |
 
 A stream module is an instance with its stream ports as fields:
@@ -4005,6 +4015,13 @@ def drive_in():
 def drive_ready():
     encrypt_pipeline_in_if.ready = ...    # written by another
 ```
+
+An array of an interface works the same way: `chans: Wire[chan_if_t[2]]` is two such
+wires, `chans[0].stream` and `chans[0].ready` and so on, at any number of dimensions.
+So does an interface whose fields are interfaces: each nested field holds both of its
+halves. With `bus_if_t` holding `wr_req: req_if_t` and `chans: req_if_t[2]`, a
+`bus: Wire[bus_if_t]` has `bus.wr_req.stream`, `bus.wr_req.ready`, `bus.chans[1].ready`
+and so on, and each can have its own writer.
 
 ### Array ports: fan-out
 
@@ -6005,7 +6022,7 @@ a feature discussion, or a reproducer.
 | Language | **Iterating a `set`/`frozenset` in a `for` loop** | Not supported | Its order can change from run to run; iterate `sorted(...)` of it. Other iterables are fine | — |
 | Language | **Bit index from a hardware signal (`x[i]`)** | Not supported | Bit positions must be compile-time constants. A hardware index currently crashes the elaborator with `ValueError: substring not found` instead of a clear error. Split the value into bits first, `bits: uint1_t[32] = uint_to_array_le(x, 1)`, then index `bits[i]` (see [Built-in bit helpers](#built-in-bit-helpers)) | [#362](https://github.com/JulianKemmerer/PipelineC/issues/362), [#323](https://github.com/JulianKemmerer/PipelineC/discussions/323) |
 | Language | **Other `match` patterns** | Build error | Native simulation executes Python patterns. Hardware accepts value patterns, `\|` alternatives, `_` and guards (see [Control flow](#match--ifelif-chain)). | — |
-| Language | **A local first assigned inside a runtime `if` or `match`** | Build error | A name assigned in the arms of either statement, or introduced by an unannotated ternary, is unknown after it (`Unknown name`), even when every arm assigns it. Native simulation accepts it. Declare the local before the statement (see [Control flow](#if--else--hardware-mux)) | [#411](https://github.com/JulianKemmerer/PipelineC/issues/411) |
+| Language | **A local first assigned inside a runtime `if` or `match`** | Build error, or wrong hardware for constants | A name assigned in the arms of either statement, or introduced by an unannotated ternary, is unknown after it (`Unknown name`), even when every arm assigns it. When the arms assign constants, it silently holds the last arm's constant. Native simulation follows the condition. Declare the local before the statement (see [Control flow](#if--else--hardware-mux)) | [#411](https://github.com/JulianKemmerer/PipelineC/issues/411) |
 | Language | **Casting to an `@enum` or an array type** | Not supported | Scalar int/uint and `char_t` casting, and compound (struct/`@interface`-half) casting via `@cast`/`register_cast`, are supported (see [Casting](#casting)). An array destination is rejected with a clear error. Any `state_t(...)` call inside a hardware function currently crashes with an internal `TypeError`; use the members (`state_t.RUN`) directly | [#362](https://github.com/JulianKemmerer/PipelineC/issues/362) |
 | Language | **Assigning or returning an array of a different length, or a plain integer, to an array or struct** | Invalid VHDL | A `uint2_t[4]` value assigned to a `uint2_t[16]` local, or returned from a function declared `-> uint2_t[16]`, is accepted. Native simulation passes the 4-element value through, and GHDL rejects the generated VHDL. Keep array lengths equal. A plain integer written to an array or struct (`x = 0`, `s.pair = 0`, `return 0`) is accepted too: the build stops while writing VHDL (`Cant support this assignment in vhdl?`), and native simulation raises a `TypeError` or `AttributeError`. For a zero, read a local declared without a value, which starts at zero | [#359](https://github.com/JulianKemmerer/PipelineC/issues/359) |
 | Language | **Arrays of `@enum` (`some_enum_t[N]`)** | Not supported | The subscript is `IntEnum` member lookup and raises `KeyError`. Wrap the enum in a `@struct` and make an array of that | [#362](https://github.com/JulianKemmerer/PipelineC/issues/362) |

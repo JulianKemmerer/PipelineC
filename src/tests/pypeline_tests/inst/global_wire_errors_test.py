@@ -9,8 +9,11 @@ sys.path.insert(
 import PY_TO_LOGIC
 
 # In-process regression tests for the global Wire[T]/Output[T] error paths
-# introduced alongside multi-writer split-field driving: each design below is
-# written to its own temp .py file and parsed directly via PY_TO_LOGIC.PARSE_FILE
+# introduced alongside multi-writer split-field driving, and for the errors of
+# wires reached through a module held in a Python value (a module picked by a
+# runtime `if`, a write the pre-scan missed): each design below is
+# written to its own temp .py file (beside a module declaring wires, for the
+# module cases) and parsed directly via PY_TO_LOGIC.PARSE_FILE
 # (not through the pypelinec CLI), since the check is "which ElaborationError is
 # raised", mirroring pylist_value_context_error_test.py's in-process pattern.
 # PARSE_FILE evicts its own per-parse caches/sys.modules on every call (see
@@ -32,8 +35,21 @@ class point_t(NamedTuple):
 REPO_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
 
 
-def _parse(src, name):
+# A module declaring a wire, for the designs that reach it through a value
+_PORTS_MODULE = """
+from pypeline import Wire, uint8_t
+
+port: Wire[uint8_t]
+"""
+
+
+def _parse(src, name, ports_module=None):
+    """Parse src as file name; ports_module names a module written beside it
+    from _PORTS_MODULE."""
     with tempfile.TemporaryDirectory(prefix="global_wire_errors_test_") as tmpdir:
+        if ports_module is not None:
+            with open(os.path.join(tmpdir, f"{ports_module}.py"), "w") as f:
+                f.write(_PORTS_MODULE)
         path = os.path.join(tmpdir, name)
         with open(path, "w") as f:
             f.write(_HEADER.format(repo_root=os.path.abspath(REPO_ROOT)))
@@ -41,9 +57,9 @@ def _parse(src, name):
         return PY_TO_LOGIC.PARSE_FILE(path)
 
 
-def _expect_elaboration_error(src, name, must_contain):
+def _expect_elaboration_error(src, name, must_contain, ports_module=None):
     try:
-        _parse(src, name)
+        _parse(src, name, ports_module)
     except PY_TO_LOGIC.ElaborationError as e:
         msg = str(e)
         for token in must_contain:
@@ -302,6 +318,66 @@ def writer_b():
     print("unrolled_loop_precision_test.py PASS (no error, as expected)")
 
 
+def test_module_picked_at_run_time_rejected():
+    # Hardware can't pick a module by a run-time condition. A runtime `if`
+    # binding a module would leave the name holding the module of the arm
+    # elaborated last (the else arm), while native simulation picks per cycle:
+    # each form is an ElaborationError naming the binding.
+    for form, body in (
+        (
+            "if",
+            """
+    if sel:
+        m = ports
+    else:
+        m = other
+""",
+        ),
+        ("ternary", "    m = ports if sel else other\n"),
+    ):
+        src = (
+            """
+import gwe_pick_ports as ports
+import gwe_pick_ports as other
+
+@MAIN
+def writer(sel: uint1_t, x: uint8_t):
+"""
+            + body
+            + "    m.port = x\n"
+        )
+        _expect_elaboration_error(
+            src,
+            f"module_picked_{form}_test.py",
+            ["'m = ports'", "runtime `if`", "module_picked_"],
+            ports_module="gwe_pick_ports",
+        )
+
+
+def test_write_missed_by_prescan_rejected():
+    # Every wire a function writes is declared before its body elaborates
+    # (FuncElaborator._prescan_written_globals). No source form reaches a write
+    # the pre-scan missed, so the pre-scan is stubbed out here: the write must
+    # be an ElaborationError naming the statement, not a lost write.
+    src = """
+w: Wire[uint8_t]
+
+@MAIN
+def writer(x: uint8_t):
+    w = x
+"""
+    prescan = PY_TO_LOGIC.FuncElaborator._prescan_written_globals
+    PY_TO_LOGIC.FuncElaborator._prescan_written_globals = lambda self: (set(), set())
+    try:
+        _expect_elaboration_error(
+            src,
+            "write_missed_by_prescan_test.py",
+            ["'w = ...'", "was not found before elaborating"],
+        )
+    finally:
+        PY_TO_LOGIC.FuncElaborator._prescan_written_globals = prescan
+
+
 if __name__ == "__main__":
     test_overlapping_leaf_from_two_writers()
     test_whole_write_plus_field_write_conflict()
@@ -313,4 +389,6 @@ if __name__ == "__main__":
     test_dynamic_index_write_local_var_positive_case()
     test_writing_input_still_errors()
     test_unrolled_loop_precision_positive_case()
+    test_module_picked_at_run_time_rejected()
+    test_write_missed_by_prescan_rejected()
     print("All global_wire_errors tests passed.")

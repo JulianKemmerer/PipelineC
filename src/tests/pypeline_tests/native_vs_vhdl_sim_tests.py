@@ -225,6 +225,12 @@ COMB_TEST_FILES = [
     # declared again in an unrolled loop, and declared again after a write
     # (the scalar forms of #425).
     ("local_scalar_zero_test.py", INST_DIR, []),
+    # A reset wire read in an `if` through a module that a library factory is
+    # given in a tuple: the wire, not the truthy reset object.
+    ("module_value_bound_wire_test.py", INST_DIR, []),
+    # A wire of an array of stream interfaces, Wire[iface[2]], is an array of the
+    # interface's .wire_t: two producers drive the streams, a consumer the readies.
+    ("interface_array_wire_test.py", INST_DIR, []),
 ]
 # Non---comb (pipelined/scheduled) compares: full build, then native sim runs
 # with the discovered latencies emulated, diffed against real pipelined VHDL.
@@ -374,6 +380,49 @@ def get_tests() -> list:
                     "all",
                     "-D",
                     f"CASE={case}",
+                ],
+                needs_out_dir=True,
+            )
+        )
+    # A wire reached through a module held in a Python value: a tuple element,
+    # a loop variable, a closure variable, a local alias, a loop index and a
+    # struct field through a loop variable (#429's fix). One registration per
+    # form.
+    for form in ("tuple", "loop", "closure", "alias", "index", "field"):
+        tests.append(
+            Test(
+                name=f"module_value_wire_ref_{form}_comb",
+                category="native_vs_vhdl_sim",
+                cmd=[
+                    PYPELINE_SIM_DEBUG,
+                    INST_DIR / "module_value_wire_ref_test.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+            )
+        )
+    # An index or field of a wire reached through a module imported under a
+    # VHDL reserved word (`import ... as bus`): the module is found by its
+    # Python name (#431's fix). One registration per form.
+    for form in ("index_store", "field_read"):
+        tests.append(
+            Test(
+                name=f"reserved_module_name_{form}_comb",
+                category="native_vs_vhdl_sim",
+                cmd=[
+                    PYPELINE_SIM_DEBUG,
+                    INST_DIR / "reserved_module_name_test.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"FORM={form}",
                 ],
                 needs_out_dir=True,
             )

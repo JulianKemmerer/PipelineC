@@ -11,7 +11,8 @@ browser: headless Chrome loads pages written for four designs and
 - on diagram_interfaces_design.py's page, what its default views draw, as the
   self-test records it (blocks and wire names per view): a returned struct as
   an output per field, wires named as the code names them, sideband and
-  feedback ports left out, feedback data left out, an operator implemented by
+  feedback ports left out, feedback data left out (and a nested interface
+  field's forward data drawn), an operator implemented by
   a call inside a logic block, a global wire write taking only the fields it
   drives, labels putting one variable's fields on one line, and pins packed
   into one wire as one port.
@@ -20,7 +21,7 @@ Pages are written in-process (PARSE_FILE + DIAGRAM.WRITE_DIAGRAM, as a
 --no_synth build) for built_hardware_top_design.py, multi_clock_design.py,
 diagram_interfaces_design.py (Feedback edges of each interface role, operators
 in logic blocks, a @wires call site, sideband, returned structs, a Wire of an
-interface, packed pins) and the C example examples/shared_globals.c. Needs
+interface and one of an interface nesting it, packed pins) and the C example examples/shared_globals.c. Needs
 google-chrome.
 """
 
@@ -133,9 +134,11 @@ def test_sideband_and_feedback_ports_are_left_out():
 
 
 def test_feedback_data_is_left_out():
-    for view in ("link_tx_main", "link_rx_main"):
+    for view in ("link_tx_main", "link_rx_main", "nest_tx_main", "nest_rx_main"):
         wires = _drawn(view)["wires"]
         assert not [w for w in wires if "ready" in w], (view, wires)
+    # A field nesting an interface is no feedback field: its forward data is drawn
+    assert "nest.chan.data" in _drawn("nest_rx_main")["wires"], _drawn("nest_rx_main")
     # link_rx_main only writes ready: its write stub goes with it
     assert _drawn("link_rx_main")["blocks"].count("link") == 1, _drawn("link_rx_main")
     assert not [w for w in _drawn("design")["wires"] if "ready" in w], _drawn("design")

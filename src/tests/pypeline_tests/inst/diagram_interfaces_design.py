@@ -15,7 +15,11 @@ implements. pair_main returns a struct assembled from fields, one of them
 selected from another call's returned struct; pass_main returns another
 call's struct whole; ctor_main passes a struct built inline as an argument;
 sum_main passes two fields of one call's result to another call. link_tx_main and link_rx_main share a Wire of the
-interface itself (its wire_t), ready flowing back; pair_tx_main and
+interface itself (its wire_t), ready flowing back; nest_tx_main and
+nest_rx_main share a Wire of an interface whose field nests it (nest.chan),
+the nested ready flowing back from nest_sink, whose port holds both halves of
+that interface (so the page describes its .fb_t, which holds chan too);
+pair_tx_main and
 pair_rx_main each write one field of a plain struct Wire and read the other.
 pins_main, an I/O @wires MAIN, packs Input pins into one stream wire and
 unpacks another into Output pins, beside a sideband pin (rx_key)."""
@@ -55,6 +59,12 @@ class chan_if_t(NamedTuple):
     data: uint16_t
     valid: uint1_t
     ready: Feedback[uint1_t]
+
+
+# A field that is itself an interface: its wire_t field holds both halves
+@interface
+class nest_if_t(NamedTuple):
+    chan: chan_if_t
 
 
 @struct
@@ -235,6 +245,35 @@ def link_tx_main(d: uint16_t) -> uint1_t:
 def link_rx_main() -> uint16_t:
     link.ready = 1
     return link.data + 1
+
+
+nest: Wire[nest_if_t]  # nest_tx_main -> nest_rx_main, nest.chan.ready back
+
+
+@MAIN
+def nest_tx_main(d: uint16_t) -> uint1_t:
+    nest.chan.data = d + 1
+    nest.chan.valid = 1
+    return nest.chan.ready
+
+
+@struct
+class nest_sink_out_t(NamedTuple):
+    nest_if: nest_if_t.fb_t
+    data: uint16_t
+
+
+@hw_func
+def nest_sink(nest_if: nest_if_t.fwd_t) -> nest_sink_out_t:
+    """Takes every word: the nested channel is always ready."""
+    return nest_sink_out_t(nest_if_t.fb_t(chan=chan_if_t.fb_t(ready=1)), nest_if.chan.data)
+
+
+@MAIN
+def nest_rx_main() -> uint16_t:
+    s = nest_sink(nest_if_t.fwd_t(chan=chan_if_t.fwd_t(nest.chan.data, nest.chan.valid)))
+    nest.chan.ready = s.nest_if.chan.ready
+    return s.data + 1
 
 
 pair_link: Wire[pair_t]  # pair_tx_main writes first, pair_rx_main second

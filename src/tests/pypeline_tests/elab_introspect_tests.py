@@ -194,7 +194,9 @@ def get_tests() -> list:
     # Checks the *type* and message of the ElaborationErrors global Wire[T]
     # multi-writer split-field driving raises (overlapping fields, writing an
     # Input), plus a positive case (disjoint constant-indexed array writes
-    # from two writers must NOT error).
+    # from two writers must NOT error), and of the module-wire ones: a module
+    # picked by a runtime if or ternary, and a write the pre-scan missed (the
+    # pre-scan stubbed out).
     tests.append(
         Test(
             name="global_wire_errors_test",

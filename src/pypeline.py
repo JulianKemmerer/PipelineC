@@ -42,6 +42,7 @@ import json as _json
 import os as _os
 from pathlib import PurePosixPath as _PurePosixPath
 import re as _re
+import types as _types
 import weakref as _weakref
 
 # VHDL-93/2008 reserved words (case-insensitive). PY_TO_LOGIC mangles Python
@@ -279,6 +280,10 @@ def _stable_key(value, seen=frozenset()):
         return (typename, value)
     if isinstance(value, float):
         return ("float", value.hex())
+    if isinstance(value, _types.ModuleType):
+        # A module is its import name; walking its __dict__ would snapshot
+        # every module it imports, once per path to each
+        return ("module", value.__name__)
     if isinstance(value, type):
         info = getattr(value, "_pypeline_name_info", None)
         if info is not None:
@@ -640,6 +645,8 @@ def _value_description(value, seen=frozenset()):
         return _safe_name(repr(value).replace("-", "neg").replace(".", "p"))
     if value is None or isinstance(value, str):
         return _safe_name(value)
+    if isinstance(value, _types.ModuleType):
+        return _safe_name(value.__name__)
     return _safe_name(type(value).__name__) + "_h" + _name_digest(_name_identity(value))
 
 
@@ -873,11 +880,7 @@ def make_array_t(elem_t, n: int):
     values of it uses this instead: make_array_t(uint2_t[4], 5) is
     `uint2_t[5][4]`, five `uint2_t[4]` elements.
     """
-    dims = []
-    leaf = elem_t
-    while _array_elem_ctype(leaf) is not None:
-        dims.append(_array_len(leaf))
-        leaf = _array_elem_ctype(leaf)
+    dims, leaf = _array_dims_and_leaf(elem_t)
     arr = leaf[int(n)]
     for dim in dims:
         arr = arr[dim]
@@ -1724,6 +1727,9 @@ def encode_param_value(val) -> str:
         return _sanitize_param_fragment(s)
     if isinstance(val, _IntEnum):
         return f"{type(val).__name__}_{val.name}"
+    if isinstance(val, _types.ModuleType):
+        # Its import name: repr(module) holds the file's absolute path
+        return _sanitize_param_fragment(val.__name__)
     if isinstance(val, (list, tuple)):
         if not val:
             return "empty"
@@ -6568,17 +6574,20 @@ def _wire_ann_inner_ctype(ann):
     denotes: for `Wire[SomeInterface]` (the bare @interface class, not
     .fwd_t/.fb_t/.stream_t), that's sugar for `Wire[SomeInterface.wire_t]` --
     a flat, non-directional struct (Feedback[T] fields unwrapped to plain T)
-    that's a real, flattenable, multi-writer struct ctype. Only Wire gets
-    this sugar -- Input/Output are chip-boundary signals, a different use
-    case that hasn't come up. Every native-sim/sim_call code path that reads
-    a Wire/Input/Output annotation's ctype must go through this, not
-    `ann.inner_ctype` directly, so it agrees with PY_TO_LOGIC's real-VHDL
-    path (PY_TO_LOGIC._discover_global_wires does the same substitution)."""
+    that's a real, flattenable, multi-writer struct ctype. An array of an
+    interface, at any depth, is an array of its `.wire_t` of the same shape:
+    `Wire[SomeInterface[2][3]]` is `Wire[SomeInterface.wire_t[2][3]]`. Only
+    Wire gets this sugar -- Input/Output are chip-boundary signals, a
+    different use case that hasn't come up. Every native-sim/sim_call code
+    path that reads a Wire/Input/Output annotation's ctype must go through
+    this, not `ann.inner_ctype` directly, so it agrees with PY_TO_LOGIC's
+    real-VHDL path (PY_TO_LOGIC._discover_global_wires calls this too)."""
     inner_ctype = ann.inner_ctype
-    if isinstance(ann, _WireType) and getattr(
-        inner_ctype, "_pypeline_is_interface", False
-    ):
-        return inner_ctype.wire_t
+    if isinstance(ann, _WireType):
+        return _map_array_leaf(
+            inner_ctype,
+            lambda t: t.wire_t if getattr(t, "_pypeline_is_interface", False) else t,
+        )
     return inner_ctype
 
 
@@ -6700,10 +6709,45 @@ class _InstPort(typing.NamedTuple):
     @property
     def wire_t(self):
         """Its field type in the instance's wire: an interface port's flat
-        interface.wire_t (both halves as plain fields), else its own type."""
+        interface.wire_t (both halves as plain fields, a nested interface
+        field holding its own .wire_t), else its own type."""
         if self.interface is not None:
             return self.interface.wire_t
         return self.arg_t if self.arg_t is not None else self.ret_t
+
+
+def _nested_interface_half(t):
+    """(dims, half) when `t` is an interface port half (a .fwd_t/.fb_t
+    struct) or an array of one at any depth, `dims` outer first; else None:
+    a plain value, which a wire holds as is."""
+    dims, leaf = _array_dims_and_leaf(t)
+    if getattr(leaf, "_pypeline_interface_role", None) is None:
+        return None
+    return dims, leaf
+
+
+def _interface_half_leaves(half_t):
+    """The leaf paths of the interface port half `half_t`: one tuple of field
+    names and constant indices per plain field, recursing into each field
+    that is itself an interface half and into each element of an array of
+    them. A half nesting no interface has its fields as its leaves. A global
+    instance's MAIN drives its returned halves' leaves
+    (_make_global_inst_main), and PY_TO_LOGIC's checks of the instance's
+    users compare their accesses with them."""
+
+    def field_leaves(t):
+        shape = _nested_interface_half(t)
+        if shape is None:
+            return [()]
+        dims, half = shape
+        if dims:
+            elem = _array_elem_ctype(t)
+            return [(i,) + rest for i in range(dims[0]) for rest in field_leaves(elem)]
+        return _interface_half_leaves(half)
+
+    return [
+        (f,) + rest for f in half_t._fields for rest in field_leaves(half_t.typeof(f))
+    ]
 
 
 def _hardware_func(hardware):
@@ -7168,17 +7212,22 @@ def _make_global_inst_main(
     `func_name` making one call of the module in `hardware`, the (module,
     ports, bindings) that ann.hardware gave. Each argument comes from the
     wire: a plain input port's whole path, an interface port's argument half
-    built field by field. The module's return value drives the wire: an
-    interface port's returned half field by field, a plain output port's
-    whole path. Native sim and the compiler both build it here, so native
-    sim stays compiler-free.
+    built field by field, a field that is itself a nested interface half by
+    its own constructor and an array of them by a list literal of element
+    constructors. The module's return value drives the wire: an interface
+    port's returned half leaf by leaf (each plain field, recursing into
+    nested halves and their arrays element by element, so the instance
+    drives only the leaves that travel its way), a plain output port's whole
+    path. Non-nested ports read and drive exactly one field level. Native sim
+    and the compiler both build it here, so native sim stays compiler-free.
 
     It is exec'd in a copy of the declaring module's globals, so its body
     names the wire by its bare name `wire_name`, like user code in that module
     (native sim's rewriter and the elaborator resolve wires by module). The
     injected names and the one local avoid every name of that module and
     `reserved` (the compiler passes the top design file's globals, which
-    elaboration merges in)."""
+    elaboration merges in); a nested half's constructor is injected as
+    `<stem>_<port>_<field path>_arg_t`."""
     module, ports, bindings = hardware
     free = _free_name_picker(module_globals, reserved)
     hw = free(f"{ann.stem}_hardware")
@@ -7189,8 +7238,41 @@ def _make_global_inst_main(
     }
     io = free(f"{ann.stem}_ports")
 
+    nested_aliases = {}  # (port name, field path) -> (alias name, nested half type)
+
     def path(port):
         return ".".join((wire_name,) + bindings.get(port.name, (port.name,)))
+
+    def arg_field(t, src, port, field_path):
+        """Source of a field of type `t` of an interface port's argument
+        half, read from the wire path `src`: the path itself for a plain
+        field; for a nested interface half (its .wire_t in the wire), its
+        constructor built field by field; for an array of halves, a list
+        literal of element values."""
+        shape = _nested_interface_half(t)
+        if shape is None:
+            return src
+        dims, half = shape
+        if dims:
+            elem = _array_elem_ctype(t)
+            items = (
+                arg_field(elem, f"{src}[{i}]", port, field_path) for i in range(dims[0])
+            )
+            return f"[{', '.join(items)}]"
+        key = (port.name, field_path)
+        if key not in nested_aliases:
+            base = f"{ann.stem}_{port.name}_{'_'.join(field_path)}_arg_t"
+            nested_aliases[key] = (free(base), half)
+        alias = nested_aliases[key][0]
+        fields = ", ".join(
+            f"{f}={arg_field(half.typeof(f), f'{src}.{f}', port, field_path + (f,))}"
+            for f in half._fields
+        )
+        return f"{alias}({fields})"
+
+    def at(leaf):
+        """A leaf path (_interface_half_leaves) as source text: .f, [i]."""
+        return "".join(f"[{t}]" if isinstance(t, int) else f".{t}" for t in leaf)
 
     args = []
     for p in ports:
@@ -7199,7 +7281,10 @@ def _make_global_inst_main(
         if p.interface is None:
             args.append(f"{p.name}={path(p)}")
         else:
-            fields = ", ".join(f"{f}={path(p)}.{f}" for f in p.arg_t._fields)
+            fields = ", ".join(
+                f"{f}={arg_field(p.arg_t.typeof(f), f'{path(p)}.{f}', p, (f,))}"
+                for f in p.arg_t._fields
+            )
             args.append(f"{p.name}={aliases[p.name]}({fields})")
     drives = []
     for p in ports:
@@ -7210,7 +7295,10 @@ def _make_global_inst_main(
         elif p.interface is None:
             drives.append(f"{path(p)} = {io}.{p.name}")
         else:
-            drives += [f"{path(p)}.{f} = {io}.{p.name}.{f}" for f in p.ret_t._fields]
+            drives += [
+                f"{path(p)}{at(leaf)} = {io}.{p.name}{at(leaf)}"
+                for leaf in _interface_half_leaves(p.ret_t)
+            ]
     src = (
         f"def {func_name}():\n"
         f"    {f'{io} = ' if drives else ''}{hw}(\n"
@@ -7221,6 +7309,7 @@ def _make_global_inst_main(
     ns = dict(module_globals)
     ns[hw] = module
     ns.update({aliases[p.name]: p.arg_t for p in ports if p.name in aliases})
+    ns.update(dict(nested_aliases.values()))
     main = hw_func(ann.exec_main(func_name, src, ns, wire_name, module))
     # Its kind, which is also why it takes no added latency: the compiler's
     # reason for it, and ELABORATE_LIVE_ROOTS's when native sim models
@@ -9339,6 +9428,33 @@ def _array_len(ctype):
     return int(m.group(1)) if m else None
 
 
+def _array_dims_and_leaf(ctype):
+    """(dims, leaf) of a possibly multidimensional array ctype, dims in C order:
+    `T[A][B]` gives ([A, B], T), A the outer dimension; a non-array T gives
+    ([], T)."""
+    dims = []
+    while True:
+        dim = _array_len(ctype)
+        elem = _array_elem_ctype(ctype) if dim is not None else None
+        if elem is None:
+            return dims, ctype
+        dims.append(dim)
+        ctype = elem
+
+
+def _map_array_leaf(ctype, fn):
+    """ctype with its leaf element type replaced by fn(leaf), at any array
+    depth: `T[A][B]` becomes `fn(T)[A][B]`. ctype itself when fn returns the
+    leaf unchanged."""
+    dims, leaf = _array_dims_and_leaf(ctype)
+    new_leaf = fn(leaf)
+    if new_leaf is leaf:
+        return ctype
+    for dim in dims:
+        new_leaf = new_leaf[dim]
+    return new_leaf
+
+
 def _make_sim_zero(ctype):
     """Return a zero-initialized simulation value for the given pypeline ctype."""
     if hasattr(ctype, "_fields"):
@@ -9820,6 +9936,57 @@ def _sim_wire_typed_lens_write(name, path, value, claim_key, root_ctype):
     )
 
 
+def _sim_module_wire_key(holder, attr):
+    """The sim key of wire `attr` of the module `holder`, else None. For an
+    access whose module is known only at run time (_ModuleWireRefs): a loop
+    variable, a local alias or a hardware-indexed element of a value holding
+    modules. Their wires were registered when the function was decorated."""
+    if isinstance(holder, _types.ModuleType):
+        key = f"{holder.__name__}.{attr}"
+        if key in _sim_wire_ctype:
+            return key
+    return None
+
+
+def _sim_module_wire_read(holder, attr, path=()):
+    """`holder.attr` (then `path`) read where holder's module is known only at
+    run time: the wire's value when holder is a module declaring wire attr,
+    else plain Python attribute access, as the unrewritten body would do."""
+    key = _sim_module_wire_key(holder, attr)
+    if key is not None:
+        return _sim_wire_lens_read(key, list(path)) if path else _sim_wire_read(key)
+    obj = getattr(holder, attr)
+    for elem in path:
+        obj = getattr(obj, elem) if isinstance(elem, str) else obj[elem]
+    return obj
+
+
+def _sim_module_wire_store(holder, attr, path, value, claim_key):
+    """`holder.attr<path> = value` where holder's module is known only at run
+    time, as the static forms _GlobalWireRewriter builds: a whole-wire write
+    (empty path), a bit store into a scalar integer wire (one index or slice
+    step), else a lens write, each cast to the type of what it writes."""
+    key = _sim_module_wire_key(holder, attr)
+    if key is None:
+        raise TypeError(
+            f"native simulation: '{attr}' is written through a "
+            f"{type(holder).__name__}, not a module declaring a wire '{attr}'"
+        )
+    ctype = _sim_wire_ctype[key]
+    if not path:
+        if ctype is not None and not hasattr(ctype, "_fields"):
+            value = _sim_cast_deep(value, ctype)
+        _sim_wire_write(key, value, claim_key)
+    elif (
+        len(path) == 1
+        and _is_scalar_pypeline_int(ctype)
+        and not _is_compound_pypeline_type(ctype)
+    ):
+        _sim_wire_bit_store(key, path[0], value, claim_key)
+    else:
+        _sim_wire_typed_lens_write(key, list(path), value, claim_key, ctype)
+
+
 def _sim_wire_reset_claims(claim_key) -> None:
     """Zero every (wire, path) this function has ever written, at the start of
     each invocation -- the sim-side equivalent of elaboration's implicit
@@ -10092,16 +10259,14 @@ def _iter_body_nodes(func_def):
                 stack.append(child)
 
 
-def _check_sim_only_call_sites(
-    fn, func_def, src_file, eval_ns, wire_names, wire_module_attrs
-):
+def _check_sim_only_call_sites(fn, func_def, src_file, eval_ns, wire_names, module_refs):
     """Native-sim side of the sim-only call rule (see SimOnlyCallSiteError).
 
     A @sim_input/@sim_output call is allowed only as a bare statement, or as the
     whole right-hand side of an assignment to a module-level wire: `w = f()`,
     `w.field = f()`, `w[i] = f()`, `alias.w.field = f()`. wire_names: bare wire
-    names declared in fn's module; wire_module_attrs: {(alias, wire): key} for
-    imported modules. Callees are resolved best-effort from eval_ns (globals +
+    names declared in fn's module; module_refs: fn's _ModuleWireRefs, for wires
+    of other modules. Callees are resolved best-effort from eval_ns (globals +
     closure); an unresolvable callee is skipped, as is a call hidden inside a
     plain-Python helper -- elaboration still catches those."""
     shadowed = {name for name, _node, _kind in _local_name_bindings(func_def)}
@@ -10136,8 +10301,7 @@ def _check_sim_only_call_sites(
         while isinstance(node, (_ast.Attribute, _ast.Subscript)):
             if (
                 isinstance(node, _ast.Attribute)
-                and isinstance(node.value, _ast.Name)
-                and (node.value.id, node.attr) in wire_module_attrs
+                and module_refs.resolve(node.value, node.attr) is not None
             ):
                 return True
             node = node.value
@@ -10227,6 +10391,204 @@ def _sim_store_leaf_ctype(ctype, kinds):
     return ctype, False
 
 
+class _WireRoot(typing.NamedTuple):
+    """A whole-wire root found by _GlobalWireRewriter._wire_root. Static: key is
+    the wire's sim key and ctype its inner type. Dynamic (key None): the module
+    is known only at run time, held by the expression `holder`, and the wire is
+    its `attr` (_sim_module_wire_read/_sim_module_wire_store resolve it)."""
+
+    key: object
+    ctype: object
+    holder: object = None
+    attr: object = None
+
+
+def _wire_modules_in(value, declares_wires):
+    """The modules value holds for which declares_wires(module) is true: value
+    itself, its tuple, list, set and dict elements and an object's attributes,
+    walked without entering modules, classes, functions or struct values. Shared
+    by native simulation (_ModuleWireRefs) and elaboration
+    ([module wire references](../docs/pypeline_sim_DESIGN.md#module-wire-references))."""
+    held, seen, stack = [], set(), [value]
+    while stack:
+        value = stack.pop()
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        if isinstance(value, _types.ModuleType):
+            if declares_wires(value):
+                held.append(value)
+        elif isinstance(value, dict):
+            stack += list(value.values())
+        elif isinstance(value, (list, set, frozenset)) or (
+            isinstance(value, tuple) and not hasattr(value, "_fields")
+        ):
+            stack += list(value)
+        elif not (
+            isinstance(value, (type, int, float, str, bytes))
+            or callable(value)
+            or value is None
+        ):
+            stack += list(getattr(value, "__dict__", {}).values())
+    return held
+
+
+class _ModuleWireRefs:
+    """Which `holder.attr` in one function body names a wire of a module, for
+    _GlobalWireRewriter and _check_sim_only_call_sites
+    ([module wire references](../docs/pypeline_sim_DESIGN.md#module-wire-references)).
+
+    eval_ns is the function's globals and closure values. A module is reached:
+    - by a name bound there (`ports.port`): a static sim key, in `aliases`;
+    - through a chain of attributes and constant subscripts from such a name
+      (`MODULES[0].port`, `holder.mod.port`), read once here: a static key;
+    - through a local bound by a `for` loop or an assignment whose value reads
+      a global or closure value that holds modules (`for m in MODULES`,
+      `m = MODULES[0]`, `m = pa if c else pb`), or a chain with a hardware
+      subscript of such a value (`MODULES[i].port`): the module is known only at
+      run time, so the access is dynamic, resolved by
+      _sim_module_wire_read/_store. Only an `attr` some reachable module
+      declares as a wire is dynamic, so other attribute accesses on those names
+      stay plain Python.
+
+    A value holds the modules _wire_modules_in finds in it. Every reachable
+    module's wire types and volatility are registered in `ctypes` and
+    `volatile`."""
+
+    def __init__(self, func_def, eval_ns):
+        self._eval_ns = eval_ns
+        self._wires = {}  # module __name__ -> {wire name: annotation}
+        self._held = {}  # global/closure name -> modules its value holds
+        self.ctypes = {}  # sim key -> inner ctype, every wire of a reached module
+        self.volatile = set()  # sim keys of the VOLATILE ones
+        # (alias, wire name) -> sim key, for each module bound in eval_ns
+        self.aliases = {}
+        for alias, obj in eval_ns.items():
+            if isinstance(obj, _types.ModuleType):
+                for wname in self._module_wires(obj):
+                    self.aliases[(alias, wname)] = f"{obj.__name__}.{wname}"
+        # Names the body binds itself: a chain rooted at one is not a global's
+        self._locals = {name for name, _node, _kind in _local_name_bindings(func_def)}
+        self._locals.update(
+            n.id
+            for node in _iter_body_nodes(func_def)
+            if isinstance(node, _ast.Assign)
+            for t in node.targets
+            for n in _ast.walk(t)
+            if isinstance(n, _ast.Name) and isinstance(n.ctx, _ast.Store)
+        )
+        # local name -> wire names of the modules its bindings may hold
+        self._dynamic = {}
+        bindings = []  # (target Names, value expression) of each binding
+        for node in _iter_body_nodes(func_def):
+            if isinstance(node, _ast.Assign):
+                targets = [
+                    n
+                    for t in node.targets
+                    for n in _ast.walk(t)
+                    if isinstance(n, _ast.Name) and isinstance(n.ctx, _ast.Store)
+                ]
+                bindings.append((targets, node.value))
+            elif isinstance(node, (_ast.For, _ast.AsyncFor)):
+                targets = [n for n in _ast.walk(node.target) if isinstance(n, _ast.Name)]
+                bindings.append((targets, node.iter))
+        # Until no binding adds a name: `m2 = m` follows m in either order
+        while any([self._bind_dynamic(t, expr) for t, expr in bindings]):
+            pass
+        # Whether any access in the body resolves (the rewriter runs only then)
+        self.any = bool(self.aliases) or any(
+            isinstance(n, _ast.Attribute) and self.resolve(n.value, n.attr) is not None
+            for n in _iter_body_nodes(func_def)
+        )
+
+    def _module_wires(self, module):
+        """{wire name: annotation} of module, its wires registered once."""
+        wires = self._wires.get(module.__name__)
+        if wires is None:
+            wires = {
+                name: ann
+                for name, ann in _module_annotations(vars(module)).items()
+                if isinstance(ann, (_WireType, _InputType, _OutputType))
+            }
+            self._wires[module.__name__] = wires
+            for name, ann in wires.items():
+                key = f"{module.__name__}.{name}"
+                self.ctypes[key] = _wire_ann_inner_ctype(ann)
+                if ann.volatile:
+                    self.volatile.add(key)
+        return wires
+
+    def _modules_held(self, name):
+        """The wire-declaring modules the global or closure value `name` holds."""
+        if name in self._locals or name not in self._eval_ns:
+            return ()
+        held = self._held.get(name)
+        if held is None:
+            held = _wire_modules_in(self._eval_ns[name], self._module_wires)
+            self._held[name] = held
+        return held
+
+    def _bind_dynamic(self, targets, expr):
+        """Mark each target Name as possibly holding the modules that the
+        globals, closure values and dynamic locals expr reads hold. True if
+        that added a wire name to a target."""
+        names = set()
+        for n in _ast.walk(expr):
+            if isinstance(n, _ast.Name):
+                names.update(self._dynamic.get(n.id, ()))
+                for module in self._modules_held(n.id):
+                    names.update(self._module_wires(module))
+        added = False
+        for t in targets:
+            have = self._dynamic.setdefault(t.id, set())
+            if not names <= have:
+                have.update(names)
+                added = True
+        return added
+
+    def resolve(self, holder, attr):
+        """The _WireRoot of `holder.attr`, or None if it isn't a module's wire."""
+        if isinstance(holder, _ast.Name):
+            key = self.aliases.get((holder.id, attr))
+            if key is not None:
+                return _WireRoot(key, self.ctypes[key])
+            if attr in self._dynamic.get(holder.id, ()):
+                return _WireRoot(None, None, holder, attr)
+            return None
+        root, steps = holder, []
+        while isinstance(root, (_ast.Attribute, _ast.Subscript)):
+            steps.append(root)
+            root = root.value
+        if not isinstance(root, _ast.Name):
+            return None
+        if root.id in self._locals:
+            if attr in self._dynamic.get(root.id, ()):
+                return _WireRoot(None, None, holder, attr)
+            return None
+        if root.id not in self._eval_ns:
+            return None
+        value = self._eval_ns[root.id]
+        for step in reversed(steps):
+            if isinstance(step, _ast.Attribute):
+                value = getattr(value, step.attr, None)
+            elif isinstance(step.slice, _ast.Constant):
+                try:
+                    value = value[step.slice.value]
+                except Exception:
+                    return None
+            else:
+                # A hardware subscript: which module is known at run time
+                if any(
+                    attr in self._module_wires(m) for m in self._modules_held(root.id)
+                ):
+                    return _WireRoot(None, None, holder, attr)
+                return None
+        if isinstance(value, _types.ModuleType) and attr in self._module_wires(value):
+            key = f"{value.__name__}.{attr}"
+            return _WireRoot(key, self.ctypes[key])
+        return None
+
+
 class _GlobalWireRewriter(_ast.NodeTransformer):
     """AST transformer that rewrites global wire reads/writes in hw_func bodies.
 
@@ -10237,6 +10599,10 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
                                           then rewritten as above; see _lower_unpack)
       - module.wire  (Load)            →  _sim_wire_read('<mod>.wire')          (cross-module read)
       - module.wire = expr             →  _sim_wire_write('<mod>.wire', cast(expr))   (cross-module write)
+        `module` may be any reference _ModuleWireRefs resolves: a closure
+        variable, a constant chain (`MODULES[0]`); one whose module is known
+        only at run time (a loop variable) goes through
+        _sim_module_wire_read(holder, 'wire') / _sim_module_wire_store(...)
       - wire[hi:lo] = expr, wire[i] = expr on a scalar integer wire
                                        →  _sim_wire_bit_store('<mod>.wire', key, expr)
                                           (a whole-wire write; key as _bit_store_key_node)
@@ -10256,11 +10622,11 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
     calling it "key" for unrelated purposes) must not collide in _sim_wire_state.
 
     wire_names: {bare_name: qualified_sim_key} for wires declared in the function's own
-    defining module. module_wire_attrs: {(alias_name, attr_name): qualified_sim_key} for
-    wires in imported modules.
+    defining module. module_refs: the function's _ModuleWireRefs, for wires of other
+    modules.
 
     `self.modified` tracks whether this specific function body actually referenced any
-    wire (as opposed to `wire_names`/`module_wire_attrs` being non-empty merely because
+    wire (as opposed to `wire_names`/`module_refs` matching merely because
     the defining *module* declares wires somewhere else) -- `_build_reg_sim_func` uses
     this to decide whether the function needs the detached-globals rebuilt-body path at
     all. Without a function-specific flag, any function living in a wire-bearing module
@@ -10270,18 +10636,14 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
     def __init__(
         self,
         wire_names,
-        module_wire_attrs=None,
+        module_refs,
         wire_ctypes=None,
-        module_wire_ctypes=None,
         leaf_ctypes_out=None,
         claim_key=None,
     ):
         self._wire_names = dict(wire_names)
-        self._module_wire_attrs = module_wire_attrs or {}
+        self._module_refs = module_refs
         self._wire_ctypes = wire_ctypes or {}  # bare_name -> inner_ctype
-        self._module_wire_ctypes = (
-            module_wire_ctypes or {}
-        )  # (alias, attr) -> inner_ctype
         # leaf_ctypes_out: filled in-place, synthetic __wire_leaf_ctype_N__ name ->
         # ctype object -- ctype objects can't be embedded directly as ast.Constant
         # values (Python's compiler only accepts literal types there), so the cast
@@ -10290,7 +10652,8 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
         self._leaf_ctypes_out = leaf_ctypes_out if leaf_ctypes_out is not None else {}
         self._leaf_ctype_serial = _itertools.count()  # unique synthetic ctype names
         # written_wire_names: qualified sim keys of every wire this function
-        # writes anywhere in its body (whole-wire or any field/index lens write).
+        # writes anywhere in its body (whole-wire or any field/index lens write;
+        # `?.<attr>` for a module known only at run time).
         # Non-empty => the decoration site injects a one-line
         # `_sim_wire_reset_claims(<claim_key>)` prologue at the top of the
         # rewritten body. The actual per-leaf reset bookkeeping happens at
@@ -10304,11 +10667,8 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
         self._claim_key = claim_key
         self.modified = False
 
-    def _record_whole_write(self, wire_name, ctype):
-        self.written_wire_names.add(wire_name)
-
-    def _record_field_write(self, wire_name):
-        self.written_wire_names.add(wire_name)
+    def _record_write(self, root):
+        self.written_wire_names.add(root.key or f"?.{root.attr}")
 
     def _claim_key_const(self):
         return _ast.Constant(value=self._claim_key)
@@ -10349,34 +10709,67 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
         return node
 
     def visit_Attribute(self, node):
-        if (
-            isinstance(node.value, _ast.Name)
-            and isinstance(node.ctx, _ast.Load)
-            and (node.value.id, node.attr) in self._module_wire_attrs
-        ):
-            self.modified = True
-            wire_name = self._module_wire_attrs[(node.value.id, node.attr)]
-            return _ast.copy_location(
-                _ast.Call(
-                    func=_ast.Name(id="_sim_wire_read", ctx=_ast.Load()),
-                    args=[_ast.Constant(value=wire_name)],
-                    keywords=[],
-                ),
-                node,
-            )
+        if isinstance(node.ctx, _ast.Load):
+            root = self._wire_root(node)
+            if root is not None:
+                self.modified = True
+                return _ast.copy_location(self._build_read(root), node)
         return self.generic_visit(node)
 
     def _wire_root(self, node):
         """If node is exactly a bare wire Name or a module.wire Attribute (the two
-        whole-wire root shapes), return (qualified_sim_key, inner_ctype). Else None.
-        """
+        whole-wire root shapes), return its _WireRoot. Else None."""
         if isinstance(node, _ast.Name) and node.id in self._wire_names:
-            return self._wire_names[node.id], self._wire_ctypes.get(node.id)
-        if isinstance(node, _ast.Attribute) and isinstance(node.value, _ast.Name):
-            key = (node.value.id, node.attr)
-            if key in self._module_wire_attrs:
-                return self._module_wire_attrs[key], self._module_wire_ctypes.get(key)
+            return _WireRoot(self._wire_names[node.id], self._wire_ctypes.get(node.id))
+        if isinstance(node, _ast.Attribute):
+            return self._module_refs.resolve(node.value, node.attr)
         return None
+
+    def _holder_args(self, root):
+        """The (holder, 'attr') arguments of a dynamic root's runtime helper."""
+        return [self.visit(_copy.deepcopy(root.holder)), _ast.Constant(value=root.attr)]
+
+    def _build_read(self, root, path_nodes=None):
+        """A read of the root wire, then path_nodes (a list, for a lens read)."""
+        args = [_ast.Constant(value=root.key)] if root.key else self._holder_args(root)
+        if path_nodes is not None:
+            visited_path = [self.visit(_copy.deepcopy(p)) for p in path_nodes]
+            args.append(_ast.List(elts=visited_path, ctx=_ast.Load()))
+        fn = "_sim_wire_lens_read" if path_nodes is not None else "_sim_wire_read"
+        return _ast.Call(
+            func=_ast.Name(
+                id=fn if root.key else "_sim_module_wire_read", ctx=_ast.Load()
+            ),
+            args=args,
+            keywords=[],
+        )
+
+    def _build_dynamic_store(self, root, path_nodes, value):
+        """_sim_module_wire_store for a root whose module is known only at run
+        time; value is visited. A bit slice in the path is passed as slice()."""
+        self.modified = True
+        self._record_write(root)
+        path = [
+            _bit_store_key_node(_ast.Subscript(value=None, slice=p, ctx=_ast.Load()))
+            if isinstance(p, _ast.Slice)
+            else p
+            for p in path_nodes
+        ]
+        return _ast.Expr(
+            value=_ast.Call(
+                func=_ast.Name(id="_sim_module_wire_store", ctx=_ast.Load()),
+                args=self._holder_args(root)
+                + [
+                    _ast.List(
+                        elts=[self.visit(_copy.deepcopy(p)) for p in path],
+                        ctx=_ast.Load(),
+                    ),
+                    value,
+                    self._claim_key_const(),
+                ],
+                keywords=[],
+            )
+        )
 
     def _wire_chain_to_path(self, target):
         """Find the wire root, root-to-leaf path and path kinds of a store."""
@@ -10396,11 +10789,13 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
 
     def _build_lens_write(self, root, path, kinds, value, *, visited=False):
         """Write and claim a wire path, casting static and named fields alike."""
-        wire_name, root_ctype = root
-        self.modified = True
-        self._record_field_write(wire_name)
-        visited_path = [self.visit(_copy.deepcopy(p)) for p in path]
         value = value if visited else self.visit(value)
+        if root.key is None:
+            return self._build_dynamic_store(root, path, value)
+        wire_name, root_ctype = root.key, root.ctype
+        self.modified = True
+        self._record_write(root)
+        visited_path = [self.visit(_copy.deepcopy(p)) for p in path]
         fn = "_sim_wire_lens_write"
         args = [
             _ast.Constant(value=wire_name),
@@ -10419,17 +10814,6 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
             value=_ast.Call(
                 func=_ast.Name(id=fn, ctx=_ast.Load()), args=args, keywords=[]
             )
-        )
-
-    def _build_lens_read(self, wire_name, path_nodes):
-        visited_path = [self.visit(_copy.deepcopy(p)) for p in path_nodes]
-        return _ast.Call(
-            func=_ast.Name(id="_sim_wire_lens_read", ctx=_ast.Load()),
-            args=[
-                _ast.Constant(value=wire_name),
-                _ast.List(elts=visited_path, ctx=_ast.Load()),
-            ],
-            keywords=[],
         )
 
     def _has_wire_leaf(self, target):
@@ -10492,17 +10876,20 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
                 self.modified = True
                 return self._lower_unpack(node, target)
             root = self._wire_root(target)
+            if root is not None and root.key is None:
+                return _ast.copy_location(
+                    self._build_dynamic_store(root, [], self.visit(node.value)), node
+                )
             if root is not None:
                 # Whole-wire write: wire = expr  /  module.wire = expr
                 self.modified = True
-                wire_name = root[0]
-                self._record_whole_write(wire_name, root[1])
+                self._record_write(root)
                 new_node = _ast.Expr(
                     value=_ast.Call(
                         func=_ast.Name(id="_sim_wire_write", ctx=_ast.Load()),
                         args=[
-                            _ast.Constant(value=wire_name),
-                            self._cast_to_wire_type(self.visit(node.value), root[1]),
+                            _ast.Constant(value=root.key),
+                            self._cast_to_wire_type(self.visit(node.value), root.ctype),
                             self._claim_key_const(),
                         ],
                         keywords=[],
@@ -10521,18 +10908,18 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
                 key_node = _bit_store_key_node(target)
                 if (
                     root is not None
+                    and root.key is not None
                     and key_node is not None
-                    and _is_scalar_pypeline_int(root[1])
-                    and not _is_compound_pypeline_type(root[1])
+                    and _is_scalar_pypeline_int(root.ctype)
+                    and not _is_compound_pypeline_type(root.ctype)
                 ):
                     self.modified = True
-                    wire_name = root[0]
-                    self._record_whole_write(wire_name, root[1])
+                    self._record_write(root)
                     new_node = _ast.Expr(
                         value=_ast.Call(
                             func=_ast.Name(id="_sim_wire_bit_store", ctx=_ast.Load()),
                             args=[
-                                _ast.Constant(value=wire_name),
+                                _ast.Constant(value=root.key),
                                 self.visit(key_node),
                                 self.visit(node.value),
                                 self._claim_key_const(),
@@ -10555,23 +10942,22 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
         if root is not None:
             # wire += expr  /  module.wire += expr
             self.modified = True
-            wire_name = root[0]
-            self._record_whole_write(wire_name, root[1])
             new_val = _ast.BinOp(
-                left=_ast.Call(
-                    func=_ast.Name(id="_sim_wire_read", ctx=_ast.Load()),
-                    args=[_ast.Constant(value=wire_name)],
-                    keywords=[],
-                ),
+                left=self._build_read(root),
                 op=node.op,
                 right=self.visit(node.value),
             )
+            if root.key is None:
+                return _ast.copy_location(
+                    self._build_dynamic_store(root, [], new_val), node
+                )
+            self._record_write(root)
             new_node = _ast.Expr(
                 value=_ast.Call(
                     func=_ast.Name(id="_sim_wire_write", ctx=_ast.Load()),
                     args=[
-                        _ast.Constant(value=wire_name),
-                        self._cast_to_wire_type(new_val, root[1]),
+                        _ast.Constant(value=root.key),
+                        self._cast_to_wire_type(new_val, root.ctype),
                         self._claim_key_const(),
                     ],
                     keywords=[],
@@ -10581,7 +10967,7 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
         if isinstance(target, (_ast.Attribute, _ast.Subscript)):
             root, path, kinds = self._wire_chain_to_path(target)
             if root is not None:
-                read = self._build_lens_read(root[0], path)
+                read = self._build_read(root, path)
                 value = _ast.BinOp(left=read, op=node.op, right=self.visit(node.value))
                 return _ast.copy_location(
                     self._build_lens_write(root, path, kinds, value, visited=True), node
@@ -11254,35 +11640,26 @@ def _build_reg_sim_func(fn):
     global_wire_ctypes = {
         name: _wire_ann_inner_ctype(ann) for name, ann in _own_wire_anns.items()
     }
-    # Also build a map for cross-module wire access (module_alias.wire_name).
-    # Scans all module objects in fn.__globals__ for wire annotations.
-    module_wire_attrs = {}
-    module_wire_ctypes = {}
-    for _alias, _obj in fn.__globals__.items():
-        if not isinstance(_obj, _types.ModuleType):
-            continue
-        for _wname, _ann in getattr(_obj, "__annotations__", {}).items():
-            if isinstance(_ann, (_WireType, _InputType, _OutputType)):
-                module_wire_attrs[(_alias, _wname)] = f"{_obj.__name__}.{_wname}"
-                module_wire_ctypes[(_alias, _wname)] = _wire_ann_inner_ctype(_ann)
-                if _ann.volatile:
-                    _sim_wire_volatile.add(f"{_obj.__name__}.{_wname}")
+    # Wires of other modules: a module bound in the globals or closure
+    # (module_alias.wire_name), or held in a Python value (_ModuleWireRefs)
+    module_refs = _ModuleWireRefs(func_def, _eval_ns)
+    _sim_wire_volatile.update(module_refs.volatile)
     for _name, _ann in _own_wire_anns.items():
         if _ann.volatile:
             _sim_wire_volatile.add(f"{_own_mod_name}.{_name}")
     # Register every discovered wire's ctype globally (keyed by qualified sim name)
     # so _sim_wire_lens_read/_sim_wire_lens_write can build a typed zero default for
-    # a compound wire before any whole-wire write has ever landed in _sim_wire_state.
+    # a compound wire before any whole-wire write has ever landed in _sim_wire_state,
+    # and _sim_module_wire_key can tell a module's wire at run time.
     for _bare_name, _qual_key in global_wire_names.items():
         _sim_wire_ctype[_qual_key] = global_wire_ctypes[_bare_name]
-    for _mod_key, _qual_key in module_wire_attrs.items():
-        _sim_wire_ctype[_qual_key] = module_wire_ctypes[_mod_key]
+    _sim_wire_ctype.update(module_refs.ctypes)
     _check_no_local_binds_wire_name(
         fn,
         func_def,
         _sim_src_file,
         global_wire_names,
-        {alias for alias, _ in module_wire_attrs},
+        {alias for alias, _ in module_refs.aliases},
     )
     if not getattr(orig_fn, "_pypeline_sim_only", False):
         _check_sim_only_call_sites(
@@ -11291,19 +11668,18 @@ def _build_reg_sim_func(fn):
             _sim_src_file,
             _eval_ns,
             global_wire_names,
-            module_wire_attrs,
+            module_refs,
         )
     wire_leaf_ctypes_out: dict = {}
     _wire_rewriter_modified = False
-    if global_wire_names or module_wire_attrs:
+    if global_wire_names or module_refs.any:
         _wire_claim_key = (
             f"{fn.__module__}.{fn.__qualname__}#{next(_wire_claim_serial)}"
         )
         _wire_rewriter = _GlobalWireRewriter(
             global_wire_names,
-            module_wire_attrs,
+            module_refs,
             global_wire_ctypes,
-            module_wire_ctypes,
             wire_leaf_ctypes_out,
             _wire_claim_key,
         )
@@ -11651,6 +12027,8 @@ def _build_reg_sim_func(fn):
         _sim_wire_lens_read=_sim_wire_lens_read,
         _sim_wire_lens_write=_sim_wire_lens_write,
         _sim_wire_bit_store=_sim_wire_bit_store,
+        _sim_module_wire_read=_sim_module_wire_read,
+        _sim_module_wire_store=_sim_module_wire_store,
         _sim_wire_reset_claims=_sim_wire_reset_claims,
         _sim_set_converging=_sim_set_converging,
     )

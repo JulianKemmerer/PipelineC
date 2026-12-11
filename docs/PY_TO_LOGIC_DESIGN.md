@@ -349,6 +349,13 @@ hardware-typed input or a previously elaborated expression — the `eval()` insi
 `_try_eval_const` raises a `NameError`, the const path fails, and hardware synthesis
 proceeds instead.
 
+`_elab_if` snapshots `env` around a runtime `if`'s arms, but not `const_env`: each arm's
+constant bindings land in it in turn, so a name the arms assign different constants
+holds the else arm's after the `if`, while native simulation runs the arm taken
+([#411](issues_inventory.md#issue-411)). For a module, which hardware can't pick at run
+time, the const path raises instead
+([wire access](#wire-access-in-hardware-function-bodies)).
+
 ### `_try_eval_const` — the Elaboration/Hardware Boundary
 
 ```python
@@ -1624,8 +1631,8 @@ parameter *consumed* before reaching the struct's own definition is captured too
 ones referenced directly in the class body. Each value is formatted by the shared
 `pypeline.encode_param_value` (a pypeline C type contributes its own canonical name,
 `int` contributes its value with a `neg` prefix for negatives since a bare `-` is not legal
-inside a VHDL identifier, `bool`/`None`/`str`/`float`/`dict`/`IntEnum` member each have
-their own encoding, anything else a labeled hash — see `encode_param_value`
+inside a VHDL identifier, `bool`/`None`/`str`/`float`/`dict`/`IntEnum` member and a module (its import name) each
+have their own encoding, anything else a labeled hash — see `encode_param_value`
 in `pypeline.py`). A bare, module-level `@struct` (no enclosing factory function) is unaffected.
 
 **Nested factory structs:**
@@ -1925,10 +1932,16 @@ disconnected in name even though they're one logical port. `@interface` derives 
 attribute alongside `.fwd_t`/`.fb_t`/`.stream_t` — `.wire_t` — a flat, non-directional struct
 with one field per interface field (`Feedback[T]` fields unwrapped to plain `T`, exactly like
 `.fb_t` unwraps them; direction only matters at a real port crossing, and a Wire is not one).
+A field that is itself an interface holds that interface's `.wire_t`, and an array of
+interfaces an array of its `.wire_t` of the same shape, so a nested interface keeps both
+halves (`interface._wire_field`).
 `_discover_global_wires` recognizes a bare interface class in `Wire[...]`'s inner ctype
 (`is_interface(t)` true, i.e. `_pypeline_is_interface` set but no `_pypeline_interface_role`)
-and substitutes `.wire_t` transparently — `Wire[some_if_t.fwd_t]`/`Wire[some_if_t.fb_t]` stay banned
-exactly as above; only the bare class gets the sugar. Because `.wire_t` is built via the same
+and substitutes `.wire_t` transparently, also as the leaf element of an array at any depth
+(`Wire[some_if_t[2][3]]` is `Wire[some_if_t.wire_t[2][3]]`; `pypeline._map_array_leaf`
+rebuilds the dimensions in C order) — `Wire[some_if_t.fwd_t]`/`Wire[some_if_t.fb_t]` stay
+banned exactly as above, as an array's leaf element too (`_array_dims_and_leaf`); only the
+bare class gets the sugar. Because `.wire_t` is built via the same
 `struct(NamedTuple(...))` call `.fwd_t`/`.fb_t` already use, it is an ordinary `@struct` once
 derived and gets full flattened multi-writer support for free — `foo_if.stream` written by one
 function, `foo_if.ready` written by another, both read by a third, no new flattening logic
@@ -2461,9 +2474,14 @@ sub-files, `name_prefix=actual_module_name` so all wires are registered under th
 module-prefixed hardware name. See **Multi-File Import Support** for details.
 
 Each declaration is also recorded in `parser_state.pypeline_module_wire_keys`, keyed
-`(declaring module __name__, name) -> registered key`. It holds both the Python name
-and its VHDL-safe spelling, because `_parse_ref_toks` hands the resolvers the sanitized
-one. This registry, not `global_vars`, is what name resolution consults (next section).
+`(declaring module __name__, Python name) -> registered key`. Every resolver is handed
+the Python name, never its VHDL-safe spelling: `_parse_ref_toks` resolves a reference's
+base before renaming it. This registry, not `global_vars`, is what name resolution
+consults (next section). Two sets record the same declarations for cheap first tests:
+`pypeline_module_wire_names` (the Python names declared as wires in any module) and
+`pypeline_wire_module_names` (the modules declaring them). A third,
+`pypeline_bound_module_wire_names`, holds the names whose module global is the reset or
+clock the wire is bound to ([resets](#resets-_assign_resets) below).
 
 ### Which names mean a wire
 
@@ -2478,11 +2496,13 @@ function's own module `__annotations__`.
   file's globals over a library function's own, so its `__name__` is the top module's.
   `_elaborate_live_func` therefore passes
   `scope_globals={**func_own_globals, **closure_ns}` explicitly.
-- `_resolve_module_wire_name(alias, attr)` requires `alias` to be a module in
-  `scope_globals` that declares wires (`_wire_module`), then looks up
-  `(module.__name__, attr)`.
-- `_fold_module_wire_ref_toks` returns `(ref_toks, wire_key)`. Callers test `wire_key`,
-  never `ref_toks[0] in parser_state.global_vars`.
+- `_module_wire_key(holder, attr)` finds the module the expression `holder` holds
+  (`_wire_module_of`, [wire access](#wire-access-in-hardware-function-bodies)), which
+  must declare wires, then looks up `(module.__name__, attr)`. `attr` must first be
+  one of the registered module wire names (`pypeline_module_wire_names`), a cheap
+  test that most attribute accesses fail.
+- `_parse_ref_toks` returns `(ref_toks, wire_key)`. Callers test `wire_key`, never
+  `ref_toks[0] in parser_state.global_vars`.
 
 Membership in the process-wide `global_vars` used to be the test. That silently made a
 local `valid` in an unrelated helper module a **writer of the top design file's
@@ -2612,7 +2632,7 @@ any statement is really elaborated. Because of that check, a name the pre-scan
 classifies as a wire can never also be a local binding;
 returns `(written, read)` sets of resolved global-wire keys, stored as
 `self._written_globals` / `self._read_globals`. A side-effect-free `ast.walk` over the
-function body (via the same `_resolve_global_wire` / `_resolve_module_wire_name`
+function body (via the same `_resolve_global_wire` / `_module_wire_key`
 helpers used for real, later, when each touch is actually elaborated):
 
 - **written**: every `Assign`/`AugAssign`/`AnnAssign` write target rooted at a wire.
@@ -2628,6 +2648,27 @@ helpers used for real, later, when each touch is actually elaborated):
   subscript index expressions, which are genuine reads — `w.arr[w.sel] = e` DOES
   read `w`), then counts the remaining Loads. `AugAssign` targets count as both
   written and read (`w.x += e` reads `w.x`).
+
+That walk sees each node once, with no elaboration-time values bound, so it can't
+resolve a wire whose module only such a value picks: `for module in MODULES:
+module.port = x`, `MODULES[i].port` with `i` a loop index, `m = MODULES[0]` then
+`m.port`. When the body holds such an access (an `Attribute` naming a module wire
+whose holder the walk didn't resolve and isn't a plain global),
+`_prescan_bound_statements` scans the body again as elaboration will run it: it binds
+in `const_env` what elaboration binds there (a `for` target per element of a constant
+iterable, a name assigned a constant, an augmented assignment to one), follows only the
+branch a constant `if` takes, unrolls a `while` while its condition is constant, and
+runs the cases `_prescan_match_cases` picks. A runtime `if`, a non-constant iterable
+or a `with` body is walked once. The bindings are undone before the pre-scan returns.
+The second walk repeats elaboration's `const_env` rules, so a new way for elaboration
+to bind a constant must be mirrored there.
+
+Every write site calls `_check_prescanned_write(name, target)`. A write to a wire the
+pre-scan did not find would be declared in the middle of the body, where a branch can't
+merge it and an earlier read has already declared the wire read-only, so the write
+would be lost: it is an `ElaborationError` naming the statement. No source form reaches
+it while the pre-scan mirrors elaboration; `global_wire_errors_test` reaches it with the
+pre-scan stubbed out.
 
 The written set drives the hoisted write-declaration in `elaborate()` (see "Write
 side" above) and `_declare_global_read_wire`'s delegate; the read set decides whether
@@ -2691,6 +2732,12 @@ contract: its record ports, its purity and its timing alignment.
 - Writing an `Input[T]` — `ElaborationError`.
 - A local binding of a wire's name, or of a wire-declaring module alias, inside the
   declaring module — `ElaborationError` (see "Which names mean a wire").
+- Binding a value that holds a wire-declaring module inside a runtime `if` or ternary
+  — `ElaborationError` (see
+  [wire access](#wire-access-in-hardware-function-bodies)).
+- A write to a wire the pre-scan did not find — `ElaborationError`
+  (`_check_prescanned_write`, see the
+  [pre-scan](#pre-scan-_prescan_written_globals)).
 - After all functions are elaborated, each global wire must appear in **at least one**
   function's `write_only_global_wires`; zero writers → `ElaborationError`. Multiple
   writer functions are legal iff their recorded driven paths
@@ -2884,8 +2931,12 @@ tokens the records hold (`_sanitize_ref_tok`: a port `out` is recorded as `out_v
 `ElaborationError` naming the declaration, the functions and their first access lines:
 
 - `Inst`: a user write that overlaps a leaf the instance drives
-  (`_global_inst_driven_paths`: each interface port's returned half and each plain output
-  port), with a list of the inputs (`_global_inst_input_paths`); users whose MAINs (the
+  (`_global_inst_driven_paths`: each leaf of an interface port's returned half and each
+  plain output port), with a list of the inputs (`_global_inst_input_paths`, the leaves of
+  each argument half). A leaf is a plain field; a field that is itself an interface half
+  contributes its own leaves, and an array of them each element's, with the index as an
+  int token (`_global_inst_leaf_paths` over `pypeline._interface_half_leaves`, the leaves
+  the MAIN drives); users whose MAINs (the
   first element of each of their instance paths) and the instance's own MAIN are on more
   than one `(main_mhz, main_clk_group)`.
 - `Fifo`, for each end `E`, whose users are those overlapping `(E,)` (`LOGIC.GLOBAL_WIRE_PATHS_OVERLAP`: one
@@ -3340,10 +3391,15 @@ ast.Attribute(value=ast.Name(id='file_a'), attr='o')
 ```
 
 In `_elab_expr`, before reaching `_elab_ref_read`, the elaborator calls
-`_resolve_module_wire_name(base, attr)`:
+`_module_wire_key(holder, attr)`:
 
-1. Checks that `base` (`'file_a'`, or an alias like `fa`) names a `types.ModuleType` in
-   the function's own `scope_globals`, and that this module declares wires.
+1. `_wire_module_of(holder)` finds the module the expression `holder` holds, which must
+   declare wires (`pypeline_wire_module_names`). A name (`'file_a'`, or an alias like
+   `fa`) is looked up in `const_env` (a loop variable over modules, a local assigned
+   one), then in the function's own `scope_globals` (a module the function imports or
+   a closure holds). A chain of attributes and subscripts rooted at such a name
+   (`MODULES[0]`, `MODULES[i]` with `i` a loop index, `holder.mod`) is evaluated as an
+   elaboration-time constant. A holder rooted at a hardware local is never a module.
 2. Looks up `(module.__name__, attr)` in `parser_state.pypeline_module_wire_keys`. That
    yields `'file_a_o'` for a Wire, and the bare `"ja_0"` for an I/O port, which is
    registered without a module prefix. Keying by the declaring module means an I/O
@@ -3354,23 +3410,30 @@ In `_elab_expr`, before reaching `_elab_ref_read`, the elaborator calls
 In `_elab_assign`, the same check runs before `_parse_ref_toks` on the LHS target,
 intercepting `file_a.i = ...` writes.
 
+A module can't be picked by a run-time condition. `_elab_assign` binds a constant into
+`const_env` the same way in each arm of a runtime `if`, so the name would hold the
+module of whichever arm elaborated last, while native simulation picks per cycle.
+Binding a value that holds a wire-declaring module (`_wire_modules_in`, shared with
+native simulation) inside a runtime `if` or ternary (more than one entry on
+`logic.clock_enable_wires`) is therefore an `ElaborationError` naming the statement.
+
 **Nested field/array access** (`file_a.cfg.field`, `file_a.cfg.bits[0]`): the
-`_resolve_module_wire_name` fast path above only matches the exact 2-token AST shape
-`Attribute(value=Name(...))`, so a 3+-token chain (`expr.value` is itself an
-`Attribute`) falls through to the generic `ref_toks`-based path
-(`_elab_ref_read`/`_elab_assign`). There, `_fold_module_wire_ref_toks(ref_toks)` runs
-immediately after `_parse_ref_toks` and generalizes the same resolution to any depth:
-if `ref_toks[0]` is a module alias and `ref_toks[1]` is one of its wires, it calls
-`_resolve_module_wire_name(ref_toks[0], ref_toks[1])` and, on success, collapses both
-tokens into the single resolved base wire name (`ref_toks = (mangled,) + ref_toks[2:]`)
-before any struct/array walk over the remaining tokens runs. If that doesn't apply, it
-falls back to the bare-name `_resolve_global_wire` fold described below. This is the
+`_module_wire_key` fast path above matches only an `Attribute` whose holder holds a
+module, so a longer chain (whose holder `file_a.cfg` is a wire, not a module) falls
+through to the generic `ref_toks`-based path (`_elab_ref_read`/`_elab_assign`). There,
+`_parse_ref_toks` generalizes the same resolution to any depth. At each `Attribute` it
+first calls `_module_wire_key(node.value, node.attr)` with the Python names; on success,
+the holder and the attribute become the single resolved base wire name, before any
+struct/array walk over the remaining tokens runs. Otherwise it recurses into the holder,
+whose root `Name` tries the bare-name `_resolve_global_wire` described below, and only a
+name that is neither goes through `_hw_name`. The base is resolved before renaming, so a module imported under a
+VHDL reserved word (`import ... as bus`) is found as `bus`, never as `bus_v`. This is the
 same base-token-resolution step, just also covering module aliases, so everything
 downstream (`_ref_toks_to_ctype`, `_read_ref`, `_write_ref`, `_elab_compound_init`,
 `_elab_compound_init_from_pyval`) is unaware whether the base token came from a plain
 local variable or a cross-module alias.
 
-Once the fold resolves it into `file_a_cfg`, `file_b.out_pair.bits[0] = file_a.cfg.a`
+Once `_parse_ref_toks` resolves it into `file_a_cfg`, `file_b.out_pair.bits[0] = file_a.cfg.a`
 elaborates identically to a same-file `out_pair.bits[0] = cfg.a` — the remaining
 `ref_toks` (`("bits", 0)` / `("a",)`) are walked through
 `parser_state.struct_to_field_type_dict` exactly as for a local struct variable.
@@ -3481,7 +3544,7 @@ result = pypeline_tests.abs_int32(a)   # make_abs(int32_t, uint32_t) result
 A constant defined in a sub-file (e.g. `SHIFT_AMOUNT = 5` in `pypeline_tests.py`)
 reaches a hardware body of another file the same ways it reaches Python code:
 - **`pypeline_tests.SHIFT_AMOUNT`.** That is an `ast.Attribute`.
-  `_resolve_module_wire_name` finds no wire, and `_elab_ref_read` falls back to
+  `_module_wire_key` finds no wire, and `_elab_ref_read` falls back to
   `_try_eval_const`, which evaluates the attribute against the file's globals.
 - **Bare `SHIFT_AMOUNT` after `from pypeline_tests import SHIFT_AMOUNT`.** The name is
   in `module_globals`, step 4 of `_elab_name`.
@@ -3509,8 +3572,10 @@ are pre-existing and documented.
 
 - `import file_a` (qualified access) is the documented form. `_process_imports` also
   follows `from file_a import ...`, so imported functions, types and constants work, but a
-  global wire declared in `file_a` is only reachable as `file_a.w` (a `Wire[T]` annotation
-  binds no Python name for `from ... import` to copy).
+  global wire declared in `file_a` is only reachable through the module, as `file_a.w`
+  or through a value holding it (`MODULES[0].w`, a loop or closure variable; see
+  [wire access](#wire-access-in-hardware-function-bodies)): a `Wire[T]` annotation
+  binds no Python name for `from ... import` to copy.
 - `import` aliases are resolved to the actual module name for hardware naming:
   `import file_a as fa` → hardware prefix `file_a`, not `fa`.
 - Only `.py` source files are processed; `.so`, built-in, and package modules are skipped.
@@ -3541,9 +3606,9 @@ are pre-existing and documented.
 | Did a conditional import run? | `_nested_import_ran(node, module_globals)` — live-binding proof |
 | Registered `@MAIN`s that are not top-level defs, duplicate MAIN names, lost MAINs | `PARSE_FILE` Step 7.2 (`_elaborate_registered_mains`) — elaborates them under their MAIN names; `ElaborationError` for a duplicate name, a clash, or a MAIN in an undiscovered module with hardware |
 | Sub-file wire discovery | `_discover_global_wires(..., name_prefix=actual_name)` |
-| Module-attr wire lookup | `FuncElaborator._resolve_module_wire_name(base, attr)` |
+| Module-attr wire lookup | `FuncElaborator._module_wire_key(holder, attr)`, `_wire_module_of(holder)` |
 | Bare-name sub-file wire lookup | `FuncElaborator._resolve_global_wire(bare_name)` |
-| Nested-path module-attr fold (`module.wire.field`, any depth) | `FuncElaborator._fold_module_wire_ref_toks(ref_toks)` |
+| Nested-path module-attr resolution (`module.wire.field`, any depth) | `FuncElaborator._parse_ref_toks(node)` |
 | Sub-file function hw name | `f"{mod_prefix}_{node.name}"` in PARSE_FILE steps 6–7; `FuncElaborator.func_name` |
 | Intra-sub-file call resolution | `_elab_call` prefixed-name lookup before `_elaborate_live_func` |
 | Cross-file function call | `_elab_call` `ast.Attribute` branch → `getattr` + `FuncLogicLookupTable` lookup |
@@ -3646,7 +3711,7 @@ visible driver for the return port.
 
 `_elab_assign` also handles struct constructor calls when the LHS is a module-qualified
 global wire (`board_vga.vga_pmod = vga_12bpp_t(...)`). The target is an `ast.Attribute`
-node; `_resolve_module_wire_name` mangles it to the hardware wire name, the wire is
+node; `_module_wire_key` mangles it to the hardware wire name, the wire is
 declared if needed, and `_elab_compound_init` is called with the `ast.Call` node —
 identical to the `ast.Name` plain-assignment path.
 
@@ -5293,7 +5358,10 @@ binding on an `Output`, `Inst` or `Fifo`, with an `ASYNC`, `VOLATILE` or clock m
 of another type than `uint1_t`, or of one `_Reset` twice. In hardware code the name means
 the wire: `_try_eval_const` declines an expression that reads a global wire whose module
 global holds its binding (`_refs_bound_wire`, also for clock pins), or `if rst:` would
-fold the truthy Python object.
+fold the truthy Python object. A module's wire is matched by its name
+(`pypeline_bound_module_wire_names`), so `MODULES[0].rst` or a loop variable's
+`module.rst` is the wire too, in a function whose scope holds neither the reset nor its
+module (a library factory given the module).
 
 `_assign_resets(parser_state)` runs in `PARSE_FILE` after `_check_global_insts`, when every
 MAIN has its clock. It fills `ParserState.main_resets[MAIN] = MainReset(source, policy)`
@@ -6262,7 +6330,7 @@ if isinstance(stmt.value, ast.Call):
 
 `_assign_target_is_wire` accepts a module-level wire or a field/element of one: `w`,
 `w.f`, `w[i]`, `mod.w`, `mod.w.f` (resolved through `_resolve_global_wire` /
-`_resolve_module_wire_name`). The wire becomes an input port or an undriven wire in HDL.
+`_module_wire_key`). The wire becomes an input port or an undriven wire in HDL.
 Anything else — a local, an annotated local (`_elab_ann_assign` has the same check), a
 field of a local, an unpacking target — is an `ElaborationError`: the value exists only in
 simulation. Before this check ran first, the local-Name fold `eval()`ed `in_return()`
@@ -6691,7 +6759,7 @@ VHDL basic identifiers are more restrictive than Python identifiers:
   ([#423](issues_inventory.md#issue-423)).
 - **Annotated local variables** (`_elab_ann_assign`): `stmt.target.id` is passed through `_hw_name`.
 - **Implicit local declarations** (`_elab_assign`): `base_var` from `_parse_ref_toks` is registered via `_hw_name`.
-- **All path reads/writes** (`_parse_ref_toks`): the base `ast.Name.id` is passed through `_hw_name`.
+- **All path reads/writes** (`_parse_ref_toks`): the base `ast.Name.id` is passed through `_hw_name`, unless it is a global wire or a module whose wire the next attribute names. Those resolve by their Python names first, so a module named like a reserved word gets no rename and no warning.
 - **Bare name reads** (`_elab_name`): sanitized before `env` lookup.
 - **Bit-slice reads/assigns** (`_try_elab_bit_slice`, `_try_elab_bit_slice_assign`, through `_bit_base_key`): base name sanitized before `env` lookup.
 - **For-loop prefix** (`_elab_for`): every loop-target leaf name sanitized for the `loop_instance_prefix` string (but each also kept raw in `const_env` so elaboration-time `eval()` still resolves it) — the iteration ordinal alongside it needs no sanitization, being already a plain non-negative int.
@@ -6835,7 +6903,7 @@ top.py  (single-file or multi-file entry point)
   │       ├─ _elab_assign               const_env or hardware wire routing; _try_elab_bit_slice_assign for x[hi:lo]=y, x[i]=y
   │       │   ├─ IfExp RHS              x = body if test else orelse  →  synthetic ast.If  →  _elab_if MUX
   │       │   ├─ struct constructor RHS x = MyStruct(...)  →  _elab_compound_init (no annotation needed)
-  │       │   ├─ module-attr LHS        file_a.i = expr  →  _resolve_module_wire_name → 'file_a_i' (or bare name for I/O)
+  │       │   ├─ module-attr LHS        file_a.i = expr  →  _module_wire_key → 'file_a_i' (or bare name for I/O)
   │       │   └─ bare-name LHS (sub)    i = expr  →  _resolve_global_wire('i') → 'file_a_i'
   │       ├─ _elab_ann_assign           declare local variable wire; Reg[T] → register input/output; dict/list RHS → _elab_compound_init
   │       ├─ _elab_aug_assign           const_env update or hardware BinOp
@@ -6849,7 +6917,7 @@ top.py  (single-file or multi-file entry point)
   │               ├─ _elab_constant     _infer_const_ctype → CONST wire
   │               ├─ _elab_binop        BIN_OP built-in or registered binary operator submodule
   │               ├─ _elab_unary        registered unary overload (ret type from func) or UNARY_OP built-in
-  │               ├─ module-attr RHS    file_a.o  →  _resolve_module_wire_name → 'file_a_o'
+  │               ├─ module-attr RHS    file_a.o  →  _module_wire_key → 'file_a_o'
   │               ├─ _elab_ref_read     CONST_REF_RD or VAR_REF_RD
   │               │   └─ bare-name (sub)  _resolve_global_wire → prefixed name
   │               ├─ _elab_name (step 3) _resolve_global_wire → direct or prefixed global wire

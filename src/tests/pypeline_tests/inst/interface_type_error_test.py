@@ -308,6 +308,19 @@ def m():
     _expect_elaboration_error(src, "global_wire_fb_t_test.py", ["bad", "stream_t"])
 
 
+def test_global_wire_fwd_t_2d_array_errors():
+    # The element type is unwrapped at any array depth: a 2-D array's element
+    # is itself an array (fwd_t[3]), whose leaf is the port-pairing type.
+    src = """
+bad: Wire[chan_if_t.fwd_t[2][3]]
+
+@MAIN
+def m():
+    bad[0][0].stream.valid = 1
+"""
+    _expect_elaboration_error(src, "global_wire_fwd_t_2d_test.py", ["bad", "stream_t"])
+
+
 def test_global_input_fwd_t_errors():
     src = """
 bad: Input[chan_if_t.fwd_t]

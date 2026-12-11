@@ -134,7 +134,8 @@ class _Types:
         self._bits = {}  # C type -> width memo
         self._roles = {}  # C type -> role memo
         self._halves = None  # @interface half fields -> [(role, half C type)]
-        self._fb_fields = None  # @interface identity -> its Feedback field names
+        # @interface identity -> its Feedback field names (feedback_fields)
+        self._fb_fields = None
 
     def ref(self, c_type):
         if c_type is None:
@@ -262,19 +263,26 @@ class _Types:
         return any(i.kind == _WIRE_KIND for i in self.descriptions.get(c_type, ()))
 
     def feedback_fields(self, c_type):
-        """The fields of an @interface's wire_t that are its Feedback fields
-        (the .fb_t half's fields), sorted; [] for any other type."""
+        """The fields of an @interface's wire_t that are its Feedback fields:
+        the .fb_t half's fields that the .fwd_t half does not also have,
+        sorted; [] for any other type. A nested interface field is in both
+        halves and holds data of both roles, so it is not one: path_role looks
+        into its own wire_t."""
         wire = [i for i in self.descriptions.get(c_type, ()) if i.kind == _WIRE_KIND]
         if not wire:
             return []
         if self._fb_fields is None:
-            self._fb_fields = {}
+            halves = {}  # @interface identity -> {half kind: its field names}
             for key in sorted(self.descriptions):
                 for i in self.descriptions[key]:
-                    if i.kind == "interface_fb":
-                        self._fb_fields.setdefault(_iface_key(i), set()).update(
-                            name for name, _v in i.fields
-                        )
+                    if i.kind in _HALF_ROLES:
+                        halves.setdefault(_iface_key(i), {}).setdefault(
+                            i.kind, set()
+                        ).update(name for name, _v in i.fields)
+            self._fb_fields = {
+                k: h.get("interface_fb", set()) - h.get("interface_fwd", set())
+                for k, h in halves.items()
+            }
         names = set()
         for i in wire:
             names |= self._fb_fields.get(_iface_key(i), set())
@@ -374,7 +382,12 @@ class _Types:
             if self.is_interface(c_type):
                 row["interface"] = True
             feedback = self.feedback_fields(c_type)
-            if feedback:
+            # A wire_t with no role of its own carries the list even when it
+            # is empty (all its fields nested interfaces): path_role looks
+            # into it, and the viewer's pathRole does only when it has one
+            if feedback or (
+                self.is_interface(c_type) and self._own_role(c_type) is None
+            ):
                 row["feedback"] = feedback
             table.append(row)
 

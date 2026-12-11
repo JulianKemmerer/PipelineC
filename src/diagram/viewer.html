@@ -182,7 +182,9 @@ function fieldType(i, name) {
 }
 // The role of the data at field path p of type i (DIAGRAM._Types.path_role):
 // fb inside a wire_t's Feedback field, else the role of the first interface
-// type on the way, or of the deepest type the table describes
+// type on the way without a feedback list (a wire_t with no role of its own
+// has one, maybe empty, so the walk goes into its nested interfaces), or of
+// the deepest type the table describes
 function pathRole(i, p) {
   for (const tok of p) {
     const t = T(i);

@@ -272,6 +272,17 @@ a requested subdirectory leaves the runner output at the default location.
 `common.run_test` then sets each child's `TMPDIR` from the runner's choice.
 Expose a runner output-root option so both paths follow a caller's workspace.
 
+In the working tree based on `f697779f`, 29 `native_sim` registrations call
+`pypelinec ... --sim --comb` directly without `needs_out_dir`, so the driver's
+default output directory (`pipelinec_output_<file>_<pid>`) is in the runner's
+working directory, which the child's `TMPDIR` does not change. A run that
+writes a file leaves it there: `pdw_tb`'s native run exports the design's host
+types (`pypeline_sim.run_sim` calls `pypeline_host.export_software`), so a
+`run_all.py` started from the repository root leaves
+`pipelinec_output_pdw_tb.py_<pid>/software/pypeline_host_types.py` in the
+checkout. `needs_out_dir=True` on these registrations keeps their output under
+the test's directory.
+
 The following are small infrastructure changes that help runtime and interpretation:
 
 - **Track real resource use.** `run_all -j` limits outer tests, but the native/GHDL driver launches two compiler processes and the multi-clock Vivado wrapper launches XPM/builtin builds together. Compiler/backend `-j` adds another layer. Use CPU/memory/tool tokens or explicit inner-job caps; scheduling every expensive test first can worsen contention. Keep duration-based scheduling within the available resource budget, rather than relying on a Boolean `long_pole` forever.

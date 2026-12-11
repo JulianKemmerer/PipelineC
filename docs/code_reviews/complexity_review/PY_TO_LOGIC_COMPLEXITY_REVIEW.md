@@ -33,14 +33,47 @@ CCN is a branch-count heuristic, not a defect count. File hash and reproducible 
 ## Duplication and simplification
 
 On the working tree based on `787c89bc`, a store's AST shape is interpreted by
-`_prescan_written_globals`, `_elab_stmt` and both native rewriters. A missed
-pre-scan branch can leave a wire on the read-only path when a read precedes the
-store. A missed native rewrite attempts to mutate an immutable record. String
+`_prescan_written_globals`, `_elab_stmt` and both native rewriters. A store the
+pre-scan misses is an `ElaborationError` naming it (`_check_prescanned_write`,
+working tree based on `c71657eb`), where it used to leave the wire on the
+read-only path and lose the write when a read preceded the store. A missed
+native rewrite attempts to mutate an immutable record. String
 subscripts reuse the existing subscript branches. The pre-scan identifies the
 wire root while `_parse_ref_toks` resolves the string into a field token. The
 native rewriters share the path-step parser and the leaf type resolver.
 
+A wire reached through a module held in a value adds a second copy of the
+elaborator's `const_env` rules (working tree based on `c71657eb`): to find
+`for m in MODULES: m.port = x` before elaborating, `_prescan_bound_statements`
+binds loop targets, constant assignments and augmented assignments, and follows
+constant `if`, `while` and `match`, as `_elab_for`, `_elab_assign`,
+`_elab_aug_assign`, `_elab_if`, `_elab_while` and `_elab_match` do. A new way to
+bind a constant must be added to both; a miss is the error above, not a lost
+write. Native simulation reads the same forms a third way: `_ModuleWireRefs`
+decides from the AST alone which locals may hold modules, over-approximating
+where elaboration evaluates. Collecting written wires during elaboration and
+declaring them afterwards would remove the copy, but the hoisted declaration
+exists so that a branch can merge a wire it writes (suggestion, not tried).
+
+Elaboration-time evaluation and wire resolution meet in `_try_eval_const`'s
+guards. `_refs_bound_wire` must recognize every expression that names a wire
+whose module global holds a Python object (a reset, a clock pin), or the
+expression folds to that object. It used to skip its check when the function's
+scope bound neither the reset nor its module (`scope_has_bound_wires`), so a
+library factory given a tuple of modules folded `if module.rst:` to always true;
+it now matches a module's wire by name (`pypeline_bound_module_wire_names`,
+working tree based on `c71657eb`). Each new way to reach a wire has to be checked
+against this guard and `_refs_hw_local`, which nothing enforces.
+
 In `69be5ff8`, `_elab_constant` and `_elab_python_value` independently serialize constants into wire names. The VHDL writer parses those names as numeric literals. Python boolean spelling violates that implicit contract when the constant reaches a hardware operand ([reproducer and workaround (#412)](../../issues_inventory.md#issue-412)). A shared numeric encoder would cover both literal and evaluated constants.
+
+The ban on an `@interface`'s `.fwd_t`/`.fb_t` outside a port crossing is written three
+times (working tree based on `c71657eb`): in `_elab_ann_assign` for `Reg` and for
+`Feedback` locals, and in `_discover_global_wires` for global wires. The global one
+finds an array's leaf element at any depth (`pypeline._array_dims_and_leaf`); the local
+ones take one `_array_elem_ctype` step, so `r: Reg[chan_if_t.fwd_t[2][3]]` is
+suspected to pass the ban (from the code, not run). One helper owning the ban would
+keep the three in step.
 
 Registered binary/comparison dispatch is repeated in `_elab_binop` and `_elab_compare`; variable-index read/write builders share dimension and condition construction; branch clock-enable mux construction is mirrored. Interface-half diagnostics and global-instance path collectors repeat too. Consolidate typed operations and traversal helpers before changing syntax semantics.
 

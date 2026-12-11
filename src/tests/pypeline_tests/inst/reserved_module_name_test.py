@@ -1,23 +1,20 @@
-"""Known issue #431: an index or field of a wire, reached through a module
-named like a VHDL reserved word, does not elaborate.
+"""An index or field of a wire, reached through a module named like a VHDL
+reserved word, simulates natively and builds, and both simulations agree (#431's
+fix).
 
 Elaboration renames a local name that is not a legal VHDL identifier (`bus`
-becomes `bus_v`, with a warning), and that renaming reaches the base of a
-module wire reference, so the module is no longer found: "Unknown reference
-base 'bus_v' in func 'writer'". Native simulation runs. The module's name is
-what the function uses, here an `import ... as bus` alias, and any VHDL
-reserved word fails the same way (`signal` was tried too). A whole wire,
-`bus.rec = ...` or `x = bus.rec`, elaborates; an index or a field below it
-fails, read or written. One form per -D FORM=..., since the first error ends
-the run:
+becomes `bus_v`, with a warning). The base of a module wire reference is
+resolved by its Python name before that, so the module is found and no rename
+warning is printed for it. The module's name is what the function uses, here
+an `import ... as bus` alias. A whole wire, `bus.rec = ...` or `x = bus.rec`,
+takes another path; an index or a field below it is checked, read or written.
+One form per -D FORM=...:
 
 - index_store (default): `bus.hosts[0] = count`.
 - field_read: `a = bus.rec.a`.
 
-The intended behavior: both forms build, and native simulation and GHDL print
-the same values. Registered in known_issues_tests.py as
-reserved_module_name_<form>_known_issue (pypeline_sim_debug, native against
-GHDL, expect_fail=True). Inventory: issues_inventory.md#issue-431
+Registered in native_vs_vhdl_sim_tests.py as reserved_module_name_<form>_comb
+(pypeline_sim_debug, native against GHDL).
 """
 
 from pypeline import *

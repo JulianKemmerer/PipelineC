@@ -400,13 +400,17 @@ identifiers.
     `.latency`.
   - An AUTO_MULTI_CYCLE contributes its resolved count (see
     [`AUTO_MULTI_CYCLE(...)`](#auto_multi_cycle--tool-tuned-multi-cycle-path-tag)).
+  - A module contributes its import name. Any other object contributes its
+    `__dict__`; a module's would reach every name it imported, walked once per path
+    to each.
   - Cycles are bounded by their defining type or symbol, never by object address.
 - **`_name_digest(text)`** is the 12-hex SHA-256 prefix used in `_s<digest>` and
   `_h<digest>` suffixes.
 - **`_value_description(value)`** is a readable fragment for one value: a type's own
   description, an array as `n`/`of`, a function with its factory or closure
-  parameters, a wrapper tag around its function, numbers as `neg5`/`1p5`, and
-  sequences joined by `_`. Anything else is `<type>_h<digest>`.
+  parameters, a wrapper tag around its function, numbers as `neg5`/`1p5`, a module
+  as its import name, and sequences joined by `_`. Anything else is
+  `<type>_h<digest>`.
 - **`_describe(obj, kind, params, frame)`** snapshots a declaration at decoration
   time, while its factory arguments are still available.
   - Callers:
@@ -1198,8 +1202,8 @@ FIFO"), `main_suffix` (`_INST` / `_FIFO`), `stem` (the generated MAIN's local na
   without a type, an array of interface halves (not supported yet), a return field that
   shares an argument's name without being its other half, an argument `out` next to a
   plain return value, and no ports at all. `_InstPort.wire_t` is the port's field type:
-  `interface.wire_t` (both halves as plain fields) for an interface port, else its own
-  type.
+  `interface.wire_t` (both halves as plain fields, a nested interface field holding its
+  own `.wire_t`) for an interface port, else its own type.
 - **Wire type.** `_global_inst_types(hardware, ports)` builds `global_inst_t`, one field
   per port, with `struct(typing.NamedTuple(...))`. Its C name comes from its field names
   and types, so two hardware modules with the same ports share one type. It is cached
@@ -1215,12 +1219,20 @@ FIFO"), `main_suffix` (`_INST` / `_FIFO`), `stem` (the generated MAIN's local na
   keyword call of the module: a plain input port gets its whole path, an interface port
   its argument half built field by field (`<alias>(f=W.p.f, ...)`; `arg_alias` names it
   `<stem>_<port>_arg_t`, never `<port>_t`, which would read as an `_if_t` interface
-  type). Then the returned
-  halves drive the wire: an interface port's field by field, a bundle's plain field and
-  the whole return value as wholes. With no output port the call is a bare statement. It
+  type). A field that is itself an interface half (`_nested_interface_half`) is built by
+  its own constructor, `<stem>_<port>_<field path>_arg_t(...)`, and an array of them by
+  a list literal of element constructors:
+  `bus_if=inst_bus_if_arg_t(wr_req=inst_bus_if_wr_req_arg_t(stream=W.bus_if.wr_req.stream), chans=[...])`.
+  Then the returned halves drive the wire: an interface port's leaf by leaf
+  (`_interface_half_leaves`: each plain field, recursing into nested halves and each
+  element of an array of them, `W.bus_if.chans[0].ready = ...`), so the instance drives
+  only the leaves that travel its way, and a bundle's plain field and the whole return
+  value as wholes. A port that nests no interface reads and drives exactly one field
+  level. With no output port the call is a bare statement. It
   is exec'd in a copy of the declaring module's globals, so the body names the wire by
   its bare name, and both the native-sim rewriter and the elaborator resolve it by that
-  module. The injected names (the module and each argument half's type) and the one
+  module. The injected names (the module and each argument half's type, nested ones
+  included) and the one
   local avoid every name of that module and `reserved`; the compiler passes the top
   design file's globals as `reserved`, since elaboration merges them in. The result is
   marked `_pypeline_global_inst = ann.kind_name`, which `PY_TO_LOGIC`'s

@@ -221,6 +221,23 @@ def test_reset_design_reparses():
     assert len(set(names1.values())) == 2, names1  # reset and reset-free entities
 
 
+def test_factory_module_closure_design_reparses():
+    # A factory's @hw_func holding a module (FORM=closure): its name comes
+    # from the module's import name, never repr(module) (which holds the
+    # file's absolute path), and building it ends (#428's hang)
+    pypeline.SET_DESIGN_PARAMS({"FORM": "closure"})
+    try:
+        ps1, _ = parse_twice_and_compare(
+            os.path.join(INST_DIR, "module_value_wire_ref_test.py")
+        )
+    finally:
+        pypeline.SET_DESIGN_PARAMS({})
+    writers = [name for name in ps1.FuncLogicLookupTable if name.startswith("write_port")]
+    assert len(writers) == 1, writers
+    (writer,) = writers
+    assert "_module_module_value_wire_ref_ports_design_" in writer, writer
+    print("test_factory_module_closure_design_reparses PASS:", writer)
+
 def test_design_source_is_frozen_across_reparses():
     # pypelinec re-parses the design in later AUTO_PIPELINE passes, possibly
     # hours later. Edits to design files in the meantime must not reach those
@@ -306,5 +323,6 @@ if __name__ == "__main__":
     test_match_design_reparses()
     test_user_names_design_reparses()
     test_reset_design_reparses()
+    test_factory_module_closure_design_reparses()
     test_design_source_is_frozen_across_reparses()
     print("All double PARSE_FILE tests passed.")

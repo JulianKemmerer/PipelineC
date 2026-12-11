@@ -170,11 +170,17 @@ temporary. `op` lists the op names dispatched to the callee
 
   An `@interface`'s `.wire_t` (the struct of a `Wire` of the interface itself)
   holds its fields plain, so it has the role its fields give it; its `feedback`
-  lists the fields that are `Feedback` fields of the interface (the `.fb_t`'s,
-  matched by the class's description). `_Types.path_role` gives the role of the
-  data at a field path: `fb` inside such a field, else the role of the first type
-  on the way with a role of its own (a half, a copy of one, a stream), else the
-  leaf's.
+  lists the fields that are `Feedback` fields of the interface: the `.fb_t`'s
+  fields, matched by the class's description, that the `.fwd_t` does not also
+  have. A field that is itself an interface is in both halves and holds that
+  interface's own `.wire_t`, data of both roles, so it is not listed. A `.wire_t`
+  row with no role of its own carries `feedback` even when it is empty, since
+  the viewer's `pathRole` looks into an interface type only when it has the
+  list. `_Types.path_role` gives the role of the data at a field path: `fb`
+  inside a listed field, else the role of the first type on the way with a role
+  of its own (a half, a copy of one, a stream), else the leaf's, so
+  `nest.chan.ready` of a `Wire` of an interface nesting a stream is `fb` and
+  `nest.chan.data` is not.
 
   A half is recognized by its description (`pypeline_name_descriptions`, kind
   `interface_fwd` / `interface_fb`). A generated interface function types each
@@ -689,15 +695,17 @@ where the same paths exist.
 
 | Test | Category | What |
 |---|---|---|
-| `inst/diagram_test.py` | elab_introspect | the data of four Pypeline designs and one C example, parsed in-process: files, clocks, links and their roles, graphs, edge names, `Feedback` edges and their types, type roles, names and fields (an interface wire's feedback fields), field selects and assemblies, operators dispatched to calls, a generated function's source function, wire stubs' roles and driven fields, wiring call sites, call-site kinds |
+| `inst/diagram_test.py` | elab_introspect | the data of four Pypeline designs and one C example, parsed in-process: files, clocks, links and their roles, graphs, edge names, `Feedback` edges and their types, type roles, names and fields (an interface wire's feedback fields, none for a field nesting an interface), field selects and assemblies, operators dispatched to calls, a generated function's source function, wire stubs' roles and driven fields, wiring call sites, call-site kinds |
 | `inst/diagram_build_test.py` | build_report_device_models | a sky130 build's latencies against `built_hardware.json`, delays and offsets, the pipelined divider's operator latencies, a `--no_synth` build, a failed build removing the page |
-| `inst/diagram_render_test.py` | unit (needs `google-chrome`) | the [self-test](#self-test) of four designs' pages in headless Chrome, and what `diagram_interfaces_design.py`'s default views draw: a returned struct's outputs, wire names, sideband and feedback ports and data left out, an operator's call in a logic block, a global wire write taking only its fields, a label with one variable's fields on one line, packed pins as one port |
+| `inst/diagram_render_test.py` | unit (needs `google-chrome`) | the [self-test](#self-test) of four designs' pages in headless Chrome, and what `diagram_interfaces_design.py`'s default views draw: a returned struct's outputs, wire names, sideband and feedback ports and data left out (a nested interface field's forward data drawn), an operator's call in a logic block, a global wire write taking only its fields, a label with one variable's fields on one line, packed pins as one port |
 | `inst/diagram_feedback_pair_test.py` | unit (needs `google-chrome`) | `diagram_feedback_pair_design.py`'s three blocks appear in separate columns when a forward edge pairs with an equally wide `Feedback` edge |
 
 `inst/diagram_interfaces_design.py` is the fixture for interface roles, type names
 (named and unnamed stream types), `Feedback` edges of both roles, wiring call sites,
 sideband ports, returned structs (and two fields of one passed to a call), a soft comparison, a
-`Wire` of an interface with `ready` flowing back, a plain struct `Wire` written
+`Wire` of an interface with `ready` flowing back, a `Wire` of an interface nesting
+it with the nested `ready` flowing back from a function whose port holds both halves,
+a plain struct `Wire` written
 field by field from two MAINs,
 and pins an I/O `@wires` MAIN packs into stream wires. See
 [`pypeline_TESTS.md`](pypeline_TESTS.md).

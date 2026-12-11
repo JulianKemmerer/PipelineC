@@ -2171,15 +2171,12 @@ class FuncElaborator:
             scope_globals if scope_globals is not None else self.module_globals
         )
         self.module_name = self.scope_globals.get("__name__")
-        # Whether a name in scope (or an attribute of a module in scope) holds a
-        # reset or clock a wire is bound to: only then can _refs_bound_wire hit
+        # Whether a name in scope holds a reset or clock a wire is bound to: only
+        # then can a bare name hit _refs_bound_wire (a module's wire is checked
+        # against parser_state.pypeline_bound_module_wire_names, since a module
+        # can also be reached through a value, `MODULES[0].rst`)
         self.scope_has_bound_wires = any(
-            isinstance(v, (_Reset, _Clock))
-            or (
-                isinstance(v, _types.ModuleType)
-                and any(isinstance(x, (_Reset, _Clock)) for x in vars(v).values())
-            )
-            for v in list(self.scope_globals.values())
+            isinstance(v, (_Reset, _Clock)) for v in list(self.scope_globals.values())
         )
         # module_prefix: set to the import name (e.g. 'file_a') for functions defined in
         # an imported sub-file. Bare wire names and func names are mangled with this prefix.
@@ -2228,7 +2225,7 @@ class FuncElaborator:
         """Translate a Python variable name to its VHDL-safe wire name.
 
         Called at declaration points (function params, annotated assigns, implicit
-        assigns, _parse_ref_toks base names).
+        assigns, _parse_ref_toks base names that are not global wires).
         - Mangles leading/trailing underscores, double-underscores, reserved words.
         - Emits a stderr warning (once per name per function) when mangling occurs.
         - Raises ElaborationError if two distinct Python names mangle to the same
@@ -2274,15 +2271,13 @@ class FuncElaborator:
 
     def _assign_target_is_wire(self, target):
         """True if an assignment target is a module-level wire or a field/element
-        of one: `w`, `w.f`, `w[i]`, `mod.w`, `mod.w.f` (mod an imported module
-        declaring w) -- the targets a sim-only call may be assigned to."""
+        of one: `w`, `w.f`, `w[i]`, `mod.w`, `mod.w.f` (mod any expression holding
+        a module declaring w) -- the targets a sim-only call may be assigned to."""
         node = target
         while isinstance(node, (ast.Attribute, ast.Subscript)):
             if (
                 isinstance(node, ast.Attribute)
-                and isinstance(node.value, ast.Name)
-                and self._resolve_module_wire_name(node.value.id, node.attr)
-                is not None
+                and self._module_wire_key(node.value, node.attr) is not None
             ):
                 return True
             node = node.value
@@ -2311,66 +2306,48 @@ class FuncElaborator:
         file (bare key) and sub-files (module-prefixed key, e.g. 'arr' ->
         'file_a_arr'), since the registry records whichever key was registered.
         """
-        keys = getattr(self.parser_state, "pypeline_module_wire_keys", {})
-        return keys.get((self.module_name, bare_name))
+        return self.parser_state.pypeline_module_wire_keys.get(
+            (self.module_name, bare_name)
+        )
 
-    def _wire_module(self, base_name):
-        """The module object base_name names in this function's own scope, if that
-        module declares any global wires; else None."""
-        mod = self.scope_globals.get(base_name)
-        if not isinstance(mod, _types.ModuleType):
+    def _wire_module_of(self, holder):
+        """The module the expression holder holds, if that module declares global
+        wires; else None. A Name is looked up in const_env (a loop variable, a
+        local bound to a constant), then in this function's own scope_globals,
+        unless it is a hardware local. A chain of attributes and subscripts
+        (`MODULES[0]`, `holder.mod`) is evaluated as an elaboration-time constant
+        when its root name is one of those."""
+        root = holder
+        while isinstance(root, (ast.Attribute, ast.Subscript)):
+            root = root.value
+        if not isinstance(root, ast.Name) or _sanitize_vhdl_name(root.id) in self.env:
             return None
-        keys = getattr(self.parser_state, "pypeline_module_wire_keys", {})
-        if not any(mod_name == mod.__name__ for mod_name, _ in keys):
+        if root is holder:
+            mod = self.const_env.get(root.id, self.scope_globals.get(root.id))
+        elif root.id in self.const_env or root.id in self.scope_globals:
+            mod = self._try_eval_const(holder)
+        else:
             return None
-        return mod
+        if (
+            isinstance(mod, _types.ModuleType)
+            and mod.__name__ in self.parser_state.pypeline_wire_module_names
+        ):
+            return mod
+        return None
 
-    def _resolve_module_wire_name(self, base_name, attr_name):
-        """If base_name is a module alias in module_globals and attr_name is a known
-        wire on that module, return the mangled hardware wire name. Else return None.
-        Used to handle 'file_a.main_a_out' style attribute access on imported modules.
-        """
-        mod = self._wire_module(base_name)
+    def _module_wire_key(self, holder, attr_name):
+        """The global_vars key of wire attr_name of the module the expression
+        holder holds (_wire_module_of): `file_a.main_a_out`, `MODULES[0].port`, a
+        loop variable's `module.port`. Else None."""
+        if attr_name not in self.parser_state.pypeline_module_wire_names:
+            return None
+        mod = self._wire_module_of(holder)
         if mod is None:
             return None
         # Keyed by the module that declares the wire, so I/O wires (registered
         # without a module prefix) resolve too -- but only through their own module.
         keys = self.parser_state.pypeline_module_wire_keys
         return keys.get((mod.__name__, attr_name))
-
-    def _fold_module_wire_ref_toks(self, ref_toks):
-        """Collapse ref_toks[0] into a single resolved base wire name, before any
-        struct/array walk over the remaining tokens.
-
-        Tried in order:
-          1. ref_toks[0] is a module alias and ref_toks[1] is an attribute on that
-             module (module.wire[...rest]) -- delegates to _resolve_module_wire_name.
-             Generalizes the 2-token 'module.wire' fast path (in _elab_expr /
-             _elab_assign) to any depth: module.wire.field, module.wire[i],
-             module.wire.field.subfield, etc.
-          2. ref_toks[0] is a bare name local to a sub-file's own module_prefix
-             namespace (e.g. 'arr' -> 'file_a_arr') -- delegates to _resolve_global_wire.
-
-        Returns (ref_toks, wire_key): wire_key is the base's global_vars key, or
-        None when the base is not a global wire (ordinary local variable, or an
-        unresolvable name that will raise its normal error further down). Callers
-        must test wire_key, never `ref_toks[0] in global_vars`: a local that merely
-        shares a wire key's spelling (in a module that doesn't declare that wire)
-        is not the wire.
-        """
-        if (
-            len(ref_toks) >= 2
-            and isinstance(ref_toks[0], str)
-            and isinstance(ref_toks[1], str)
-        ):
-            mangled = self._resolve_module_wire_name(ref_toks[0], ref_toks[1])
-            if mangled is not None:
-                return (mangled,) + ref_toks[2:], mangled
-        if isinstance(ref_toks[0], str):
-            global_key = self._resolve_global_wire(ref_toks[0])
-            if global_key is not None:
-                return (global_key,) + ref_toks[1:], global_key
-        return ref_toks, None
 
     def _names_bound_inside(self, node):
         """Names BOUND by the expression itself: comprehension targets and lambda
@@ -2416,8 +2393,10 @@ class FuncElaborator:
         """True if the expression reads a global wire whose module global holds
         what it is bound to (`rst: Input[uint1_t] = make_reset()`, a clock pin):
         eval() would see that Python object -- `if rst:` would fold to always
-        true -- where the name means the wire."""
-        if not self.scope_has_bound_wires:
+        true -- where the name means the wire. The module of `holder.rst` may be
+        held in any value (`MODULES[0].rst`, a loop variable)."""
+        bound_attrs = self.parser_state.pypeline_bound_module_wire_names
+        if not self.scope_has_bound_wires and not bound_attrs:
             return False
         for sub in ast.walk(node):
             if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load):
@@ -2426,11 +2405,13 @@ class FuncElaborator:
                     self._resolve_global_wire(sub.id) is not None
                 ):
                     return True
-            elif isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name):
-                mod = self._wire_module(sub.value.id)
-                if mod is not None and isinstance(
-                    getattr(mod, sub.attr, None), (_Reset, _Clock)
-                ):
+            elif (
+                isinstance(sub, ast.Attribute)
+                and sub.attr in bound_attrs
+                and self._module_wire_key(sub.value, sub.attr) is not None
+            ):
+                mod = self._wire_module_of(sub.value)
+                if isinstance(getattr(mod, sub.attr, None), (_Reset, _Clock)):
                     return True
         return False
 
@@ -2551,9 +2532,13 @@ class FuncElaborator:
         this is the elaboration-side twin for bodies sim could not see.
         """
         for name, node, kind in _local_name_bindings(self.func_def):
+            mod = self.scope_globals.get(name)
             if self._resolve_global_wire(name) is not None:
                 what = f"global wire '{name}'"
-            elif self._wire_module(name) is not None:
+            elif (
+                isinstance(mod, _types.ModuleType)
+                and mod.__name__ in self.parser_state.pypeline_wire_module_names
+            ):
                 what = f"imported module '{name}' (which declares global wires)"
             else:
                 continue
@@ -2578,11 +2563,19 @@ class FuncElaborator:
         target's subscript index expressions, e.g. the `w.sel` in
         `w.arr[w.sel] = e`).
 
+        The first pass walks every node of the body, so a write in a branch
+        that elaboration later folds away still counts. A wire reached through a
+        module that only elaboration-time values pick (`for module in MODULES:
+        module.port = x`, `MODULES[i].port` with a loop index, `m = MODULES[0]`)
+        is found by a second walk, _prescan_bound_statements, which binds those
+        values in const_env as elaboration will.
+
         Runs before any real elaboration, so it must not call anything that
         mutates self.logic/self.env or registers wires -- only the pure
-        name-resolution helpers (_resolve_global_wire / _resolve_module_wire_name),
+        name-resolution helpers (_resolve_global_wire / _module_wire_key),
         which are safe to call speculatively here because both are called again,
-        for real, once elaboration actually reaches each write.
+        for real, once elaboration actually reaches each write. The second
+        walk's const_env bindings are undone before it returns.
         """
         written = set()
         read = set()
@@ -2592,8 +2585,8 @@ class FuncElaborator:
             """Global-wire key for a bare Name or module.attr Attribute, else None."""
             if isinstance(node, ast.Name):
                 return self._resolve_global_wire(node.id)
-            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-                return self._resolve_module_wire_name(node.value.id, node.attr)
+            if isinstance(node, ast.Attribute):
+                return self._module_wire_key(node.value, node.attr)
             return None
 
         def visit_target(node, into):
@@ -2603,12 +2596,11 @@ class FuncElaborator:
                 if key is not None:
                     into.add(key)
             elif isinstance(node, ast.Attribute):
-                if isinstance(node.value, ast.Name):
-                    mangled = self._resolve_module_wire_name(node.value.id, node.attr)
-                    if mangled is not None:
-                        into.add(mangled)
-                        store_chain_nodes.add(id(node.value))
-                        return
+                mangled = self._module_wire_key(node.value, node.attr)
+                if mangled is not None:
+                    into.add(mangled)
+                    store_chain_nodes.add(id(node.value))
+                    return
                 visit_target(node.value, into)
             elif isinstance(node, ast.Subscript):
                 # The slice/index expression is a genuine READ context -- do not
@@ -2622,41 +2614,193 @@ class FuncElaborator:
                         elt.value if isinstance(elt, ast.Starred) else elt, into
                     )
 
-        for node in ast.walk(self.func_def):
-            if isinstance(node, ast.Assign):
-                # Mirror _elab_assign's sim-only-call skip: `wire = some_sim_input_fn()`
-                # (the @sim_input return-value form) is a pure elaboration no-op --
-                # it never actually declares/drives the hardware wire -- so it must
-                # not count as a write here, else a later real read of that Input
-                # would be wrongly routed into the write-declaration path and
-                # rejected as "Input is read-only". _try_eval_const is pure/safe to
-                # call speculatively (no hardware side effects).
-                if isinstance(node.value, ast.Call):
-                    ctor_callee = self._try_eval_const(node.value.func)
-                    if getattr(ctor_callee, "_is_sim_input", False) or getattr(
-                        ctor_callee, "_is_sim_output", False
-                    ):
-                        continue
-                for t in node.targets:
-                    visit_target(t, written)
-            elif isinstance(node, ast.AugAssign):
-                # An augmented target both writes and reads the wire.
-                visit_target(node.target, written)
-                visit_target(node.target, read)
-            elif isinstance(node, ast.AnnAssign) and node.value is not None:
-                visit_target(node.target, written)
+        def scan(nodes):
+            """Add the writes, then the reads, of every node in nodes."""
+            nodes = list(nodes)
+            for node in nodes:
+                if isinstance(node, ast.Assign):
+                    # Mirror _elab_assign's sim-only-call skip: `wire = some_sim_input_fn()`
+                    # (the @sim_input return-value form) is a pure elaboration no-op --
+                    # it never actually declares/drives the hardware wire -- so it must
+                    # not count as a write here, else a later real read of that Input
+                    # would be wrongly routed into the write-declaration path and
+                    # rejected as "Input is read-only". _try_eval_const is pure/safe to
+                    # call speculatively (no hardware side effects).
+                    if isinstance(node.value, ast.Call):
+                        ctor_callee = self._try_eval_const(node.value.func)
+                        if getattr(ctor_callee, "_is_sim_input", False) or getattr(
+                            ctor_callee, "_is_sim_output", False
+                        ):
+                            continue
+                    for t in node.targets:
+                        visit_target(t, written)
+                elif isinstance(node, ast.AugAssign):
+                    # An augmented target both writes and reads the wire.
+                    visit_target(node.target, written)
+                    visit_target(node.target, read)
+                elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                    visit_target(node.target, written)
 
-        # Second pass: every wire-resolving Load not on a store chain is a read.
-        for node in ast.walk(self.func_def):
-            if id(node) in store_chain_nodes:
-                continue
-            if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(
-                getattr(node, "ctx", None), ast.Load
-            ):
-                key = resolve(node)
-                if key is not None:
-                    read.add(key)
+            # Then every wire-resolving Load not on a store chain is a read.
+            for node in nodes:
+                if id(node) in store_chain_nodes:
+                    continue
+                if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(
+                    getattr(node, "ctx", None), ast.Load
+                ):
+                    key = resolve(node)
+                    if key is not None:
+                        read.add(key)
+
+        scan(ast.walk(self.func_def))
+        # A wire name below a holder the first pass could not resolve, other
+        # than a plain global (a struct constant's field): a loop variable, an
+        # alias, a loop-indexed element
+        wire_names = self.parser_state.pypeline_module_wire_names
+        if any(
+            isinstance(node, ast.Attribute)
+            and node.attr in wire_names
+            and not (
+                isinstance(node.value, ast.Name)
+                and node.value.id in self.scope_globals
+            )
+            and self._module_wire_key(node.value, node.attr) is None
+            for node in ast.walk(self.func_def)
+        ):
+            saved = dict(self.const_env)
+            try:
+                self._prescan_bound_statements(self.func_def.body, scan)
+            finally:
+                self.const_env = saved
         return written, read
+
+    def _prescan_bound_statements(self, stmts, scan):
+        """Walk stmts as elaboration will run them, for _prescan_written_globals:
+        bind in const_env what elaboration binds there (a loop's target once per
+        element, a name assigned an elaboration-time constant, augmented
+        assignments to one), follow only the branch a constant `if` takes, and
+        scan each simple statement with those bindings. A value elaboration
+        would reject (a @sim_input call) is simply not constant here."""
+
+        def const(node):
+            try:
+                return self._try_eval_const(node)
+            except ElaborationError:
+                return None
+
+        for stmt in stmts:
+            if isinstance(stmt, ast.For):
+                items = None
+                iter_val = const(stmt.iter)
+                if iter_val is not None and not isinstance(iter_val, (set, frozenset)):
+                    try:
+                        items = list(iter_val)
+                    except TypeError:
+                        items = None
+                if items is None or len(items) > _MAX_LOOP_UNROLL:
+                    self._prescan_bound_statements(stmt.body, scan)
+                    continue
+                for val in items:
+                    try:
+                        self._bind_const_target(stmt.target, val, stmt)
+                    except ElaborationError:
+                        break
+                    self._prescan_bound_statements(stmt.body, scan)
+            elif isinstance(stmt, ast.If):
+                scan(ast.walk(stmt.test))
+                test = const(stmt.test)
+                if test is None:
+                    self._prescan_bound_statements(stmt.body, scan)
+                    self._prescan_bound_statements(stmt.orelse, scan)
+                else:
+                    self._prescan_bound_statements(
+                        stmt.body if test else stmt.orelse, scan
+                    )
+            elif isinstance(stmt, ast.While):
+                # As _elab_while: unrolled while its condition is a constant
+                for _ in range(_MAX_LOOP_UNROLL):
+                    scan(ast.walk(stmt.test))
+                    test = const(stmt.test)
+                    if not test:
+                        if test is None:
+                            self._prescan_bound_statements(stmt.body, scan)
+                        break
+                    self._prescan_bound_statements(stmt.body, scan)
+            elif isinstance(stmt, ast.Match):
+                scan(ast.walk(stmt.subject))
+                for case in self._prescan_match_cases(stmt, const):
+                    if case.guard is not None:
+                        scan(ast.walk(case.guard))
+                    self._prescan_bound_statements(case.body, scan)
+            elif isinstance(stmt, (ast.With, ast.Try)):
+                for _field, value in ast.iter_fields(stmt):
+                    if isinstance(value, ast.AST):
+                        scan(ast.walk(value))
+                    elif isinstance(value, list):
+                        if all(isinstance(v, ast.stmt) for v in value):
+                            self._prescan_bound_statements(value, scan)
+                        else:
+                            for v in value:
+                                if isinstance(v, ast.ExceptHandler):
+                                    self._prescan_bound_statements(v.body, scan)
+                                elif isinstance(v, ast.AST):
+                                    scan(ast.walk(v))
+            else:
+                scan(ast.walk(stmt))
+                if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+                    try:
+                        names = _const_target_names(stmt.targets[0])
+                    except NotImplementedError:  # a field, element or starred target
+                        names = ()
+                    # As _elab_assign: a name that is a wire is written, not bound
+                    val = (
+                        const(stmt.value)
+                        if names
+                        and all(self._resolve_global_wire(n) is None for n in names)
+                        else None
+                    )
+                    if val is not None:
+                        try:
+                            self._bind_const_target(stmt.targets[0], val, stmt)
+                        except ElaborationError:
+                            val = None
+                    if val is None:
+                        for name in names:
+                            self.const_env.pop(name, None)
+                elif (
+                    isinstance(stmt, ast.AugAssign)
+                    and isinstance(stmt.target, ast.Name)
+                    and stmt.target.id in self.const_env
+                ):
+                    rhs = const(stmt.value)
+                    op_fn = AUG_OP_MAP.get(type(stmt.op))
+                    if rhs is None or op_fn is None:
+                        self.const_env.pop(stmt.target.id)
+                    else:
+                        self.const_env[stmt.target.id] = op_fn(
+                            self.const_env[stmt.target.id], rhs
+                        )
+
+    def _prescan_match_cases(self, stmt, const):
+        """The cases of a match statement _elab_match can run, for
+        _prescan_bound_statements: with a constant subject, the first case whose
+        values and guard are constants that select it (none if no case does);
+        else, or when a value or guard isn't constant, every case."""
+        subject = const(stmt.subject)
+        if subject is None:
+            return stmt.cases
+        for case in stmt.cases:
+            try:
+                values = _match_values(case.pattern, self.func_name, self.src_file)
+            except ElaborationError:
+                return stmt.cases
+            consts = [const(v) for v in values]
+            guard = True if case.guard is None else const(case.guard)
+            if guard is None or any(v is None for v in consts):
+                return stmt.cases
+            if (not values or subject in consts) and guard:
+                return [case]
+        return []
 
     def elaborate(self):
         self.logic.ast_meta = LOGIC.ASTMeta(
@@ -3275,6 +3419,26 @@ class FuncElaborator:
                             f"the point it meets a real port.",
                             stmt.value,
                         )
+                    # An arm of a runtime `if` (or ternary) binding a module
+                    # would leave the name holding the module of whichever arm
+                    # elaborated last: hardware can't pick a module at run time
+                    if len(
+                        self.logic.clock_enable_wires
+                    ) > 1 and _pypeline_mod._wire_modules_in(
+                        const_val,
+                        lambda m: (
+                            m.__name__ in self.parser_state.pypeline_wire_module_names
+                        ),
+                    ):
+                        raise ElaborationError(
+                            f"In '{self.func_name}': '{ast.unparse(stmt)}' "
+                            f"({self.src_file}:{stmt.lineno}) binds a module "
+                            f"that declares global wires inside a runtime `if` "
+                            f"(or ternary). Hardware can't pick a module by a "
+                            f"run-time condition: write each module's wires in "
+                            f"the branch that picks it, or pick the module with "
+                            f"an elaboration-time condition."
+                        )
                     self.const_env[python_name] = (
                         const_val  # const_env uses Python names
                     )
@@ -3343,8 +3507,7 @@ class FuncElaborator:
                     )
                 if not self._is_cast_call(stmt.value):
                     if global_key is not None:
-                        if global_key not in self.env:
-                            self._declare_global_write_wire(global_key, target)
+                        self._check_prescanned_write(global_key, target)
                         self._elab_compound_init(global_key, stmt.value, stmt.value)
                     elif hw_name in self.env:
                         self._elab_compound_init(hw_name, stmt.value, stmt.value)
@@ -3362,16 +3525,11 @@ class FuncElaborator:
                     return
         # Struct/compound-helper compound init on module-qualified global wire:
         # board_vga.vga_pmod = MyStruct(...) or board_vga.vga_pmod = zero_pmod()
-        if (
-            isinstance(stmt.value, ast.Call)
-            and isinstance(target, ast.Attribute)
-            and isinstance(target.value, ast.Name)
-        ):
+        if isinstance(stmt.value, ast.Call) and isinstance(target, ast.Attribute):
             if is_struct_ctor_call or compound_pyval is not None:
-                mangled = self._resolve_module_wire_name(target.value.id, target.attr)
+                mangled = self._module_wire_key(target.value, target.attr)
                 if mangled is not None:
-                    if mangled not in self.env:
-                        self._declare_global_write_wire(mangled, target)
+                    self._check_prescanned_write(mangled, target)
                     if compound_pyval is not None:
                         self._elab_compound_init_from_pyval(
                             mangled, compound_pyval, stmt.value
@@ -3391,12 +3549,11 @@ class FuncElaborator:
             or is_struct_ctor_call
             or compound_pyval is not None
         ):
-            ref_toks = self._parse_ref_toks(target)
+            ref_toks, wire_key = self._parse_ref_toks(target)
             if not _has_variable_index(ref_toks):
-                ref_toks, wire_key = self._fold_module_wire_ref_toks(ref_toks)
                 base_var = ref_toks[0]
-                if wire_key is not None and base_var not in self.env:
-                    self._declare_global_write_wire(base_var, target)
+                if wire_key is not None:
+                    self._check_prescanned_write(base_var, target)
                 if base_var in self.env:
                     if compound_pyval is not None:
                         self._elab_compound_init_from_pyval(
@@ -3416,8 +3573,7 @@ class FuncElaborator:
             # x: char_t[16]; ...; x = "hello". Look up x's declared type (if any) so
             # the literal is sized/zero-padded against it, mirroring _elab_ann_assign.
             target_ctype = None
-            probe_toks = self._parse_ref_toks(target)
-            probe_toks, _ = self._fold_module_wire_ref_toks(probe_toks)
+            probe_toks, _ = self._parse_ref_toks(target)
             probe_base = probe_toks[0]
             if probe_base in self.env:
                 _, probe_base_type = self.env[probe_base]
@@ -3434,24 +3590,22 @@ class FuncElaborator:
             if self._try_elab_bit_slice_assign(target, rhs_wire, rhs_type, stmt):
                 return
         # Module-qualified global wire write: file_a.main_a_in = expr
-        if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
-            mangled = self._resolve_module_wire_name(target.value.id, target.attr)
+        if isinstance(target, ast.Attribute):
+            mangled = self._module_wire_key(target.value, target.attr)
             if mangled is not None:
-                if mangled not in self.env:
-                    self._declare_global_write_wire(mangled, target)
+                self._check_prescanned_write(mangled, target)
                 self._write_ref((mangled,), rhs_wire, rhs_type, stmt.value)
                 return
-        ref_toks = self._parse_ref_toks(target)
-        ref_toks, wire_key = self._fold_module_wire_ref_toks(ref_toks)
+        ref_toks, wire_key = self._parse_ref_toks(target)
         base_var = ref_toks[0]
         # Variable indices on LHS → VAR_REF_ASSIGN
         if _has_variable_index(ref_toks):
-            if wire_key is not None and base_var not in self.env:
-                self._declare_global_write_wire(base_var, target)
+            if wire_key is not None:
+                self._check_prescanned_write(base_var, target)
             self._emit_var_ref_assign(ref_toks, rhs_wire, rhs_type, stmt.value)
             return
-        if wire_key is not None and base_var not in self.env:
-            self._declare_global_write_wire(base_var, target)
+        if wire_key is not None:
+            self._check_prescanned_write(base_var, target)
         elif len(ref_toks) == 1 and base_var not in self.env:
             base_var = self._hw_name(
                 base_var
@@ -4461,8 +4615,8 @@ class FuncElaborator:
                 if result is not None:
                     return result
             # Module-qualified global wire read: file_a.main_a_out
-            if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
-                mangled = self._resolve_module_wire_name(expr.value.id, expr.attr)
+            if isinstance(expr, ast.Attribute):
+                mangled = self._module_wire_key(expr.value, expr.attr)
                 if mangled is not None:
                     if mangled not in self.env:
                         self._declare_global_read_wire(mangled)
@@ -4635,8 +4789,7 @@ class FuncElaborator:
 
     def _elab_ref_read(self, expr):
         """Elaborate a subscript or attribute RHS. Routes to VAR or CONST path."""
-        ref_toks = self._parse_ref_toks(expr)
-        ref_toks, wire_key = self._fold_module_wire_ref_toks(ref_toks)
+        ref_toks, wire_key = self._parse_ref_toks(expr)
         base_var = ref_toks[0]
         if wire_key is not None and base_var not in self.env:
             self._declare_global_read_wire(base_var)
@@ -6291,26 +6444,53 @@ class FuncElaborator:
     # ── compound type read / write ────────────
 
     def _parse_ref_toks(self, node):
-        """Parse AST node into ref_toks.
-        Constant integer subscripts become array indices. Constant strings
-        become struct field tokens, just like attribute names. A variable
-        array index keeps its AST node for the VAR_REF path.
+        """Parse AST node into (ref_toks, wire_key).
+
+        ref_toks is the base, then one token per field or index. Constant integer
+        subscripts become array indices. Constant strings become struct field
+        tokens, just like attribute names. A variable array index keeps its AST
+        node for the VAR_REF path.
+
+        The base is resolved by its Python name, before anything renames it (a
+        module imported as `bus` is `bus`, not the VHDL-safe `bus_v`):
+          1. `module.wire...`, at any depth (module.wire.field, module.wire[i]):
+             the expression below an attribute holds a module declaring wires
+             and the attribute is one of them (_module_wire_key): a module name,
+             a loop variable, `MODULES[0]`. The base is that wire's key, and the
+             holder and the attribute are consumed.
+          2. a bare Name that is a global wire of this function's module
+             (_resolve_global_wire; e.g. 'arr' -> 'file_a_arr' in a sub-file).
+             The base is its key.
+          3. anything else: the VHDL-safe local name (_hw_name).
+
+        wire_key is the base's global_vars key in cases 1 and 2, else None (an
+        ordinary local, or an unresolvable name that raises its normal error
+        further down). Callers must test wire_key, never `ref_toks[0] in
+        global_vars`: a local that merely shares a wire key's spelling (in a
+        module that doesn't declare that wire) is not the wire.
         """
         if isinstance(node, ast.Name):
-            return (self._hw_name(node.id),)
+            key = self._resolve_global_wire(node.id)
+            if key is not None:
+                return (key,), key
+            return (self._hw_name(node.id),), None
         elif isinstance(node, ast.Attribute):
-            return self._parse_ref_toks(node.value) + (_sanitize_ref_tok(node.attr),)
+            key = self._module_wire_key(node.value, node.attr)
+            if key is not None:
+                return (key,), key
+            parent, key = self._parse_ref_toks(node.value)
+            return parent + (_sanitize_ref_tok(node.attr),), key
         elif isinstance(node, ast.Subscript):
-            parent = self._parse_ref_toks(node.value)
+            parent, key = self._parse_ref_toks(node.value)
             slc = node.slice
             if isinstance(slc, ast.Constant):
-                return parent + (_sanitize_ref_tok(slc.value),)
+                return parent + (_sanitize_ref_tok(slc.value),), key
             # Try to evaluate as elaboration-time constant (e.g. bits[b] where b in const_env,
             # or rv[f] where f is a string field name from _fields iteration)
             const_val = self._try_eval_const(slc)
             if const_val is not None and isinstance(const_val, (int, str)):
-                return parent + (_sanitize_ref_tok(const_val),)
-            return parent + (slc,)  # variable index: store raw AST expression
+                return parent + (_sanitize_ref_tok(const_val),), key
+            return parent + (slc,), key  # variable index: store raw AST expression
         else:
             raise NotImplementedError(f"Cannot parse ref toks from: {ast.dump(node)}")
 
@@ -6876,10 +7056,28 @@ class FuncElaborator:
         _add_wire(self.logic, name, c_type)
         self.env[name] = (name, c_type)
 
-    def _declare_global_write_wire(self, name, node=None):
+    def _check_prescanned_write(self, name, target):
+        """A write to global wire name, at the assignment target target. Every
+        wire the pre-scan (_prescan_written_globals) found written was declared
+        at function start by elaborate(). One it missed would be declared in
+        the middle of the body: a branch could not merge it, and a read before
+        it would already have declared the wire read-only and lost the write.
+        So it is an error, naming the statement."""
+        if name in self._written_globals:
+            return
+        raise ElaborationError(
+            f"In '{self.func_name}': '{ast.unparse(target)} = ...' "
+            f"({self.src_file}:{target.lineno}) writes global wire '{name}', "
+            f"which was not found before elaborating the function, so its write "
+            f"would be lost. Reach the wire through a module's name, a constant "
+            f"(`MODULES[0]`), a for-loop variable over a constant, or a local "
+            f"assigned a constant."
+        )
+
+    def _declare_global_write_wire(self, name):
         """Initialize a global Wire[T] as written by this function (called from
-        elaborate()'s hoisted-declare loop for every pre-scanned written wire;
-        the remaining lazy call sites are no-ops via the guard below).
+        elaborate()'s hoisted-declare loop for every pre-scanned written wire,
+        and by _declare_global_read_wire for one the function also reads).
 
         Base wire gets an implicit first alias, exactly like a local variable's
         first declaration (_declare_var) -- so any read of a leaf this function
@@ -6920,7 +7118,7 @@ class FuncElaborator:
         var_info.used_in_funcs.add(self.logic.func_name)
         _add_wire(self.logic, name, c_type)
         self.env[name] = (name, c_type)
-        ast_node = node or self.func_def
+        ast_node = self.func_def
         if name in self._read_globals:
             # Suffix must stay a legal VHDL identifier: single underscores only
             # (consecutive underscores are illegal VHDL).
@@ -7604,7 +7802,8 @@ def _discover_global_wires(tree, module_globals, parser_state, name_prefix=None)
         # .stream_t) is sugar for Wire[SomeInterface.wire_t] -- a flat,
         # non-directional struct (Feedback[T] fields unwrapped to plain T)
         # that gets full flattened multi-writer support for free, since it's
-        # an ordinary @struct once derived. Only Wire gets this sugar: a
+        # an ordinary @struct once derived; an array of an interface is the
+        # same-shaped array of its .wire_t. Only Wire gets this sugar: a
         # bare interface as a chip-boundary Input/Output isn't a use case
         # that's come up yet.
         inner_ctype = _pypeline_mod._wire_ann_inner_ctype(ann_val)
@@ -7617,8 +7816,9 @@ def _discover_global_wires(tree, module_globals, parser_state, name_prefix=None)
         # single flattened top-level chip signals -- so none of them ever
         # need (or should imply) the .fwd_t/.fb_t pairing. Use .stream_t plus
         # a separate ready/valid Wire/Input/Output, and construct
-        # '.fwd_t'/'.fb_t' inline only at a real port crossing.
-        elem = _array_elem_ctype(ann_val.inner_ctype) or ann_val.inner_ctype
+        # '.fwd_t'/'.fb_t' inline only at a real port crossing. An array's leaf
+        # element, at any depth.
+        elem = _pypeline_mod._array_dims_and_leaf(ann_val.inner_ctype)[1]
         owning_if_t = (
             getattr(elem, "_pypeline_interface", None)
             if getattr(elem, "_pypeline_interface_role", None) is not None
@@ -7681,12 +7881,17 @@ def _discover_global_wires(tree, module_globals, parser_state, name_prefix=None)
             # Readable on other clocks: no clock inference through it, and the
             # VHDL writer's shared-global clock check skips it
             parser_state.async_wires.add(reg_name)
-        # (declaring module, name) -> key: a bare name only means this wire inside
-        # the module that declares it (see FuncElaborator._resolve_global_wire).
-        # Both spellings, since _parse_ref_toks hands resolvers the VHDL-safe one.
-        wire_keys = parser_state.pypeline_module_wire_keys
-        wire_keys[(module_globals["__name__"], node.target.id)] = reg_name
-        wire_keys[(module_globals["__name__"], bare_name)] = reg_name
+        # (declaring module, Python name) -> key: a bare name only means this
+        # wire inside the module that declares it (see
+        # FuncElaborator._resolve_global_wire). Every resolver is handed the
+        # Python name, never the VHDL-safe one.
+        parser_state.pypeline_module_wire_keys[
+            (module_globals["__name__"], node.target.id)
+        ] = reg_name
+        parser_state.pypeline_module_wire_names.add(node.target.id)
+        parser_state.pypeline_wire_module_names.add(module_globals["__name__"])
+        if isinstance(module_globals.get(node.target.id), (_Reset, _Clock)):
+            parser_state.pypeline_bound_module_wire_names.add(node.target.id)
         if kind == "Input":
             parser_state.input_wires.add(reg_name)
         elif kind == "Output":
@@ -8071,23 +8276,36 @@ def _global_inst_paths(ports, bindings):
     ]
 
 
+def _global_inst_leaf_paths(half_t):
+    """The leaf paths of an interface port half
+    (pypeline._interface_half_leaves), field names in the VHDL-safe tokens
+    the access records use and constant indices as ints."""
+    return [
+        tuple(t if isinstance(t, int) else _sanitize_ref_tok(t) for t in leaf)
+        for leaf in _pypeline_mod._interface_half_leaves(half_t)
+    ]
+
+
 def _global_inst_py_names(ports, bindings):
     """{VHDL-safe token: Python name} of a global instance's port names,
-    binding tokens and interface fields: the access records hold the safe
-    ones (a port 'out' is recorded 'out_v'), messages show the Python ones."""
+    binding tokens and interface fields (nested ones included): the access
+    records hold the safe ones (a port 'out' is recorded 'out_v'), messages
+    show the Python ones."""
     names = {}
     for p in ports:
         toks = list(bindings.get(p.name, (p.name,)))
         for t in (p.arg_t, p.ret_t):
             if p.interface is not None and t is not None:
-                toks += list(t._fields)
+                for leaf in _pypeline_mod._interface_half_leaves(t):
+                    toks += [tok for tok in leaf if isinstance(tok, str)]
         names.update({_sanitize_ref_tok(t): t for t in toks})
     return names
 
 
 def _global_inst_driven_paths(ports, bindings):
-    """The wire paths a global instance's MAIN drives: each interface port's
-    returned half, field by field, and each plain output port whole."""
+    """The wire paths a global instance's MAIN drives: each leaf of an
+    interface port's returned half (each field, recursing into nested halves
+    and each element of an array of them), and each plain output port whole."""
     driven = []
     for p, path in _global_inst_paths(ports, bindings):
         if p.ret_t is None:
@@ -8095,13 +8313,13 @@ def _global_inst_driven_paths(ports, bindings):
         if p.interface is None:
             driven.append(path)
         else:
-            driven += [path + (_sanitize_ref_tok(f),) for f in p.ret_t._fields]
+            driven += [path + leaf for leaf in _global_inst_leaf_paths(p.ret_t)]
     return driven
 
 
 def _global_inst_input_paths(ports, bindings):
     """The wire paths functions drive into a global instance: each plain
-    input port whole, and each interface port's argument half, field by field."""
+    input port whole, and each leaf of an interface port's argument half."""
     inputs = []
     for p, path in _global_inst_paths(ports, bindings):
         if p.arg_t is None:
@@ -8109,7 +8327,7 @@ def _global_inst_input_paths(ports, bindings):
         if p.interface is None:
             inputs.append(path)
         else:
-            inputs += [path + (_sanitize_ref_tok(f),) for f in p.arg_t._fields]
+            inputs += [path + leaf for leaf in _global_inst_leaf_paths(p.arg_t)]
     return inputs
 
 
@@ -9792,7 +10010,15 @@ def _new_parser_state(module_globals):
     parser_state.pypeline_user_names = {}
     parser_state.pypeline_type_identities = {}
     parser_state.pypeline_global_wire_names = {}
+    # (declaring module, Python name of a global wire) -> its global_vars key
     parser_state.pypeline_module_wire_keys = {}
+    # The Python names of every module's global wires, and the modules declaring
+    # them: cheap first tests before resolving `holder.name` as a module's wire
+    parser_state.pypeline_module_wire_names = set()
+    parser_state.pypeline_wire_module_names = set()
+    # The Python names of module wires whose module global holds what the wire is
+    # bound to (a reset, a clock pin), for FuncElaborator._refs_bound_wire
+    parser_state.pypeline_bound_module_wire_names = set()
 
     return parser_state
 

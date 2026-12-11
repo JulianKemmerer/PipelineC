@@ -147,6 +147,26 @@ def get_tests() -> list:
             cmd=[INST_DIR / "factory_api_test.py"],
         )
     )
+    # A @hw_func made by a factory that holds a module (a closure variable, a
+    # module inside an object, a default value) builds, under a SIGALRM
+    # deadline, and is named by the module's import name (#428's fix).
+    tests.append(
+        Test(
+            name="factory_module_closure_test",
+            category="unit",
+            cmd=[INST_DIR / "factory_module_closure_test.py"],
+        )
+    )
+    # An interface's .wire_t holds both halves of each nested interface field
+    # (or array of them), and 2-D array fields keep their dimensions in .fwd_t,
+    # .fb_t and .wire_t (#430's fix). Checked in process by type name.
+    tests.append(
+        Test(
+            name="nested_interface_wire_test",
+            category="unit",
+            cmd=[INST_DIR / "nested_interface_wire_test.py"],
+        )
+    )
     # Two pinned hash seeds: no sweep decision may depend on set iteration order.
     for name, seed in (("sweep_evidence_test", "1"), ("sweep_evidence_test_seed777", "777")):
         tests.append(

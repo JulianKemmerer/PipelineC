@@ -39,6 +39,11 @@ Naming convention, two distinct suffixes:
   - `_if`: an argument/field name holding an *instance* of one port half
     (typed `some_if_t.fwd_t` or `some_if_t.fb_t`).
 
+A global `Wire[my_if_t]` holds `my_if_t.wire_t`, a plain struct of every
+field in both directions: `Feedback[T]` fields unwrapped, and a nested
+interface field (or an array of them) holding that interface's own `.wire_t`
+(`_derive_wire`).
+
 `.fwd_t`/`.fb_t`/`.wire_t` are memoized per interface and named
 deterministically from the interface's own name and factory parameters, so
 repeated derivation yields identical definitions (canonical-name
@@ -70,8 +75,9 @@ from pypeline import (
     NamedTuple,
     struct,
     _FeedbackType,
+    _array_dims_and_leaf,
     _array_elem_ctype,
-    _array_len,
+    _map_array_leaf,
     capture_factory_args,
     encode_param_value,
     _struct_class_getitem,
@@ -150,16 +156,21 @@ def _reject_nested(t, where, seen=None):
 # ─────────────────────────────────────────────────────────────────────────────
 def _split_field(ann, where):
     """Return `(feedforward_type, feedback_type)` for one field annotation.
-    Either may be None (the field contributes nothing in that direction)."""
+    Either may be None (the field contributes nothing in that direction). An
+    array field splits its element and keeps its dimensions in order: a
+    `req_if_t[2][3]` field gives `req_if_t.fwd_t[2][3]` and
+    `req_if_t.fb_t[2][3]`, and a plain `uint8_t[2][3]` field stays itself."""
     if isinstance(ann, _FeedbackType):
         return (None, ann.inner_ctype)
     if is_interface(ann):
         return (ann.fwd_t, ann.fb_t)
-    elem = _array_elem_ctype(ann)
-    if elem is not None:
-        f, b = _split_field(elem, where)
-        n = _array_len(ann)
-        return (None if f is None else f[n], None if b is None else b[n])
+    dims, leaf = _array_dims_and_leaf(ann)
+    if dims:
+        f, b = _split_field(leaf, where)
+        return tuple(
+            None if half is None else _map_array_leaf(ann, lambda _leaf: half)
+            for half in (f, b)
+        )
     _reject_nested(ann, where)
     return (ann, None)
 
@@ -191,24 +202,34 @@ def _derive(iface, role, params):
     return cls
 
 
+def _wire_field(ann):
+    """The type of one interface field in its `.wire_t`: `Feedback[T]`
+    unwraps to plain `T`, a nested interface becomes its own `.wire_t` and
+    an array of interfaces the same-shaped array of `.wire_t` (both halves of
+    each), and any other field stays itself."""
+    if isinstance(ann, _FeedbackType):
+        return ann.inner_ctype
+    return _map_array_leaf(ann, lambda t: t.wire_t if is_interface(t) else t)
+
+
 def _derive_wire(iface, params):
     """The flat, non-directional struct backing `Wire[SomeInterface]` (the
     bare interface class used directly as a global Wire's type): one plain
-    field per interface field, `Feedback[T]` fields unwrapped to plain `T`
-    exactly like `.fb_t` unwraps them -- direction only matters at a real
-    port crossing, and a Wire is not one, so both halves are just ordinary
-    struct fields here, each independently multi-writer-flattenable like any
-    other plain @struct field. `params` is as for `_derive`."""
+    field per interface field (`_wire_field`), `Feedback[T]` fields unwrapped
+    to plain `T` exactly like `.fb_t` unwraps them, and a nested interface
+    field holding the nested interface's `.wire_t`, so both of its halves --
+    direction only matters at a real port crossing, and a Wire is not one, so
+    both halves are just ordinary struct fields here, each independently
+    multi-writer-flattenable like any other plain @struct field. `params` is
+    as for `_derive`. It runs after `_derive` has split (and so validated)
+    every field."""
     memo = iface._pypeline_iface_derived
     if "wire" in memo:
         return memo["wire"]
     memo["wire"] = None  # recursion guard
-    where = f"@interface {iface._pypeline_iface_canonical}"
-    fields = []
-    for fname in iface._fields:
-        f, b = _split_field(iface.__annotations__[fname], where)
-        chosen = f if f is not None else b
-        fields.append((fname, chosen))
+    fields = [
+        (fname, _wire_field(iface.__annotations__[fname])) for fname in iface._fields
+    ]
     name = _interface_half_symbol(iface.__name__, "wire") + params
     cls = struct(NamedTuple(name, fields))
     cls._pypeline_name_info = _derived_type(iface, "wire", fields)

@@ -1,25 +1,25 @@
-"""Known issue #428: a function made by a factory that holds a module object
-never finishes building.
+"""A function made by a factory that holds a module object builds, and is
+named by the module's import name (#428's fix).
 
 A library factory may be handed the design's module, to reach its wires or
 constants. Decorating the factory's function names it from its closure and
-default values (pypeline._name_identity), and pypeline._stable_key walks an
-object it doesn't know through its __dict__. A module's __dict__ reaches every
-name it imported (all of `from pypeline import *`, other modules), and
-_stable_key's cycle guard is per path, so objects shared by many paths are
-walked again on each one: the walk doesn't finish. Three forms reach it, each
-holding this test's own module:
+default values (pypeline._name_identity). pypeline._stable_key keys a module by
+its import name instead of walking its __dict__, which reaches every name the
+module imported (all of `from pypeline import *`, other modules), once per
+path, since its cycle guard is per path: that walk doesn't finish. Three forms
+reach a module, each holding this test's own module:
 
 - closure: the function reads `module.K`, a closure variable;
 - holder: the function reads `holder.module.K`, a module inside an object;
 - default: the module is a parameter's default value.
 
-The intended behavior: each function builds, and its name depends on which
-module it holds, not on the object (two different modules give two
-identities, one module gives one). Each form runs under a SIGALRM deadline far
-above a correct build's time. Registered in known_issues_tests.py as
-factory_module_closure_known_issue with expect_fail=True: the module exits
-nonzero while the bug is present. Inventory: issues_inventory.md#issue-428
+Each form must build under a SIGALRM deadline far above a correct build's
+time. The name depends on which module a function holds, not on the object
+(two different modules give two identities, one module gives one), and its
+readable parts are the module's import name: _value_description and
+encode_param_value give it, with no digest of repr(module), which holds the
+module's absolute path. Registered in unit_tests.py as
+factory_module_closure_test: the module exits nonzero on a failure.
 """
 
 import signal
@@ -102,6 +102,28 @@ def main():
     print(f"one module, one identity: {same}; two modules, two identities: {different}")
     if not (same and different):
         failures.append("identity")
+    # The readable parts are the import name, whatever file the module came from.
+    a.__file__ = "/abs/path/to/module_a.py"
+    pkg = types.ModuleType("pkg.sub_mod")
+    readable = {
+        "_value_description(module_a)": pypeline._value_description(a),
+        "encode_param_value(module_a)": pypeline.encode_param_value(a),
+        "_value_description(pkg.sub_mod)": pypeline._value_description(pkg),
+        "encode_param_value(pkg.sub_mod)": pypeline.encode_param_value(pkg),
+        "function name": pypeline._value_description(make_closure(a)).render(),
+    }
+    expected = {
+        "_value_description(module_a)": "module_a",
+        "encode_param_value(module_a)": "module_a",
+        "_value_description(pkg.sub_mod)": "pkg_sub_mod",
+        "encode_param_value(pkg.sub_mod)": "pkg_sub_mod",
+        "function name": f"add_k_from_{__name__.strip('_')}_make_closure_module_module_a",
+    }
+    for what, got in readable.items():
+        print(f"{what}: {got}")
+        if got != expected[what]:
+            print(f"  expected {expected[what]}")
+            failures.append(what)
     if failures:
         print("FAIL:", ", ".join(failures))
         return 1

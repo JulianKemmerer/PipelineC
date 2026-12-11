@@ -10,7 +10,8 @@ multi_clock_design.py (two clocks, a sync and an async global FIFO, an ASYNC
 wire), diagram_interfaces_design.py (a generated interface function's Feedback
 variables typed with plain copies of an interface's halves, two plain stream
 types, a @wires call site, returned structs, a soft comparison, a Wire of an
-interface with ready flowing back), a small design written here (a call graph
+interface with ready flowing back, and a Wire of an interface nesting it, whose
+nested field holds both halves), a small design written here (a call graph
 with a register, a Feedback wire, a global wire and a @pipeline_latency
 function), and the C example examples/shared_globals.c.
 """
@@ -318,6 +319,21 @@ def test_interface_wire_type_names_its_feedback_fields():
     wire = rows["chan_if_t.wire_t"]
     assert wire["feedback"] == ["ready"] and wire["interface"], wire
     assert "feedback" not in rows["chan_if_t.fwd_t"], rows["chan_if_t.fwd_t"]
+
+
+def test_nested_interface_wire_is_not_feedback():
+    data = _page(INTERFACES)[0]
+    rows = {t.get("name", t["c"]): t for t in data["types"]}
+    # nest.chan holds both halves: the list is empty, and present, so the
+    # viewer looks into chan_if_t.wire_t as path_role does
+    assert rows["nest_if_t.wire_t"]["feedback"] == [], rows["nest_if_t.wire_t"]
+    links = [l for l in data["links"] if l["wire"] == "nest"]
+    roles = sorted((l["name"], l.get("role")) for l in links)
+    assert roles == [
+        ("nest.chan.data", None),
+        ("nest.chan.ready", "fb"),
+        ("nest.chan.valid", None),
+    ], roles
 
 
 def test_field_selects_and_assemblies_record_their_paths():

@@ -40,6 +40,7 @@ For the shared pypeline.py type system and `SimVal` foundations, see
 - [`_GlobalWireRewriter` — Wire Read/Write Interception](#_globalwirerewriter--wire-readwrite-interception)
   - [Field/index lens writes: `_sim_wire_lens_write` / `_sim_wire_lens_read`](#fieldindex-lens-writes-_sim_wire_lens_write--_sim_wire_lens_read)
   - [Per-invocation zero-reset via runtime claim tracking](#per-invocation-zero-reset-via-runtime-claim-tracking)
+  - [Module wire references](#module-wire-references)
 - [`Reg[T]` Simulation — Stateful Registers Across Clock Cycles](#regt-simulation--stateful-registers-across-clock-cycles)
   - [Instance Path Stack](#instance-path-stack)
   - [Per-Instance Register State](#per-instance-register-state)
@@ -899,8 +900,9 @@ function body and compiles it via `exec`. Returns `(transformed_fn_or_None, has_
 3. **Discover global wire names** — scan the defining module's annotations
    (`_module_annotations(fn.__globals__)`, the declarations executed so far; see
    [Lazy annotations](pypeline_DESIGN.md#lazy-annotations-python-314)) for
-   `Wire[T]`/`Input[T]`/`Output[T]` names. Also scan all module objects in `fn.__globals__`
-   for cross-module wires (`module_wire_attrs` dict for `board_vga.vga_pmod`-style accesses).
+   `Wire[T]`/`Input[T]`/`Output[T]` names. Also find the wires of other modules the body
+   reaches (`board_vga.vga_pmod`, a closure variable, `MODULES[0]`, a loop over modules):
+   `_ModuleWireRefs`, [Module wire references](#module-wire-references).
 
 4. **Apply `_GlobalWireRewriter`** — rewrites all wire reads/writes in the function body to
    `_sim_wire_read(name)` / `_sim_wire_write(name, value)` calls.
@@ -1023,8 +1025,9 @@ to module-level `Wire[T]`/`Input[T]`/`Output[T]` names to call the sim wire stat
 | `Name(id='wire', ctx=Load)` | `_sim_wire_read('wire')` |
 | `wire = expr` (Assign, whole-wire) | `_sim_wire_write('wire', _sim_cast_deep(expr, <wire ctype>))` (Expr stmt, no local binding) |
 | `wire, x = a, b` (Tuple/List target with any wire-rooted leaf, any nesting) | `__wire_unpack_…__ = (a, b)` then `wire = __wire_unpack_…__[0]`, `x = __wire_unpack_…__[1]`, each leaf Assign rewritten by the rows above/below (`_lower_unpack`) |
-| `module_alias.wire` (Attribute, Load) | `_sim_wire_read('wire')` |
+| `module_alias.wire` (Attribute, Load; any holder [resolved statically](#module-wire-references): a closure variable, `MODULES[0]`) | `_sim_wire_read('wire')` |
 | `module_alias.wire = expr` (Attribute, Store, whole-wire) | `_sim_wire_write('wire', _sim_cast_deep(expr, <wire ctype>))` |
+| `holder.wire...` read or written where the module is [known only at run time](#module-wire-references) (`for m in MODULES: m.wire`, `MODULES[i].wire`) | `_sim_module_wire_read(holder, 'wire', [path...])` / `_sim_module_wire_store(holder, 'wire', [path...], expr, claim_key)` (Expr stmt) |
 | `wire.field = expr` / `wire[i] = expr` (any nesting, incl. `module_alias.wire.field = expr`) | `_sim_wire_lens_write('wire', [path...], _sim_cast_deep(expr, <leaf ctype>))` |
 | `wire[name] = expr` (including a nested wire field) | Claimed lens write. An expression in the path uses `_sim_wire_typed_lens_write` to cast the value using the resolved field type |
 | `wire[hi:lo] = expr` / `wire[i] = expr` on a scalar integer wire (incl. `module_alias.wire[hi:lo]`) | `_sim_wire_bit_store('wire', slice(hi, lo) or i, expr)` (Expr stmt, a whole-wire write) |
@@ -1080,16 +1083,14 @@ and uses the same wording as PY_TO_LOGIC's `ElaborationError` for the same set.
 There used to be an `AnnAssign` → `_sim_wire_write` rewrite here; it is gone, because
 that form can no longer reach the rewriter.
 
-For cross-module wire access (`board_vga.vga_pmod = ...`), `_build_reg_sim_func` also scans
-all module objects in `fn.__globals__` for `Wire[T]`/`Input[T]`/`Output[T]` annotations and
-builds a `module_wire_attrs` dict `{(alias_name, attr_name): bare_wire_name}` **and** a
-parallel `module_wire_ctypes` dict of the same shape holding each wire's `inner_ctype` (read
-straight off the `_WireType`/`_InputType`/`_OutputType` annotation object). Both are passed to
-`_GlobalWireRewriter` alongside the bare `global_wire_names`/`wire_ctypes` maps. Every
-discovered wire's ctype is also registered globally in `_sim_wire_ctype` (keyed by the
-qualified `<module>.<wire>` sim name) so `_sim_wire_lens_read`/`_sim_wire_lens_write` can
-build a typed zero value for a compound wire before any whole-wire write has ever landed in
-`_sim_wire_state`.
+For cross-module wire access (`board_vga.vga_pmod = ...`), `_build_reg_sim_func` builds
+the function's `_ModuleWireRefs` ([Module wire references](#module-wire-references)) and
+passes it to `_GlobalWireRewriter` alongside the bare `global_wire_names`/`wire_ctypes`
+maps. Every wire of a module it reaches has its `inner_ctype` (read straight off the
+`_WireType`/`_InputType`/`_OutputType` annotation object) registered globally in
+`_sim_wire_ctype` (keyed by the qualified `<module>.<wire>` sim name) so
+`_sim_wire_lens_read`/`_sim_wire_lens_write` can build a typed zero value for a compound
+wire before any whole-wire write has ever landed in `_sim_wire_state`.
 
 ### Field/index lens writes: `_sim_wire_lens_write` / `_sim_wire_lens_read`
 
@@ -1104,7 +1105,7 @@ them with the same `_sim_store_leaf_ctype` as Rule 4: statically, or at run time
 `_sim_wire_typed_lens_write` when a subscript names a struct field by a Python expression.
 Both walkers take their steps from `_sim_store_path_step`. This mirrors
 `_TypedAnnAssignRewriter._chain_to_path`, except the root is resolved against
-`wire_names`/`module_wire_attrs` instead of a
+`wire_names`/`_ModuleWireRefs` instead of a
 local `_compound_declared` map — the two rewriters compose in sequence (`_GlobalWireRewriter`
 runs first) without conflict, since each only ever rewrites chains rooted in its own kind of
 name.
@@ -1169,6 +1170,46 @@ within the same cycle's convergence loop. (Cross-writer readback needs no extra 
 at all: a writer's read of a foreign leaf is an ordinary `_sim_wire_read`/`_sim_wire_lens_read`
 of the shared state, which also registers the reader for convergence re-queueing when the
 foreign writer's value changes.)
+
+### Module wire references
+
+A wire of another module is reached through an expression holding the module.
+`_ModuleWireRefs(func_def, eval_ns)`, built once per decorated function, decides which
+`holder.attr` in the body is one. `eval_ns` is the function's globals plus
+`_closure_values`, so a factory's closure variable counts:
+
+- **Static:** a name bound to a module (`ports.port`, an `import ... as` alias, a closure
+  variable), or a chain of attributes and constant subscripts from a global or closure
+  name (`MODULES[0].port`, `holder.mod.port`), evaluated once at decoration. The access
+  gets the wire's sim key and is rewritten like a wire of the function's own module.
+- **Dynamic:** a local bound by a `for` loop or by an assignment whose value reads a
+  global, a closure value or another such local that holds modules (`for m in MODULES`,
+  `m = MODULES[0]`, `(a, b) = MODULES`, `m2 = m`, `m = pa if c else pb`), or a chain with
+  a hardware subscript of such a value (`MODULES[i].port`). The module is known only at
+  run time, so a read becomes `_sim_module_wire_read(holder, 'attr', path)` and a write
+  `_sim_module_wire_store(holder, 'attr', path, value, claim_key)`. Each finds the sim key
+  from the module (`_sim_module_wire_key`) and does what the static rewrite would: a read
+  or lens read; a whole-wire write cast to the wire's type, a bit store into a scalar
+  integer wire, or a typed lens write. A read through a holder that isn't a module falls
+  back to plain attribute access; a write through one raises `TypeError`.
+
+Only an attribute that some reachable module declares as a wire is dynamic, so other
+attribute accesses on those names (a struct local's `.valid`) stay plain Python. A value
+holds the modules `_wire_modules_in` finds in it: its tuple, list, set and dict elements
+and an object's attributes, without entering modules, classes, functions or struct
+values. Body nodes are not visited in source order, so bindings are re-applied until none
+adds a name (`m2 = m` before or after `m = MODULES[0]`).
+
+Every reachable module's wire types and volatility are registered at decoration
+(`_sim_wire_ctype`, `_sim_wire_volatile`), so a dynamic write is cast and claimed like a
+static one: it records its run-time key under the function's `claim_key`, and
+`_sim_wire_reset_claims` zeroes it. At decoration a dynamic write counts as a write of
+`?.<attr>` in `written_wire_names`, which is what injects that reset prologue.
+
+Native simulation follows Python, so it also runs a module picked by a runtime `if` or
+ternary. Elaboration rejects that binding, since hardware can't pick a module at run time
+([wire access](PY_TO_LOGIC_DESIGN.md#wire-access-in-hardware-function-bodies)); it uses
+the same `_wire_modules_in` walk.
 
 ---
 

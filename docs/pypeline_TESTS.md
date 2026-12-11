@@ -1070,19 +1070,25 @@ stubbing out `pypeline._check_no_local_binds_wire_name`.
 
 All cases except the positive control fail on the tree before the fix.
 
-**Modules reached another way.** Two known issues reach a wire through a module that
-is not named plainly, each a native simulation against GHDL (`known_issues`, needs
-GHDL) that asserts the writer's count:
+**Modules reached another way.** These reach a wire through a module that is not
+named plainly, each a native simulation against GHDL that asserts the writer's count:
 
-- `module_value_wire_ref_{tuple,loop,closure}_known_issue` hold the module in a Python
-  value: a tuple element, a loop variable and a factory's closure variable. Native
-  simulation loses the writes; elaboration stops on the tuple and loop forms, and
-  builds the closure form, whose hardware differs from native simulation
-  ([#429](issues_inventory.md#issue-429)).
-- `reserved_module_name_{index_store,field_read}_known_issue` import the module as
-  `bus`, a VHDL reserved word: an element store and a field read below the wire stop
-  elaboration with "Unknown reference base 'bus_v'"
-  ([#431](issues_inventory.md#issue-431)).
+- `reserved_module_name_{index_store,field_read}_comb` (`native_vs_vhdl_sim`,
+  `reserved_module_name_test.py`) import the module as `bus`, a VHDL reserved word: an
+  element store and a field read below the wire. Elaboration must find the module by
+  its Python name, not the VHDL-safe `bus_v`.
+- `module_value_wire_ref_{tuple,loop,closure,alias,index,field}_comb`
+  (`native_vs_vhdl_sim`, `module_value_wire_ref_test.py`) hold the module in a Python
+  value: a tuple element, a loop variable, a factory's closure variable, locals bound by
+  unpacking and by copying a local, a loop-indexed element and a field of a struct wire
+  through a loop variable. The reader also reads the wire by the module's name, so a
+  write native simulation loses fails there. Reverting the native rewrite fails every
+  form in native simulation, and reverting elaboration's lookup stops every form but
+  the closure's with "Unknown reference base".
+- `module_value_bound_wire_test_comb` (`native_vs_vhdl_sim`) reads a reset wire in an
+  `if` through a module that a library factory is given in a tuple. Elaboration must
+  read the wire, not fold the module global's reset object as always true; the
+  factory's module holds no reset, so its scope alone doesn't say `rst` is bound.
 
 ## Global wire semantics and pipeline timing coverage
 
@@ -1109,13 +1115,19 @@ The remaining global wire tests:
   runs the same script on `inst/c_inst_array_order_design.c`, whose C `INST_ARRAY`
   connections still come out in hash order (XFAIL while that bug is present).
 - `global_wire_errors_test` (`elab_introspect`) covers the ownership, direction,
-  overlap and dynamic-index errors.
-- Two known issues cover interface wires. `nested_interface_wire_known_issue`
-  (`known_issues`, in process) checks that the `.wire_t` of an interface keeps both
-  halves of a nested interface field and of an array of interfaces
-  ([#430](issues_inventory.md#issue-430)). `interface_array_wire_known_issue`
-  (`known_issues`, needs GHDL) builds `Wire[chan_if_t[2]]` and compares native
-  simulation with GHDL ([#432](issues_inventory.md#issue-432)).
+  overlap and dynamic-index errors, and two errors of wires reached through a module
+  held in a value: a module bound inside a runtime `if` or ternary, and a write the
+  pre-scan missed (reached with the pre-scan stubbed out).
+- `interface_array_wire_test_comb` (`native_vs_vhdl_sim`, needs GHDL) builds
+  `Wire[chan_if_t[2]]`, an array of stream interfaces read as an array of their
+  `.wire_t`: two producers drive the streams and a consumer the readies, native
+  simulation against GHDL. `interface_type_error_test` (`elab_introspect`) checks that
+  a 2-D array of `.fwd_t` in a `Wire` is still rejected.
+- `nested_interface_wire_test` (`unit`, in process) checks that the `.wire_t` of an
+  interface keeps both halves of a nested interface field and of an array of
+  interfaces, that 2-D array fields (of interfaces and plain) keep their dimensions in
+  order in `.fwd_t`, `.fb_t` and `.wire_t`, that `Wire[req_if_t[2][3]]` means
+  `Wire[req_if_t.wire_t[2][3]]`, and that a stream interface's `.wire_t` is unchanged.
 - `global_wire_bit_select_test_comb` (`native_vs_vhdl_sim`, needs GHDL) is the cycle
   diff of
   [`inst/global_wire_bit_select_test.py`](../src/tests/pypeline_tests/inst/global_wire_bit_select_test.py):
@@ -1240,7 +1252,7 @@ constants of a function writing two compound wires:
 | `global_inst_api_unit_test` | `unit` | `Inst[f]`'s ports and wire type: plain arguments and `out` (scalar and struct), interface ports as one `wire_t` field, a port bundle with a plain field, a one-directional interface port, an `AUTO_PIPELINE` tag; one wire type per hardware and distinct names for two factory calls. Errors: `Inst[a, b]`, a non-hw_func, a `@MAIN`, no ports, an array of interface halves, an argument `out`, a field sharing an argument's name. The MAIN generator's source and its names avoiding the module's; an initializer; native sim's MAIN names; `MAIN()` checking a user's `name=` while `_register_main` takes an instance's long name verbatim |
 | `global_inst_elab_test` | `elab_introspect` | the `<key>_INST` MAIN: a bare MAIN that clock inference gives a user's rate, with bare users taking it through the instance; protected name; `"global instance"` in `func_no_added_latency`; its access records (`out` recorded as `out_v`); an unused instance stays bare; handshake users of a skid buffer instance; an imported module's instance; a constrained `AUTO_PIPELINE` call site inside an instance is validated. Errors: driving an output, users on two rates, an initializer, `Inst[f]` in a function, `AUTO_PIPELINE` of a handshake user, a function already named `adder_INST` |
 | `global_inst_sim_test` | `native_sim` | a combinational instance driven from two `@MAIN`s and read by two; two instances of one `Reg` counter keep their own state; a skid buffer instance under backpressure; `Inst[AUTO_PIPELINE(f, latency=2)]` delays by two; an imported module's instance (`global_inst_sim_sub_design.py`) |
-| `self_check_global_inst_test` | `native_vs_vhdl_sim` (`--comb`), `synth_device_models` (`--comb`) | those shapes plus a `make_ram` instance (a `pipeline_latency` function inside an instance's MAIN): native sim and GHDL match cycle by cycle, and sky130 synthesizes it |
+| `self_check_global_inst_test` | `native_vs_vhdl_sim` (`--comb`), `synth_device_models` (`--comb`) | those shapes plus a `make_ram` instance (a `pipeline_latency` function inside an instance's MAIN) and an instance whose interface port nests a stream interface and an array of two (a MAIN drives the forward leaves, the instance the readies): native sim and GHDL match cycle by cycle, and sky130 synthesizes it |
 | `global_inst_path_unit_test` | `unit` | the sweep's view of instance MAINs: a path inside one goes to it alone; a path out of a stateful instance to the user `@MAIN`; a path into an `AUTO_PIPELINE` instance to both; paths without register names leave out only the stateful instance; `WHY_NOT_SLICEABLE`; the `TIMING NOT MET` line names `global instance cnt [...]` |
 | `self_check_two_struct_wire_writes_test` | `native_vs_vhdl_sim` (`--comb`) | one function writing fields of two compound `Wire[T]`s of different struct types: each wire's implicit zero-init constant has its own name, so the VHDL builds and matches native sim |
 
@@ -1424,7 +1436,8 @@ covered:
 | `factory_main_pipeline_latency_test` | `native_sim` | two lanes reaching one `@pipeline_latency` helper from one source line, with build timing that differs per lane, each dispatch to their own stage graph |
 | `self_check_factory_main_test` | `native_vs_vhdl_sim` (`--comb`), `synth_device_models` (`--comb`) | counter lanes on one wire's elements, two FIFO lanes from one `make_stream_fifo`, and a factory closure writing a wire: native sim and GHDL match cycle by cycle, and sky130 synthesizes it |
 | `stateless_caller_sim_state_test_comb`, `stateless_caller_sim_state_loose_test` | `native_vs_vhdl_sim` (`--comb`), `native_sim` | the case root frames do not cover: inside one `@MAIN`, a stateless wrapper called twice, two `make_stream_fifo` FIFOs and one AUTO_PIPELINE behind a stateless wrapper called twice each keep their own native-sim state, cycle by cycle against GHDL and by the checker's asserts in loose mode (`stateless_caller_sim_state_test.py`, [#382](https://github.com/JulianKemmerer/PipelineC/issues/382)) |
-| `factory_module_closure_known_issue` | `known_issues` | a `@hw_func` made by a factory that holds a module object (a closure variable, inside an object, a default value) never finishes building; each form has a 20 s deadline, and two modules must give two identities (`factory_module_closure_test.py`, [#428](issues_inventory.md#issue-428)) |
+| `factory_module_closure_test` | `unit` | a `@hw_func` made by a factory that holds a module object (a closure variable, inside an object, a default value) builds within a 20 s deadline per form; two modules give two identities, one module one; a module's description and parameter encoding are its import name, with no digest of its `repr` (which holds its file's path) |
+| `double_parse_file_test` | `elab_introspect` | two parses of `module_value_wire_ref_test.py`'s closure form (a factory's `@hw_func` holding the module whose wire it writes) give the same names, and the writer's name holds the module's import name |
 | `live_root_submodule_labels_known_issue` | `known_issues` | native sim after a build: a sub-module MAIN's call to a same-module function is labeled without the build's module prefix, so its pipeline placement is not found (`live_root_submodule_labels_test.py`, [#379](https://github.com/JulianKemmerer/PipelineC/issues/379)) |
 
 ## Match statement coverage
@@ -1647,9 +1660,9 @@ The design diagram (`diagram.html`, [DIAGRAM_DESIGN.md](DIAGRAM_DESIGN.md)):
 
 | Test | Category | What it covers |
 |---|---|---|
-| `diagram_test` | `elab_introspect` | the page's data, written in-process after `PARSE_FILE` as a `--no_synth` build would: the import tree and library files, MAIN files and clocks (with Python clock names), field-level wire links in the direction each field flows (a FIFO's `ready` against its data) and ASYNC wires, the `@wires` MAIN marked as wiring, a function graph's edges with widths and the variables on the way (the driving one first), a Feedback edge marked `fb`, the type table (`diagram_interfaces_design.py`: interface roles of `.fwd_t`/`.fb_t`, of their plain copies a generated interface function types its Feedbacks with, and of plain `{data, valid}` streams; readable type names: the names the module gives its types (an interface's as `<name>.fwd_t`), and two unnamed same-named classes told apart by their factory arguments; Feedback edges of both roles), wiring call sites (a `@wires` function and constant field selects, not an adder or a user function that only routes fields), struct fields and an interface wire's feedback fields, constant field selects' and assemblies' paths (an inline constructor's temporary naming nothing), a comparison dispatched to the soft comparator marked as an operator, a generated interface function named by its source function, the roles of links and of global wire stubs (with the fields a write drives), call-site kinds (AUTO_PIPELINE and AUTO_FSM keys, the walk stopping at an AUTO_FSM site, raw VHDL leaves, operators), an async FIFO's two side MAINs grouped, a `@pipeline_latency` latency without synthesis, two parses writing byte-identical pages, no external reference in the page, and a C design (`examples/shared_globals.c`) with instance-level whole-wire links |
+| `diagram_test` | `elab_introspect` | the page's data, written in-process after `PARSE_FILE` as a `--no_synth` build would: the import tree and library files, MAIN files and clocks (with Python clock names), field-level wire links in the direction each field flows (a FIFO's `ready` against its data) and ASYNC wires, the `@wires` MAIN marked as wiring, a function graph's edges with widths and the variables on the way (the driving one first), a Feedback edge marked `fb`, the type table (`diagram_interfaces_design.py`: interface roles of `.fwd_t`/`.fb_t`, of their plain copies a generated interface function types its Feedbacks with, and of plain `{data, valid}` streams; readable type names: the names the module gives its types (an interface's as `<name>.fwd_t`), and two unnamed same-named classes told apart by their factory arguments; Feedback edges of both roles), wiring call sites (a `@wires` function and constant field selects, not an adder or a user function that only routes fields), struct fields and an interface wire's feedback fields (none for a field nesting an interface, whose forward and `ready` links take their own roles), constant field selects' and assemblies' paths (an inline constructor's temporary naming nothing), a comparison dispatched to the soft comparator marked as an operator, a generated interface function named by its source function, the roles of links and of global wire stubs (with the fields a write drives), call-site kinds (AUTO_PIPELINE and AUTO_FSM keys, the walk stopping at an AUTO_FSM site, raw VHDL leaves, operators), an async FIFO's two side MAINs grouped, a `@pipeline_latency` latency without synthesis, two parses writing byte-identical pages, no external reference in the page, and a C design (`examples/shared_globals.c`) with instance-level whole-wire links |
 | `diagram_build_test` | `build_report_device_models` | one sky130 build of `built_hardware_top_design.py`: MAIN latencies and the AUTO_PIPELINE site's depth equal `built_hardware.json`'s, measured delays are recorded and each zero-clock offset spans its callee's delay; the divider's operators the pipelining put registers into have their latencies; a `--no_synth` build of the same top writes the same MAINs and links with no delays; a failing build in the first directory removes its old page |
-| `diagram_render_test` | `unit` (needs `google-chrome`) | headless Chrome loads the pages of three Pypeline designs (one of them `diagram_interfaces_design.py`) and one C design: `#selftest` draws every view with the default filters, everything shown and everything hidden, and checks what each draws ([self-test](DIAGRAM_DESIGN.md#self-test): by default no feedback data, sideband port, register, lone returned struct or logic block without an output, every edge labeled, pins packed into one wire drawn as one port; every wire named and labeled with everything shown, one edge's label hidden by hand, hover highlighting, the Mermaid text's input and output subgraphs, the layout spreading rows to the pane's shape) without a script error; the default view draws blocks; and, from what the self-test records of `diagram_interfaces_design.py`'s default views, a returned struct drawn as an output per field, wires named as the code names them (`p.second`, `o.first`, `make_pair.first → first`), sideband and feedback ports and feedback data left out, a soft comparison's call inside a logic block, a global wire write taking only the fields it drives, a label putting one variable's fields on one line, and pins an I/O `@wires` MAIN packs into one wire drawn as one port |
+| `diagram_render_test` | `unit` (needs `google-chrome`) | headless Chrome loads the pages of three Pypeline designs (one of them `diagram_interfaces_design.py`) and one C design: `#selftest` draws every view with the default filters, everything shown and everything hidden, and checks what each draws ([self-test](DIAGRAM_DESIGN.md#self-test): by default no feedback data, sideband port, register, lone returned struct or logic block without an output, every edge labeled, pins packed into one wire drawn as one port; every wire named and labeled with everything shown, one edge's label hidden by hand, hover highlighting, the Mermaid text's input and output subgraphs, the layout spreading rows to the pane's shape) without a script error; the default view draws blocks; and, from what the self-test records of `diagram_interfaces_design.py`'s default views, a returned struct drawn as an output per field, wires named as the code names them (`p.second`, `o.first`, `make_pair.first → first`), sideband and feedback ports and feedback data left out (a nested interface field's forward data drawn), a soft comparison's call inside a logic block, a global wire write taking only the fields it drives, a label putting one variable's fields on one line, and pins an I/O `@wires` MAIN packs into one wire drawn as one port |
 
 ## Simulation-only function state coverage
 
