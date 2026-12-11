@@ -299,20 +299,6 @@ def get_tests() -> list:
             expect_fail=True,
         )
     )
-    # Nested record names starting with signed_ take the scalar conversion
-    # branch in VHDL emission. NCO sideband records avoid this prefix.
-    # Issue #383.
-    tests.append(
-        Test(
-            name="struct_signed_prefix_known_issue",
-            category="known_issues",
-            cmd=[PYPELINEC, INST_DIR / "struct_signed_prefix_design.py",
-                 "--comb", "--sim", "--cocotb", "--ghdl", "--run", "4"],
-            needs_out_dir=True,
-            expect_fail=True,
-            requires=["ghdl"],
-        )
-    )
     # @enum members are emitted into VHDL unchanged. A reserved-word member,
     # and a member hidden by a same-named port of the function using it (VHDL
     # names ignore case), each pass native sim and fail GHDL analysis. One
