@@ -5196,13 +5196,7 @@ def GET_VHDL_FUNC_DECL(inst_name, vhdl_func_logic, parser_state, timing_params):
     # Modelsim doesnt like 'subtype' names in funcs?
     # (vcom-1115) Subtype indication found where type mark is required.
     def modeldumbsim(vhdl_type_str):
-        if vhdl_type_str.startswith("unsigned"):
-            vhdl_type_str = "unsigned"
-        if vhdl_type_str.startswith("signed"):
-            vhdl_type_str = "signed"
-        if vhdl_type_str.startswith("std_logic_vector"):
-            vhdl_type_str = "std_logic_vector"
-        return vhdl_type_str
+        return VHDL_SCALAR_BASE(vhdl_type_str) or vhdl_type_str
 
     rv = SOURCE_COMMENT(vhdl_func_logic.func_name, parser_state) + (
         """
@@ -5667,12 +5661,23 @@ def LOGIC_NEEDS_MANUAL_REGS(inst_name, Logic, parser_state, TimingParamsLookupTa
     return False
 
 
+def VHDL_SCALAR_BASE(vhdl_type):
+    """'unsigned', 'signed' or 'std_logic_vector' for those VHDL scalar types
+    (written 'unsigned(7 downto 0)'), else None. Not a prefix test: a record
+    named signed_payload_t_from_... is not a signed."""
+    base = vhdl_type.split("(")[0].strip()
+    if base in ("unsigned", "signed", "std_logic_vector"):
+        return base
+    return None
+
+
 # Sufjan Stevens - Adlai Stevenson
 # Similar to TYPE_RESOLVE_ASSIGNMENT_RHS
 def VHDL_TYPE_TO_SLV_TOKS(vhdl_type, parser_state):
-    if vhdl_type.startswith("std_logic_vector"):
+    scalar = VHDL_SCALAR_BASE(vhdl_type)
+    if scalar == "std_logic_vector":
         return ["", ""]
-    elif vhdl_type.startswith("unsigned") or vhdl_type.startswith("signed"):
+    elif scalar is not None:
         return ["std_logic_vector(", ")"]
     elif LOGIC.C_TYPE_IS_ENUM(
         vhdl_type, parser_state
@@ -5686,12 +5691,11 @@ def VHDL_TYPE_TO_SLV_TOKS(vhdl_type, parser_state):
 
 
 def VHDL_TYPE_FROM_SLV_TOKS(vhdl_type, parser_state):
-    if vhdl_type.startswith("std_logic_vector"):
+    scalar = VHDL_SCALAR_BASE(vhdl_type)
+    if scalar == "std_logic_vector":
         return ["", ""]
-    elif vhdl_type.startswith("unsigned"):
-        return ["unsigned(", ")"]
-    elif vhdl_type.startswith("signed"):
-        return ["signed(", ")"]
+    elif scalar is not None:
+        return [scalar + "(", ")"]
     elif LOGIC.C_TYPE_IS_ENUM(
         vhdl_type, parser_state
     ):  # Shouldnt be used anymore?
