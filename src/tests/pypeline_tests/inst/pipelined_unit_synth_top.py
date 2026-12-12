@@ -1,0 +1,20 @@
+"""Synthesize RV32I execute with one pipeline cut and two boundary registers.
+
+Registered in synth_tests.py.
+"""
+
+from pypeline import *
+
+from riscv.pipelined_unit import make_pipelined_unit
+from riscv.stage_logic import ex_unit
+
+# Keep all three register boundaries in the synthesized execute unit.
+unit = make_pipelined_unit(ex_unit, latency=1, input_reg=True, output_reg=True)
+
+# Reset all registers under this top.
+rst: Input[uint1_t] = make_reset()
+
+
+@MAIN(reset=rst, reset_registers="all")
+def top(req_if: unit.req_if_t.fwd_t, resp_if: unit.resp_if_t.fb_t) -> unit.return_t:
+    return unit(req_if, resp_if)

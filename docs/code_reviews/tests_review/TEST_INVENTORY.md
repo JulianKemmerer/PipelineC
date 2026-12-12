@@ -2628,6 +2628,26 @@ Python wrapper registered as `native_sim:riscv_console_print_test`. It runs
 top's `PROGRAM=console/software/hello.c` natively, and compares the lines printed during the cycles
 with the expected text.
 
+### inst/riscv_mem_map_stream_test.py
+
+Python wrapper registered as `native_vs_vhdl_sim:riscv_mem_map_stream_test`.
+The CPU-free `riscv_mem_map_stream_design.py` fixture holds answers and checks
+request acceptance, a volatile read, a handshake store and an unmapped address.
+The wrapper compares native and GHDL logs and checks that the mailbox exit and
+the exit answer's acceptance share the last debug cycle.
+
+### inst/riscv_pipelined_unit_late_take_test.py
+
+Python wrapper registered as `native_sim:riscv_pipelined_unit_late_take_test`.
+It runs `riscv_pipelined_unit_test.py` with `LATE_TAKE=1` and checks that the
+simulation stops with the unit's result-ready assertion.
+
+### inst/riscv_pipelined_unit_test.py
+
+Hardware fixture registered as `native_vs_vhdl_sim:riscv_pipelined_unit_test`.
+It checks request readiness and answer timing for three latencies and every
+combination of boundary registers. The same fixture supplies the late-take test.
+
 ### inst/riscv_report_retired_test.py
 
 Python wrapper registered as `native_sim:riscv_report_retired_test`. It runs
@@ -3434,15 +3454,20 @@ Added:
 - `local_one_type_<form>_known_issue` (`known_issues`; forms `fresh_struct` and `wider_value`)
 - `local_one_type_errors_known_issue` (`known_issues`)
 - `local_scalar_zero_test_comb` (`native_vs_vhdl_sim`)
+- `mem_map_stream_synth_top` (`synth_device_models`)
 - `module_prefix_build_test` (`build_report_device_models`)
 - `module_prefix_unit_test` (`unit`)
 - `module_value_bound_wire_test_comb` (`native_vs_vhdl_sim`)
+- `pipelined_unit_synth_top` (`synth_device_models`)
 - `raw_mode_compound_local_known_issue` (`known_issues`)
 - `reversed_bit_slice_known_issue` (`known_issues`)
 - `riscv_board_arty` (`synth_vivado`)
 - `riscv_board_arty_sim` (`native_sim`)
 - `riscv_board_pico_ice` (`synth_open_tools`)
 - `riscv_board_pico_ice_sim` (`native_sim`)
+- `riscv_mem_map_stream_test` (`native_vs_vhdl_sim`)
+- `riscv_pipelined_unit_late_take_test` (`native_sim`)
+- `riscv_pipelined_unit_test` (`native_vs_vhdl_sim`)
 - `riscv_report_retired_test` (`native_sim`)
 - `riscv_report_uart_test` (`native_vs_vhdl_sim`)
 - `riscv_report_vga_test` (`native_sim`)

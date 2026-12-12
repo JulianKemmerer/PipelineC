@@ -905,6 +905,15 @@ def get_tests() -> list:
             requires=[riscv_gcc],
         )
     )
+    # A pipelined result left untaken fails with the unit's assertion.
+    tests.append(
+        Test(
+            "riscv_pipelined_unit_late_take_test",
+            "native_sim",
+            [INST_DIR / "riscv_pipelined_unit_late_take_test.py"],
+            needs_out_dir=True,
+        )
+    )
     # The board tops' VGA run report: every font pixel of 40 digits, the
     # backgrounds and blanking, and one frame written to the out_dir as a PNG.
     tests.append(

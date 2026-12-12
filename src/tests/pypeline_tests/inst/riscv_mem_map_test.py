@@ -90,6 +90,8 @@ def test_core_exposes_both_map_ports():
         "halt",
         "illegal_instruction",
         "mem_out_of_range",
+        "resolved",
+        "retired",
         "mem_map_outputs",
     }
     assert core.return_t.typeof("mem_map_outputs") is built.outputs_t

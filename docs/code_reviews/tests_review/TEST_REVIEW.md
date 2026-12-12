@@ -246,13 +246,17 @@ directories) into its scratch directory and edits `software/checksum.c` there, s
 the example's local imports and programs come with the copy. Running the example
 in place does not exercise the copy.
 
-The RISC-V trace comparisons depend on call order at the bus join.
-`tohost_device` ends native simulation on the exit store, while GHDL
-completes the cycle. The core's datapath prints the instruction and CSR trace
+The RISC-V trace comparisons depend on call order at the bus join (working
+tree based on `a56692b1`). The default `make_tohost_device` ends both
+simulations at the end of the exit-store cycle. The core's datapath prints
+the instruction and CSR trace
 before the core's memory map, or a top that joins its own device, invokes the
 device. Any additional tagged prints from the top must account for the exit
 cycle. The comparison harness checks both simulator exit codes and compares
 tagged lines within each cycle.
+With `end_at_resolve=True`, cycle-by-cycle agreement alone would also pass if
+both simulators finished too early. `riscv_mem_map_stream_test` checks that the
+exit line and the answer-taken line both appear in the last cycle.
 
 The register-write trace in `single_cycle_core` observes the final write from
 WB or `trap_unit` (working tree based on `f3a28a8b`). On a trap, the trace

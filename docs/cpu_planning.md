@@ -207,7 +207,7 @@ The constraints below hold until a milestone lifts them:
 | [#406](issues_inventory.md#issue-406) | `--verilator --run all` crashes. The Verilator and CXXRTL conversion drops `sim_print` and `sim_finish()` ([Other HDL simulators](README.md#other-hdl-simulators)) | CPU tests run only in native simulation and cocotb + GHDL |
 | [#318](issues_inventory.md#issue-318) | Vivado can remove logic that it treats as a timing loop | Check each Vivado log for `TIMING LOOPS!`. The Arty board top reports none |
 | [#192](issues_inventory.md#issue-192) | A `Feedback` assigned on only one arm of a runtime `if` is undriven on the other in the VHDL. Native simulation reads 0 there, so only GHDL fails | Give each handwritten `Feedback` its idle-cycle value before the `if`s |
-| [#122](issues_inventory.md#issue-122) | In an `AUTO_PIPELINE`d function, a clock enable or a `ready` is sampled in the first stage and delayed with the data, so it can't stall a result already in the pipeline | Execute's wrapper takes no `ready`: its consumer always takes the result ([Handshakes](#handshakes)) |
+| [#122](issues_inventory.md#issue-122) | In an `AUTO_PIPELINE`d function, a clock enable or a `ready` is sampled in the first stage and delayed with the data, so it can't stall a result already in the pipeline | `make_pipelined_unit` checks that the consumer takes each result in its cycle ([Handshakes](#handshakes)) |
 | [#381](issues_inventory.md#issue-381) | After the sweep meets timing, it can keep a failed trim trial instead of the passing build | With [a latency the build picks](#a-latency-the-build-picks), check the verdict against `sweep_history.json` |
 | [#379](issues_inventory.md#issue-379) | After a build, native simulation runs a `@pipeline_latency` function unpipelined, with no warning, when a `@MAIN` of an imported module reaches it | Matters only if the SoC's `core_main` reaches such a function. `make_stream_ram` is not one |
 
@@ -1030,14 +1030,13 @@ instruction in and out, and its unit's request and answer:
     `ready` follows its answer `ready`, so a core that waited for the request to be
     accepted before raising the answer's `ready` would deadlock. A unit at zero latency
     answers in the request's cycle, and the two read ports take their requests together.
-- **Execute:** a small wrapper puts stream-interface ports on an `AUTO_PIPELINE` call, as
+- **Execute:** [`make_pipelined_unit`](../include/pypeline/riscv/pipelined_unit.py)
+  puts stream-interface ports on an `AUTO_PIPELINE` call to
+  [`ex_unit`](../include/pypeline/riscv/stage_logic.py), as
   StreamSoC's `GLOBAL_PIPELINE_INST_W_VALID_ID` puts `_in_valid` and `_out_valid` on its
   execute. The call takes `latency=N` at first, and later perhaps
   [a latency the build picks](#a-latency-the-build-picks).
-  - The pipelined function takes and returns the interface's plain `make_stream_t`
-    struct, as `make_stream_auto_pipeline`'s does, so the `valid` goes through it beside
-    the data and comes out after whatever latency the pipeline has. The wrapper never
-    reads `.latency`.
+  - The wrapper carries `valid` through with the data and never reads `.latency`.
   - Its input `ready` is always 1, and it takes the stage as always ready for the answer.
     With one instruction in flight, the stage is waiting when the answer comes, as
     StreamSoC's FSM is for its execute, and for its data memory, whose
@@ -1050,35 +1049,24 @@ instruction in and out, and its unit's request and answer:
   - Execute's input and output registers are `Reg`s around the call
     ([boundary registers](pypeline_guide.md#boundary-registers-around-an-auto_pipelined-call)),
     each there when the lines have its bar ([Configurations](#configurations)).
-    `make_stream_auto_pipeline` builds the same registers with `pypeline`'s internal
-    `_auto_pipeline_with_io_regs`, which takes one flag for each.
   - The cores count these registers through the wrapper's `valid`, as they count its
     latency: the FSM core doesn't wait at those bars, and the staged core puts no
     register between its stages there.
-  - The wrapper lives with the cores in `include/pypeline/riscv/`. It needs no FIFO, so
-    the cores don't use `make_stream_auto_pipeline`.
-- **The device port gets StreamSoC's handshake, through an adapter around today's map.**
+- **The device port uses StreamSoC's handshake through
+  [`make_mem_map_stream`](../include/pypeline/cpu/mem_map_stream.py).**
   The map keeps its single-cycle port, which answers in the request's cycle, and the
   single-cycle core keeps using it. M6's adapter gives it a request stream interface,
   `make_stream_interface(mem_map_req_t)`, and an answer one, in `make_stream_ram`'s port
   shape. StreamSoC's request `valid` and `ready_for_inputs`, and its answer `valid` and
   `ready_for_outputs`, are the streams' `valid` and `ready`. The data memory and the map
   then look the same to the memory stage.
-  - The adapter calls the map every cycle. It passes the request's byte enables only in
-    the cycle it accepts the request, and idle ones otherwise, so a device sees each
-    access once, and the console's and the FIFO's registers go on working.
-  - It registers the map's answer in that cycle: the read data, `addr_is_mapped`, and the
-    map's `halt`, which `mem_map_rsp_t` leaves out and the single-cycle core takes on a
-    port of its own. So a volatile read samples its device once, and a halt belongs to the
-    access that caused it. The adapter holds the answer until it is taken, and accepts no
-    request meanwhile.
   - The map then has a cycle between a request and its answer, as StreamSoC's has. Its
     address decode, which the wiki names as StreamSoC's critical path, can sit on either
     side of that edge, and the device's access moves with it.
   - The memory stage keeps what the answer needs from its request: which of the data
     memory and the map it went to, the address's low bits, the access's width and
     signedness.
-  - A device that doesn't claim an access (`addr_is_mapped` 0) must not have written.
+  - An unclaimed access (`addr_is_mapped` 0) writes nothing.
 - **Every store waits for its answer,** as StreamSoC's stores do, so a store's line has
   the data memory's latency between `MEM_START` and `MEM_END`
   ([Configurations](#configurations)).
@@ -1143,14 +1131,13 @@ redirect.
 **The exit store:**
 
 - **Today, the mailbox ends the simulation in the store's cycle.**
-  [`tohost_device`](../include/pypeline/riscv/tohost.py) asserts `halt`, prints the exit
-  line, checks it and calls `sim_finish()` in that cycle, and both simulators
+  The default [`make_tohost_device`](../include/pypeline/riscv/tohost.py) asserts `halt`,
+  prints the exit line, checks it and calls `sim_finish()` in that cycle, and both simulators
   [finish the cycle](pypeline_guide.md#sim_assert--sim_finish--simulation-control).
   The single-cycle core finishes the store in that cycle too.
-- **An M6 core finishes it a cycle later, at the answer,** so its last trace record and
-  run report would be lost. For M6, the mailbox keeps the exit code, and its verdict, the
-  exit line and `sim_finish()`, moves to the cycle the core finishes the store. The
-  partial-store and failure checks stay. The single-cycle core keeps today's behavior.
+- **An M6 core finishes it at the answer.** Build the mailbox with
+  `end_at_resolve=True` and drive its `resolved` input with the core's resolved
+  event so the last trace record and run report appear.
 - **What a run ends with:** one exit line, one last instruction record at the store's PC,
   and no next fetch. A test whose mailbox doesn't end the simulation also checks several
   halted cycles. The [console fixture](../src/tests/pypeline_tests/inst/riscv_console_test.py)
@@ -1209,15 +1196,16 @@ See [The single-cycle system](#the-single-cycle-system).
   ([When an instruction finishes](#when-an-instruction-finishes)). The faults it handles
   travel with the instruction from the blocks that find them.
 - **Everything around the core:** the memory map and devices, the firmware build, the ISA
-  test registrations, and the example's devices and pin files. The map gets M6's stream
-  adapter ([Handshakes](#handshakes)), and the tohost mailbox M6's end of a run
-  ([When an instruction finishes](#when-an-instruction-finishes)).
+  test registrations, and the example's devices and pin files. M6 calls
+  `make_mem_map_stream` for the map's [stream ports](#handshakes) and
+  `make_tohost_device(end_at_resolve=True)` for the
+  [exit store](#when-an-instruction-finishes).
 - **Starting points from the C front end:** the FSM core above; `mem_decl.h`'s
   registered-read memories and `riscv_dmem()`; and the legacy mem map module's `valid`
   and `ready` signals, which the single-cycle port left out.
-- **Location:** the two cores, execute's wrapper and the configuration parser go in
-  `include/pypeline/riscv/`, beside `single_cycle.py`, and the map's stream adapter in
-  `include/pypeline/cpu/`, beside the map. The library guide presents the cores as
+- **Location:** the two cores and the configuration parser go in
+  `include/pypeline/riscv/`, beside `single_cycle.py` and `pipelined_unit.py`.
+  The library guide presents the cores as
   examples of the two coding styles.
 
 ### Measuring and testing
@@ -1377,31 +1365,6 @@ design text above that no later phase uses.
 Phases up to 14 are M6, and M7 starts after them. Phases 15 and 16 are the two later
 steps, which M7 doesn't wait for.
 
-3. **Give the units stream ports** ([Handshakes](#handshakes)).
-   - The map's stream adapter, in `include/pypeline/cpu/`: a request interface of
-     `mem_map_req_t`, and an answer interface whose struct adds the map's `halt` to the
-     read data and `addr_is_mapped`. It calls the map every cycle, passes the byte
-     enables only in the cycle it accepts a request, registers the answer then, and holds
-     it until it is taken, accepting no request meanwhile.
-   - The mailbox's M6 end of a run, as an option of `make_tohost_device`: it keeps the
-     exit code and the halt, and moves the verdict, the exit line and `sim_finish()` to
-     the cycle the core finishes the store, which the core signals
-     ([The exit store](#when-an-instruction-finishes)). The single-cycle core keeps
-     today's behavior.
-   - Execute's wrapper, in `include/pypeline/riscv/`: stream-interface ports on an
-     `AUTO_PIPELINE(latency=N)` call whose function takes and returns `make_stream_t`'s
-     struct, an input and an output `Reg` each set by a flag, an input `ready` of 1, and a
-     `sim_assert` that each result is taken in the cycle it comes
-     ([#122](issues_inventory.md#issue-122)).
-   - Tests, native against GHDL:
-     - the adapter and the mailbox, on a map with a register bank, a handshake register
-       and the mailbox: each access reaches its device once, a volatile read samples
-       once, an answer waits until it is taken and no request is accepted meanwhile, an
-       unclaimed access answers with `addr_is_mapped` 0 and writes nothing, and the exit
-       line comes in the cycle the fixture takes the exit store's answer;
-     - the wrapper at latencies 0, 1 and 2, with and without each register: each
-       request-to-answer distance.
-   - A `*_synth_top.py` synthesis test each for the adapter and the wrapper.
 4. **Fix one measurement top per board.**
    - Each is like M7's tops, and fixed before any ranking: the board's pin clock with no
      PLL, no VGA on the Arty, and a reset, pins, outputs and firmware fixed here and
@@ -1426,8 +1389,9 @@ steps, which M7 doesn't wait for.
      ([Two coding styles](#two-coding-styles)) on one table filled by hand: memories that
      read on a clock edge, execute combinational through its wrapper, and no PC
      register, so 2 cycles, and 3 for a load or store.
-   - It calls the IMEM, the register file and the DMEM (`make_stream_ram`), the adapter,
-     the wrapper and the trap unit every cycle, outside any `if`. It keeps the rules both
+   - It calls the IMEM, the register file and the DMEM (`make_stream_ram`), the map adapter
+     (`make_mem_map_stream`), the Execute unit (`make_pipelined_unit`) and the trap unit
+     every cycle, outside any `if`. It keeps the rules both
      styles share: the two loops as `Feedback`s, fetch, one holder per instruction, reset
      and halt, and the order and faults of
      [When an instruction finishes](#when-an-instruction-finishes). It prints one

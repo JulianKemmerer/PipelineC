@@ -720,6 +720,33 @@ def get_tests() -> list:
             requires=["ghdl"],
         )
     )
+    # The map stalls its response and the mailbox exits in the answer's take cycle.
+    tests.append(
+        Test(
+            "riscv_mem_map_stream_test",
+            "native_vs_vhdl_sim",
+            [INST_DIR / "riscv_mem_map_stream_test.py"],
+            needs_out_dir=True,
+            requires=["ghdl"],
+        )
+    )
+    # Compare each fixed pipeline distance with and without the boundary registers.
+    tests.append(
+        Test(
+            "riscv_pipelined_unit_test",
+            "native_vs_vhdl_sim",
+            [
+                PYPELINE_SIM_DEBUG,
+                INST_DIR / "riscv_pipelined_unit_test.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+            ],
+            needs_out_dir=True,
+            requires=["ghdl"],
+        )
+    )
     return tests
 
 

@@ -30,6 +30,13 @@ function that `make_rv32i_stage_logic` builds for a layout, trap option and memo
 index types. The functions in [`stage_logic.py`](stage_logic.py) work regardless of
 when the memory answers, and `rd_write_enable` holds the register file's write rule.
 
+For a core with a pipelined Execute stage, `ex_request_t` groups `execute`'s
+arguments and `ex_unit` computes the result. [`make_pipelined_unit`](pipelined_unit.py)
+gives the unit request and answer stream ports. The request port's `ready` is
+always 1, and the result arrives `input_reg + latency + output_reg` cycles after
+the request. The consumer takes every result in the cycle it appears.
+[`AUTO_PIPELINE` backpressure is tracked in #122](../../../docs/issues_inventory.md#issue-122).
+
 The book figures decide a branch with the ALU's Zero flag and a separate
 target adder. Here `execute` compares the registers itself and returns the
 branch's next PC, target or PC + 4, so `pc_src` is set for every branch and
@@ -321,13 +328,19 @@ store and holds the raw exit code from a full-word write until reset. The
 example drives its `passed` pin when that code equals 1. The upper word at
 `TOHOST + 4` accepts stores and both words read zero.
 
-In simulation the device also prints the code at the exit store, fails the run
+By default, in simulation the device also prints the code at the exit store, fails the run
 for any code other than 1 or a partial store, and otherwise ends it there.
 These statements build no hardware. Without them a passing simulation would
 run on to its cycle limit. The example's board tops can print the
 [run report](../cpu/run_report.py) in the exit cycle.
 The board's `@MAIN` still runs in that cycle when the core calls
 [`sim_finish`](../../../docs/pypeline_guide.md#sim_assert--sim_finish--simulation-control).
+
+For cores that finish a store when its answer arrives, build the mailbox with
+`end_at_resolve=True` and drive `inputs.resolved` when the core finishes an
+instruction. The mailbox still saves the exit code, checks for a partial store
+and requests a halt at the store. It prints the saved code, checks the verdict
+and finishes the simulation in the cycle the core resolves the store.
 
 To use the report in your own single-cycle design, call `cpu.run_report`'s
 `run_report(rst, halt, pc, exit_code, resolved, retired)` from a `@MAIN` with
@@ -400,6 +413,14 @@ Each handshake register holds one transfer. The CPU's addressed byte lanes win w
 the valid flag in the same cycle the device updates it. The device's stream
 data and flow control come from its registers, so they can connect to a
 FIFO with combinational ready.
+
+[`make_mem_map_stream(mem_map)`](../cpu/mem_map_stream.py) wraps a built map
+with `req_if` and `resp_if` stream ports and passes through `mem_map_inputs`
+and `mem_map_outputs`. The response carries `rsp` (`addr_is_mapped` and
+`rd_data`) and that access's `halt`. The answer appears one cycle after the
+request is accepted. The adapter holds the answer until it is taken and
+accepts no requests in the meantime. The single-cycle core uses the plain
+map port.
 
 Before building the map, a device can register firmware sources with
 `mm.add_c_sources(sources, includes=())`. The map stores absolute paths and

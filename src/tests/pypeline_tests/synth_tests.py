@@ -87,6 +87,10 @@ SYNTH_TEST_FILES = [
     ("float_ops_test.py", INST_DIR, ["--comb"], DM),
     # Every register device kind in the composed map.
     ("mem_map_synth_top.py", INST_DIR, ["--comb"], DM),
+    # The stream map and resolve-timed mailbox with observable device ports.
+    ("mem_map_stream_synth_top.py", INST_DIR, ["--comb"], DM),
+    # RV32I execute with a pipeline cut and both boundary registers.
+    ("pipelined_unit_synth_top.py", INST_DIR, ["--comb"], DM),
     # Serial pins and backpressured byte ports at a board-rate UART divisor.
     ("uart_synth_top.py", INST_DIR, ["--comb"], DM),
     ("fixed_point_test.py", INST_DIR, ["--comb"], DM),
