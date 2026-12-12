@@ -4,7 +4,7 @@
 `make_report_uart(clks_per_bit, repeat_cycles)` builds a hardware function
 from the run report to a UART TX bit. After the first halt it sends
 
-    exit=XXXXXXXX cycles=XXXXXXXX sig=XXXXXXXX pc=XXXXXXXX
+    exit=XXXXXXXX cycles=XXXXXXXX sig=XXXXXXXX pc=XXXXXXXX retired=XXXXXXXX
 
 with CR LF, the text of the report's sim_print line, then sends it again
 every `repeat_cycles` cycles, so a terminal opened after programming still
@@ -27,11 +27,12 @@ _FIELDS = (
     ("cycles", "cycles"),
     ("sig", "signature"),
     ("pc", "pc"),
+    ("retired", "retired"),
 )
 # The line, with X for each hex digit.
 LINE = " ".join(f"{label}={'X' * 8}" for label, _ in _FIELDS) + "\r\n"
 LINE_CHARS = len(LINE)
-# A hex digit's code: bit 7 set, bits 4:3 the field (_FIELDS order), bits 2:0
+# A hex digit's code: bit 7 set, bits 5:3 the field (_FIELDS order), bits 2:0
 # the digit, 0 for the most significant. Any other code is the character.
 HEX_CODE = 0x80
 
@@ -57,14 +58,16 @@ def report_char(index: index_t, results: run_report_t) -> uint8_t:
     """The character at `index` of the report's line."""
     codes: uint8_t[LINE_CHARS] = LINE_CODES
     code = codes[index]
-    field: uint2_t = code[4:3]
-    value: uint32_t = results.pc
+    field: uint3_t = code[5:3]
+    value: uint32_t = results.retired
     if field == 0:
         value = results.exit_code
     elif field == 1:
         value = results.cycles
     elif field == 2:
         value = results.signature
+    elif field == 3:
+        value = results.pc
     nibbles: uint4_t[8] = uint_to_array_le(value, 4)
     nibble_index: uint3_t = 7 - code[2:0]
     nibble = nibbles[nibble_index]

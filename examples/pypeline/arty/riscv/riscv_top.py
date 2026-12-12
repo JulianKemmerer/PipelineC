@@ -81,7 +81,9 @@ def console_main():
 @MAIN(clk, reset_registers="all")
 def report_pins():
     cpu = soc.cpu_status
-    results = run_report(rst, cpu.halt, cpu.pc, cpu.exit_code)
+    results = run_report(
+        rst, cpu.halt, cpu.pc, cpu.exit_code, cpu.resolved, cpu.retired
+    )
     vga_pins.vga_pmod = report_vga(results)
     rgb_led_pins.led_r = results.halted & (results.exit_code != 1)
     rgb_led_pins.led_g = results.halted & (results.exit_code == 1)

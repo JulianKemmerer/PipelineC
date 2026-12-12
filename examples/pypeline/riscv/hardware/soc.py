@@ -127,6 +127,8 @@ class cpu_status_t(NamedTuple):
     halt: uint1_t  # the core has halted, or halts at the end of this cycle
     pc: uint32_t  # the address of this cycle's instruction
     exit_code: uint32_t  # the last full-word store to tohost, 0 before it
+    resolved: uint1_t  # this cycle's instruction finished, with or without a trap
+    retired: uint1_t  # this cycle's instruction finished without entering a trap
 
 
 # From core_main to the tops' passed pin and run reports.
@@ -162,4 +164,6 @@ def core_main():
     console.rx_if.ready = mem_map_outputs.uart_rx.ready
 
     # The CPU's state, for the tops.
-    cpu_status = cpu_status_t(cpu.halt, cpu.pc, mem_map_outputs.tohost.exit_code)
+    cpu_status = cpu_status_t(
+        cpu.halt, cpu.pc, mem_map_outputs.tohost.exit_code, cpu.resolved, cpu.retired
+    )

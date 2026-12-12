@@ -42,6 +42,8 @@ class riscv_out_t(NamedTuple):
     """Status of the instruction executing this cycle."""
 
     halt: uint1_t  # the device, or ECALL/EBREAK with traps off, stopped the core
+    resolved: uint1_t  # this cycle's instruction finished, with or without a trap
+    retired: uint1_t  # this cycle's instruction finished without entering a trap
     mem_map_req: mem_map_req_t  # the current memory-mapped bus request
     pc: uint32_t
     illegal_instruction: uint1_t  # unsupported encoding or CSR access
@@ -309,6 +311,8 @@ def make_rv32i_single_cycle_core(
         rv: riscv_out_t
         rv.pc = pc_out.pc
         rv.halt = pc_out.halt
+        rv.resolved = pc_out.running
+        rv.retired = pc_out.running
         rv.illegal_instruction = id_out.decoded.illegal_instruction
         rv.mem_out_of_range = mem_out.mem_out_of_range
         rv.mem_map_req = mem_out.mem_map_req
@@ -331,6 +335,7 @@ def make_rv32i_single_cycle_core(
             rd_write = trap_out.rd_write
             halt_request = device_halt
             rv.illegal_instruction = trap_out.illegal_instruction
+            rv.retired = pc_out.running & ~trap_out.trap
             if RISCV_TRACE:
                 if trap_out.trap | trap_out.mret | trap_out.csr_write:
                     sim_print(
@@ -353,6 +358,8 @@ def make_rv32i_single_cycle_core(
     @struct
     class riscv_mapped_out_t(NamedTuple):
         halt: uint1_t
+        resolved: uint1_t  # this cycle's instruction finished, with or without a trap
+        retired: uint1_t  # this cycle's instruction finished without entering a trap
         pc: uint32_t
         illegal_instruction: uint1_t
         mem_out_of_range: uint1_t
@@ -368,6 +375,8 @@ def make_rv32i_single_cycle_core(
         device_halt = mapped.halt
         rv: riscv_mapped_out_t
         rv.halt = cpu.halt
+        rv.resolved = cpu.resolved
+        rv.retired = cpu.retired
         rv.pc = cpu.pc
         rv.illegal_instruction = cpu.illegal_instruction
         rv.mem_out_of_range = cpu.mem_out_of_range

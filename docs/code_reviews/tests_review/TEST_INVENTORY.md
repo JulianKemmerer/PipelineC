@@ -2628,18 +2628,27 @@ Python wrapper registered as `native_sim:riscv_console_print_test`. It runs
 top's `PROGRAM=console/software/hello.c` natively, and compares the lines printed during the cycles
 with the expected text.
 
+### inst/riscv_report_retired_test.py
+
+Python wrapper registered as `native_sim:riscv_report_retired_test`. It runs
+the Arty board top's `software/traps.c` natively with tracing, verifies one
+ECALL trap entry and a passing exit code, and checks that the retired count
+is the cycle count minus the trap entry.
+
 ### inst/riscv_report_uart_test.py
 
 Hardware fixture registered as `native_vs_vhdl_sim:riscv_report_uart_test`. A
-stand-in core calls the board tops' run report with scripted status, and a UART
-checker reads two of `cpu/run_report_uart.py`'s repeated lines back against the
-text computed from the report's rule.
+stand-in core calls the board tops' run report with scripted resolved and retired
+flags to model waits and trap entries. A UART checker reads two of
+`cpu/run_report_uart.py`'s repeated lines back and compares all five fields
+with the text computed from the report's rule.
 
 ### inst/riscv_report_vga_test.py
 
 Python wrapper registered as `native_sim:riscv_report_vga_test`. It calls
 `cpu/run_report_vga.py`'s `report_pixel` with `sim_call` to check every font
-pixel of 32 digits, the backgrounds and blanking, and writes one frame as a PNG.
+pixel of 40 digits across five rows, the backgrounds and blanking, and writes one
+frame as a PNG.
 It supplies report records directly and runs without firmware or a RISC-V
 compiler.
 
@@ -3434,6 +3443,7 @@ Added:
 - `riscv_board_arty_sim` (`native_sim`)
 - `riscv_board_pico_ice` (`synth_open_tools`)
 - `riscv_board_pico_ice_sim` (`native_sim`)
+- `riscv_report_retired_test` (`native_sim`)
 - `riscv_report_uart_test` (`native_vs_vhdl_sim`)
 - `riscv_report_vga_test` (`native_sim`)
 - `scoped_registration_id_reuse_known_issue` (`known_issues`; #436)

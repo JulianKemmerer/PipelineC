@@ -87,7 +87,9 @@ if RUN_REPORT:
         gpio.switches = 0
         # The run report and its text line.
         cpu = soc.cpu_status
-        results = run_report(rst, cpu.halt, cpu.pc, cpu.exit_code)
+        results = run_report(
+            rst, cpu.halt, cpu.pc, cpu.exit_code, cpu.resolved, cpu.retired
+        )
         line_tx = report_tx(results)
         # TX carries the console until the halt, then the report's line.
         uart_pins.tx = console.uart_txd

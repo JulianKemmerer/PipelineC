@@ -71,7 +71,9 @@ flowchart LR
         n9["mem_map_req<br>output  mem_map_req_t (72b)"]
         n10["pc<br>output  uint32_t (32b)"]
         n11["illegal_instruction<br>output  uint1_t (1b)"]
-        n12["halt<br>output  uint1_t (1b)"]
+        n12["retired<br>output  uint1_t (1b)"]
+        n13["resolved<br>output  uint1_t (1b)"]
+        n14["halt<br>output  uint1_t (1b)"]
     end
     style outputs fill:none,stroke:none
     n0 -->|"mem_map_rsp"| n6
@@ -80,7 +82,9 @@ flowchart LR
     n2 -->|"pc_out.running"| n4
     n2 -->|"pc_out.running"| n6
     n2 -->|"pc_out.pc"| n10
-    n2 -->|"pc_out.halt"| n12
+    n2 -->|"pc_out.running"| n12
+    n2 -->|"pc_out.running"| n13
+    n2 -->|"pc_out.halt"| n14
     n3 -->|"if_out: pc, instr"| n4
     n3 -->|"if_out: pc, pc_plus4"| n5
     n3 -->|"if_out.pc"| n6
@@ -107,55 +111,60 @@ flowchart LR
     n2["pc_register"]
     n3["if_stage"]
     n4["id_stage"]
-    n5(("& ~<br>2 ops"))
-    n6["ex_stage"]
-    n7["mem_stage"]
-    n8["wb_stage"]
-    n9["trap_unit"]
+    n5["ex_stage"]
+    n6["wb_stage"]
+    n7["trap_unit"]
+    n8(("& ~<br>4 ops"))
+    n9["mem_stage"]
     subgraph inputs[" "]
         n0["device_halt<br>input  uint1_t (1b)"]
         n1["mem_map_rsp<br>input  mem_map_rsp_t (33b)"]
     end
     style inputs fill:none,stroke:none
     subgraph outputs[" "]
-        n10["pc<br>output  uint32_t (32b)"]
-        n11["illegal_instruction<br>output  uint1_t (1b)"]
-        n12["mem_out_of_range<br>output  uint1_t (1b)"]
-        n13["mem_map_req<br>output  mem_map_req_t (72b)"]
-        n14["halt<br>output  uint1_t (1b)"]
+        n10["illegal_instruction<br>output  uint1_t (1b)"]
+        n11["retired<br>output  uint1_t (1b)"]
+        n12["mem_map_req<br>output  mem_map_req_t (72b)"]
+        n13["mem_out_of_range<br>output  uint1_t (1b)"]
+        n14["pc<br>output  uint32_t (32b)"]
+        n15["resolved<br>output  uint1_t (1b)"]
+        n16["halt<br>output  uint1_t (1b)"]
     end
     style outputs fill:none,stroke:none
     n0 -.->|"device_halt"| n2
-    n0 -->|"device_halt"| n8
-    n1 -->|"mem_map_rsp"| n7
+    n0 -->|"device_halt"| n6
+    n1 -->|"mem_map_rsp"| n9
     n2 -->|"pc_out.pc"| n3
     n2 -->|"pc_out.running"| n4
-    n2 -->|"pc_out.running"| n5
-    n2 -->|"pc_out.running"| n9
-    n2 -->|"pc_out.pc"| n10
-    n2 -->|"pc_out.halt"| n14
+    n2 -->|"pc_out.running"| n7
+    n2 -->|"pc_out.running"| n8
+    n2 -->|"pc_out.pc"| n14
+    n2 -->|"pc_out.running"| n15
+    n2 -->|"pc_out.halt"| n16
     n3 -->|"if_out: pc, instr"| n4
-    n3 -->|"if_out.fetch_fault"| n5
-    n3 -->|"if_out: pc, pc_plus4"| n6
-    n3 -->|"if_out.pc"| n7
-    n3 -->|"if_out.pc_plus4"| n8
-    n3 -->|"if_out: pc, instr, fetch_fault"| n9
-    n4 -->|"id_stage → ex_stage.id_out"| n6
-    n4 -->|"id_out: read_data2, decoded"| n7
-    n4 -->|"id_out.decoded"| n8
-    n4 -->|"id_out: decoded, read_data1"| n9
-    n5 -->|"mem_stage.running"| n7
-    n6 -->|"ex_out.alu_result"| n7
-    n6 -->|"ex_out.alu_result"| n8
-    n6 -->|"ex_out.next_pc"| n9
-    n7 -->|"mem_out.read_data"| n8
-    n7 -->|"mem_out: misaligned, mem_out_of_range"| n9
-    n7 -->|"mem_out.mem_out_of_range"| n12
-    n7 -->|"mem_out.mem_map_req"| n13
-    n8 -->|"wb_out.rd_write"| n9
-    n9 -.->|"trap_out.next_pc"| n2
-    n9 -.->|"trap_out.rd_write"| n4
-    n9 -->|"trap_out.illegal_instruction"| n11
+    n3 -->|"if_out: pc, pc_plus4"| n5
+    n3 -->|"if_out.pc_plus4"| n6
+    n3 -->|"if_out: pc, instr, fetch_fault"| n7
+    n3 -->|"if_out.fetch_fault"| n8
+    n3 -->|"if_out.pc"| n9
+    n4 -->|"id_stage → ex_stage.id_out"| n5
+    n4 -->|"id_out.decoded"| n6
+    n4 -->|"id_out: decoded, read_data1"| n7
+    n4 -->|"id_out: read_data2, decoded"| n9
+    n5 -->|"ex_out.alu_result"| n6
+    n5 -->|"ex_out.next_pc"| n7
+    n5 -->|"ex_out.alu_result"| n9
+    n6 -->|"wb_out.rd_write"| n7
+    n7 -.->|"trap_out.next_pc"| n2
+    n7 -.->|"trap_out.rd_write"| n4
+    n7 -->|"trap_out.trap"| n8
+    n7 -->|"trap_out.illegal_instruction"| n10
+    n8 -->|"mem_stage.running"| n9
+    n8 -->|"rv.retired"| n11
+    n9 -->|"mem_out.read_data"| n6
+    n9 -->|"mem_out: misaligned, mem_out_of_range"| n7
+    n9 -->|"mem_out.mem_map_req"| n12
+    n9 -->|"mem_out.mem_out_of_range"| n13
     n9 ~~~ n10
 ```
 
@@ -273,15 +282,17 @@ in `cpu.mem_map_port`. The legacy PipelineC names are
 Separate call sites instantiate independent cores, including when they use
 the same factory result. Each instance has its own CPU and map registers.
 Each factory can take its own layout and firmware.
-Both interfaces report the current `pc`, `illegal_instruction`, `mem_out_of_range`
-and `halt`. With traps off, ECALL, EBREAK and a device halt
-request each stop execution. With traps enabled, ECALL and EBREAK enter the
-handler, and the device can still halt the core. On the first halt cycle the
-PC identifies the stopping instruction. At the edge it returns to the reset
-vector, where it stays until reset. Register writes and RAM/MMIO transfers
-are disabled on subsequent cycles. The peripheral continues clocking. A
-testbench that needs the stopping PC or fault flags captures them on the first
-halt cycle. FENCE completes in one cycle. The Harvard core has read-only
+Both interfaces report the current `pc`, `illegal_instruction`, `mem_out_of_range`,
+`halt`, `resolved` and `retired`. The core sets `resolved` when the current instruction
+finishes and `retired` when it finishes without entering a trap. With traps off,
+ECALL, EBREAK and a device halt request each stop execution, and every resolved
+instruction retires, including the one that halts the core. With traps enabled,
+ECALL and EBREAK enter the handler, and the device can still halt the core.
+On the first halt cycle the PC identifies the stopping instruction. At the
+edge it returns to the reset vector, where it stays until reset. Subsequent
+cycles disable register writes and RAM/MMIO transfers. The peripheral continues
+clocking. A testbench that needs the stopping PC or fault flags captures them
+on the first halt cycle. FENCE completes in one cycle. The Harvard core has read-only
 instruction memory. FENCE.I is an illegal instruction in both configurations.
 
 The request has a word-aligned byte address (`addr`), `wr_data` and the
@@ -319,10 +330,11 @@ The board's `@MAIN` still runs in that cycle when the core calls
 [`sim_finish`](../../../docs/pypeline_guide.md#sim_assert--sim_finish--simulation-control).
 
 To use the report in your own single-cycle design, call `cpu.run_report`'s
-`run_report(rst, halt, pc, exit_code)` from a `@MAIN` with
-that reset and `reset_registers="all"`. It counts executed cycles, folds each PC
-into a signature, and holds the result at the first halt. Two displays show the
-record. [`make_report_uart(clks_per_bit, repeat_cycles)`](../cpu/run_report_uart.py)
+`run_report(rst, halt, pc, exit_code, resolved, retired)` from a `@MAIN` with
+that reset and `reset_registers="all"`. Pass the core's `resolved` and `retired` outputs.
+The report counts active cycles and retired instructions, folds each resolved
+instruction's PC into a signature, and holds the result at the first halt.
+Two displays show the record. [`make_report_uart(clks_per_bit, repeat_cycles)`](../cpu/run_report_uart.py)
 builds a function whose return bit drives a UART TX pin, and
 [`report_vga(results)`](../cpu/run_report_vga.py) returns 640x480 VGA pins
 that show it as hex digits, called from a `@MAIN` on the 25 MHz pixel clock.

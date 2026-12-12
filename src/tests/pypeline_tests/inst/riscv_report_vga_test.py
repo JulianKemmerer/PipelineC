@@ -1,9 +1,9 @@
 """The run report's VGA digits: run_report_vga.report_pixel in native simulation.
 
-include/pypeline/cpu/run_report_vga.py draws the run report as four rows of
+include/pypeline/cpu/run_report_vga.py draws the run report as five rows of
 eight hex digits. This test calls its pure pixel function with sim_call:
 
-- every font pixel of all 32 digits of a report holding all 16 hex digits,
+- every font pixel of all 40 digits of a report holding all 16 hex digits,
   sampled once per 4x4 screen block, is white where the font has a 1 and the
   background elsewhere;
 - the background is dim blue while running, green after exit code 1, red
@@ -31,8 +31,8 @@ import cpu.run_report_vga as run_report_vga
 from cpu.run_report import run_report_t
 
 # A report whose rows hold every hex digit, in the order exit code, cycles,
-# signature, PC.
-VALUES = (0x01234567, 0x89ABCDEF, 0xFEDCBA98, 0x76543210)
+# signature, PC and retired count, for a total of 40 digits.
+VALUES = (0x01234567, 0x89ABCDEF, 0xFEDCBA98, 0x76543210, 0x13579BDF)
 WHITE = (15, 15, 15)
 BLUE = (0, 0, run_report_vga.RUN_BLUE)
 
@@ -45,6 +45,7 @@ def report(halted=0, exit_code=VALUES[0]):
         cycles=VALUES[1],
         signature=VALUES[2],
         pc=VALUES[3],
+        retired=VALUES[4],
     )
 
 
@@ -81,7 +82,7 @@ def test_digits_match_font():
                     )
     # Each glyph has some lit and some dark pixels.
     assert all(0 < bin(glyph).count("1") < 64 for glyph in run_report_vga.FONT)
-    print("All 32 digits match the font")
+    print(f"All {len(VALUES) * run_report_vga.DIGITS} digits match the font")
 
 
 def test_background_and_blanking():

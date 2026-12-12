@@ -13,12 +13,13 @@ After a program halts, the board shows its
 
 - **RGB LED 0** is blue while the CPU runs, green after a pass (exit code 1) and red after
   any other halt.
-- **A monitor on the 12-bit VGA PMOD in JA and JB** shows four rows of eight hex digits,
-  from the top: the exit code, the cycle count, the signature and the PC, on a background
-  in the LED's colors. The cycle count is the number of executed cycles, the halt cycle
-  included. The signature folds in the PC of each of those cycles:
+- **A monitor on the 12-bit VGA PMOD in JA and JB** shows five rows of eight hex digits
+  on a background in the LED's colors. The cycle count includes every executed cycle
+  through the halt. From top to bottom the rows show the exit code, cycle count, signature,
+  halt PC and retired count. The signature folds in the PC of each executed cycle:
   `sig = ((sig << 1) ^ (0x04C11DB7 if sig[31] else 0)) ^ pc`, starting from 0. A
-  program that hangs shows the PCs of its loop.
+  program that hangs shows the PCs of its loop. The retired count includes finished
+  instructions such as the exit store and excludes instructions that enter a trap.
 - **The four green LEDs** show the `gpio` LED register, and the switches and buttons
   feed its status register.
 
@@ -54,7 +55,7 @@ simulation. A program with an exit code prints its run report at the halt, which
 board must show. For the checksum demo:
 
 ```
-exit=00000001 cycles=000002AD sig=D8638AC7 pc=00000038
+exit=00000001 cycles=000002AD sig=D8638AC7 pc=00000038 retired=000002AD
 ```
 
 Blinky and the switches program never halt. Run them for a set number of cycles, such
@@ -135,9 +136,9 @@ riscv32-unknown-elf-gcc 12.1.0. Another compiler can produce other code, and so 
 cycle count and signature: then the board must match the line its own native
 simulation prints.
 
-| Program | Exit code | Cycles | Signature | PC |
-|---|---|---|---|---|
-| Checksum | `00000001` | `000002AD` | `D8638AC7` | `00000038` |
-| FIFO loopback | `00000001` | `00000090` | `FA15BAAA` | `00000038` |
-| ECALL trap | `00000001` | `00000033` | `9DA29A36` | `00000038` |
-| `rv32ui/ld_st` | `00000001` | `000003EC` | `D33109E9` | `00000040` |
+| Program | Exit code | Cycles | Signature | PC | Retired |
+|---|---|---|---|---|---|
+| Checksum | `00000001` | `000002AD` | `D8638AC7` | `00000038` | `000002AD` |
+| FIFO loopback | `00000001` | `00000090` | `FA15BAAA` | `00000038` | `00000090` |
+| ECALL trap | `00000001` | `00000033` | `9DA29A36` | `00000038` | `00000032` |
+| `rv32ui/ld_st` | `00000001` | `000003EC` | `D33109E9` | `00000040` | `000003E7` |

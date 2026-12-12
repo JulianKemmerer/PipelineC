@@ -1,13 +1,13 @@
 # pyright: reportInvalidTypeForm=none
 """The run report as hex digits on a 640x480 VGA monitor.
 
-Four rows of eight hex digits, in the order of the report's UART line: the
-exit code, the cycle count, the signature and the PC. The digits are white,
-drawn from a 16-glyph 8x8 font at four times its size, with no frame buffer:
-each pixel looks up its digit and font bit as the beam passes. The background
-shows the run state, as the board tops' RGB LEDs do: dim blue while the CPU
-runs, green after a pass (exit code 1) and red after any other halt. A program
-that hangs shows the PCs of its loop.
+Five rows of eight hex digits follow the order of the report's UART line.
+They show the exit code, cycle count, signature, PC and retired count. The
+digits are white, drawn from a 16-glyph 8x8 font at four times its size, with
+no frame buffer. Each pixel looks up its digit and font bit as the beam
+passes. Like the board tops' RGB LEDs, the background is dim blue while the
+CPU runs, green after a pass (exit code 1) and red after any other halt.
+A program that hangs shows the PCs of its loop.
 
 `report_pixel` is the pure pixel function. `report_vga` runs it on its own
 640x480 timing and returns the 12-bit VGA pins, such as
@@ -67,7 +67,7 @@ SCALE = 4
 DIGIT_W = 8 * SCALE
 ROW_PITCH = 2 * DIGIT_W
 DIGITS = 8
-ROWS = 4
+ROWS = 5
 TEXT_W = DIGITS * DIGIT_W
 TEXT_H = ROWS * ROW_PITCH
 # The text block's top left corner, centered on the 640x480 screen.
@@ -98,8 +98,9 @@ def report_pixel(pos: vga_pos_t, active: uint1_t, values: run_report_t) -> rgb_t
             rv.r = FAIL_RED
     else:
         rv.b = RUN_BLUE
-    # Offsets into the text block. Each is 8 bits wide (TEXT_W and TEXT_H are
-    # 256), so a position left of or above the block wraps; in_text masks it.
+    # Offsets into the text block. dx is 8 bits wide (TEXT_W is 256) and dy
+    # is 9 bits wide (TEXT_H is 320). A position left of or above the block
+    # wraps, and in_text masks it.
     in_text = (
         (pos.x >= TEXT_X)
         & (pos.x < TEXT_X + TEXT_W)
@@ -107,16 +108,18 @@ def report_pixel(pos: vga_pos_t, active: uint1_t, values: run_report_t) -> rgb_t
         & (pos.y < TEXT_Y + TEXT_H)
     )
     dx: uint8_t = pos.x - TEXT_X
-    dy: uint8_t = pos.y - TEXT_Y
-    # Bits 7:6 of dy pick the row, and bit 5 is 0 on the glyphs, 1 in the gap.
-    row: uint2_t = dy[7:6]
-    value: uint32_t = values.pc
+    dy: uint9_t = pos.y - TEXT_Y
+    # Bits 8:6 of dy pick the row, and bit 5 is 0 on the glyphs, 1 in the gap.
+    row: uint3_t = dy[8:6]
+    value: uint32_t = values.retired
     if row == 0:
         value = values.exit_code
     elif row == 1:
         value = values.cycles
     elif row == 2:
         value = values.signature
+    elif row == 3:
+        value = values.pc
     # Bits 7:5 of dx pick the digit, the most significant on the left.
     nibbles: uint4_t[8] = uint_to_array_le(value, 4)
     nibble_index: uint3_t = 7 - dx[7:5]

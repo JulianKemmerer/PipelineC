@@ -905,7 +905,7 @@ def get_tests() -> list:
             requires=[riscv_gcc],
         )
     )
-    # The board tops' VGA run report: every font pixel of 32 digits, the
+    # The board tops' VGA run report: every font pixel of 40 digits, the
     # backgrounds and blanking, and one frame written to the out_dir as a PNG.
     tests.append(
         Test(
@@ -931,6 +931,16 @@ def get_tests() -> list:
                 "--run",
                 "all",
             ],
+            needs_out_dir=True,
+            requires=[riscv_gcc],
+        )
+    )
+    # The Arty traps demo's retirement count excludes the ECALL trap entry.
+    tests.append(
+        Test(
+            "riscv_report_retired_test",
+            "native_sim",
+            [INST_DIR / "riscv_report_retired_test.py"],
             needs_out_dir=True,
             requires=[riscv_gcc],
         )

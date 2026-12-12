@@ -26,12 +26,14 @@ in bytes) to the program.
   ([UART formatter](../../../../include/pypeline/cpu/run_report_uart.py)):
 
   ```
-  exit=00000001 cycles=0000001D sig=047C7E0C pc=0000008C
+  exit=00000001 cycles=0000001D sig=047C7E0C pc=0000008C retired=0000001D
   ```
 
-  That is the exit code, the cycle count, the signature and the PC, eight hex digits
-  each. The cycle count is the number of executed cycles, the halt cycle included. The
-  signature folds in the PC of each of those cycles:
+  The fields are the exit code, cycle count, signature, halt PC and retired count,
+  eight hex digits each. The retired count includes every finished instruction with
+  traps disabled, including the exit store. The cycle count is the number of executed
+  cycles, the halt cycle included. The signature folds in the PC of each of those
+  cycles:
   `sig = ((sig << 1) ^ (0x04C11DB7 if sig[31] else 0)) ^ pc`, starting from 0.
   C programs and prebuilt ELFs default to GPIO and console. ISA tests enable
   the report by default. Use `-D RUN_REPORT=0` for an ISA test with GPIO and console.
@@ -57,9 +59,9 @@ make prog_pico
 `--timing-allow-fail` lets `nextpnr` write the bitstream although its timing estimate
 for the core is below 16 MHz
 ([CPU planning](../../../../docs/cpu_planning.md#single-cycle-baselines)). On the bench,
-the chip runs these three programs correctly at 15.938 MHz. A clock too fast for the
-core shows as a hang, garbled serial text or a report line that differs from the one
-above.
+the chip ran these three programs correctly at 15.938 MHz with the four-field report
+on the `rv32ui/lui` build. A clock too fast for the core shows as a hang, garbled serial
+text or a report line that differs from the one above.
 
 Each `make clean all` replaces the previous design's build in this directory,
 `gateware.bin` included.
@@ -76,7 +78,7 @@ same build runs in native simulation:
 A report build prints its run report at the halt, which the board must send:
 
 ```
-exit=00000001 cycles=0000001D sig=047C7E0C pc=0000008C
+exit=00000001 cycles=0000001D sig=047C7E0C pc=0000008C retired=0000001D
 ```
 
 Blink and the echo never halt. Run them for a set number of cycles, such as

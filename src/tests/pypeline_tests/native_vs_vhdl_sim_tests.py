@@ -702,8 +702,8 @@ def get_tests() -> list:
             )
         )
     # The board tops' run report sends its UART line after the halt, past the
-    # end of their runs: a scripted core status drives the report, and a UART
-    # checker reads two of its lines back in both simulators.
+    # end of their runs: a core with scripted resolve and retire events drives
+    # the report, and a UART checker reads all five fields twice in both simulators.
     tests.append(
         Test(
             "riscv_report_uart_test",

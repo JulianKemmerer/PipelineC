@@ -247,9 +247,10 @@ To program a board, use a board top, which connects the board's pins.
 
 ## Board bring-up
 
-Both board tops can add a run report: a cycle count, a PC signature, and the
-exit code and halt PC, to compare with simulation. The Arty always builds it
-and shows the values on RGB LED 0 and VGA. The pico-ice builds it for ISA tests
-only (`-D RUN_REPORT=0` or `1` overrides that) and sends the values over UART.
+Both board tops can report the exit code, cycle count, PC signature, halt PC
+and retired instruction count for comparison with simulation. The Arty always
+builds it and shows the run state on RGB LED 0 and the values on VGA. The pico-ice
+builds it for ISA tests only (`-D RUN_REPORT=0` or `1` overrides that) and sends the
+values over UART.
 The portable `top.py` runs independently of this hardware. See the [Arty port map](../arty/riscv/README.md#vivado)
 and the [pico-ice commands](../pico_ice/riscv/README.md#commands) for the bench builds.

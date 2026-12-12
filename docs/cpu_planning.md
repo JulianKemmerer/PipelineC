@@ -108,7 +108,7 @@ M0 to M5 delivered these parts, which later cores reuse:
 | The firmware build during import, exported as a Makefile project | `riscv/firmware.py` | [Building firmware](../include/pypeline/riscv/pypeline_riscv_guide.md#building-firmware) |
 | rv32ui and the supported rv32mi tests, in native simulation and GHDL, with traces compared cycle by cycle | `riscv/isa_tests.py`, `riscv/test_env/` | [ISA tests and traces](../include/pypeline/riscv/pypeline_riscv_guide.md#isa-tests-and-traces), [RISC-V CPU coverage](pypeline_TESTS.md#risc-v-cpu-coverage) |
 | The console device, the UART MAC and the firmware console library | `cpu/console.py`, `uart/uart_mac.py` | [Console](../include/pypeline/riscv/pypeline_riscv_guide.md#console) |
-| The run report: exit code, cycle count, PC signature and halt PC, shown on VGA and an LED or sent over UART | `cpu/run_report*.py` | The board READMEs |
+| The run report gives the exit code, cycle count, PC signature, halt PC and retired instruction count. VGA and UART show the values, and an LED shows the run state | `cpu/run_report*.py` | The board READMEs |
 | The example SoC, with one directory per device and one pin file per board | `examples/pypeline/riscv/` | [Example README](../examples/pypeline/riscv/README.md) |
 | The Arty and pico-ice board tops, checked on [the bench](#the-bench) | `examples/pypeline/arty/riscv/`, `examples/pypeline/pico_ice/riscv/` | The board READMEs |
 
@@ -217,9 +217,9 @@ All builds below are without traps unless marked. Sizes are IMEM and DMEM bytes.
 
 | Build | Tool and part | Result |
 |---|---|---|
-| Arty board top `riscv_board_arty`: checksum with traps, the run report, VGA digits and USB-UART pins | Vivado 2019.2 out-of-context synthesis, A7-100T `xc7a100tcsg324-1` | 44.82 MHz, 3,385 slice LUTs (344 of them distributed RAM), 847 registers, no block RAM or DSP |
-| pico-ice board top `riscv_board_pico_ice`: `rv32ui/lui` with the run report, 256/16, unconstrained pins, seed 1 | Yosys 0.48+51, nextpnr-ice40 0.7-142, UP5K SG48 | 10.56 MHz, 2,384 of 5,280 logic cells, one block RAM |
-| pico-ice bench builds, with the `ice40.pcf` pins and seed 0: blink (128/4), UART echo (`echo_loop.c`, 256/16) and the `rv32ui/lui` report (256/16) | The same tools and part | 9.80, 9.69 and 10.36 MHz; 3,969, 4,156 and 2,287 logic cells; 2, 2 and 1 block RAMs. All three run correctly on the bench at 15.938 MHz |
+| Arty board top `riscv_board_arty`: checksum with traps, the five-field run report, VGA digits and USB-UART pins | Vivado 2019.2 out-of-context synthesis, A7-100T `xc7a100tcsg324-1` | 39.014 MHz, 3,420 slice LUTs (344 of them distributed RAM), 883 registers, no block RAM or DSP |
+| pico-ice board top `riscv_board_pico_ice`: `rv32ui/lui` with the five-field run report, 256/16, unconstrained pins, seed 1 | Yosys 0.48+51, nextpnr-ice40 0.7-142, UP5K SG48 | 10.76 MHz, 2,464 of 5,280 logic cells, one block RAM |
+| pico-ice bench builds, with the `ice40.pcf` pins and seed 0: blink (128/4), UART echo (`echo_loop.c`, 256/16) and the four-field `rv32ui/lui` report (256/16) | The same tools and part | 9.80, 9.69 and 10.36 MHz; 3,969, 4,156 and 2,287 logic cells; 2, 2 and 1 block RAMs. All three run correctly on the bench at 15.938 MHz |
 | Fit build: the example top with `rv32ui/lui`, 256/16 | The same tools and part, unconstrained pins, seed 1 | 11.40 MHz, 1,841 logic cells |
 | Fit build: the same | Vivado 2019.2 synthesis, A7-35T `xc7a35ticsg324-1l` | 55.21 MHz, 1,214 slice LUTs, 176 registers |
 | `hello`, 616/96 | nextpnr-ice40, UP5K | 7,255 of 5,280 logic cells (137%); does not place |
@@ -1316,12 +1316,9 @@ See [The single-cycle system](#the-single-cycle-system).
   instructions over the cycles, for a named ELF and inputs, from the reset's release to
   the first halt, with its wait cycles, trap entries and startup cycles.
 
-**The run report and the trace count three events,** following the RISC-V convention that
-an instruction that traps doesn't retire. Today's
-[run report](../include/pypeline/cpu/run_report.py) folds the PC into its signature in
-every active cycle, which on the single-cycle core is once per instruction, a faulting
-one and the exit store included. The ECALL in `traps.c` makes the difference visible. No
-new counter CSR is needed.
+**The [run report](../include/pypeline/cpu/run_report.py) and the trace count three
+events,** following the RISC-V convention that an instruction that traps doesn't
+retire. No new counter CSR is needed.
 
 | Event | What it updates |
 |---|---|
@@ -1341,19 +1338,9 @@ new counter CSR is needed.
   at 0, the PC lists 0, 4, 32, 52 and 0, 12, 48, 52 both give `00000064` in native
   simulation, with the same length and final PC. Equal signatures don't locate a stall,
   nor catch wrong data on an unchanged path of PCs.
-- **Each board's report shows the count,** as a fifth field, `retired`, after M5's four.
-  The single-cycle core counts too, so the report keeps one format. The count changes
-  `cpu_status_t`, both board tops' calls, and the report lines the board READMEs show.
-  - The pico-ice's [UART line](../include/pypeline/cpu/run_report_uart.py) selects its
-    four fields with two bits, so a fifth would alias the selector. The selector widens
-    to three bits, and a test reads the line back.
-  - The Arty's [VGA display](../include/pypeline/cpu/run_report_vga.py) picks its four
-    rows with two bits of the beam's line, and gets a fifth row the same way.
-  - The display needs a 25 MHz pixel rate, so the Arty's pin-clock top shows the count
-    only once the [deferred](#deferred) display work lands. Until then its LEDs show
-    neither the count nor the cycles nor the signature.
-  - The native report's printed line takes the field too, so a bench report still
-    compares with native simulation's.
+- The display needs a 25 MHz pixel rate, so the Arty's pin-clock top shows the count
+  only once the [deferred](#deferred) display work lands. Until then its LEDs show
+  neither the count nor the cycles nor the signature.
 
 **Builds and their cost:**
 
@@ -1390,24 +1377,6 @@ design text above that no later phase uses.
 Phases up to 14 are M6, and M7 starts after them. Phases 15 and 16 are the two later
 steps, which M7 doesn't wait for.
 
-2. **Count retired instructions in the run report.**
-   - `run_report` takes two more of the core's events each cycle: an instruction
-     resolved, and one retired ([the three events](#measuring-and-testing)). `cycles`
-     counts active cycles as now, `signature` folds in each resolved instruction's PC
-     once, and a new `retired` field counts retirements and ends the printed line.
-   - `cpu_status_t`, in the example's `soc.py`, carries both events. The single-cycle
-     core resolves an instruction in each active cycle, and retires it unless it enters a
-     trap. With traps off, an ECALL or EBREAK that halts the core retires, as the exit
-     store does.
-   - `run_report_uart`'s field selector widens to three bits, and `run_report_vga` gets a
-     fifth row. Both board tops pass the events.
-   - On the single-cycle core the first four fields don't change, so the board READMEs'
-     report lines only gain the fifth.
-   - Tests: `riscv_report_uart_test` reads back all five fields; `riscv_report_vga_test`;
-     `riscv_board_arty_sim` and `riscv_board_pico_ice_sim`, whose lines go in the
-     READMEs; and `traps.c` on the Arty board top in native simulation, whose `retired`
-     falls short of its `cycles` by its trap entries.
-   - Bench: the user's pico-ice report check shows the five fields.
 3. **Give the units stream ports** ([Handshakes](#handshakes)).
    - The map's stream adapter, in `include/pypeline/cpu/`: a request interface of
      `mem_map_req_t`, and an answer interface whose struct adds the map's `halt` to the

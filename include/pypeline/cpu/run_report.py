@@ -1,12 +1,13 @@
-"""The run report: the halt, exit code, cycle count, signature and PC of a run.
+"""The run report: the halt, exit code, cycle count, signature, PC and retired count.
 
 Call from a MAIN with reset_registers="all", passing its active-high reset
-and the core's halt, PC and exit code.
+and the core's halt, PC, exit code and resolved and retired instruction events.
 
-From the reset release, every cycle before the first halt cycle executes one
-instruction, and the halt cycle executes the store to tohost. The report
-counts these executed cycles, the halt cycle included, in `cycles`.
-`signature` starts at 0 and folds in the PC of each executed cycle:
+`cycles` counts every cycle from reset release through the first halt.
+`retired` counts cycles with the retired event set. The exit store and MRET
+retire, and trap entries only resolve. A retired instruction also resolves.
+`signature` starts at 0 and folds in `pc` on each resolved event, when `pc`
+must be the resolved instruction's PC:
 
     sig = ((sig << 1) ^ (0x04C11DB7 if sig[31] else 0)) ^ pc
 
@@ -15,10 +16,14 @@ of built-in self-test. `pc` is the live PC while the CPU runs, then the PC of
 the halt cycle. At the first halt the report keeps every value until reset,
 and in that same cycle prints
 
-    exit=XXXXXXXX cycles=XXXXXXXX sig=XXXXXXXX pc=XXXXXXXX
+    exit=XXXXXXXX cycles=XXXXXXXX sig=XXXXXXXX pc=XXXXXXXX retired=XXXXXXXX
 
 eight uppercase hex digits each, with sim_print. The printed values are the
 ones the report keeps, computed in the halt cycle.
+
+A single-cycle core resolves an instruction in every active cycle, so each
+cycle counted in `cycles` still contributes its PC to `signature`. It retires
+the instruction unless it enters a trap.
 
 A single-cycle core is deterministic from reset. Hardware and simulation run
 the same logic from the same reset release, so a board's report equals the
@@ -39,9 +44,10 @@ class run_report_t(NamedTuple):
     running: uint1_t  # out of reset and executing, before the first halt
     halted: uint1_t  # the first halt has happened; the values below are kept
     exit_code: uint32_t  # the program's tohost code: 1 is a pass
-    cycles: uint32_t  # executed cycles, the halt cycle included
-    signature: uint32_t  # the MISR of every executed cycle's PC
+    cycles: uint32_t  # active cycles, the halt cycle included
+    signature: uint32_t  # the MISR of each resolved instruction's PC
     pc: uint32_t  # the live PC, then the PC of the halt cycle
+    retired: uint32_t  # retired instructions, the halt cycle's included
 
 
 @hw_func
@@ -58,25 +64,34 @@ def misr_step(signature: uint32_t, pc: uint32_t) -> uint32_t:
 # rv carries this cycle's values and the halt cycle already shows the result.
 @hw_func
 def run_report(
-    rst: uint1_t, halt: uint1_t, pc: uint32_t, exit_code: uint32_t
+    rst: uint1_t,
+    halt: uint1_t,
+    pc: uint32_t,
+    exit_code: uint32_t,
+    resolved: uint1_t,
+    retired: uint1_t,
 ) -> run_report_t:
     halted: Reg[uint1_t]
     saved_exit_code: Reg[uint32_t]
     cycles: Reg[uint32_t]
     signature: Reg[uint32_t]
     saved_pc: Reg[uint32_t]
+    retirements: Reg[uint32_t]
     rv: run_report_t
     rv.running = ~halted & ~rst
     if ~halted:
         saved_exit_code = exit_code
         cycles += 1
-        signature = misr_step(signature, pc)
+        if resolved:
+            signature = misr_step(signature, pc)
+        if retired:
+            retirements += 1
         saved_pc = pc
         if halt:
             halted = 1
             sim_print(
                 f"exit={hex(saved_exit_code)} cycles={hex(cycles)} "
-                f"sig={hex(signature)} pc={hex(saved_pc)}",
+                f"sig={hex(signature)} pc={hex(saved_pc)} retired={hex(retirements)}",
                 debug=True,
             )
     rv.halted = halted
@@ -84,4 +99,5 @@ def run_report(
     rv.cycles = cycles
     rv.signature = signature
     rv.pc = saved_pc
+    rv.retired = retirements
     return rv
