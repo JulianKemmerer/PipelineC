@@ -52,6 +52,7 @@ Delete this file when its milestones are done.
   - [Memories](#memories)
   - [What it reuses](#what-it-reuses)
   - [Measuring and testing](#measuring-and-testing)
+  - [Phases](#phases)
 - [M7: One-command board bitstreams](#m7-one-command-board-bitstreams)
 - [Deferred](#deferred)
 - [Open questions](#open-questions)
@@ -246,7 +247,7 @@ rewiring them. The user runs the checks.
 
 | Milestone | Delivers | Before it starts | Done when |
 |---|---|---|---|
-| [M6](#m6-multi-cycle-cores-at-the-boards-pin-clocks) | Two multi-cycle RV32I cores, examples of two coding styles, whose clock edges fall where a configuration puts them. M6 searches the configurations for the most instructions per second at each bench board's pin clock, 100 MHz on Arty and 12 MHz on pico-ice, and then, in a second, larger search, on each FPGA at its own clock estimate | To be planned | For each board, both styles meet its pin clock, each with the configuration of the most instructions per second that does (goal 1), and the second search has found the configuration with the highest ratio at its own estimate (goal 2). The configurations chosen pass the ISA tests in both styles, in native simulation and GHDL, and a test device that answers late. The configurations tried are recorded here with their estimates, cycles per instruction and instructions per second. The rest is to be planned |
+| [M6](#m6-multi-cycle-cores-at-the-boards-pin-clocks) | Two multi-cycle RV32I cores, examples of two coding styles, whose clock edges fall where a configuration puts them. M6 searches the configurations for the most instructions per second at each bench board's pin clock, 100 MHz on Arty and 12 MHz on pico-ice, and then, in a second, larger search, on each FPGA at its own clock estimate | M5 is done | For each board, both styles meet its pin clock, each with the configuration of the most instructions per second that does (goal 1), and the second search has found the configuration with the highest ratio at its own estimate (goal 2). The configurations chosen pass the ISA tests in both styles, in native simulation and GHDL, and a test device that answers late. The configurations tried are recorded here with their estimates, cycles per instruction and instructions per second |
 | [M7](#m7-one-command-board-bitstreams) | RISC-V board tops on an M6 core and the boards' pin clocks, built to bitstreams by one command with the pin-clock phases of [bitstream planning](bitstream_planning.md#phases) | M6 done, and bitstream planning's pin-clock phases for iCE40 and Vivado | One command per board builds the bitstream for the same firmware on Arty and on pico-ice, with no hand-written wrapper or constraint file |
 
 ## M6: Multi-cycle cores at the boards' pin clocks
@@ -299,11 +300,13 @@ write-back in one clock, and that critical path keeps it below each board's pin 
 - **No lower pico-ice rate:** the iCE40 PLL's lowest output is 16 MHz, so 12 MHz means
   the pin clock itself.
 
-**Before it starts:** M5 is done. M6's plan lists any known bugs on its path.
+**Before it starts:** M5 is done. Each of the
+[known issues on its path](#known-issues-on-the-cpus-path) has a workaround, so none is
+fixed first.
 
-The rest of M6 is to be planned. The sections below collect what it starts from and what
-is decided so far. The first cores fix execute's latency in the lines, and give only the
-units a START and an END. Two later steps build on them:
+The sections below give M6's design, and [Phases](#phases) splits the work into sessions,
+in order. The first cores fix execute's latency in the lines, and give only the units a
+START and an END. Two later steps build on them:
 [a latency the build picks](#a-latency-the-build-picks) for execute, and
 [a latency for any block](#a-latency-for-any-block). M7 doesn't wait for them: their
 configurations join both searches when they land.
@@ -832,8 +835,7 @@ configurations, units and stage logic, and both use valid/ready handshakes
   holding the instruction for its own bars. No state register names the step: each
   stage's `valid` bit says whether it holds the instruction.
 
-The first spike writes one configuration in both styles
-([Measuring and testing](#measuring-and-testing)).
+The first spike writes one configuration in both styles ([phases 5 and 6](#phases)).
 
 **Shared by both:**
 
@@ -1367,6 +1369,244 @@ new counter CSR is needed.
   estimate is pessimistic ([Measuring the hardware](#measuring-the-hardware)), so the
   pico-ice may run faster than its numbers say. The rates a board's PLL can make, and
   bench runs, are recorded apart from the estimates.
+
+### Phases
+
+Each phase below is one session of work, taken in this order, and starts when the one
+before it is done. Each passes its own tests and updates its own docs: the
+[library guide](../include/pypeline/riscv/pypeline_riscv_guide.md), the example's and
+the boards' READMEs, and [RISC-V CPU coverage](pypeline_TESTS.md#risc-v-cpu-coverage).
+Its numbers go in this file with their conditions
+([Measuring and testing](#measuring-and-testing)), and bench checks are the user's
+([The bench](#the-bench)). When a phase lands, its entry leaves this list, with any
+design text above that no later phase uses.
+
+Phases 1 to 14 are M6, and M7 starts after them. Phases 15 and 16 are the two later
+steps, which M7 doesn't wait for.
+
+1. **Split the stage functions** ([What it reuses](#what-it-reuses)).
+   - First, before the split, save the single-cycle core's `RISCV_TRACE` traces of fixed
+     ELFs outside the repository: `rv32ui/ld_st`, the rv32mi fault programs, the
+     example's programs, and the directed cases of the halt, reset, trap and MMIO
+     fixtures.
+   - Move `if_stage`, `id_stage` and `mem_stage` out of `make_rv32i_single_cycle_core`,
+     each split at its memory into the pure logic before it and the pure logic after it,
+     as functions all three cores can call. The single-cycle core calls each pair around
+     its combinational memory, and its wiring stays.
+   - Tests: the traces match the saved ones line for line,
+     `example_riscv_top_with_traps_comb` compares native simulation with GHDL, and
+     `riscv_fit_arty` keeps its LUT and register counts.
+   - Later phases compare with the single-cycle core itself. A phase that changes the
+     shared logic again repeats this comparison.
+2. **Count retired instructions in the run report.**
+   - `run_report` takes two more of the core's events each cycle: an instruction
+     resolved, and one retired ([the three events](#measuring-and-testing)). `cycles`
+     counts active cycles as now, `signature` folds in each resolved instruction's PC
+     once, and a new `retired` field counts retirements and ends the printed line.
+   - `cpu_status_t`, in the example's `soc.py`, carries both events. The single-cycle
+     core resolves an instruction in each active cycle, and retires it unless it enters a
+     trap. With traps off, an ECALL or EBREAK that halts the core retires, as the exit
+     store does.
+   - `run_report_uart`'s field selector widens to three bits, and `run_report_vga` gets a
+     fifth row. Both board tops pass the events.
+   - On the single-cycle core the first four fields don't change, so the board READMEs'
+     report lines only gain the fifth.
+   - Tests: `riscv_report_uart_test` reads back all five fields; `riscv_report_vga_test`;
+     `riscv_board_arty_sim` and `riscv_board_pico_ice_sim`, whose lines go in the
+     READMEs; and `traps.c` on the Arty board top in native simulation, whose `retired`
+     falls short of its `cycles` by its trap entries.
+   - Bench: the user's pico-ice report check shows the five fields.
+3. **Give the units stream ports** ([Handshakes](#handshakes)).
+   - The map's stream adapter, in `include/pypeline/cpu/`: a request interface of
+     `mem_map_req_t`, and an answer interface whose struct adds the map's `halt` to the
+     read data and `addr_is_mapped`. It calls the map every cycle, passes the byte
+     enables only in the cycle it accepts a request, registers the answer then, and holds
+     it until it is taken, accepting no request meanwhile.
+   - The mailbox's M6 end of a run, as an option of `make_tohost_device`: it keeps the
+     exit code and the halt, and moves the verdict, the exit line and `sim_finish()` to
+     the cycle the core finishes the store, which the core signals
+     ([The exit store](#when-an-instruction-finishes)). The single-cycle core keeps
+     today's behavior.
+   - Execute's wrapper, in `include/pypeline/riscv/`: stream-interface ports on an
+     `AUTO_PIPELINE(latency=N)` call whose function takes and returns `make_stream_t`'s
+     struct, an input and an output `Reg` each set by a flag, an input `ready` of 1, and a
+     `sim_assert` that each result is taken in the cycle it comes
+     ([#122](issues_inventory.md#issue-122)).
+   - Tests, native against GHDL:
+     - the adapter and the mailbox, on a map with a register bank, a handshake register
+       and the mailbox: each access reaches its device once, a volatile read samples
+       once, an answer waits until it is taken and no request is accepted meanwhile, an
+       unclaimed access answers with `addr_is_mapped` 0 and writes nothing, and the exit
+       line comes in the cycle the fixture takes the exit store's answer;
+     - the wrapper at latencies 0, 1 and 2, with and without each register: each
+       request-to-answer distance.
+   - A `*_synth_top.py` synthesis test each for the adapter and the wrapper.
+4. **Fix one measurement top per board.**
+   - Each is like M7's tops, and fixed before any ranking: the board's pin clock with no
+     PLL, no VGA on the Arty, and a reset, pins, outputs and firmware fixed here and
+     recorded with each number ([What to record](#measuring-and-testing)). This phase
+     also fixes the program whose cycles break the searches' ties.
+   - The Arty's clock is `board.arty.clocks`' `clk100`. The pico-ice has no clock module
+     yet ([bitstream planning's phase 2](bitstream_planning.md#phases)), so its top
+     declares its 12 MHz clock. M5's tops and manual builds stay, and M7's board tops can
+     start from these.
+   - The memories at the searches' sizes ([Memories](#memories)): 64 KiB and 32 KiB with
+     traps on the Arty, and 4 KiB and 2 KiB without on the pico-ice.
+   - A capacity program that reaches the far end of each memory, kept apart from the
+     boards' bring-up images.
+   - Tests: the Arty top's synthesis test (`synth_vivado` on `xc7a100tcsg324-1`), and the
+     capacity program natively on the single-cycle core. The pico-ice top's synthesis
+     test comes in phase 5, with a core that fits it.
+   - Records: the single-cycle core on each top, with its estimate, its resources and
+     each memory's inference, as the first rows of the table of configurations tried. A
+     top it doesn't fit records that.
+5. **Write the FSM core: the first spike.**
+   - The FSM core, in `include/pypeline/riscv/`, ports `fsm_riscv_decl.h`
+     ([Two coding styles](#two-coding-styles)) on one table filled by hand: memories that
+     read on a clock edge, execute combinational through its wrapper, and no PC
+     register, so 2 cycles, and 3 for a load or store.
+   - It calls the IMEM, the register file and the DMEM (`make_stream_ram`), the adapter,
+     the wrapper and the trap unit every cycle, outside any `if`. It keeps the rules both
+     styles share: the two loops as `Feedback`s, fetch, one holder per instruction, reset
+     and halt, and the order and faults of
+     [When an instruction finishes](#when-an-instruction-finishes). It prints one
+     `RISCV_TRACE` record per resolved instruction, and gives the run report its events.
+   - A `CORE` parameter in `soc.py` picks the single-cycle or the FSM core, for every
+     top.
+   - A test device that answers late, in `src/tests/pypeline_tests/inst/`: on the device
+     port, it holds back its request `ready` and then its answer, as the stalled-load
+     table of [Measuring and testing](#measuring-and-testing) has it.
+   - A test helper that compares two runs' ordered instruction records (step 4 of
+     [Measuring and testing](#measuring-and-testing)).
+   - Tests, natively and in GHDL: `rv32ui/ld_st` for every byte lane and `traps.c`'s trap
+     and return, each compared record by record with the single-cycle core, and the
+     stalled load, checked against its table. GHDL and the synthesized `ready`, `valid`
+     and address paths show no loop around the fetch ring
+     ([#318](issues_inventory.md#issue-318)). Synthesis on both measurement tops, with
+     the pico-ice top's synthesis test registered.
+   - Records: native time per simulated instruction and per cycle, elaboration and
+     synthesis times ([the risk](#measuring-and-testing)), what each memory infers and
+     the pico-ice's EBR count, and the paths that set each clock.
+   - Bench: the user runs the pico-ice checklist on M5's pico-ice top with the FSM core,
+     built through M5's manual flow. It is the first check of initial contents in EBR
+     ([Memories](#memories)).
+6. **Write the staged core, and compare the two styles.**
+   - A stage factory builds a stage from its unit and the logic before and after it: the
+     instruction register, its `valid` and `issued` bits, and the hold's muxes. Five
+     stages, wired by an interface function, take phase 5's table, units and shared rules
+     ([Two coding styles](#two-coding-styles)). An idle stage's logic sits under an `if`,
+     and its unit's call outside it.
+   - `CORE` gains the staged core.
+   - Tests: phase 5's, on the staged core.
+   - Records: phase 5's numbers for the staged core, and the two styles compared: their
+     source, their native speed and their estimates.
+7. **Check the cycle boundaries.**
+   - More tables filled by hand, each with a name, and a `-D` parameter that picks one
+     ([Configurations](#configurations)): the shortest fetch loop (a combinational
+     register file and execute, and no PC register), a PC register, execute at latencies
+     1 and 2, execute's input and output registers, a memory's output register, a
+     register in front of the data memory, and StreamSoC's two configurations.
+   - `MAX_CYCLES` from a program's event count on the single-cycle core, the
+     configuration's count, the startup and the test devices' bounded waits, with a
+     timeout kept for a lost answer ([Builds and their cost](#measuring-and-testing)).
+   - Tests, natively on both cores, as directed assembly fixtures whose expected cycles
+     come from the table (step 3 of [Measuring and testing](#measuring-and-testing)):
+     - the shortest fetch loop's cycles;
+     - the request-to-answer and fetch-to-fetch distances, with no cut, one cut and
+       several cuts inside execute;
+     - `addi x1, x1, 1`, then a read of `x1`;
+     - a taken branch, JALR, MRET and a faulting jump that writes no link register;
+     - the stalled load on each configuration;
+     - the run report's 5 cycles and 2 retirements for the `lw` and `sw` example.
+   - One GHDL run per core, on the configuration with the most bars.
+8. **Run the fixtures on M6, and compare the cores.**
+   - The halt, reset, trap and MMIO fixtures take the core and the configuration as
+     parameters, and their expected cycles from the table, where they now build the
+     single-cycle factory and assert literal cycle numbers.
+   - New cases ([When an instruction finishes](#when-an-instruction-finishes),
+     [Two coding styles](#two-coding-styles)):
+     - a reset during an unaccepted request, a pending answer and execute, after which no
+       stale answer finishes the first instruction;
+     - the store to the hole at `tohost + 8`, with traps on;
+     - a halted core sends no request, while its devices go on running;
+     - a run's end: one exit line, one last record at the store's PC, no next fetch, and
+       several halted cycles where the mailbox doesn't end the simulation.
+   - The example's programs on both cores. Those whose control flow doesn't depend on
+     timing are compared record by record with the single-cycle core. Those that read the
+     clock or poll the FIFO, the UART or the switches are checked by the bytes they move,
+     their order, their exit and bounded progress.
+   - The sample a configuration runs before its numbers are trusted: one short program
+     with each load and store width, a branch, a jump and a trap, registered with the
+     core and the configuration as parameters.
+   - Tests: the fixtures natively on both cores, at the spike's configuration and at the
+     one with the most bars, and in GHDL once per core.
+9. **Write the configuration parser** ([Configurations](#configurations)).
+   - It turns a configuration's lines into the table that phases 5 to 8 fill by hand,
+     with each check an error that quotes the line, and execute's input and output
+     registers taken from the lines. The build log prints the normalized lines beside the
+     hardware each bar becomes.
+   - The named configurations become lines. Before the hand-filled tables go, each named
+     configuration's lines give its table exactly.
+   - Tests: a unit test with a case per check, each error quoting its line, the shapes
+     [Bars on only some lines](#bars-on-only-some-lines) rejects included, and the tables
+     of two named configurations; and the log's lines in one native run per core.
+10. **Search for goal 1 on the pico-ice** ([Configurations](#configurations)).
+    - On the pico-ice's measurement top at 12 MHz, for each style: the configurations in
+      order of their cycles per instruction, all of one count before any of the next,
+      until a count at which one meets the clock. Each runs phase 8's sample first. Ties
+      go to the larger routed margin, then to fewer cycles on phase 4's program.
+    - The winners are rebuilt in nextpnr with their pins constrained, at 12 MHz. If one
+      fails, the next candidate is tried.
+    - Records: each configuration tried, in both styles, with its conditions; the
+      program's own rate on each winner; and a build with traps, as a fit result apart.
+11. **Search for goal 1 on the Arty,** as phase 10 does, on the Arty's measurement top at
+    100 MHz with Vivado's synthesis estimates.
+    - The winners are routed at 100 MHz in a Vivado run of their own, until
+      [bitstream planning's phase 3](bitstream_planning.md#phases) brings routed timing
+      into the build.
+12. **Search for goal 2 on the pico-ice** ([Configurations](#configurations)).
+    - From goal 1's winners, add each register where the last critical path says, build
+      both styles, and scan execute's fixed latencies, until a register added where the
+      path says no longer raises the instructions per second. The phase records where it
+      stopped and why.
+    - If a critical path is one that a bar on only some lines would cut
+      ([Bars on only some lines](#bars-on-only-some-lines)), that split by class is a
+      session of its own before the search goes on: the bypass's next-PC mux and the trap
+      unit's second decision in both cores, the parser's place check opened for that bar,
+      and phase 1's comparison repeated.
+    - Records: each configuration measured, in both styles, kept apart from
+      [a latency the build picks](#a-latency-the-build-picks); the board's best ratio;
+      and the rates its PLL can make near that estimate, apart from the estimates.
+13. **Search for goal 2 on the Arty,** as phase 12 does, on the Arty's measurement top.
+14. **Qualify the winners, and land M6.**
+    - Each distinct configuration chosen, for either goal on either board, runs the full
+      ISA set in both styles, natively and in GHDL: 92 pairs per configuration and style
+      (step 5 of [Measuring and testing](#measuring-and-testing)). The `riscv_isa_*`
+      registrations take the core and the configuration as parameters. Each
+      configuration also runs the stalled load with the test device that answers late.
+    - Docs: the library guide presents the two cores as examples of two coding styles,
+      with the configuration lines and the units' ports, and the example's README gives
+      `CORE` and the configuration parameter. This file then keeps only what M7 and
+      phases 15 and 16 use.
+15. **Later: a latency the build picks** ([its section](#a-latency-the-build-picks)).
+    - The parser takes `EXE_START * EXE_END`. A build fills in the bars from its
+      `latency_profile.json`, checked against the request-to-answer cycles of a
+      simulation of the built hardware.
+    - Each board's chosen configuration is built with `*`, and the latency picked is
+      recorded beside the scan's, with `sweep_history.json` checked for
+      [#381](issues_inventory.md#issue-381). That decides whether the board tops use `*`.
+    - Its configurations join both searches, and a new winner is qualified as in
+      phase 14.
+16. **Later: a latency for any block** ([its section](#a-latency-for-any-block)).
+    - The parser takes a block's START and END. `DECODE` and `WRITE_BACK` take execute's
+      wrapper. If a critical path runs through `TRAP`, its pure decision is first split
+      from its CSR update, and phase 1's comparison is repeated.
+    - The FSM core uses the block's `is_start` flag, and the staged core gets a stage of
+      the block's own from the stage factory.
+    - Letting the register read overlap a decode with a latency is a session of its own,
+      only if a measured configuration calls for it.
+    - Each block's latency joins both searches as a knob, and a new winner is qualified
+      as in phase 14.
 
 ## M7: One-command board bitstreams
 
