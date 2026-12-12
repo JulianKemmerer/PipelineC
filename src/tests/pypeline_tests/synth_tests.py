@@ -312,7 +312,6 @@ def get_tests() -> list:
         )
     )
     # The Arty measurement top on the A7-100T's committed cache.
-    # The pico-ice test comes with the first core that fits its measurement top.
     tests.append(
         _synth_test(
             "riscv_measure_arty",
@@ -327,6 +326,28 @@ def get_tests() -> list:
                 "DMEM_SIZE=32768",
             ],
             VIVADO,
+            requires=[riscv_gcc],
+        )
+    )
+    # Fit the FSM core and the capacity program's full memories on the UP5K.
+    tests.append(
+        _synth_test(
+            "riscv_measure_pico_ice_fsm",
+            [
+                EXAMPLES_PYPELINE_DIR / "pico_ice/riscv/measure_top.py",
+                "--comb",
+                "-D",
+                "CORE=fsm",
+                "-D",
+                "PROGRAM=software/capacity.c",
+                "-D",
+                "WITH_TRAPS=0",
+                "-D",
+                "IMEM_SIZE=4096",
+                "-D",
+                "DMEM_SIZE=2048",
+            ],
+            OPEN_TOOLS,
             requires=[riscv_gcc],
         )
     )

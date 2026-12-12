@@ -29,12 +29,8 @@ from cpu.mem_map import AddressMap
 from cpu.mem_map_port import mem_map_req_t, mem_map_rsp_t
 from riscv.rv32i import decoded_t, execute, next_pc_mux, reg_write_t, result_mux
 from riscv.stage_logic import id_out_t, if_out_t, make_rv32i_stage_logic
+from riscv.trace import RISCV_TRACE, trace_instruction, trace_trap
 from riscv.traps import make_trap_unit
-
-# Enable a tagged architectural trace in native and HDL simulation.
-RISCV_TRACE = param(
-    "RISCV_TRACE", False, help="Trace instruction, register write and store each cycle"
-)
 
 
 @struct
@@ -272,13 +268,13 @@ def make_rv32i_single_cycle_core(
         # instruction before any message its device prints (TOHOST, console).
         if RISCV_TRACE:
             if pc_out.running:
-                sim_print(
-                    f"pc={hex(if_out.pc)} instr={hex(if_out.instr)} "
-                    f"reg_write={rd_write.reg_write} rd={rd_write.rd} "
-                    f"data={hex(rd_write.write_data)} "
-                    f"mem_write={id_out.decoded.mem_write} addr={hex(ex_out.alu_result)} "
-                    f"store={hex(id_out.read_data2)} mask={hex(id_out.decoded.mem_byte_mask)}",
-                    debug=True,
+                trace_instruction(
+                    if_out.pc,
+                    if_out.instr,
+                    rd_write,
+                    id_out.decoded,
+                    ex_out.alu_result,
+                    id_out.read_data2,
                 )
         mem_running: uint1_t = pc_out.running
         if with_traps:
@@ -337,14 +333,7 @@ def make_rv32i_single_cycle_core(
             rv.illegal_instruction = trap_out.illegal_instruction
             rv.retired = pc_out.running & ~trap_out.trap
             if RISCV_TRACE:
-                if trap_out.trap | trap_out.mret | trap_out.csr_write:
-                    sim_print(
-                        f"trap={trap_out.trap} cause={trap_out.cause} "
-                        f"mret={trap_out.mret} next_pc={hex(trap_out.next_pc)} "
-                        f"csr_write={trap_out.csr_write} csr={hex(trap_out.csr_addr)} "
-                        f"csr_data={hex(trap_out.csr_write_data)}",
-                        debug=True,
-                    )
+                trace_trap(trap_out)
         return rv
 
     if mem_map is None:

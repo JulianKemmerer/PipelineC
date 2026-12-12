@@ -2628,11 +2628,20 @@ Python wrapper registered as `native_sim:riscv_console_print_test`. It runs
 top's `PROGRAM=console/software/hello.c` natively, and compares the lines printed during the cycles
 with the expected text.
 
+### inst/riscv_fsm_core_test.py
+
+Python wrapper registered as `native_vs_vhdl_sim:riscv_fsm_ld_st_records` and
+`native_vs_vhdl_sim:riscv_fsm_traps_records`. Each compares the FSM's native
+and GHDL traces cycle by cycle, then compares the finished instructions with a
+native single-cycle reference. The cycle-distance check and the last-record
+check cover early or late fetch and a simulation ending before the exit store resolves.
+
 ### inst/riscv_measure_top_test.py
 
 Python wrapper registered as `native_sim:riscv_measure_arty_sim`,
-`native_sim:riscv_measure_pico_ice_sim` and `native_sim:riscv_measure_top_params_test`.
-Each board run checks the successful exit, retirement count and trace accesses
+`native_sim:riscv_measure_pico_ice_sim`, `native_sim:riscv_measure_pico_ice_fsm_sim`
+and `native_sim:riscv_measure_top_params_test`.
+Each board run selects a core and checks the successful exit, retirement count and trace accesses
 to the last IMEM word and the last DMEM word and its half-size alias. The
 parameter check requires the Arty top to report its required and supplied IMEM
 sizes.
@@ -2657,6 +2666,12 @@ Hardware fixture registered as `native_vs_vhdl_sim:riscv_pipelined_unit_test`.
 It checks request readiness and answer timing for three latencies and every
 combination of boundary registers. The same fixture supplies the late-take test.
 
+### inst/riscv_records_test.py
+
+Python entry registered as `unit:riscv_records_test`. It checks
+`_riscv_records.py` on short synthetic traces, including ignored fields, tagged
+cycles, trap grouping, write-back and address differences, and missing records.
+
 ### inst/riscv_report_retired_test.py
 
 Python wrapper registered as `native_sim:riscv_report_retired_test`. It runs
@@ -2680,6 +2695,13 @@ pixel of 40 digits across five rows, the backgrounds and blanking, and writes on
 frame as a PNG.
 It supplies report records directly and runs without firmware or a RISC-V
 compiler.
+
+### inst/riscv_stalled_load_test.py
+
+Hardware fixture registered as `native_vs_vhdl_sim:riscv_stalled_load_test`.
+`riscv_stalled_load_design.S` reads a device that stalls acceptance and delays
+its answer. The fixture checks the load PC, held request, single acceptance,
+answer-cycle resolve and the exit store's value.
 
 ### inst/self_timed_factory_test.py
 
@@ -3447,6 +3469,7 @@ Added:
 - `bit_store_test_comb` (`native_vs_vhdl_sim`)
 - `c_inst_array_order_known_issue` (`known_issues`)
 - `compound_target_type_known_issue` (`known_issues`)
+- `conditional_feedback_known_issue` (`known_issues`; issue #146's Pypeline `Feedback` form)
 - `conditional_global_decl_test` (`elab_introspect`)
 - `example_riscv_compute_tb_sim` (`native_sim`; the example's standalone compute device testbench, without a CPU or firmware)
 - `example_riscv_top_blinky_comb` (`native_vs_vhdl_sim`; the example's blinky trace for a fixed 160 cycles)
@@ -3474,16 +3497,22 @@ Added:
 - `riscv_board_arty_sim` (`native_sim`)
 - `riscv_board_pico_ice` (`synth_open_tools`)
 - `riscv_board_pico_ice_sim` (`native_sim`)
+- `riscv_fsm_ld_st_records` (`native_vs_vhdl_sim`)
+- `riscv_fsm_traps_records` (`native_vs_vhdl_sim`)
 - `riscv_measure_arty` (`synth_vivado`)
 - `riscv_measure_arty_sim` (`native_sim`)
+- `riscv_measure_pico_ice_fsm` (`synth_open_tools`)
+- `riscv_measure_pico_ice_fsm_sim` (`native_sim`)
 - `riscv_measure_pico_ice_sim` (`native_sim`)
 - `riscv_measure_top_params_test` (`native_sim`)
 - `riscv_mem_map_stream_test` (`native_vs_vhdl_sim`)
 - `riscv_pipelined_unit_late_take_test` (`native_sim`)
 - `riscv_pipelined_unit_test` (`native_vs_vhdl_sim`)
+- `riscv_records_test` (`unit`)
 - `riscv_report_retired_test` (`native_sim`)
 - `riscv_report_uart_test` (`native_vs_vhdl_sim`)
 - `riscv_report_vga_test` (`native_sim`)
+- `riscv_stalled_load_test` (`native_vs_vhdl_sim`)
 - `scoped_registration_id_reuse_known_issue` (`known_issues`; #436)
 - `sim_assert_fail_print_test` (`build_report_device_models`)
 - `sim_finish_print_test_comb` (`native_vs_vhdl_sim`)

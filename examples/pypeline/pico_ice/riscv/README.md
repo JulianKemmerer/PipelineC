@@ -1,6 +1,6 @@
 # pico-ice RISC-V board top
 
-[riscv_top.py](riscv_top.py) runs the [single-cycle RISC-V core](../../riscv/README.md)
+[riscv_top.py](riscv_top.py) runs the [RISC-V SoC](../../riscv/README.md)
 on the pico-ice, built with the [pico-ice example](../README.md)'s
 [Makefile](../Makefile), [top.sv](../top.sv) and [ice40.pcf](../ice40.pcf). The PLL in
 `top.sv` runs the core at its lowest rate, 16 MHz (`icepll` achieves 15.938 MHz), and
@@ -32,8 +32,8 @@ in bytes) to the program.
   The fields are the exit code, cycle count, signature, halt PC and retired count,
   eight hex digits each. The retired count includes every finished instruction with
   traps disabled, including the exit store. The cycle count is the number of executed
-  cycles, the halt cycle included. The signature folds in the PC of each of those
-  cycles:
+  cycles, the halt cycle included. The signature folds in the PC of each resolved
+  instruction:
   `sig = ((sig << 1) ^ (0x04C11DB7 if sig[31] else 0)) ^ pc`, starting from 0.
   C programs and prebuilt ELFs default to GPIO and console. ISA tests enable
   the report by default. Use `-D RUN_REPORT=0` for an ISA test with GPIO and console.
@@ -86,6 +86,43 @@ Blink and the echo never halt. Run them for a set number of cycles, such as
 its LED register as `LEDs <3><2><1><0>`, 1 for a lit LED. The RGB LED shows bits 0 to 2:
 red, green and blue. The simulated RX pin stays idle, so the echo receives nothing.
 
+### The FSM core
+
+`-D CORE=fsm` selects the multi-cycle core. Yosys maps its instruction and data
+memories and register file to EBR. An instruction takes two cycles, or three for
+a load or store when the memory or device answers in one cycle. Use the larger
+memory sizes below for the first bench check of booting firmware from EBR.
+The [open-tools fit check](../../../../docs/cpu_planning.md#regfile_bram) exceeds
+the UP5K's logic-cell capacity, so the bench check still needs a fitting image.
+The manual flow for that check runs
+from `examples/pypeline/pico_ice/`, programming each image before moving on to the
+next checklist item.
+
+```sh
+# Blink
+make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D CORE=fsm -D PROGRAM=gpio/software/blinky.c -D WITH_TRAPS=0 -D IMEM_SIZE=4096 -D DMEM_SIZE=2048"
+# UART echo
+make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D CORE=fsm -D PROGRAM=console/software/echo_loop.c -D WITH_TRAPS=0 -D IMEM_SIZE=4096 -D DMEM_SIZE=2048"
+# Run report of the rv32ui/lui ISA test
+make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0 NEXTPNR_ARGS="--freq 16 --timing-allow-fail" PYPELINEC_ARGS="-D CORE=fsm -D ISA_TEST=rv32ui/lui -D WITH_TRAPS=0 -D IMEM_SIZE=4096 -D DMEM_SIZE=2048"
+
+make prog_pico
+```
+
+For the report in native simulation, run from the repo root.
+
+```sh
+./src/pypelinec examples/pypeline/pico_ice/riscv/riscv_top.py --sim --comb --run all \
+  -D CORE=fsm -D PLL_CLK_MHZ=16.0 -D ISA_TEST=rv32ui/lui -D WITH_TRAPS=0 \
+  -D IMEM_SIZE=4096 -D DMEM_SIZE=2048 --out_dir "$OUT/pico_lui_fsm"
+```
+
+The FSM build prints this line at the exit store.
+
+```
+exit=00000001 cycles=0000003C sig=047C7E0C pc=0000008C retired=0000001D
+```
+
 ## Measurement top
 
 [`measure_top.py`](measure_top.py) gives the [M6 searches](../../../../docs/cpu_planning.md#configurations-tried)
@@ -93,7 +130,7 @@ one set of conditions for comparing cores. The RP2040 clocks the SoC directly at
 12 MHz on `ICE_35`, and a two-register power-on reset holds it in reset for the
 first two cycles. The top builds `software/capacity.c` without traps, with 4 KiB
 of IMEM and 2 KiB of DMEM. Other values for the program, traps or sizes stop the
-build with an error.
+build with an error. Add `-D CORE=fsm` to build the multi-cycle FSM core.
 
 The top always builds the run report. The active-low RGB LED shows the run
 state. `ICE_25` carries console TX until halt, then sends the report about once
@@ -111,6 +148,12 @@ estimates. Pin-clock bench bitstreams come with
 exit=00000001 cycles=0000009B sig=95D1723E pc=00000038 retired=0000009B
 ```
 
+With `-D CORE=fsm`, the same capacity program prints this report.
+
+```
+exit=00000001 cycles=00000158 sig=95D1723E pc=00000038 retired=0000009B
+```
+
 Select the open-tools backend for the Yosys and nextpnr fit check:
 
 ```sh
@@ -120,7 +163,9 @@ Select the open-tools backend for the Yosys and nextpnr fit check:
 ```
 
 At these memory sizes the single-cycle core exceeds the UP5K's capacity in the
-intermediate Yosys mapping. See the [measurement record](../../../../docs/cpu_planning.md#configurations-tried).
+intermediate Yosys mapping. The FSM maps the memories to EBR and exceeds the
+logic-cell capacity at placement. See the
+[measurement record](../../../../docs/cpu_planning.md#configurations-tried).
 
 ## Checklist
 
@@ -128,7 +173,7 @@ intermediate Yosys mapping. See the [measurement record](../../../../docs/cpu_pl
 |---|---|
 | Blink | The RGB LED blinks white, toggling every 0.31 s (`BLINK_CYCLES`, 5,000,000 cycles at 15.938 MHz) |
 | UART echo | `python3 riscv/echo_check.py` prints `PASS`. It sends `Hello World` and a newline to `/dev/ttyACM1` (another port as its argument) and expects `hELLO wORLD` back; it needs pyserial (`pip3 install pyserial`). Typing in a serial terminal, such as `picocom -b 115200 /dev/ttyACM1`, checks the same by hand: each letter comes back with its case swapped |
-| Run report (`rv32ui/lui`) | The RGB LED is green, and a serial terminal on `/dev/ttyACM1` shows the line above about once a second |
+| Run report (`rv32ui/lui`) | The RGB LED is green, and a serial terminal on `/dev/ttyACM1` shows the native report for the selected core about once a second |
 
 The line is the board top's native simulation's, with the firmware built by
 riscv32-unknown-elf-gcc 12.1.0. Another toolchain can produce other code, and so

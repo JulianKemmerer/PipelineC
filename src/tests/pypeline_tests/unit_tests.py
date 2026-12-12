@@ -31,6 +31,8 @@ def get_tests() -> list:
             [INST_DIR / "riscv_firmware_test.py"],
             requires=[riscv_gcc],
         ),
+        # Compare only the instruction fields used by each kind of RV32I record.
+        Test("riscv_records_test", "unit", [INST_DIR / "riscv_records_test.py"]),
     ]
     # The design diagram page renders in headless Chrome: every view of four
     # designs (three Pypeline, one C) draws without a script error, with the

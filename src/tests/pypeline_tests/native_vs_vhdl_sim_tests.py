@@ -747,6 +747,38 @@ def get_tests() -> list:
             requires=["ghdl"],
         )
     )
+    # Check both trap options against single-cycle records and FSM cycle distances.
+    # ld_st takes about 1,350 s alone, with 927 resolved instructions on each core.
+    for program in ("ld_st", "traps"):
+        tests.append(
+            Test(
+                f"riscv_fsm_{program}_records",
+                "native_vs_vhdl_sim",
+                [INST_DIR / "riscv_fsm_core_test.py", "--program", program],
+                needs_out_dir=True,
+                requires=[riscv_gcc, "ghdl"],
+                long_pole=program == "ld_st",
+            )
+        )
+    # Hold the device request's ready and delay its answer, then check the load's write-back.
+    tests.append(
+        Test(
+            "riscv_stalled_load_test",
+            "native_vs_vhdl_sim",
+            [
+                PYPELINE_SIM_DEBUG,
+                INST_DIR / "riscv_stalled_load_test.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+                "-D",
+                "RISCV_TRACE=1",
+            ],
+            needs_out_dir=True,
+            requires=[riscv_gcc],
+        )
+    )
     return tests
 
 

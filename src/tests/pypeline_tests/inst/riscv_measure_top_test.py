@@ -1,10 +1,13 @@
 """Check the fixed RISC-V measurement tops and their capacity firmware.
 
-The native_sim registrations riscv_measure_arty_sim and riscv_measure_pico_ice_sim
-check the passing exit, retirement count and trace at the memory boundaries.
+The native_sim registrations riscv_measure_arty_sim, riscv_measure_pico_ice_sim
+and riscv_measure_pico_ice_fsm_sim check the passing exit, retirement count
+and trace at the memory boundaries.
 riscv_measure_top_params_test checks the error for a different IMEM size.
 The cycle bound rounds up to about four times the longer run measured with
---run all, including reset, so a hang fails on the missing report.
+the single-cycle core and --run all, including reset. The FSM bound scales
+that by the configuration's longest instruction line. A hang fails on the
+missing report.
 """
 
 import argparse
@@ -14,10 +17,17 @@ import subprocess
 import sys
 from typing import NamedTuple
 
+from _riscv_records import read_records, record_cycles
+
 # Use the repo's driver and board examples.
 ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(ROOT / "include/pypeline"))
+from riscv.configurations import REGFILE_BRAM
+
 # Allow about four times the longer --run all simulation, including reset.
 MAX_CYCLES = 800
+# Both pin-clock tops hold reset for cycles 0 and 1.
+RESET_CYCLES = 2
 
 
 class Board(NamedTuple):
@@ -77,10 +87,14 @@ def run_top(board, cycles, out_dir, defines):
     return run
 
 
-def check_capacity(board_name, out_dir):
+def check_capacity(board_name, core, out_dir):
     board = BOARDS[board_name]
+    longest_line = REGFILE_BRAM.cycles_per_instruction if core == "fsm" else 1
     run = run_top(
-        board, MAX_CYCLES, out_dir / board_name, {**board.defines, "RISCV_TRACE": 1}
+        board,
+        MAX_CYCLES * longest_line,
+        out_dir / board_name,
+        {**board.defines, "CORE": core, "RISCV_TRACE": 1},
     )
     assert run.returncode == 0, f"{board_name} measurement top exited {run.returncode}"
 
@@ -98,16 +112,24 @@ def check_capacity(board_name, out_dir):
     assert re.search(r"\bTOHOST code=1\b", run.stdout), "missing TOHOST success"
     cycles = int(report["cycles"], 16)
     retired = int(report["retired"], 16)
-    assert retired == cycles - board.trap_entries, report[0]
+    traced = read_records(run.stdout)
+    traced_cycles = record_cycles(run.stdout)
+    assert len(traced) == len(traced_cycles), "capacity records without cycles"
+    records = [
+        record for cycle, record in zip(traced_cycles, traced) if cycle >= RESET_CYCLES
+    ]
+    trap_entries = sum(
+        r.trap is not None and r.trap.startswith("trap=1 ") for r in records
+    )
+    assert trap_entries == board.trap_entries, f"unexpected trap count: {trap_entries}"
+    assert retired == len(records) - trap_entries, report[0]
+    if core == "single_cycle":
+        assert cycles == len(records), report[0]
 
+    fields = [record.fields for record in records]
     trace = [
-        (int(pc, 16), int(instr, 16) & 0x7F, int(addr, 16))
-        for pc, instr, addr in re.findall(
-            r"\bpc=([0-9A-F]{8}) instr=([0-9A-F]{8}) .*?\baddr=([0-9A-F]{8}) "
-            r"store=[0-9A-F]{8} mask=[0-9A-F]+$",
-            run.stdout,
-            re.MULTILINE,
-        )
+        (int(row["pc"], 16), int(row["instr"], 16) & 0x7F, int(row["addr"], 16))
+        for row in fields
     ]
     assert any(
         pc == board.imem_last for pc, _, _ in trace
@@ -132,6 +154,9 @@ def check_params_error(out_dir):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out_dir", type=Path, required=True)
+    parser.add_argument(
+        "--core", choices=("single_cycle", "fsm"), default="single_cycle"
+    )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--board", choices=BOARDS)
     mode.add_argument("--params_error", action="store_true")
@@ -139,4 +164,4 @@ if __name__ == "__main__":
     if args.params_error:
         check_params_error(args.out_dir)
     else:
-        check_capacity(args.board, args.out_dir)
+        check_capacity(args.board, args.core, args.out_dir)

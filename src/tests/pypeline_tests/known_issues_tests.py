@@ -74,6 +74,22 @@ def get_tests() -> list:
             expect_fail=True,
             requires=["ghdl"],
         ),
+        # Issue #146's Pypeline Feedback form: native sim misses a declaration
+        # inside a compile-time if and raises UnboundLocalError on the read.
+        Test(
+            "conditional_feedback_known_issue",
+            "known_issues",
+            [
+                PYPELINEC,
+                INST_DIR / "conditional_feedback_design.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+            ],
+            needs_out_dir=True,
+            expect_fail=True,
+        ),
         # A hyphen survives in the sim-control entity's generated name.
         Test(
             "sim_control_hyphen_known_issue",

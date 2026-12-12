@@ -584,8 +584,13 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
   simulation raises `UnboundLocalError` on its first use. For example, move the
   `reg_text` declaration into the `CASE == "element_store"` branch in the
   [character-array fixture](../src/tests/pypeline_tests/inst/sim_print_char_array_test.py)
-  and run its `element_store` case. `_build_reg_sim_func` collects declarations
-  from the function's outer statement list.
+  and run its `element_store` case. A `Feedback[T]` first read inside a
+  compile-time `if` after its declaration in that branch raises the same
+  exception, as when `core_main` feeds an FSM core's resolve event back to
+  the exit mailbox. Run `run_all.py --category known_issues -t conditional_feedback_known_issue -j 1`
+  for that form. `_build_reg_sim_func` collects declarations from the
+  function's outer statement list. Declare the register or feedback there,
+  with the use still conditional.
 - **What happens:** the design used to be rejected; now it builds, but the register never takes the updated value. In the generated VHDL the incremented value only feeds the output, and `REG_VAR_count` keeps the old one.
 - **Where to look:** `C_AST_STATIC_NON_CONST_DECL_TO_LOGIC` (`src/C_TO_LOGIC.py:3384`), reached from the static-declaration check in `C_AST_DECL_TO_LOGIC` (`:3583`).
 - **Reproduce:**

@@ -70,7 +70,7 @@ one set of conditions for comparing cores. `CLK100MHZ` clocks the SoC directly
 at 100 MHz, and a two-register power-on reset holds it in reset for the first
 two cycles. The top builds `software/capacity.c` with traps, 64 KiB of IMEM and
 32 KiB of DMEM. Other values for the program, traps or sizes stop the build with
-an error.
+an error. Add `-D CORE=fsm` to build the multi-cycle FSM core.
 
 RGB LED 0 shows the run state. Displaying the counts and signature on VGA at
 this clock is [deferred](../../../../docs/cpu_planning.md#deferred). The console

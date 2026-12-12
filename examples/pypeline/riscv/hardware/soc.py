@@ -1,6 +1,7 @@
-"""The SoC: the single-cycle RV32I core with its memory map, devices and firmware.
+"""The SoC: an RV32I core with its memory map, devices and firmware.
 
-Every top imports this module. The example's README.md describes its files
+Every top imports this module. CORE selects the single-cycle or multi-cycle FSM core.
+The example's README.md describes its files
 (README.md#the-examples-files), how to add a device (README.md#adding-a-device) and
 the programs that PROGRAM, ISA_TEST and FIRMWARE select (README.md#programs).
 """
@@ -13,6 +14,8 @@ from pypeline import *
 # Pypeline libraries
 from cpu.mem_map import AddressMap, MemoryMap
 from riscv import firmware
+from riscv.configurations import REGFILE_BRAM
+from riscv.fsm_core import make_rv32i_fsm_core
 from riscv.isa_tests import (
     INCLUDES,
     ISA_TESTS,
@@ -41,6 +44,13 @@ ISA_TEST = param("ISA_TEST", "", choices=("",) + ISA_TESTS + TRAP_ISA_TESTS)
 FIRMWARE = param("FIRMWARE", "", help="prebuilt RV32I ELF")
 # Machine-mode traps and CSRs, in the core and in the firmware build.
 WITH_TRAPS = param("WITH_TRAPS", True, help="Enable machine-mode traps and CSRs")
+# Implementation used by every top that imports this SoC.
+CORE = param(
+    "CORE",
+    "single_cycle",
+    choices=("single_cycle", "fsm"),
+    help="RV32I core implementation",
+)
 # Default instruction memory bytes: the C demo's, or an ISA test's, which the
 # physical test environment's prologue and trap vector make longer.
 default_imem_size = 1024
@@ -88,7 +98,9 @@ layout = AddressMap(
 # order (include/pypeline/riscv/pypeline_riscv_guide.md#memory-map). The firmware's
 # mem_map.h is generated from it. A program reports its result to tohost.
 mm = MemoryMap(layout)
-mm.add("tohost", make_tohost_device(layout.tohost))
+# A multi-cycle core finishes the exit store at its answer.
+# See docs/cpu_planning.md#when-an-instruction-finishes.
+mm.add("tohost", make_tohost_device(layout.tohost, end_at_resolve=CORE != "single_cycle"))
 clock.add_to_mem_map(mm)
 gpio.add_to_mem_map(mm)
 compute.add_to_mem_map(mm)
@@ -115,17 +127,21 @@ elif ISA_TEST:
 else:
     fw = firmware.build((program_source,), layout, with_traps=WITH_TRAPS, mem_map=mm)
 
-# The CPU: the single-cycle core, its memories holding the firmware, and the memory
-# map (include/pypeline/riscv/single_cycle.py).
-core = make_rv32i_single_cycle_core(
-    fw.imem_init, fw.dmem_init, layout, WITH_TRAPS, mem_map
-)
+# The CPU: the selected core, its memories holding the firmware, and the memory map.
+if CORE == "fsm":
+    core = make_rv32i_fsm_core(
+        fw.imem_init, fw.dmem_init, REGFILE_BRAM, layout, WITH_TRAPS, mem_map
+    )
+else:
+    core = make_rv32i_single_cycle_core(
+        fw.imem_init, fw.dmem_init, layout, WITH_TRAPS, mem_map
+    )
 
 
 @struct
 class cpu_status_t(NamedTuple):
     halt: uint1_t  # the core has halted, or halts at the end of this cycle
-    pc: uint32_t  # the address of this cycle's instruction
+    pc: uint32_t  # the PC of the instruction in flight
     exit_code: uint32_t  # the last full-word store to tohost, 0 before it
     resolved: uint1_t  # this cycle's instruction finished, with or without a trap
     retired: uint1_t  # this cycle's instruction finished without entering a trap
@@ -139,19 +155,26 @@ cpu_status: Wire[cpu_status_t]
 def core_main():
     # Memory map inputs, from the devices: their status registers, and the half of
     # each handshake register's stream that the device drives.
-    mem_map_inputs = mem_map.inputs_t(
-        clock=clock.status,
-        gpio=gpio.status,
-        compute=compute.status,
-        fifo_in=fifo_loopback.stream_if_t.fb_t(fifo_loopback.in_if.ready),
-        fifo_out=fifo_loopback.stream_if_t.fwd_t(fifo_loopback.out_if.stream),
-        uart_tx=console.stream_if_t.fb_t(console.tx_if.ready),
-        uart_rx=console.stream_if_t.fwd_t(console.rx_if.stream),
-    )
+    mem_map_inputs: mem_map.inputs_t
+    mem_map_inputs.clock = clock.status
+    mem_map_inputs.gpio = gpio.status
+    mem_map_inputs.compute = compute.status
+    mem_map_inputs.fifo_in = fifo_loopback.stream_if_t.fb_t(fifo_loopback.in_if.ready)
+    mem_map_inputs.fifo_out = fifo_loopback.stream_if_t.fwd_t(fifo_loopback.out_if.stream)
+    mem_map_inputs.uart_tx = console.stream_if_t.fb_t(console.tx_if.ready)
+    mem_map_inputs.uart_rx = console.stream_if_t.fwd_t(console.rx_if.stream)
+    # Native simulation discovers Feedback declarations at function scope.
+    resolved: Feedback[uint1_t]
+    if CORE != "single_cycle":
+        mem_map_inputs.tohost.resolved = resolved
 
-    # The CPU runs one instruction per clock cycle. A load or store to an MMIO
-    # address goes through the memory map in that same cycle.
+    # The single-cycle core runs one instruction per cycle, with any MMIO access
+    # in that cycle. The FSM core waits for the map adapter's answer.
     cpu = core(mem_map_inputs)
+    if CORE != "single_cycle":
+        resolved = cpu.resolved
+    else:
+        resolved = 0
 
     # Memory map outputs, to the devices: their control registers, and the other
     # half of each handshake register's stream.

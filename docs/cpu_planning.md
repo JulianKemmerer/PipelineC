@@ -136,6 +136,18 @@ The constraints below hold until a milestone lifts them:
     tohost mailbox, the core ran the same program in 118 s, against 254 s with the full
     map (both with Python 3.8, run one after the other).
   - Native simulation has not been profiled.
+- **`REGFILE_BRAM` native simulation:** on `rv32ui/ld_st` with traps off, tracing on,
+  the full example map, 4 KiB IMEM and 1 KiB DMEM, both cores resolve 927 instructions.
+  The single-cycle reference takes 928 simulated cycles at 586 ms/cycle and 586 ms per
+  resolved instruction. The FSM takes 2,243 cycles at 344 ms/cycle and 833 ms per
+  resolved instruction. The FSM's native simulator shares the machine briefly with its
+  GHDL comparison, so the timing comparison is rough. Conditions: working tree based
+  on `4e285e27`, Intel Core i5-750, Python 3.14.4, RISC-V GCC 12.1.0
+  (`g1ea978e3066`), ELF SHA-256
+  `1f94585fd2cb6e80fb8d28e4fa353b78ae394bfb25e96eb8a4f4953379f9a8db`.
+  The saved single-cycle trace on the base tree takes 299.299 s, against 543.604 s
+  from the comparison wrapper. Their simulation output matches, and the time
+  difference is unprofiled.
 - **Program lengths:** the ISA programs run 6 to 928 cycles in the trap-free
   environment. In the `p` environment they run 83 to 1,005 cycles for rv32ui and 99 to
   291 for rv32mi.
@@ -207,7 +219,8 @@ The constraints below hold until a milestone lifts them:
 | [#402](issues_inventory.md#issue-402) | A struct constant from a module-level table does not elaborate | Fix it before the table decoder in the [guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work). Until then, a typed local works: `k: ctrl_t = ctrl` |
 | [#406](issues_inventory.md#issue-406) | `--verilator --run all` crashes. The Verilator and CXXRTL conversion drops `sim_print` and `sim_finish()` ([Other HDL simulators](README.md#other-hdl-simulators)) | CPU tests run only in native simulation and cocotb + GHDL |
 | [#318](issues_inventory.md#issue-318) | Vivado can remove logic that it treats as a timing loop | Check each Vivado log for `TIMING LOOPS!`. The Arty board top reports none |
-| [#192](issues_inventory.md#issue-192) | A `Feedback` assigned on only one arm of a runtime `if` is undriven on the other in the VHDL. Native simulation reads 0 there, so only GHDL fails | Give each handwritten `Feedback` its idle-cycle value before the `if`s |
+| [#192](issues_inventory.md#issue-192) | A `Feedback` assigned on only one arm of a runtime `if` is undriven on the other in the VHDL. Native simulation reads 0 there, so only GHDL fails | Give each handwritten `Feedback` its idle-cycle value before the `if`s that override it |
+| [#146](issues_inventory.md#issue-146) | A `Feedback` declaration inside a compile-time `if` is missed by native simulation | Declare it in the function body before the `if`, as `core_main` does for the mailbox's resolve event |
 | [#122](issues_inventory.md#issue-122) | In an `AUTO_PIPELINE`d function, a clock enable or a `ready` is sampled in the first stage and delayed with the data, so it can't stall a result already in the pipeline | `make_pipelined_unit` checks that the consumer takes each result in its cycle ([Handshakes](#handshakes)) |
 | [#381](issues_inventory.md#issue-381) | After the sweep meets timing, it can keep a failed trim trial instead of the passing build | With [a latency the build picks](#a-latency-the-build-picks), check the verdict against `sweep_history.json` |
 | [#379](issues_inventory.md#issue-379) | After a build, native simulation runs a `@pipeline_latency` function unpipelined, with no warning, when a `@MAIN` of an imported module reaches it | Matters only if the SoC's `core_main` reaches such a function. `make_stream_ram` is not one |
@@ -580,9 +593,10 @@ consistent by hand.
   each place between two blocks, the classes whose line has a bar there, and each unit's
   latency. The build log prints the lines, normalized, beside the hardware each bar
   becomes: a register, named, or a cycle of a unit's latency.
-- **The table comes first, the parser later.** Both cores start from a table filled by
-  hand in the factory's Python. The parser is written once the first configurations work
-  in both, and fills the same table from the lines.
+- **The table comes first, the parser later.** Both cores use the hand-filled
+  `CoreTable` in [`configurations.py`](../include/pypeline/riscv/configurations.py).
+  The parser is written once the first configurations work in both, and fills the
+  same table from the lines.
 - **Execute's input and output registers come from the lines too.** Execute's wrapper
   takes its input register when every line has a bar right before `EXE_START`, and its
   output register when every line has one right after `EXE_END`. With
@@ -836,13 +850,17 @@ configurations, units and stage logic, and both use valid/ready handshakes
   holding the instruction for its own bars. No state register names the step: each
   stage's `valid` bit says whether it holds the instruction.
 
-The first spike writes one configuration in both styles ([phases 5 and 6](#phases)).
+The first configuration in both styles is `REGFILE_BRAM`. The FSM implementation
+is [`fsm_core.py`](../include/pypeline/riscv/fsm_core.py). The staged core is under
+[Phases](#phases).
 
 **Shared by both:**
 
 - **The units,** with stream-interface ports ([Handshakes](#handshakes)):
   `make_stream_ram` for the IMEM, the register file and the data memory, execute's
-  wrapper, and the device port.
+  wrapper, and the core's own device port. A wrapper calls `make_mem_map_stream`
+  alongside a core built with a map. The stalled-load fixture connects its test
+  device directly to that port.
 - **Every unit is called every cycle, outside any `if`,** as StreamSoC calls its units. A
   unit that a cycle doesn't use gets a request with `valid` 0. An `if` around the call of
   a function with state would gate its registers' clock enable
@@ -951,7 +969,8 @@ Edition*, section 7.4).
     applies throughout: declare each local before the `if`s.
   - The stage enum is binary-encoded. StreamSoC's notes list one-hot states as a timing
     idea to try.
-  - A cycle passes through several states, and the trace prints their names joined.
+  - A cycle can pass through several state blocks. The instruction trace prints
+    the resolved instruction at `NEXT_PC`.
 
 **The staged style: stage functions wired by an interface function.** Five stages, each
 a `@hw_func` whose ports are stream interfaces ([Handshakes](#handshakes)): the
@@ -1026,8 +1045,10 @@ instruction in and out, and its unit's request and answer:
   - A write answers too. Its answer echoes the request, write enables included, with the
     word as it was before the write. The memory stage takes it as the store's answer, and
     never as a load's, and the register file's write port's answers go to a sink.
-  - Where the core is always waiting for the answer, its `ready` stays 1: the IMEM's, the
-    register file's read ports' and its write port's. At zero latency a port's request
+  - The FSM keeps every answer's `ready` at 1, including the IMEM, the register
+    file's read and write ports, execute, the DMEM and the device port.
+    StreamSoC similarly ties its data memory's `ready_for_outputs` to 1.
+    At zero latency a port's request
     `ready` follows its answer `ready`, so a core that waited for the request to be
     accepted before raising the answer's `ready` would deadlock. A unit at zero latency
     answers in the request's cycle, and the two read ports take their requests together.
@@ -1053,10 +1074,11 @@ instruction in and out, and its unit's request and answer:
   - The cores count these registers through the wrapper's `valid`, as they count its
     latency: the FSM core doesn't wait at those bars, and the staged core puts no
     register between its stages there.
-- **The device port uses StreamSoC's handshake through
-  [`make_mem_map_stream`](../include/pypeline/cpu/mem_map_stream.py).**
+- **The core's device port uses StreamSoC's handshake.** When a core is built
+  with a map, its wrapper connects that port to
+  [`make_mem_map_stream`](../include/pypeline/cpu/mem_map_stream.py).
   The map keeps its single-cycle port, which answers in the request's cycle, and the
-  single-cycle core keeps using it. M6's adapter gives it a request stream interface,
+  single-cycle core keeps using it. The adapter gives it a request stream interface,
   `make_stream_interface(mem_map_req_t)`, and an answer one, in `make_stream_ram`'s port
   shape. StreamSoC's request `valid` and `ready_for_inputs`, and its answer `valid` and
   `ready_for_outputs`, are the streams' `valid` and `ready`. The data memory and the map
@@ -1166,11 +1188,12 @@ redirect.
   - SPRAM would matter only past EBR's 15 KiB. A DMEM there needs startup code to fill it
     from a readable image, and an IMEM there needs loading at run time
     ([Deferred](#deferred)).
-  - Not yet tried: the pico-ice board tops' block RAMs hold the console's FIFOs, so no
-    Pypeline build has put initial contents in EBR. `make_ram` writes them as a VHDL
-    signal's initial value, as the C front end's registered-read RAMs do for StreamSoC's
-    pico-ice firmware. The first pico-ice build checks the EBR count, and its bench run
-    checks the contents.
+  - Yosys maps the FSM core's IMEM, DMEM, register file and console FIFOs to EBR
+    on the pico-ice measurement and board tops ([Configurations tried](#regfile_bram)).
+    `make_ram` writes the initial words as a VHDL signal's initial value, as the C
+    front end's registered-read RAMs do for StreamSoC's pico-ice firmware. The
+    [pico-ice bench run](../examples/pypeline/pico_ice/riscv/README.md#the-fsm-core)
+    checks that the board boots the firmware from EBR.
 - **Check what each build infers:** each memory's block RAM count in the synthesis report,
   and its byte writes. An overall count includes the console's FIFOs.
 - **Bring-up images and capacity checks stay apart.**
@@ -1207,10 +1230,11 @@ See [The single-cycle system](#the-single-cycle-system).
 - **Starting points from the C front end:** the FSM core above; `mem_decl.h`'s
   registered-read memories and `riscv_dmem()`; and the legacy mem map module's `valid`
   and `ready` signals, which the single-cycle port left out.
-- **Location:** the two cores and the configuration parser go in
-  `include/pypeline/riscv/`, beside `single_cycle.py` and `pipelined_unit.py`.
-  The library guide presents the cores as
-  examples of the two coding styles.
+- **Location:** [`fsm_core.py`](../include/pypeline/riscv/fsm_core.py),
+  [`configurations.py`](../include/pypeline/riscv/configurations.py) and the common
+  [`trace.py`](../include/pypeline/riscv/trace.py) live in `include/pypeline/riscv/`,
+  beside `single_cycle.py` and `pipelined_unit.py`. The staged core and configuration
+  parser go there too. The library guide presents the cores as examples of the two styles.
 
 ### Measuring and testing
 
@@ -1226,7 +1250,7 @@ See [The single-cycle system](#the-single-cycle-system).
    - The example's checksum with and without traps, `traps.c`, `compute.c`, `loopback.c`,
      `hello.c` and `blinky.c` (`BLINK_CYCLES=32`, 160 cycles).
    - `riscv_halt_test`, `riscv_reset_test`, `riscv_trap_test` and `riscv_mmio_fields_test`.
-2. **A first spike: both cores on one hand-filled table.** The IMEM, the register file
+2. **A first spike: both cores on `REGFILE_BRAM`.** The IMEM, the register file
    and the data memory read on a clock edge, execute is combinational, and there is no
    PC register: 2 cycles, and 3 for a load or store, with the example's map answering in
    one cycle.
@@ -1348,8 +1372,16 @@ retire. No new counter CSR is needed.
   program's event count on the reference core, the configuration's count, the startup
   and the test devices' bounded waits, with a timeout kept for a lost answer. Today's
   4,020 leaves no slack for `ld_st`'s 1,005 events at 4 cycles each.
-- **Risk:** the elaboration and synthesis time of a CPU-sized core in Pypeline, in
-  either style, is untried
+- **Build cost:** the FSM Arty measurement takes 8 s to parse and elaborate, and
+  9 min 1 s for whole-design Vivado synthesis. The pico-ice measurement takes 9 s
+  to parse and elaborate, and 33 min 55 s for Yosys and nextpnr through the failed
+  placement. The matching board build takes 6 s and 33 min 49 s. These are wall
+  times with other jobs sharing the machine, for the conditions in
+  [Configurations tried](#configurations-tried). In the pico-ice capacity build,
+  Yosys attributes 69% of its CPU time to `opt_clean` and 17% to `flatten`.
+  The saved single-cycle summary has utilization and timing and records a
+  stopped pico-ice build. The phase 4 scratch logs with separate build times are
+  unavailable. The staged core's build cost still needs measurement
   ([StreamSoC gap 4](pypeline_stream_soc_gaps.md#4-multi-cycle-risc-v-cpu-and-block-ram-memories)).
 - **Goal 2's numbers are estimates** until a PLL clocks a board at them
   ([bitstream planning's later phases](bitstream_planning.md#phases)). nextpnr's iCE40
@@ -1385,6 +1417,8 @@ its estimated instructions per second equal its estimated clock frequency.
 |---|---|---|---|---|---|---|
 | Arty A7-100T `xc7a100tcsg324-1`, Vivado 2019.2 (build 2708876), out-of-context synthesis | Single-cycle | 43.592 MHz | 43.592 million | 193 cycles, 192 retired. `exit=00000001 cycles=000000C1 sig=BD7D9385 pc=00000038 retired=000000C0` | 7,723 slice LUTs, including 4,184 LUT RAM, 829 registers, zero block RAM tiles and DSPs. The ROM report lists `16384x31` as `LUT`. The distributed RAM final mapping lists DMEM as `RAM256X1S x 1024` and the register file as `RAM32M x 12` | `pc_register/pc_reg[7]/C` to `register_file/regs/ram_mem_reg_r1_0_31_0_5/RAMA/WE`. The build reports no `TIMING LOOPS!` |
 | pico-ice `ICE40UP5K-SG48`, Yosys 0.48+51 (`17a53b838`) and nextpnr-ice40 0.7-142 (`55bd7608`), synthesis stopped after ABC9 | Single-cycle | Over capacity at ABC9 | — | 155 cycles, 155 retired. `exit=00000001 cycles=0000009B sig=95D1723E pc=00000038 retired=0000009B` | ABC9 reports 21,369 `$lut` cells, 35 `SB_DFF`, 17,586 `SB_DFFE`, 428 `SB_DFFSR`, 272 `SB_DFFESR` and two parameterized `SB_RAM40_4K` cells. See the memory passes below | — |
+| Arty A7-100T `xc7a100tcsg324-1`, Vivado 2019.2 (build 2708876), out-of-context synthesis | FSM, [`REGFILE_BRAM`](#regfile_bram) | 47.021 MHz | 15.674 million | 433 cycles, 192 retired. `exit=00000001 cycles=000001B1 sig=BD7D9385 pc=00000038 retired=000000C0` | 3,509 slice LUTs, including 40 LUT RAM, 1,246 registers, 24.5 block RAM tiles (23 RAMB36E1 and 3 RAMB18E1) and zero DSPs | IMEM `ram_p0_rd1_reg_8/CLKARDCLK` to IMEM `ram_p0_rd1_reg_0/ADDRARDADDR[10]`. Vivado reports no timing-loop warning |
+| pico-ice `ICE40UP5K-SG48`, Yosys 0.48+51 (`17a53b838`) and nextpnr-ice40 0.7-142 (`55bd7608`), packed | FSM, [`REGFILE_BRAM`](#regfile_bram) | Placement fails over capacity | — | 344 cycles, 155 retired. `exit=00000001 cycles=00000158 sig=95D1723E pc=00000038 retired=0000009B` | 5,301 of 5,280 logic cells and 18 of 30 `SB_RAM40_4K` | — |
 
 In the pico-ice log, `MEMORY_MAP` reports `created 512 $dff cells and 0 static
 cells of width 8` for each of DMEM's four byte lanes and `created 32 $dff cells
@@ -1398,6 +1432,48 @@ and JSON export. nextpnr printed `ERROR: Failed to open JSON file 'top_f508b974.
 The run left no packed logic-cell count, placement estimate or limiting path.
 The first invocation selected Diamond automatically and stopped at license
 checkout. The counts above come from the explicit `--syn_tool open_tools` run.
+
+#### REGFILE_BRAM
+
+The FSM uses the following instruction lines. The three-cycle memory line sets
+the rate used in the instructions-per-second column.
+
+```text
+other:       INST_START FETCH_START | FETCH_END DECODE REG_RD_START | REG_RD_END EXE_START EXE_END WRITE_BACK TRAP NEXT_PC INST_END
+load, store: INST_START FETCH_START | FETCH_END DECODE REG_RD_START | REG_RD_END EXE_START EXE_END MEM_START | MEM_END WRITE_BACK TRAP NEXT_PC INST_END
+```
+
+The FSM measurements use the working tree based on `4e285e27`, unconstrained pins,
+the same board-specific memory sizes, trap settings and full map as the single-cycle
+measurements, and GCC 12.1.0 (`g1ea978e3066`). The Arty uses Vivado's default synthesis
+settings. Its native and synthesis firmware SHA-256 is
+`cdd0df0e594fc410d2b1369f0a7ead7942461565cfb5df30034cb69c57aeee3d`. The
+pico-ice uses ABC9 and nextpnr seed 1. Its capacity firmware SHA-256 is
+`85423dadfb567a44ec21217883b42d21cd098f7ebb68b653e7ce4f9d1d1cb620`.
+
+The Arty's Vivado ROM report lists the IMEM as `16384x31 | Block RAM`. The final RAM
+mapping lists the DMEM as `8 K x 32` with eight `RAMB36` primitives, one write enable
+per RAM across the byte lanes. Vivado recognizes the register file as a
+`true dual port RAM template` and reports both `ram_mem_reg_1` and `ram_mem_reg_2` as
+`implemented as a Block RAM`. The final distributed RAM mapping lists `RAM32M x 2`
+for each console FIFO and `RAM32M x 6` for the loopback FIFO.
+
+On both pico-ice tops, Yosys's `MEMORY_LIBMAP` reports
+`mapping memory ... via $__ICE40_RAM4K_` for IMEM, each of the DMEM's four byte
+lanes, the register file and both console FIFOs. The loopback FIFO's
+`MEMORY_MAP` creates `4 $dff cells and 0 static cells of width 32`.
+Both Yosys `SCC` passes report zero strongly connected components, and neither
+nextpnr log reports a logic loop before placement fails. The failure is
+`Failed to expand region ... of 5301 ICESTORM_LCs` on the measurement top.
+
+The pico-ice board top runs `rv32ui/lui` without traps, with the same memory sizes
+and map, the run report and a 16 MHz PLL setting. The native and synthesis ELF
+SHA-256 is `6663972b411d195c0dc899c75958db7937e16fd45e4a0ae3fcb8bbc355b73f03`.
+With the same tools, unconstrained pins and seed 1, its packed netlist has
+5,307 logic cells and 18 `SB_RAM40_4K`. Placement fails on the logic-cell count.
+The native result is 60 active cycles and 29 retirements. Its
+[bench check](../examples/pypeline/pico_ice/riscv/README.md#the-fsm-core) needs a
+fitting image.
 
 ### Phases
 
@@ -1413,47 +1489,18 @@ design text above that no later phase uses.
 Phases up to 14 are M6, and M7 starts after them. Phases 15 and 16 are the two later
 steps, which M7 doesn't wait for.
 
-5. **Write the FSM core: the first spike.**
-   - The FSM core, in `include/pypeline/riscv/`, ports `fsm_riscv_decl.h`
-     ([Two coding styles](#two-coding-styles)) on one table filled by hand: memories that
-     read on a clock edge, execute combinational through its wrapper, and no PC
-     register, so 2 cycles, and 3 for a load or store.
-   - It calls the IMEM, the register file and the DMEM (`make_stream_ram`), the map adapter
-     (`make_mem_map_stream`), the Execute unit (`make_pipelined_unit`) and the trap unit
-     every cycle, outside any `if`. It keeps the rules both
-     styles share: the two loops as `Feedback`s, fetch, one holder per instruction, reset
-     and halt, and the order and faults of
-     [When an instruction finishes](#when-an-instruction-finishes). It prints one
-     `RISCV_TRACE` record per resolved instruction, and gives the run report its events.
-   - A `CORE` parameter in `soc.py` picks the single-cycle or the FSM core, for every
-     top.
-   - A test device that answers late, in `src/tests/pypeline_tests/inst/`: on the device
-     port, it holds back its request `ready` and then its answer, as the stalled-load
-     table of [Measuring and testing](#measuring-and-testing) has it.
-   - A test helper that compares two runs' ordered instruction records (step 4 of
-     [Measuring and testing](#measuring-and-testing)).
-   - Tests, natively and in GHDL: `rv32ui/ld_st` for every byte lane and `traps.c`'s trap
-     and return, each compared record by record with the single-cycle core, and the
-     stalled load, checked against its table. GHDL and the synthesized `ready`, `valid`
-     and address paths show no loop around the fetch ring
-     ([#318](issues_inventory.md#issue-318)). Synthesis on both measurement tops, with
-     the pico-ice top's synthesis test registered.
-   - Records: native time per simulated instruction and per cycle, elaboration and
-     synthesis times ([the risk](#measuring-and-testing)), what each memory infers and
-     the pico-ice's EBR count, and the paths that set each clock.
-   - Bench: the user runs the pico-ice checklist on M5's pico-ice top with the FSM core,
-     built through M5's manual flow. It is the first check of initial contents in EBR
-     ([Memories](#memories)).
 6. **Write the staged core, and compare the two styles.**
    - A stage factory builds a stage from its unit and the logic before and after it: the
      instruction register, its `valid` and `issued` bits, and the hold's muxes. Five
-     stages, wired by an interface function, take phase 5's table, units and shared rules
+   stages, wired by an interface function, take `REGFILE_BRAM`, the FSM core's units and
+   the shared rules
      ([Two coding styles](#two-coding-styles)). An idle stage's logic sits under an `if`,
      and its unit's call outside it.
    - `CORE` gains the staged core.
-   - Tests: phase 5's, on the staged core.
-   - Records: phase 5's numbers for the staged core, and the two styles compared: their
-     source, their native speed and their estimates.
+   - Tests: reuse `riscv_fsm_ld_st_records`, `riscv_fsm_traps_records`,
+     `riscv_stalled_load_test` and the capacity and fit checks for the staged core.
+   - Records: add the staged core to [Configurations tried](#configurations-tried)
+     and compare the two styles' source, native speed and clock estimates.
 7. **Check the cycle boundaries.**
    - More tables filled by hand, each with a name, and a `-D` parameter that picks one
      ([Configurations](#configurations)): the shortest fetch loop (a combinational
@@ -1495,7 +1542,7 @@ steps, which M7 doesn't wait for.
    - Tests: the fixtures natively on both cores, at the spike's configuration and at the
      one with the most bars, and in GHDL once per core.
 9. **Write the configuration parser** ([Configurations](#configurations)).
-   - It turns a configuration's lines into the table that phases 5 to 8 fill by hand,
+   - It turns a configuration's lines into a `CoreTable`, replacing the hand-filled tables,
      with each check an error that quotes the line, and execute's input and output
      registers taken from the lines. The build log prints the normalized lines beside the
      hardware each bar becomes.
