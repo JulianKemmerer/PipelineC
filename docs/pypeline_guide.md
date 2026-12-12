@@ -5988,11 +5988,10 @@ The example top enables machine-mode exceptions and CSRs by default
 Python names used for locals, parameters, functions, struct fields, global `Wire`s,
 and instances are converted to legal VHDL basic identifiers. Leading/trailing
 underscores are normalized, repeated underscores collapse, and reserved words gain a
-suffix. Because VHDL names are case-insensitive, two source names in the same scope
-that differ only by case, or that normalize to the same identifier, are rejected. A
-parameter that is renamed this way can't take a keyword argument: pass it by position,
-or give it a name that is already legal
-([#423](issues_inventory.md#issue-423)).
+suffix. VHDL identifiers are case-insensitive, so choose source names that remain
+distinct after conversion. Pypeline rejects function parameters that would share a
+VHDL port name. A keyword argument uses the exact Python name from the function
+declaration, including when Pypeline renames the port.
 
 `Input[T]` and `Output[T]` are different: their bare source names become top-level
 ports exactly, without a module prefix or silent normalization, so they must already be

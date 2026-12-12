@@ -2075,10 +2075,11 @@ call site — not a downstream `KeyError`.
   ([interface_func.py:~750](../include/pypeline/interface_func.py)) is still emitted
   positionally in callee-declaration order regardless of how the caller wrote it, so native sim
   and VHDL elaboration consume an unchanged artifact either way.
-- In `PY_TO_LOGIC.py`'s generic submodule-call elaborator (`_elab_call`, around line 4171),
-  binding is positional-then-keyword by the callee's input-port name — the same shape as the
-  interface-function layer above (VHDL port maps are named, not positional, so binding order
-  never matters downstream). This matters because a purely positional binding
+- In `PY_TO_LOGIC.py`'s generic submodule-call elaborator (`_elab_call`), positional
+  arguments bind in port declaration order. Keyword arguments match the exact source names
+  recorded by the callee's `_setup_inputs`. The same mapping gives the emitted port and
+  allows duplicate checks across positional and keyword arguments. This matters because a
+  purely positional binding
   (`zip(expr.args, callee_def.inputs)`, ignoring `expr.keywords` entirely) would leave a
   keyword-argument call's matching input ports with no driver, surfacing much later and
   unrelatably as a `KeyError` in `TRIM_COLLAPSE_FUNC_DEFS_RECURSIVE`'s `wire_driven_by` lookup
@@ -2087,12 +2088,13 @@ call site — not a downstream `KeyError`.
   auto-pipelining/VHDL generation actually walks the wiring. A purely positional `zip` produces
   exactly this failure on wireguard's `chacha20_pipeline_shared.py`'s
   `pipeline_func(stream_in=..., stream_out=...)` call: `stream_in` would have no driver.
-  Regression test: `keyword_call_test.py` (elab tier, `--no_synth`) — an all-keyword call, the
-  same call with arguments in reversed source order, and a mixed positional+keyword call, each
-  checked both for correct elaboration and (via `sim_call`) for landing on the intended port.
+  `keyword_call_test.py` checks all-keyword, reordered, mixed and renamed-parameter calls
+  in native and GHDL simulation. `keyword_call_error_test.py` checks misspelled keywords,
+  duplicate binding and parameter declarations that collide after sanitization.
 - After binding, `_elab_call` fills each input still without an argument from the callee's
-  Python signature default (read from the live callable in `pypeline_entity_callables`), as
-  native sim does; the default is lowered like a literal argument. A missing argument with no
+  Python signature default (read from the live callable in `pypeline_entity_callables`
+  under the original name recorded for the port), as native sim does. The default is
+  lowered like a literal argument. A missing argument with no
   default, or a default that is not an int or str constant, is an `ElaborationError`
   naming the argument as the Python parameter (`report`, not its port `report_v`); an
   undriven input otherwise surfaces as the same trimming `KeyError`.
@@ -6762,9 +6764,9 @@ VHDL basic identifiers are more restrictive than Python identifiers:
 **Where sanitization is applied:**
 
 - **Function parameters** (`_setup_inputs`): `arg.arg` is passed through `_hw_name`.
-  `_elab_call` checks a keyword argument's Python name against these sanitized
-  input names, so a keyword argument for a renamed parameter stops elaboration
-  ([#423](issues_inventory.md#issue-423)).
+  The resulting port name is recorded under the original Python name in
+  `Logic.pypeline_input_ports`. `_elab_call` looks up the keyword in this mapping.
+  A spelling such as `report_v` cannot address a parameter declared as `report`.
 - **Annotated local variables** (`_elab_ann_assign`): `stmt.target.id` is passed through `_hw_name`.
 - **Implicit local declarations** (`_elab_assign`): `base_var` from `_parse_ref_toks` is registered via `_hw_name`.
 - **All path reads/writes** (`_parse_ref_toks`): the base `ast.Name.id` is passed through `_hw_name`, unless it is a global wire or a module whose wire the next attribute names. Those resolve by their Python names first, so a module named like a reserved word gets no rename and no warning.
@@ -6826,7 +6828,11 @@ VHDL basic identifiers are more restrictive than Python identifiers:
 
 **Case-insensitivity collision detection:**
 
-`FuncElaborator._hw_name` maintains a per-function `_vhdl_names_lower` dict (lowercase safe name → safe name). If two distinct Python names sanitize to identifiers that differ only in case, an `ElaborationError` is raised.
+`FuncElaborator._hw_name` maintains a per-function `_vhdl_names_lower` dict
+(lowercase safe name → safe name). If two distinct Python names sanitize to
+identifiers that differ only in case, it raises `ElaborationError`. For parameters
+that sanitize to identical identifiers, `_setup_inputs` identifies both source
+names and the shared port before declaring the second port.
 
 Instance names get the same protection implicitly: `_inst_name` always appends a
 per-AST-node `[<loc_str>]` suffix *after* sanitizing the callee-derived component, so

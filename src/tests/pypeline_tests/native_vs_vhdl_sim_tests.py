@@ -125,6 +125,8 @@ COMB_TEST_FILES = [
     # (widen, sign-extend, truncate, uint->int, keyword-bound): the port wire
     # must take the parameter type, or GHDL rejects the instance port map.
     ("call_arg_width_test.py", INST_DIR, []),
+    # Exact Python keyword binding, including renamed ports and an omitted default.
+    ("keyword_call_test.py", INST_DIR, []),
     # Port annotations reaching a factory-local struct through a factory
     # argument (`p: src.pair_t`): the port must take the resolved type, not a
     # bare 'pair_t' (KeyError) or an unrelated same-named global's struct

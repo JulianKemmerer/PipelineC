@@ -66,6 +66,7 @@ through an instance name (`ParserState.LogicInstLookupTable`).
 ```python
 logic.func_name                      # string name
 logic.inputs                         # ordered list of input port names
+logic.pypeline_input_ports            # exact Python parameter name -> input port
 logic.outputs                        # ordered list of output port names
 logic.variable_names                 # set of user-introduced hardware variable base names
 logic.wires                          # set of all wire names (becomes VHDL signals)
@@ -104,6 +105,10 @@ front end only, so a Pypeline-only field (the global-wire records above) is copi
 path, a variable index recording its constant prefix
 ([PY_TO_LOGIC_DESIGN.md](PY_TO_LOGIC_DESIGN.md#access-records)). The checks of global
 instances' and FIFOs' users read them.
+
+`pypeline_input_ports` is filled when the Python front end declares a function's
+inputs and is copied independently by `DEEPCOPY`. It stays `None` for definitions
+without Python parameters, such as shared built-ins and C functions.
 
 `Logic.c_ast_node` returns `ast_meta.raw`, the original syntax node: a pycparser node for C
 logic, a Python `ast` node for Pypeline logic. Only C-specific code may navigate it.

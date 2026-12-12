@@ -1,59 +1,81 @@
 # pyright: reportInvalidTypeForm=none
-"""Elaboration of submodule calls whose arguments are passed by keyword.
+"""Keyword calls bind to the correct ports in native and VHDL simulation.
 
-The Layer-2 elaborator (PY_TO_LOGIC) used to bind only positional args
-(`zip(expr.args, callee.inputs)`) and never looked at `expr.keywords`, so a
-keyword-argument hw_func call left the matching inputs undriven and blew up much
-later with a `KeyError` in duplicate-submodule collapsing
-(`wire_driven_by[inst____port]`). Native sim (Layer 1, plain Python) always
-handled keywords, so the gap only ever surfaced in real elaboration / VHDL
-generation -- e.g. wireguard's `pipeline_func(stream_in=..., stream_out=...)`.
-
-This design forces that path under `--no_synth`: an all-keyword call, an
-all-keyword call written in reversed source order (must still bind by name, not
-position), and a mixed positional+keyword call. Elaborating all three cleanly is
-the regression check; the sim asserts each still computes the right value, which
-would differ if an argument bound to the wrong port.
+Without keyword binding, a call can leave an input undriven and fail much
+later in duplicate-submodule collapsing. Issue #423 left the binding broken
+when a parameter's Python name differed from its VHDL port name. Weighted
+results make swapped inputs observable for both the plain and renamed cases.
 """
-import os
-import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../"))
-
-from pypeline import MAIN, hw_func, sim_call, uint8_t
+from pypeline import MAIN, Reg, hw_func, sim_assert, sim_finish, sim_print, uint8_t
 
 
-# Weighted so argument order is observable: a mis-bound port changes the result.
 @hw_func
 def weighted_sum(a: uint8_t, b: uint8_t, c: uint8_t) -> uint8_t:
     return (a << 2) + (b << 1) + c
 
 
-@MAIN
+@hw_func
+def renamed_weighted_sum(
+    report: uint8_t, value_: uint8_t = 2, c: uint8_t = 1
+) -> uint8_t:
+    return (report << 2) + (value_ << 1) + c
+
+
+@hw_func
 def kw_in_order(x: uint8_t, y: uint8_t, z: uint8_t) -> uint8_t:
     return weighted_sum(a=x, b=y, c=z)
 
 
-@MAIN
+@hw_func
 def kw_reversed(x: uint8_t, y: uint8_t, z: uint8_t) -> uint8_t:
-    # Reversed source order -- correct wiring depends on name, not position.
     return weighted_sum(c=z, a=x, b=y)
 
 
-@MAIN
+@hw_func
 def kw_mixed(x: uint8_t, y: uint8_t, z: uint8_t) -> uint8_t:
-    # Positional `a`, then the rest by keyword out of order.
     return weighted_sum(x, c=z, b=y)
 
 
-def test_keyword_calls_sim():
-    # a<<2 + b<<1 + c = 3*4 + 2*2 + 1 = 17 for every binding, iff each argument
-    # reaches its intended port.
-    for main in (kw_in_order, kw_reversed, kw_mixed):
-        r = sim_call(main, 3, 2, 1)
-        assert int(r) == 17, f"{main.__name__}: expected 17, got {int(r)}"
-    print("test_keyword_calls_sim PASS")
+def make_adder(offset):
+    @hw_func
+    def add(_value: uint8_t) -> uint8_t:
+        return _value + offset
+
+    return add
 
 
-if __name__ == "__main__":
-    test_keyword_calls_sim()
+add_nine = make_adder(9)
+
+
+@MAIN(50.0)
+def check_keyword_calls():
+    cycle: Reg[uint8_t]
+    x: uint8_t = 3 + cycle
+    y: uint8_t = 2 + cycle
+    z: uint8_t = 1 + cycle
+
+    in_order = kw_in_order(x, y, z)
+    reversed_order = kw_reversed(x, y, z)
+    mixed = kw_mixed(x, y, z)
+    # report maps to report_v and value_ maps to value in VHDL.
+    renamed = renamed_weighted_sum(c=z, value_=y, report=x)
+    defaulted = renamed_weighted_sum(x, c=z)
+    closure = add_nine(_value=z)
+
+    expected: uint8_t = 17 + 7 * cycle
+    expected_default: uint8_t = 17 + 5 * cycle
+    expected_closure: uint8_t = 10 + cycle
+    sim_assert(in_order == expected, "all keywords in declaration order")
+    sim_assert(reversed_order == expected, "all keywords in a different order")
+    sim_assert(mixed == expected, "positional prefix followed by keywords")
+    sim_assert(renamed == expected, "explicitly supplied renamed keywords")
+    sim_assert(defaulted == expected_default, "omitted renamed keyword default")
+    sim_assert(closure == expected_closure, "renamed keyword in a factory callee")
+    sim_print(
+        f"{in_order} {reversed_order} {mixed} {renamed} {defaulted} {closure}",
+        debug=True,
+    )
+    if cycle == 1:
+        sim_finish()
+    cycle += 1

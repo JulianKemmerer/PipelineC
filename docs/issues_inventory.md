@@ -130,7 +130,6 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 | [#414](#issue-414) | Python | An operator implementation with `Reg` state crashes elaboration, and native simulation gives all its uses one state | Yes |
 | TBD | Python | A hyphen in the source filename breaks VHDL generation for simulation-control calls | Yes |
 | TBD | Python | Printing a whole multidimensional character array produces invalid VHDL | Yes, GHDL |
-| [#423](#issue-423) | Python | A keyword argument for a parameter that Pypeline renames (a VHDL reserved word, a trailing underscore) stops elaboration | Yes |
 | [#421](#issue-421) | Python | A called function defined at an indented level fails when a multi-line string in it starts further left | Yes |
 | [#366](#issue-366) | Python | AUTO_FSM deeply opened schedules may fail to elaborate | No, needs a long AUTO_FSM search |
 | [#175](#issue-175) | C | IO registers on functions that touch global wires break the build (Python fixed) | No |
@@ -982,31 +981,6 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
   comparison reports XFAIL while GHDL rejects the module.
 - **Workaround:** interpolate one row, for example `sim_print(f"row=<{grid[0]}>")`.
 
-### Issue #423
-
-**[a keyword argument for a parameter that Pypeline renames stops elaboration][i423]**
-
-- **Front end:** Python. Native simulation runs these calls.
-- **What happens:** Pypeline renames a function parameter whose name is not a legal
-  VHDL identifier: a reserved word (`report`, `next`, `range`, ...) or `reset` gets `_v`
-  appended, and leading, trailing and repeated underscores are removed. A call that
-  passes that parameter by keyword, `add_one(report=x)` for `def add_one(report:
-  uint8_t)`, stops elaboration with `call to 'add_one' got an unexpected keyword
-  argument 'report'`, which names the argument the function does have. The same call
-  with a positional argument elaborates, and the port is `report_v` in the VHDL.
-  Every renamed form fails the same way: `report`, `next`, `reset`, `value_`, `a__b`
-  and `_x` were tried.
-- **Where to look:** `FuncElaborator._elab_call` (`src/PY_TO_LOGIC.py`) checks
-  `kw.arg not in callee_def.inputs`, but `callee_def.inputs` holds the names
-  `pypeline._sanitize_vhdl_name` returns. Matching `_sanitize_vhdl_name(kw.arg)`, and
-  reporting the Python name in the error, would fix it.
-- **Reproduce:** [design](../src/tests/pypeline_tests/inst/keyword_renamed_param_design.py),
-  registered as `known_issues:keyword_renamed_param_reserved_known_issue` (`report`) and
-  `known_issues:keyword_renamed_param_underscore_known_issue` (`value_`). Both XFAIL
-  while elaboration stops with the error.
-- **Workaround:** pass the argument by position, or give the parameter a name that is a
-  legal VHDL identifier.
-
 ### Issue #421
 
 **[a called function defined at an indented level fails when a multi-line string in it starts further left][i421]**
@@ -1252,7 +1226,6 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 [i420]: https://github.com/JulianKemmerer/PipelineC/issues/420
 [i421]: https://github.com/JulianKemmerer/PipelineC/issues/421
 [i422]: https://github.com/JulianKemmerer/PipelineC/issues/422
-[i423]: https://github.com/JulianKemmerer/PipelineC/issues/423
 [i425]: https://github.com/JulianKemmerer/PipelineC/issues/425
 [i436]: https://github.com/JulianKemmerer/PipelineC/issues/436
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323

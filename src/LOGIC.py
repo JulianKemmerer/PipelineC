@@ -435,6 +435,8 @@ class Logic:
         # insertion-ordered set so emitted VHDL follows declaration order
         self.feedback_vars = {}
         self.inputs = []  # Ordered list of inputs ["a","b"]
+        # Exact Python parameter names to input ports. None for non-Pypeline definitions.
+        self.pypeline_input_ports = None
         self.outputs = []  # Ordered list of outputs ["return"]
         self.state_regs = {}  # name -> variable info
         self.write_only_global_wires = {}  # name -> variable info (from list of global vars)
@@ -630,6 +632,10 @@ class Logic:
             self.wires
         )  # ["a","b","return"] wire names (renamed variable regs), includes inputs+outputs
         rv.inputs = self.inputs[:]  # ["a","b"]
+        # Older C parser caches predate this Pypeline-only field.
+        input_ports = getattr(self, "pypeline_input_ports", None)
+        if input_ports is not None:
+            rv.pypeline_input_ports = dict(input_ports)
         rv.outputs = self.outputs[:]  # ["return"]
         rv.state_regs = dict(
             self.state_regs

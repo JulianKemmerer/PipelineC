@@ -2228,8 +2228,9 @@ class FuncElaborator:
         assigns, _parse_ref_toks base names that are not global wires).
         - Mangles leading/trailing underscores, double-underscores, reserved words.
         - Emits a stderr warning (once per name per function) when mangling occurs.
-        - Raises ElaborationError if two distinct Python names mangle to the same
-          lowercase identifier (VHDL identifiers are case-insensitive).
+        - Raises ElaborationError if sanitized names differ only in case
+          (VHDL identifiers are case-insensitive). _setup_inputs also checks
+          for exact collisions between parameters.
         """
         safe = _sanitize_vhdl_name(python_name)
         if safe != python_name and python_name not in self._mangled_names:
@@ -2892,13 +2893,23 @@ class FuncElaborator:
 
     def _setup_inputs(self):
         eval_ns = self._make_eval_ns()
+        input_ports = {}
         for arg in self.func_def.args.args:
             name = self._hw_name(arg.arg)
+            if name in self.env:
+                prior = next(p for p, port in input_ports.items() if port == name)
+                raise ElaborationError(
+                    f"In '{self.func_name}': input parameters '{prior}' and "
+                    f"'{arg.arg}' map to the same VHDL port '{name}'",
+                    arg,
+                )
             typ = self._port_ctype(arg.arg, arg.annotation, eval_ns)
+            input_ports[arg.arg] = name
             self.logic.inputs.append(name)
             _add_wire(self.logic, name, typ)
             self.logic.variable_names.add(name)
             self.env[name] = (name, typ)
+        self.logic.pypeline_input_ports = input_ports
 
     def _setup_outputs(self):
         eval_ns = self._make_eval_ns()
@@ -5641,33 +5652,41 @@ class FuncElaborator:
             raise NotImplementedError(f"Unsupported call form: {ast.dump(expr.func)}")
         input_ports = []
         # Bind call arguments to the callee's input ports, mirroring Python:
-        # positional args fill inputs left to right, keyword args bind by the
-        # callee's input-port name, and the two may be mixed. (Previously only
-        # positional args were wired -- a keyword-argument call left the matching
-        # inputs undriven, surfacing later as a KeyError in wire_driven_by.)
+        # positional args fill inputs left to right, and keyword args match the
+        # callee's original Python parameter names. (Previously only positional
+        # args were wired, leaving keyword-bound inputs undriven and surfacing
+        # later as a KeyError in wire_driven_by.)
+        parameter_ports = callee_def.pypeline_input_ports
         bound_args = list(zip(callee_def.inputs, expr.args))  # (port_name, arg_expr)
-        positional_ports = {p for p, _ in bound_args}
+        bound_ports = {p for p, _ in bound_args}
         for kw in expr.keywords:
             if kw.arg is None:
                 raise ElaborationError(
                     f"call to '{callee_name}' uses **kwargs unpacking, which is not "
                     "supported"
                 )
-            if kw.arg not in callee_def.inputs:
+            if parameter_ports is None:
+                # A definition without Python parameters only has its port names.
+                port_name = kw.arg if kw.arg in callee_def.inputs else None
+            else:
+                port_name = parameter_ports.get(kw.arg)
+            if port_name is None:
                 raise ElaborationError(
                     f"call to '{callee_name}' got an unexpected keyword argument "
-                    f"'{kw.arg}'"
+                    f"'{kw.arg}'",
+                    expr,
                 )
-            if kw.arg in positional_ports:
+            if port_name in bound_ports:
                 raise ElaborationError(
                     f"call to '{callee_name}' got multiple values for argument "
-                    f"'{kw.arg}'"
+                    f"'{kw.arg}'",
+                    expr,
                 )
-            bound_args.append((kw.arg, kw.value))
+            bound_args.append((port_name, kw.value))
+            bound_ports.add(port_name)
         # An omitted input takes the callee's Python signature default, as native
         # sim does. Only an int or str constant default can be lowered here; the port
         # name is the sanitized parameter name, and an error names the Python one.
-        bound_ports = {p for p, _ in bound_args}
         missing = [p for p in callee_def.inputs if p not in bound_ports]
         if missing:
             live_callee = self.parser_state.pypeline_entity_callables.get(
@@ -5677,11 +5696,12 @@ class FuncElaborator:
                 sig_params = inspect.signature(inspect.unwrap(live_callee)).parameters
             except (TypeError, ValueError):
                 sig_params = {}
-            sig_params = {
-                _pypeline_mod._sanitize_vhdl_name(n): v for n, v in sig_params.items()
+            parameter_names = {
+                port: name for name, port in (parameter_ports or {}).items()
             }
             for port_name in missing:
-                param = sig_params.get(port_name)
+                arg_name = parameter_names.get(port_name, port_name)
+                param = sig_params.get(arg_name)
                 default = (
                     param.default if param is not None else inspect.Parameter.empty
                 )
@@ -5691,7 +5711,6 @@ class FuncElaborator:
                         if default is inspect.Parameter.empty
                         else "has a default that is not an int or str constant"
                     )
-                    arg_name = param.name if param is not None else port_name
                     raise ElaborationError(
                         f"call to '{callee_name}' is missing argument '{arg_name}', "
                         f"which {why}",

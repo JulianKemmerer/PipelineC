@@ -1396,7 +1396,8 @@ covered:
   `sim_assert_fail_print_test`, `main_args_sim_test`);
 - elaboration-rule, error and API tests, whose designs are rejected or whose subject is a
   call form or a naming or clock rule (`interface_type_error_test`,
-  `bit_store_error_test`, `hw_func_default_arg_error_test`, `global_wire_errors_test`,
+  `bit_store_error_test`, `hw_func_default_arg_error_test`, `keyword_call_error_test`,
+  `global_wire_errors_test`,
   `wires_contract_test`,
   `multi_rate_sim_refusal_test`,
   `clock_domains_elab_test`, `clock_api_unit_test`, `global_inst_api_unit_test`,
@@ -1787,6 +1788,13 @@ VHDL generator and one simulation model. Coverage:
   `ZeroDivisionError` / `could not convert string to float` text and the coarse-sweep crash
   must not appear. A circuit with no paths has no Fmax; that is never a passing measurement.
 
+## Keyword call coverage
+
+| Test | Category | What it covers |
+|---|---|---|
+| `keyword_call_test_comb` | `native_vs_vhdl_sim` | Weighted results for all-keyword, reordered and mixed calls, exact Python keywords for renamed ports, an omitted renamed parameter's default and a factory-produced callee. Both simulators check the results. |
+| `keyword_call_error_test` | `elab_introspect` | Rejects misspelled keywords that sanitize to a port name, an emitted port name used as a keyword, a positional and keyword argument for the same parameter, and declarations with two parameters that sanitize to an identical port. |
+
 ## Generated-name regression coverage
 
 `factory_api_test.py` (unit) checks single-object factory returns: `.return_t`
@@ -1963,13 +1971,6 @@ real-parse counterpart of the package-merge cases above.
   (1, 2, 3, 3, 2 bits). Decrypt's declarations must stay byte-identical. GHDL
   must analyze the package and the isolated `pick` (dynamic lane mux) file
   list.
-
-**Renamed parameters.** `keyword_renamed_param_reserved_known_issue` and
-`keyword_renamed_param_underscore_known_issue` (`known_issues`) pass a keyword argument
-for a parameter that Pypeline renames: `report`, a VHDL reserved word, and `value_`, with a
-trailing underscore. Both XFAIL while elaboration stops with "unexpected keyword
-argument"
-([#423](issues_inventory.md#issue-423)).
 
 ## Module prefix coverage
 

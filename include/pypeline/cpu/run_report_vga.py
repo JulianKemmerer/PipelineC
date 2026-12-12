@@ -89,12 +89,7 @@ class rgb_t(NamedTuple):
 
 @hw_func
 def report_pixel(pos: vga_pos_t, active: uint1_t, values: run_report_t) -> rgb_t:
-    """The color of the screen pixel at pos, black outside the active area.
-
-    The report parameter is not named `report`, a VHDL reserved word: a
-    keyword argument for a parameter that Pypeline renames does not elaborate
-    (docs/issues_inventory.md#issue-423).
-    """
+    """The color of the screen pixel at pos, black outside the active area."""
     rv: rgb_t
     if values.halted:
         if values.exit_code == 1:
