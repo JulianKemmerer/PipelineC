@@ -25,6 +25,7 @@ def get_tests() -> list:
             name="untyped_namedtuple_test",
             category="elab_introspect",
             cmd=[INST_DIR / "untyped_namedtuple_test.py"],
+            requires=["ghdl"],
         )
     )
     # Match and if twins have the same instances; invalid patterns identify the case.
@@ -62,8 +63,7 @@ def get_tests() -> list:
             cmd=[INST_DIR / "keyword_call_error_test.py"],
         )
     )
-    tests.append(Test(name="auto_comb_delay_opt_test", category="elab_introspect",
-                      cmd=[INST_DIR / "auto_comb_delay_opt_test.py"]))
+    # auto_comb_delay_opt_test.py is registered in known_issues until #436 is fixed.
     tests.append(Test(name="auto_comb_area_opt_test", category="elab_introspect",
                       cmd=[INST_DIR / "auto_comb_area_opt_test.py"]))
     # AUTO_FSM rejects impure callees (global wires, Reg state) in its whole

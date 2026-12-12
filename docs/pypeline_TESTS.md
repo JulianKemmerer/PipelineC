@@ -40,7 +40,8 @@ inspecting the resulting `parser_state` is `elab_introspect`.
 
 `elab_introspect:untyped_namedtuple_test` parses one fixture importing
 `stream_perf`, verifies that untyped host tuples are absent while typed and nested
-structs remain registered, and runs GHDL VHDL-2008 analysis on `c_structs_pkg`.
+structs remain registered, and runs GHDL VHDL-2008 analysis on `c_structs_pkg` (the
+runner skips it without GHDL).
 The explicit empty `__annotations__` fixture reproduces issue #394 whether or not
 the Python version gives an untyped class an empty `__annotations__` (every
 supported one does). This is a package legality check, with no synthesis.
@@ -993,7 +994,9 @@ build input each fail a check.
 
 The companion `AUTO_COMB_DELAY_OPT` suite adds `auto_comb_delay_opt_test.py`
 (native isolation, dependency timing, exact candidates, casts, arithmetic
-families, purity, nesting and repeat-parse pinning),
+families, purity, nesting and repeat-parse pinning; registered in `known_issues` as
+`auto_comb_delay_opt_known_issue` while [#436](issues_inventory.md#issue-436) makes
+its result depend on memory layout),
 `auto_comb_delay_opt_build_test.py` (Yosys SAT equivalence, register-free core,
 separate original/optimized sky130 timing builds), and stream/composition
 native-versus-GHDL fixtures. The stream asserts latency 2, II=1 and stable
@@ -2175,6 +2178,10 @@ Some tests also need Python packages that `pypelinec` itself doesn't:
 
 Where the system Python is externally managed (PEP 668), install them in a virtual
 environment and put its `bin/` first on `PATH`.
+
+With Nix, `nix-shell nix/dev-shell.nix` provides these packages (except `pyrtl`), GHDL,
+Yosys with the GHDL plugin, nextpnr, Verilator and a RISC-V gcc. It has not been
+evaluated yet: its header says what to check and where to report.
 
 A `synth_<tool>` / `build_report_<tool>` category needs that tool installed.
 The vendor backends are found by `PATH` first and then a hardcoded fallback path in

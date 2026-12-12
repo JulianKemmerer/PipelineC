@@ -711,6 +711,22 @@ def get_tests() -> list:
             expect_fail=True,
         )
     )
+    # #436 seen from AUTO_COMB_DELAY_OPT: a function at a dead scope's address
+    # is reported "scoped operator implementations retained" and not optimized,
+    # so the file's family and repeat-parse checks pass or fail from run to run
+    # with memory layout (the checkout's location, the output root, how the test
+    # is started): XFAIL or XPASS while #436 is open, XPASS on every run once it
+    # is fixed. scoped_registration_id_reuse_known_issue fails on every run and
+    # is the one to check. Once #436 is fixed, register the file in
+    # elab_introspect again as auto_comb_delay_opt_test.
+    tests.append(
+        Test(
+            "auto_comb_delay_opt_known_issue",
+            "known_issues",
+            [INST_DIR / "auto_comb_delay_opt_test.py"],
+            expect_fail=True,
+        )
+    )
     return tests
 
 

@@ -183,7 +183,8 @@ Test commands are under [Testing](#testing).
 - **Declare shared state:** results stored on `ParserState` (or any shared object) are
   declared in its `__init__` with a one-line comment. No lazy creation on first use and no
   `hasattr` branches, which make behavior depend on call order; declare such state when
-  you touch code relying on it.
+  you touch code relying on it. A new reader or writer updates a declaration comment
+  that names who uses the state (`consumed only by AUTO_FSM`).
 - **Retire what you replace:** delete code that can no longer run, grep `src/` and
   `docs/` for the old function and rule names and fix every comment and doc citing them,
   and re-read the comments next to code whose behavior you change. When you change when
@@ -255,6 +256,11 @@ Test commands are under [Testing](#testing).
   modules that only later passes import, which a first parse doesn't read). When a
   comparison fails for a whole class of designs, dump and diff both sides before
   narrowing the feature: the difference is the bug, and excluding the class hides it.
+- **Bind and report by the Python name.** Pypeline renames identifiers VHDL can't take
+  (parameter `report` becomes port `report_v`, `value_` becomes `value`), so two Python
+  names can map to one VHDL name. Match keywords, look up signature defaults and name
+  arguments in errors by the name the user wrote; use the VHDL name only for wiring and
+  emitted text. Test such code with a parameter that gets renamed.
 - **C front-end output is not byte-reproducible:** C instance names carry `id()`-derived
   suffixes, so A/B comparisons of C builds normalize them and compare sorted lines.
 
@@ -408,6 +414,13 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   exact construction often decides whether the buggy path is reached.
 - **Test each new error:** a case that triggers it and checks that the message names
   what the user wrote.
+- **Test what must still fail:** a change that makes elaboration accept more (a call
+  form, a name, a type) keeps rejecting what Python rejects. Test the near misses next to
+  the newly accepted form: a misspelled keyword, a duplicate argument.
+- **Test every block the fix reaches:** a fix that lets library blocks take a new kind of
+  input (an array element type) tests each block it changes with that input, through the
+  tool that would reject it (GHDL for VHDL), not only the block the issue names. Paired
+  blocks (a serializer and its deserializer) get the same fix and the same test.
 - **A failing existing test is evidence:** find out why before editing it. Delete it or
   invert its assertion only if the human agreed to drop that behavior, and say so.
 - **Reuse a related test file when its execution mode and setup fit,** without mixing
@@ -524,7 +537,7 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
 - **Diagrams are generated:** edit the Python source next to an image (such as
   `docs/images/dev_board.py`) and re-render; never hand-edit the SVG.
 
-## Issues and handoffs
+## Issues, pull requests and handoffs
 
 ### Issues
 
@@ -533,7 +546,8 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   that practically blocks designs. Ideas, cosmetics and generated-HDL style go to
   Discussions, after probing for a real bug inside. Close a C-only issue that Pypeline
   already solves, saying so. Open-ended discussions stay open.
-- **When you find a bug to address later,** draft a GitHub issue: a title, what happens
+- **When you find a bug to address later,** including a form your own change leaves
+  broken, draft a GitHub issue: a title, what happens
   with a minimal reproducing snippet, the observed effect and any workaround. If an issue
   and reproducer already cover the same bug, extend them. Otherwise register a
   reproducer in `known_issues_tests.py` and wait for the human to confirm that the GitHub
@@ -562,6 +576,20 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   workaround and the design doc gives the code rule. The inventory entry holds the
   trigger, reproducer and fix plan. Priority determines where an entry appears and can
   change independently of its links.
+
+### Pull requests
+
+- **Start from current master and rebase before review,** and again when the maintainer
+  asks: other work lands often and edits the same docs and test registrations.
+- **One issue per pull request.** Write `Fixes #N` only when the change fixes every form
+  the issue lists, since GitHub closes the issue on merge. Otherwise write `Part of #N`
+  and say what remains, extending the issue as [Issues](#issues) describes.
+- **Keep diffs small where others edit too:** add an entry to a list or table where the
+  list's order puts it (name order, or the issues inventory's priority), not at the end;
+  never renumber entries; don't rewrap or reorder text you don't otherwise change.
+- **Report in the description** what you ran, one command per line with its result;
+  what you couldn't run and why (a tool you don't have); and, by test name, failures
+  you also see on unmodified master ([Report results honestly](#report-results-honestly)).
 
 ### Handoffs
 

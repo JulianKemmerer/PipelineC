@@ -308,7 +308,7 @@ of `c_structs_pkg_relayout_test`.
 |---|---|---|---|---|---|---|
 | `async_fifo_elab_test` | [inst/async_fifo_elab_test.py](../../../src/tests/pypeline_tests/inst/async_fifo_elab_test.py) | PARSE_FILE + assertions | U (not measured) | In-process checks of async global FIFOs: a Fifo[T] whose ends are used on two clocks. Each design is written to a temp .py file and parsed with PY_TO_LOGIC.PARSE_FILE, then checked against the parser state, the raised ElaborationError, or the written crossing report. | Keep: graph/type/diagnostic assertions catch errors that a successful build can miss. | measure first |
 | `auto_comb_area_opt_test` | [inst/auto_comb_area_opt_test.py](../../../src/tests/pypeline_tests/inst/auto_comb_area_opt_test.py) | PARSE_FILE + assertions | M 209.9 s / PASS | Combinational sharing API, generated graph, and semantic regressions. | Keep graph/semantic checks; split expensive elaboration from constructor/native cases for targeted runs. | feature/slow |
-| `auto_comb_delay_opt_test` | [inst/auto_comb_delay_opt_test.py](../../../src/tests/pypeline_tests/inst/auto_comb_delay_opt_test.py) | PARSE_FILE + assertions | M 263.3 s / PASS | Delay-first combinational API, graph, equivalence and timing regressions. | Keep timing-dependency and equivalence checks; split expensive elaboration from constructor/native cases. | feature/slow |
+| `auto_comb_delay_opt_test` | [inst/auto_comb_delay_opt_test.py](../../../src/tests/pypeline_tests/inst/auto_comb_delay_opt_test.py) | PARSE_FILE + assertions | M 263.3 s / PASS | Delay-first combinational API, graph, equivalence and timing regressions. | Moved to `known_issues:auto_comb_delay_opt_known_issue` until [#436](../../issues_inventory.md#issue-436) is fixed: a stale scoped registration can skip the optimization, so its family and repeat-parse checks pass or fail with memory layout. Then keep timing-dependency and equivalence checks; split expensive elaboration from constructor/native cases. | feature/slow |
 | `auto_goal_split_test` | [inst/auto_goal_split_test.py](../../../src/tests/pypeline_tests/inst/auto_goal_split_test.py) | PARSE_FILE + assertions | U | Added after the snapshot. One AUTO object per clock domain through `PARSE_FILE`: identical factory products holding objects at different goals stop merging (separate calls, a comprehension, a dict, a bundle, a factory argument, a body loop, made MAINs, an inferred bare MAIN, AUTO_FSM), same-goal objects share, the read error, name stability. | Keep; ~50 s, several parses per case. | fast candidate |
 | `auto_fsm_purity_test` | [inst/auto_fsm_purity_test.py](../../../src/tests/pypeline_tests/inst/auto_fsm_purity_test.py) | PARSE_FILE + assertions | M 11.4 s / PASS | AUTO_FSM requires a pure function in its whole subtree (AUTO.FIND_EFFECTS), not just in the levels the scheduler opens. | Keep: graph/type/diagnostic assertions catch errors that a successful build can miss. | fast candidate |
 | `auto_fsm_var_index_read_test` | [inst/auto_fsm_var_index_read_test.py](../../../src/tests/pypeline_tests/inst/auto_fsm_var_index_read_test.py) | PARSE_FILE + assertions | M 68.9 s / PASS | Regression for #377: direct and nested variable-index array reads. | Keep: graph/type/diagnostic assertions catch errors that a successful build can miss. | feature/slow |
@@ -847,7 +847,7 @@ Python entry registered; module auto-discovery. Registration(s): `elab_introspec
 
 ### inst/auto_comb_delay_opt_test.py
 
-Python entry registered; custom entrypoint/manual calls. Registration(s): `elab_introspect:auto_comb_delay_opt_test`.
+Python entry registered; custom entrypoint/manual calls. Registration(s): `known_issues:auto_comb_delay_opt_known_issue` while [#436](../../issues_inventory.md#issue-436) is open; `elab_introspect:auto_comb_delay_opt_test` once it is fixed.
 
 | Declaration | Purpose / execution note |
 |---|---|
@@ -3394,7 +3394,100 @@ Python entry registered; module auto-discovery. Registration(s): `elab_introspec
 
 ### Registry changes after the snapshot
 
-The snapshot's counts and rows describe `ddd87701`. `elab:keyword_call_test` and the two #423 known-issue cases are covered by `native_vs_vhdl_sim:keyword_call_test_comb` and `elab_introspect:keyword_call_error_test`. Registrations changed since: `global_wire_unshared_readback_known_issue`, `hw_func_default_arg_known_issue` and `top_level_reader_order_known_issue` were fixed and promoted (their rows say where), as was `library_factory_array_elem_known_issue` (its design was renamed to `inst/library_factory_array_elem_test.py`); added are `native_vs_vhdl_sim:library_factory_array_elem_test_comb`, `elab:hw_func_default_arg`, `elab_introspect:hw_func_default_arg_error_test`, `known_issues:local_one_type_<form>_known_issue` (forms `fresh_struct` and `wider_value`), `known_issues:local_one_type_errors_known_issue`, `known_issues:compound_target_type_known_issue`, `elab_introspect:global_wire_access_test`, `native_vs_vhdl_sim:global_wire_unshared_readback_test_comb`, `native_vs_vhdl_sim:global_wire_nested_split_test_comb`, `build_report_device_models:top_level_reader_order_test`, `synth_device_models:auto_fsm_no_pins_test`, `known_issues:c_inst_array_order_known_issue`, `unit:module_prefix_unit_test`, `build_report_device_models:module_prefix_build_test`, `elab_introspect:conditional_global_decl_test`, `known_issues:reversed_bit_slice_known_issue`, `known_issues:verilator_run_all_known_issue`, `native_vs_vhdl_sim:sim_print_hex_signed_test_comb`, `native_vs_vhdl_sim:sim_print_decimal_test_comb`, `native_vs_vhdl_sim:sim_finish_print_test_comb`, `build_report_device_models:sim_assert_fail_print_test`, `known_issues:sim_statement_call_trim_known_issue`, `native_vs_vhdl_sim:bit_store_test_comb`, `native_sim:bit_store_test`, `elab_introspect:bit_store_error_test`, `native_vs_vhdl_sim:stateless_caller_sim_state_test_comb`, `native_sim:stateless_caller_sim_state_loose_test`, `known_issues:stateful_operator_known_issue`, `known_issues:raw_mode_compound_local_known_issue`, `native_sim:sim_only_reg_state_test`, `known_issues:sim_input_cache_key_known_issue`, `native_sim:riscv_report_vga_test`, `native_vs_vhdl_sim:riscv_report_uart_test`, `native_sim:riscv_board_arty_sim`, `native_sim:riscv_board_pico_ice_sim`, `synth_vivado:riscv_board_arty`, `synth_open_tools:riscv_board_pico_ice`, `native_sim:example_riscv_compute_tb_sim` (the example's standalone compute device testbench, without a CPU or firmware), `native_vs_vhdl_sim:example_riscv_top_blinky_comb` (the example's blinky trace for a fixed 160 cycles), `native_vs_vhdl_sim:global_wire_bit_select_test_comb`, `native_vs_vhdl_sim:local_scalar_zero_test_comb`, `native_vs_vhdl_sim:module_value_bound_wire_test_comb` and `known_issues:if_branch_const_<form>_known_issue` (forms `if` and `ternary`) and `known_issues:scoped_registration_id_reuse_known_issue` (#436). `sim_finish_debug_print_race_test` was fixed and promoted (its row says where), as were known issues added after the snapshot: `known_issues:hex_negative_known_issue`, now `native_vs_vhdl_sim:sim_print_hex_signed_test_comb`; `known_issues:native_bit_store_known_issue`, now `native_vs_vhdl_sim:bit_store_test_comb` (its design, `inst/native_bit_store_design.py`, is removed); and the four `known_issues:global_wire_bit_select_<form>_known_issue` (forms `imported_bit`, `imported_slice`, `imported_store` and `top_first_read`), now the one `native_vs_vhdl_sim:global_wire_bit_select_test_comb` (their design was renamed to `inst/global_wire_bit_select_test.py` and runs every form in one build). `stateless_caller_sim_state_known_issue` was fixed and promoted too (its row says where; its design was renamed to `inst/stateless_caller_sim_state_test.py`). `local_one_type_fresh_scalar_known_issue` and `local_one_type_first_read_scalar_known_issue` were fixed and promoted into `native_vs_vhdl_sim:local_scalar_zero_test_comb`, which runs both forms in one build. So were the shared-bus spikes' reproducers: `known_issues:factory_module_closure_known_issue`, now `unit:factory_module_closure_test`; the three `known_issues:module_value_wire_ref_<form>_known_issue`, now `native_vs_vhdl_sim:module_value_wire_ref_<form>_comb` (forms `tuple`, `loop` and `closure`, plus three new ones: `alias`, `index` and `field`; their design was renamed to `inst/module_value_wire_ref_test.py`); the two `known_issues:reserved_module_name_<form>_known_issue`, now `native_vs_vhdl_sim:reserved_module_name_<form>_comb` (their design was renamed to `inst/reserved_module_name_test.py`); `known_issues:interface_array_wire_known_issue`, now `native_vs_vhdl_sim:interface_array_wire_test_comb` (its design was renamed to `inst/interface_array_wire_test.py`); and `known_issues:nested_interface_wire_known_issue`, now `unit:nested_interface_wire_test`. `diagram_test`, `reset_sweep_path_test`, `native_sim:sim_print_test`, `cocotb_verdict_test` (a `sim_assert` failing on the `sim_finish()` cycle) and `reset_sim_timeline_test` (the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset) each gained a case; `diagram_test` gained a second (a wire of an interface nesting an interface, whose forward data is not feedback), and `diagram_render_test`'s feedback-data case draws that wire; `global_wire_errors_test` gained two (a module picked by a runtime `if` or ternary, and a write the pre-scan missed); `interface_type_error_test` gained one (a global wire of a 2-D array of `.fwd_t`), as did `double_parse_file_test` (a factory that holds a module); both `self_check_global_inst_test` registrations gained an instance whose interface port nests interfaces; and `module_compound_const_known_issue`'s design gained a fifth form (a struct taken from a module-level table by a loop). [REVIEW_MANIFEST.json](REVIEW_MANIFEST.json) is not regenerated and still lists the promoted `global_wire_unshared_readback_known_issue`, `hw_func_default_arg_known_issue`, `top_level_reader_order_known_issue`, `stateless_caller_sim_state_known_issue` and `library_factory_array_elem_known_issue`.
+The snapshot's counts and rows describe `ddd87701`. The lists below record the
+registrations changed since, one per line in test-name order: add a line where its name
+sorts, not at the end, so that two changes touch different lines.
+[REVIEW_MANIFEST.json](REVIEW_MANIFEST.json) is not regenerated: it lists the
+snapshot's registrations, including those promoted, moved or removed since, and none
+added since.
+
+Added:
+
+- `auto_fsm_no_pins_test` (`synth_device_models`)
+- `bit_store_error_test` (`elab_introspect`)
+- `bit_store_test` (`native_sim`)
+- `bit_store_test_comb` (`native_vs_vhdl_sim`)
+- `c_inst_array_order_known_issue` (`known_issues`)
+- `compound_target_type_known_issue` (`known_issues`)
+- `conditional_global_decl_test` (`elab_introspect`)
+- `example_riscv_compute_tb_sim` (`native_sim`; the example's standalone compute device testbench, without a CPU or firmware)
+- `example_riscv_top_blinky_comb` (`native_vs_vhdl_sim`; the example's blinky trace for a fixed 160 cycles)
+- `global_wire_access_test` (`elab_introspect`)
+- `global_wire_bit_select_test_comb` (`native_vs_vhdl_sim`)
+- `global_wire_nested_split_test_comb` (`native_vs_vhdl_sim`)
+- `global_wire_unshared_readback_test_comb` (`native_vs_vhdl_sim`)
+- `hw_func_default_arg` (`elab`)
+- `hw_func_default_arg_error_test` (`elab_introspect`)
+- `if_branch_const_<form>_known_issue` (`known_issues`; forms `if` and `ternary`)
+- `keyword_call_error_test` (`elab_introspect`)
+- `keyword_call_test_comb` (`native_vs_vhdl_sim`)
+- `library_factory_array_elem_test_comb` (`native_vs_vhdl_sim`)
+- `local_one_type_<form>_known_issue` (`known_issues`; forms `fresh_struct` and `wider_value`)
+- `local_one_type_errors_known_issue` (`known_issues`)
+- `local_scalar_zero_test_comb` (`native_vs_vhdl_sim`)
+- `module_prefix_build_test` (`build_report_device_models`)
+- `module_prefix_unit_test` (`unit`)
+- `module_value_bound_wire_test_comb` (`native_vs_vhdl_sim`)
+- `raw_mode_compound_local_known_issue` (`known_issues`)
+- `reversed_bit_slice_known_issue` (`known_issues`)
+- `riscv_board_arty` (`synth_vivado`)
+- `riscv_board_arty_sim` (`native_sim`)
+- `riscv_board_pico_ice` (`synth_open_tools`)
+- `riscv_board_pico_ice_sim` (`native_sim`)
+- `riscv_report_uart_test` (`native_vs_vhdl_sim`)
+- `riscv_report_vga_test` (`native_sim`)
+- `scoped_registration_id_reuse_known_issue` (`known_issues`; #436)
+- `sim_assert_fail_print_test` (`build_report_device_models`)
+- `sim_finish_print_test_comb` (`native_vs_vhdl_sim`)
+- `sim_input_cache_key_known_issue` (`known_issues`)
+- `sim_only_reg_state_test` (`native_sim`)
+- `sim_print_decimal_test_comb` (`native_vs_vhdl_sim`)
+- `sim_print_hex_signed_test_comb` (`native_vs_vhdl_sim`)
+- `sim_statement_call_trim_known_issue` (`known_issues`)
+- `stateful_operator_known_issue` (`known_issues`)
+- `stateless_caller_sim_state_loose_test` (`native_sim`)
+- `stateless_caller_sim_state_test_comb` (`native_vs_vhdl_sim`)
+- `top_level_reader_order_test` (`build_report_device_models`)
+- `verilator_run_all_known_issue` (`known_issues`)
+
+Fixed and promoted out of `known_issues`:
+
+- `factory_module_closure_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `unit:factory_module_closure_test`
+- `global_wire_bit_select_<form>_known_issue` (four registrations, added after the snapshot; forms `imported_bit`, `imported_slice`, `imported_store` and `top_first_read`), now the one `native_vs_vhdl_sim:global_wire_bit_select_test_comb` (their design was renamed to `inst/global_wire_bit_select_test.py` and runs every form in one build)
+- `global_wire_unshared_readback_known_issue` (its row says where)
+- `hex_negative_known_issue` (added after the snapshot), now `native_vs_vhdl_sim:sim_print_hex_signed_test_comb`
+- `hw_func_default_arg_known_issue` (its row says where)
+- `interface_array_wire_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `native_vs_vhdl_sim:interface_array_wire_test_comb` (its design was renamed to `inst/interface_array_wire_test.py`)
+- `keyword_renamed_param_<form>_known_issue` (two registrations, added after the snapshot; #423, forms `reserved` and `underscore`), now covered by `native_vs_vhdl_sim:keyword_call_test_comb` and `elab_introspect:keyword_call_error_test`
+- `library_factory_array_elem_known_issue` (its row says where; its design was renamed to `inst/library_factory_array_elem_test.py`)
+- `local_one_type_first_read_scalar_known_issue` (added after the snapshot), now `native_vs_vhdl_sim:local_scalar_zero_test_comb`, which runs this form and `fresh_scalar` in one build
+- `local_one_type_fresh_scalar_known_issue` (added after the snapshot), now `native_vs_vhdl_sim:local_scalar_zero_test_comb`
+- `module_value_wire_ref_<form>_known_issue` (three registrations, added after the snapshot, shared-bus spike reproducers; forms `tuple`, `loop` and `closure`), now `native_vs_vhdl_sim:module_value_wire_ref_<form>_comb`, plus three new forms: `alias`, `index` and `field` (their design was renamed to `inst/module_value_wire_ref_test.py`)
+- `native_bit_store_known_issue` (added after the snapshot), now `native_vs_vhdl_sim:bit_store_test_comb` (its design, `inst/native_bit_store_design.py`, is removed)
+- `nested_interface_wire_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `unit:nested_interface_wire_test`
+- `reserved_module_name_<form>_known_issue` (two registrations, added after the snapshot, shared-bus spike reproducers), now `native_vs_vhdl_sim:reserved_module_name_<form>_comb` (their design was renamed to `inst/reserved_module_name_test.py`)
+- `sim_finish_debug_print_race_test` (its row says where)
+- `stateless_caller_sim_state_known_issue` (its row says where; its design was renamed to `inst/stateless_caller_sim_state_test.py`)
+- `top_level_reader_order_known_issue` (its row says where)
+
+Moved to another category:
+
+- `auto_comb_delay_opt_test` (`elab_introspect`), now `known_issues:auto_comb_delay_opt_known_issue` until [#436](../../issues_inventory.md#issue-436) is fixed (its row says why)
+- `keyword_call_test` (`elab`), now `native_vs_vhdl_sim:keyword_call_test_comb`
+
+Gained cases:
+
+- `cocotb_verdict_test`: a `sim_assert` failing on the `sim_finish()` cycle
+- `diagram_render_test`: its feedback-data case draws the wire `diagram_test`'s second new case adds
+- `diagram_test`: two cases, the second a wire of an interface nesting an interface, whose forward data is not feedback
+- `double_parse_file_test`: a factory that holds a module
+- `global_wire_errors_test`: two (a module picked by a runtime `if` or ternary, and a write the pre-scan missed)
+- `interface_type_error_test`: a global wire of a 2-D array of `.fwd_t`
+- `module_compound_const_known_issue`: its design gained a fifth form (a struct taken from a module-level table by a loop)
+- `reset_sim_timeline_test`: the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset
+- `reset_sweep_path_test`: one case
+- `self_check_global_inst_test` (both registrations): an instance whose interface port nests interfaces
+- `sim_print_test` (`native_sim`): one case
 
 ### Review provenance
 

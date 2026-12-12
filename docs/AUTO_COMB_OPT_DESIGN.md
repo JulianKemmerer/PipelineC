@@ -324,6 +324,8 @@ Tests in `src/tests/pypeline_tests/inst/`:
   traversal and exact comparison despite hash collisions.
 - `auto_comb_delay_opt_test.py`: native isolation, timing dependencies, candidate
   equivalence, casts, arithmetic families, nesting, purity and repeated parses.
+  Registered in `known_issues` while [#436](issues_inventory.md#issue-436) can skip the
+  optimization depending on memory layout.
 - `auto_comb_area_opt_build_test.py` / `auto_comb_delay_opt_build_test.py`: Yosys
   SAT equivalence of the selected design for all inputs, absence of
   flip-flops/latches in the core, and independent mapped-cell (area) or sky130

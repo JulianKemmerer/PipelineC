@@ -8,7 +8,7 @@ as the heading to give it a stable `#issue-<number>` anchor.
 
 Feature ideas and design questions live in [Discussions][discussions]. Requests for new C front end features (language constructs, platforms) are not listed: the C front end only gets bug fixes, and Pypeline is where new features go. Before starting on code, read [`CONTRIBUTING.md`](../CONTRIBUTING.md): changes usually start with a discussion.
 
-- **Baseline:** commit `5d2a9ca62616932aa401c8a3b07973afbb357ce5`. Every `file:line` reference points into that commit, except references into `src/C_TO_LOGIC.py`, `src/LOGIC.py` and `src/RAW_VHDL.py`, which point into commit `5f81adf4` (`LOGIC.py` was split out of `C_TO_LOGIC.py` before it). The entries for [#353][i353], [#358][i358], [#369][i369], [#370][i370], [#371][i371], [#372][i372], [#379][i379], [#381][i381], [#383][i383], [#385][i385], [#389][i389] to [#391][i391] and [#393][i393] to [#402][i402], [#405][i405] and [#406][i406], [#410][i410], [#411][i411] and [#416][i416] cite code newer than the baseline, so they name functions instead. [#390][i390] was verified on commit `16f70fd2`.
+- **Baseline:** commit `5d2a9ca62616932aa401c8a3b07973afbb357ce5`. Every `file:line` reference points into that commit, except references into `src/C_TO_LOGIC.py`, `src/LOGIC.py` and `src/RAW_VHDL.py`, which point into commit `5f81adf4` (`LOGIC.py` was split out of `C_TO_LOGIC.py` before it). An entry that cites code newer than the baseline names functions instead of lines.
 - **Verified** means reproduced on that commit, in some cases by simulating the generated VHDL in GHDL. Unverified entries come from reading the code or from the issue thread.
 
 ## Before you start
@@ -67,7 +67,7 @@ Issues #353 and later include their reproducers in the issue itself.
 
 - `python3 src/tests/pypeline_tests/run_all.py` runs the Python suites. It accepts `-j N` and `--category …`.
 - `src/tests/c_tests/test_builds.sh "--comb --no_synth"` builds the C examples.
-- `python3 src/tests/pypeline_tests/known_issues_tests.py` runs expect-fail reproducers of known bugs, including those for [#358][i358], [#359][i359], [#369][i369] to [#372][i372], [#376][i376], [#379][i379], [#381][i381], [#383][i383], [#385][i385], [#389][i389], [#391][i391], [#401][i401] to [#406][i406], [#410][i410], [#411][i411] and [#416][i416]. A fixed bug shows up as XPASS.
+- `python3 src/tests/pypeline_tests/known_issues_tests.py` runs expect-fail reproducers of known bugs. An entry's **Reproduce** line names its reproducer when it has one. A fixed bug shows up as XPASS.
 
 ## Ranking
 
@@ -349,10 +349,10 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 - **Intended behavior:** a scoped registration applies only while the function it was registered on (and its callees) is elaborated or simulated, and ends when that function is collected. A function never registered in any scope gets no scoped implementations and is not treated as scoped.
 - **What happens:** `register_operator`, `register_left_operator`, `register_unary_operator` and `register_mux_impl` with `scope=fn` key their tables (`_scoped_funcs`, `_scoped_*_registry`, `_scoped_generic_*_registry` in `src/pypeline.py`) by `id(fn)`, keep neither `fn` nor a weak reference, and are never cleared. Scope functions die routinely: `AUTO.py` and `AUTO_FSM.py` register `INFERRED` on generated wrappers, the libraries `operators/soft_mult.py`, `soft_add.py`, `comb_opt.py` and `floating_point.py` on factory-made functions, and re-parsing frees them. A later function at the same address then:
   - elaborates and simulates with the dead scope's operator implementations (`_push_scoped_registrations`), so its hardware can change, and its results too when a registration is not equivalent to the operator;
-  - is reported by `AUTO_COMB_OPT.prepare`'s purity gate as "scoped operator implementations retained", so its optimization is skipped depending on memory layout: `elab_introspect:auto_comb_delay_opt_test` passes or fails with the checkout's location and how the test is started.
+  - is reported by `AUTO_COMB_OPT.prepare`'s purity gate as "scoped operator implementations retained", so its optimization is skipped depending on memory layout: `auto_comb_delay_opt_test.py` passes or fails from run to run, with the checkout's location, the output root and how the test is started. It is registered as `known_issues:auto_comb_delay_opt_known_issue`, which reports XFAIL or XPASS at random until this is fixed.
 
   From the code (not observed): `_push_fallback_registrations` raises "fallback registrations must use type matchers, not exact types" if its scope's id matches a dead scope with exact-type entries.
-- **Where to look:** the `register_*` functions and `_push_scoped_registrations` in `src/pypeline.py`; `AUTO_COMB_OPT.prepare`; the [complexity review finding](code_reviews/complexity_review/pypeline_COMPLEXITY_REVIEW.md) and its [experiment](code_reviews/complexity_review/REVIEW_EXPERIMENTS.md#scoped-operator-identity-reuse). Fix: key by the function object (weak references, or store the scope and compare identity).
+- **Where to look:** the `register_*` functions and `_push_scoped_registrations` in `src/pypeline.py`; `AUTO_COMB_OPT.prepare`; the [complexity review finding](code_reviews/complexity_review/pypeline_COMPLEXITY_REVIEW.md) and its [experiment](code_reviews/complexity_review/REVIEW_EXPERIMENTS.md#scoped-operator-identity-reuse). Fix: key by the function object (weak references, or store the scope and compare identity), then register `auto_comb_delay_opt_test.py` in `elab_introspect` again.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t scoped_registration_id_reuse_known_issue -j 1` (XFAIL while the bug is present; under a second). It asserts a collected scope leaves no entry (fails on every run) and, when the allocator reuses the address, that the new function inherits nothing. The design is `src/tests/pypeline_tests/inst/scoped_registration_id_reuse_test.py`.
 - **Workaround:** none reliable. Keeping your own scope functions alive stops their addresses being reused; the compiler's generated scopes are out of reach.
 
@@ -1116,6 +1116,7 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 - **Reproduce:** the manual Vivado probe `src/tests/pypeline_tests/qor/poly1305/body.py`
   (`-D MHZ=80`, `-D HELPER=1` for the mini-sweep, `0` for region growth); about 25–45 minutes
   each. Not in `known_issues_tests.py`: only vendor synthesis shows the stage count.
+  Verified on commit `16f70fd2`.
 - **Workaround:** a single inferred product (`make_inferred_mult`) for a body whose depth matters.
   WireGuard's `inferred_body` choice takes the feedback body from 10 stages to 3, at more DSPs.
 
