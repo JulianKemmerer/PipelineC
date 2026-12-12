@@ -5666,7 +5666,7 @@ class FuncElaborator:
             bound_args.append((kw.arg, kw.value))
         # An omitted input takes the callee's Python signature default, as native
         # sim does. Only an int or str constant default can be lowered here; the port
-        # name is the sanitized parameter name.
+        # name is the sanitized parameter name, and an error names the Python one.
         bound_ports = {p for p, _ in bound_args}
         missing = [p for p in callee_def.inputs if p not in bound_ports]
         if missing:
@@ -5691,8 +5691,9 @@ class FuncElaborator:
                         if default is inspect.Parameter.empty
                         else "has a default that is not an int or str constant"
                     )
+                    arg_name = param.name if param is not None else port_name
                     raise ElaborationError(
-                        f"call to '{callee_name}' is missing argument '{port_name}', "
+                        f"call to '{callee_name}' is missing argument '{arg_name}', "
                         f"which {why}",
                         expr,
                     )
@@ -9994,11 +9995,16 @@ def _new_parser_state(module_globals):
     # module_globals. See _elaborate_live_func for why the distinction matters.
     parser_state.top_level_module_globals = module_globals
     # AUTO_FSM side tables, populated as a side effect of ordinary elaboration and
-    # consumed only by src/AUTO_FSM.py's scheduler/code generator (see
-    # docs/AUTO_FSM_DESIGN.md). Pypeline-only, set dynamically here the same way
+    # consumed by src/AUTO_FSM.py's scheduler/code generator (see
+    # docs/AUTO_FSM_DESIGN.md); the entity callables also have readers outside it,
+    # listed below. Pypeline-only, set dynamically here the same way
     # module_alias_to_actual is.
     #   pypeline_entity_callables: entity func_name -> live Python callable that
     #     produced it, so a shared functional unit can be emitted as a direct call.
+    #     Also read by _elab_call (whether a table entry is the function a name is
+    #     bound to, and an omitted argument's signature default),
+    #     AUTO._entity_key_for_callable and native sim's pipeline alignment
+    #     (_SimPipelineGraph, PREPARE_PIPELINE_LATENCY_SIM).
     #   pypeline_const_wire_values: func_name -> {const wire name -> Python value},
     #     so a constant operand can be re-emitted as a literal.
     #   pypeline_builtin_op_info: built-in operator entity -> (op name, [operand

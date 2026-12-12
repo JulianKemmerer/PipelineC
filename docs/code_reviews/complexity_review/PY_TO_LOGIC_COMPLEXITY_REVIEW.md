@@ -105,7 +105,10 @@ renamed parameter stops elaboration
 ([#423](../../issues_inventory.md#issue-423)).
 Native simulation binds keywords by Python name and runs the same call. `FuncDef` keeps no
 table from Python names to ports, so each consumer that starts from a Python name has to
-re-apply `_sanitize_vhdl_name` itself.
+re-apply `_sanitize_vhdl_name` itself. `_elab_call`'s fill of omitted arguments is one
+(working tree based on `ec8a8295`): it re-sanitizes every parameter name of the callee's
+live signature to find an unbound port's default, and keeps the `inspect.Parameter` to name
+the Python parameter in its error.
 
 Struct registration has no single owner (tree after the reset work). `_register_struct_recursive` is called from `_discover_structs_from_module` (module globals), `_resolved_annotation_to_ctype` and `_inner_ctype_to_str` (annotations, and `Reg[T]`/`Wire[T]` inner types), `_elaborate_live_func` (closure variables), `_elab_cast_call` (cast targets) and the unannotated-constructor branch of `_elab_assign`, which lacked it: `c = mag.complex_t(...)`, a factory's struct reached only as an attribute, crashed with a `KeyError` in `_ref_toks_to_ctype` until that branch registered it (regression case in `inst/compound_init_test.py`). Any other path that declares a local from a type object, without an annotation, can have the same gap; registering wherever a type becomes a C type name (one hook in `_resolved_annotation_to_ctype`'s callers) would close the class.
 

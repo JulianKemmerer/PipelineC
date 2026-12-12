@@ -2094,7 +2094,8 @@ call site — not a downstream `KeyError`.
   Python signature default (read from the live callable in `pypeline_entity_callables`), as
   native sim does; the default is lowered like a literal argument. A missing argument with no
   default, or a default that is not an int or str constant, is an `ElaborationError`
-  naming the argument (an undriven input otherwise surfaces as the same trimming `KeyError`).
+  naming the argument as the Python parameter (`report`, not its port `report_v`); an
+  undriven input otherwise surfaces as the same trimming `KeyError`.
   Regression tests: `hw_func_default_arg_design.py` (`elab`) and
   `hw_func_default_arg_error_test.py` (`elab_introspect`).
 

@@ -4,7 +4,7 @@ with_default(data) wires rst=0 like with_default(data, 0) does. Before the fix t
 rst port was left undriven and the build stopped in trimming with a KeyError (#386).
 Build with -D DEFAULT_ARG_EXPLICIT=1 for the explicit-argument control. `report`
 is a VHDL reserved word, so its port is renamed `report_v`; its default must still
-be found. DSP converters pass reset explicitly.
+be found.
 """
 
 import sys
