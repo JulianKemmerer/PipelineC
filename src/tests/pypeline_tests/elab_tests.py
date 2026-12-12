@@ -64,6 +64,15 @@ def get_tests() -> list:
             needs_out_dir=True,
         )
     )
+    # An omitted @hw_func argument takes its signature default (issue #386).
+    tests.append(
+        Test(
+            name="hw_func_default_arg",
+            category="elab",
+            cmd=[PYPELINEC, INST_DIR / "hw_func_default_arg_design.py", "--no_synth"],
+            needs_out_dir=True,
+        )
+    )
     # A --no_synth build with simulation hooks, and a MAIN calling
     # a hook failing elaboration
     for variant in ("no_synth", "call_from_hw"):

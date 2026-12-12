@@ -8,7 +8,7 @@ as the heading to give it a stable `#issue-<number>` anchor.
 
 Feature ideas and design questions live in [Discussions][discussions]. Requests for new C front end features (language constructs, platforms) are not listed: the C front end only gets bug fixes, and Pypeline is where new features go. Before starting on code, read [`CONTRIBUTING.md`](../CONTRIBUTING.md): changes usually start with a discussion.
 
-- **Baseline:** commit `5d2a9ca62616932aa401c8a3b07973afbb357ce5`. Every `file:line` reference points into that commit, except references into `src/C_TO_LOGIC.py`, `src/LOGIC.py` and `src/RAW_VHDL.py`, which point into commit `5f81adf4` (`LOGIC.py` was split out of `C_TO_LOGIC.py` before it). The entries for [#353][i353], [#358][i358], [#369][i369], [#370][i370], [#371][i371], [#372][i372], [#379][i379], [#381][i381], [#383][i383], [#385][i385], [#386][i386], [#389][i389] to [#391][i391] and [#393][i393] to [#402][i402], [#405][i405] and [#406][i406], [#410][i410], [#411][i411] and [#416][i416] cite code newer than the baseline, so they name functions instead. [#390][i390] was verified on commit `16f70fd2`.
+- **Baseline:** commit `5d2a9ca62616932aa401c8a3b07973afbb357ce5`. Every `file:line` reference points into that commit, except references into `src/C_TO_LOGIC.py`, `src/LOGIC.py` and `src/RAW_VHDL.py`, which point into commit `5f81adf4` (`LOGIC.py` was split out of `C_TO_LOGIC.py` before it). The entries for [#353][i353], [#358][i358], [#369][i369], [#370][i370], [#371][i371], [#372][i372], [#379][i379], [#381][i381], [#383][i383], [#385][i385], [#389][i389] to [#391][i391] and [#393][i393] to [#402][i402], [#405][i405] and [#406][i406], [#410][i410], [#411][i411] and [#416][i416] cite code newer than the baseline, so they name functions instead. [#390][i390] was verified on commit `16f70fd2`.
 - **Verified** means reproduced on that commit, in some cases by simulating the generated VHDL in GHDL. Unverified entries come from reading the code or from the issue thread.
 
 ## Before you start
@@ -67,7 +67,7 @@ Issues #353 and later include their reproducers in the issue itself.
 
 - `python3 src/tests/pypeline_tests/run_all.py` runs the Python suites. It accepts `-j N` and `--category …`.
 - `src/tests/c_tests/test_builds.sh "--comb --no_synth"` builds the C examples.
-- `python3 src/tests/pypeline_tests/known_issues_tests.py` runs expect-fail reproducers of known bugs, including those for [#358][i358], [#359][i359], [#369][i369] to [#372][i372], [#376][i376], [#379][i379], [#381][i381], [#383][i383], [#385][i385], [#386][i386], [#389][i389], [#391][i391], [#401][i401] to [#406][i406], [#410][i410], [#411][i411] and [#416][i416]. A fixed bug shows up as XPASS.
+- `python3 src/tests/pypeline_tests/known_issues_tests.py` runs expect-fail reproducers of known bugs, including those for [#358][i358], [#359][i359], [#369][i369] to [#372][i372], [#376][i376], [#379][i379], [#381][i381], [#383][i383], [#385][i385], [#389][i389], [#391][i391], [#401][i401] to [#406][i406], [#410][i410], [#411][i411] and [#416][i416]. A fixed bug shows up as XPASS.
 
 ## Ranking
 
@@ -123,7 +123,6 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 | [#358](#issue-358) | Python | `@enum` members named like a VHDL reserved word, or like a port of a function that uses them, produce invalid VHDL | Yes, GHDL |
 | [#359](#issue-359) | Python | An array of a different length, or a plain integer, written to an array or struct target is accepted and produces invalid VHDL | Yes, GHDL |
 | [#383](#issue-383) | Python | A `@struct` whose name starts with `signed` is converted as a VHDL `signed`, giving invalid VHDL | Yes, GHDL |
-| [#386](#issue-386) | Python | Omitting an `@hw_func` argument that has a default crashes the build | Yes |
 | [#391](#issue-391) | Python | `AUTO_PIPELINE(f, latency=2)` of a function with a variable multiply cannot realize 2 clocks | Yes |
 | [#402](#issue-402) | Python | A module-level struct or array constant used directly in a hardware function does not elaborate | Yes |
 | [#362](#issue-362) | Python | Unsupported constructs crash with internal errors | Yes |
@@ -876,16 +875,6 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 - **Reproduce:** `python3 src/tests/pypeline_tests/known_issues_tests.py -t struct_signed_prefix_known_issue` (XFAIL while the bug is present; needs GHDL). The design is `src/tests/pypeline_tests/inst/struct_signed_prefix_design.py`.
 - **Workaround:** start struct names with something other than `signed`, `unsigned` or `std_logic_vector`. The NCO's sideband record is named `amplitudes_t` for this reason.
 
-### Issue #386
-
-**[omitting an `@hw_func` argument that has a default crashes the build][i386]**
-
-- **Front ends:** Python.
-- **What happens:** Python fills in a default argument, so for `def with_default(data: uint8_t, rst: uint1_t = 0)` the call `with_default(data)` runs in native simulation with `rst = 0`. Hardware elaboration leaves the omitted input unconnected, and the build stops in trimming with the internal error `KeyError: 'with_default[…]____rst'` (`LOGIC.TRIM_COLLAPSE_FUNC_DEFS_RECURSIVE`). Passing the argument builds.
-- **Where to look:** `FuncElaborator._elab_call` (`src/PY_TO_LOGIC.py`) binds positional, then keyword, arguments to the callee's inputs and never checks that every input got one. Filling the omitted inputs from the Python signature's defaults would match native simulation; at minimum, an `ElaborationError` naming the missing argument.
-- **Reproduce:** `python3 src/tests/pypeline_tests/known_issues_tests.py -t hw_func_default_arg_known_issue` (XFAIL while the bug is present). The design is `src/tests/pypeline_tests/inst/hw_func_default_arg_design.py`; building it with `-D DEFAULT_ARG_EXPLICIT=1` is the passing control.
-- **Workaround:** pass every argument. The DSP library passes its reset inputs explicitly for this reason.
-
 ### Issue #391
 
 **[`AUTO_PIPELINE(f, latency=2)` of a function with a variable multiply cannot realize 2 clocks][i391]**
@@ -1241,7 +1230,6 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 [i381]: https://github.com/JulianKemmerer/PipelineC/issues/381
 [i383]: https://github.com/JulianKemmerer/PipelineC/issues/383
 [i385]: https://github.com/JulianKemmerer/PipelineC/issues/385
-[i386]: https://github.com/JulianKemmerer/PipelineC/issues/386
 [i388]: https://github.com/JulianKemmerer/PipelineC/issues/388
 [i389]: https://github.com/JulianKemmerer/PipelineC/issues/389
 [i390]: https://github.com/JulianKemmerer/PipelineC/issues/390

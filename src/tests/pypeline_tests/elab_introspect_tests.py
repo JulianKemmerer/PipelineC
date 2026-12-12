@@ -45,6 +45,15 @@ def get_tests() -> list:
             cmd=[INST_DIR / "bit_store_error_test.py"],
         )
     )
+    # An omitted @hw_func argument with no int/str default is an
+    # ElaborationError naming it (issue #386), not a KeyError in trimming.
+    tests.append(
+        Test(
+            name="hw_func_default_arg_error_test",
+            category="elab_introspect",
+            cmd=[INST_DIR / "hw_func_default_arg_error_test.py"],
+        )
+    )
     tests.append(Test(name="auto_comb_delay_opt_test", category="elab_introspect",
                       cmd=[INST_DIR / "auto_comb_delay_opt_test.py"]))
     tests.append(Test(name="auto_comb_area_opt_test", category="elab_introspect",
