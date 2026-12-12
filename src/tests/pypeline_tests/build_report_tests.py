@@ -19,7 +19,7 @@ Run standalone: python3 build_report_tests.py [-j N]
 
 import sys
 
-from common import INST_DIR, Test, main, riscv_gcc, syn_tool_category
+from common import INST_DIR, PYPELINEC, Test, main, riscv_gcc, syn_tool_category
 
 DM = syn_tool_category("build_report", "device_models")
 VIVADO = syn_tool_category("build_report", "vivado")
@@ -513,6 +513,21 @@ def get_tests() -> list:
             name="cocotb_verdict_test",
             category=DM,
             cmd=[INST_DIR / "cocotb_verdict_test.py"],
+            needs_out_dir=True,
+            requires=["ghdl"],
+        )
+    )
+    # A FIFO of a struct named signed_payload_t (#383): its std_logic_vector
+    # conversion is the record's helper, not signed(); GHDL rejects it otherwise.
+    tests.append(
+        Test(
+            name="struct_signed_prefix_test",
+            category=DM,
+            cmd=[
+                PYPELINEC,
+                INST_DIR / "struct_signed_prefix_test.py",
+                "--comb", "--sim", "--cocotb", "--ghdl", "--run", "all",
+            ],
             needs_out_dir=True,
             requires=["ghdl"],
         )
