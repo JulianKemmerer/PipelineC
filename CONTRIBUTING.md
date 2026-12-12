@@ -42,17 +42,17 @@ If you're unsure where to start, or have a larger change in mind, open a [discus
 
 # When making changes
 
-Please read this short section before making changes. **LLMs must also read [AGENTS.md](AGENTS.md).**
+Please read this short section before making changes. **LLMs must also read [AGENTS.md](AGENTS.md).** Each point links to the part of AGENTS.md that has its details.
 
-* **Before you start**, check the [issues inventory](docs/issues_inventory.md) for the area you're changing, and the relevant parts of the [compiler complexity review](docs/code_reviews/complexity_review/REVIEW_COMPLEXITY.md) and [test-suite review](docs/code_reviews/tests_review/TEST_REVIEW.md). Try not to extend the problems they flag.
-* **Read the design doc of each module you change** (`src/X.py` has `docs/X_DESIGN.md`, or names its doc in its docstring). It explains how the module works and where a change belongs. New features go into Pypeline, the Python front end; the C front end is legacy.
-* **Keep changes focused.** Reuse existing mechanisms, and clean up the code and comments your change replaces. Format only the lines you change with Ruff ([ruff.toml](ruff.toml)).
-* **Keep docs in step with the code**, including the [README](README.md) feature table and [docs/README.md](docs/README.md). Docs describe the code as it is now, not its history, and implementation details go in the design docs, not the user guides. If something in the code confused you, add it to that module's review.
-* **Test what you changed** ([test-suite guide](docs/pypeline_TESTS.md)), and add a regression test for a bug fix. Native simulation writes no VHDL, so new hardware also needs a synthesis test. If an existing test fails, find out why before changing it; if it also fails on unmodified master, name it in your PR rather than changing it. In your PR, say what you ran and what you couldn't check. The suite runs on Linux (on macOS or Windows, use a Linux VM or WSL). HDL simulation tests need GHDL and the `cocotb` Python package, and synthesis tests use Yosys; GHDL and Yosys come with the [OSS CAD Suite](docs/README.md#set-up-your-tools). With Nix, try [nix/dev-shell.nix](nix/dev-shell.nix), which has not been evaluated yet; please report what you find.
-* **Open your PR from current master, for one issue.** Rebase before review and when asked, since other work often edits the same docs and test lists. Write `Fixes #N` only if the PR fixes everything the issue lists (GitHub closes it on merge), otherwise `Part of #N`. Leave "Allow edits by maintainers" on, so small fixes and rebases can go onto your branch instead of into follow-up commits.
-* **Found a separate bug?** Draft a GitHub issue with a small reproducer. Add it to the [issues inventory](docs/issues_inventory.md) once you have a confirmed GitHub issue number.
+* **[Check what's already known](AGENTS.md#check-known-issues-and-code-reviews)** about the area you're changing, in the issues inventory and the code reviews above.
+* **[Read the design doc](AGENTS.md#find-where-the-change-belongs) of each module you change.** New features go into Pypeline, the Python front end.
+* **[Keep changes small](AGENTS.md#scope-the-design)**, and [clean up](AGENTS.md#code-hygiene) what they replace. Format only the lines you change with Ruff ([ruff.toml](ruff.toml)).
+* **[Keep docs in step with the code](AGENTS.md#documentation).**
+* **[Test what you changed](AGENTS.md#testing)**, with a regression test for a bug fix. The tests run on Linux; [Running](docs/pypeline_TESTS.md#running) lists the tools they need. With Nix, try [nix/dev-shell.nix](nix/dev-shell.nix): nobody has tried it yet, so please tell us what you find.
+* **[One issue per PR](AGENTS.md#pull-requests)**, started from current master, saying what you tested. Leave "Allow edits by maintainers" on, so small fixes can go onto your branch.
+* **[Found a separate bug?](AGENTS.md#issues)** Draft a GitHub issue with a small reproducer.
 
-This list is short on purpose, so it leaves things out. For the details behind any point, ask an LLM to explain it from [AGENTS.md](AGENTS.md), which holds the full working rules. Or ask a person; we're happy to help: [PipelineC Discord](https://discord.gg/Aupm3DDrK2), [Discussions](https://github.com/JulianKemmerer/PipelineC/discussions).
+This list is short on purpose, so it leaves things out. Ask an LLM to explain any point from AGENTS.md, or ask a person; we're happy to help: [PipelineC Discord](https://discord.gg/Aupm3DDrK2), [Discussions](https://github.com/JulianKemmerer/PipelineC/discussions).
 
 # Future goals
 
