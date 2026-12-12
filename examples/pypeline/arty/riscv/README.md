@@ -63,6 +63,39 @@ as `--run 500` with `-D BLINK_CYCLES=100` for blinky, and read the `LEDs` change
 the gpio device prints, LED 3 first. In simulation the switches and buttons step
 through every value, one step every 64 cycles.
 
+## Measurement top
+
+[`measure_top.py`](measure_top.py) gives the [M6 searches](../../../../docs/cpu_planning.md#configurations-tried)
+one set of conditions for comparing cores. `CLK100MHZ` clocks the SoC directly
+at 100 MHz, and a two-register power-on reset holds it in reset for the first
+two cycles. The top builds `software/capacity.c` with traps, 64 KiB of IMEM and
+32 KiB of DMEM. Other values for the program, traps or sizes stop the build with
+an error.
+
+RGB LED 0 shows the run state. Displaying the counts and signature on VGA at
+this clock is [deferred](../../../../docs/cpu_planning.md#deferred). The console
+uses the same USB-UART pins as the board top. The bench Arty's USB-UART does not
+work. Use this top for simulation and synthesis estimates. Pin-clock bench
+bitstreams come with [M7](../../../../docs/cpu_planning.md#m7-one-command-board-bitstreams).
+
+```sh
+./src/pypelinec examples/pypeline/arty/riscv/measure_top.py --sim --comb --run all \
+  -D PROGRAM=software/capacity.c -D IMEM_SIZE=65536 -D DMEM_SIZE=32768 \
+  --out_dir "$OUT/arty_measure_sim"
+```
+
+```
+exit=00000001 cycles=000000C1 sig=BD7D9385 pc=00000038 retired=000000C0
+```
+
+For the Vivado synthesis estimate, run:
+
+```sh
+./src/pypelinec examples/pypeline/arty/riscv/measure_top.py --comb \
+  -D PROGRAM=software/capacity.c -D IMEM_SIZE=65536 -D DMEM_SIZE=32768 \
+  --out_dir "$OUT/arty_measure_synth"
+```
+
 ## Vivado
 
 In `examples/arty/arty_100t.xpr`:

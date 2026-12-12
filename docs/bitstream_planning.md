@@ -73,7 +73,7 @@ Who needs it:
 |---|---|---|
 | `openxc7_bitstream_test` | `--pins` with a hand-written Basys 3 XDC | The same build with the pins in a board module (phase 1) |
 | A blink on the pico-ice and Arty pin clocks | None | One command each (phases 2 and 3) |
-| CPU board tops, [M7](cpu_planning.md#m7-one-command-board-bitstreams) | M5 uses the two examples' wrappers and PLL clocks: 25 MHz on Arty, 15.9375 MHz on pico-ice with `--timing-allow-fail`. The single-cycle board tops estimate 44.82 MHz against the Arty's 100 MHz oscillator and 10.56 MHz against the pico-ice's 12 MHz | One command per board on the pin clocks, after a multi-cycle core from the CPU plan's [M6](cpu_planning.md#m6-multi-cycle-cores-at-the-boards-pin-clocks) meets them |
+| CPU board tops, [M7](cpu_planning.md#m7-one-command-board-bitstreams) | M5 uses the two examples' wrappers and PLL clocks: 25 MHz on Arty, 15.9375 MHz on pico-ice with `--timing-allow-fail`. The [single-cycle board tops' estimates](cpu_planning.md#single-cycle-baselines) fall below both pin clocks | One command per board on the pin clocks, after a multi-cycle core from the CPU plan's [M6](cpu_planning.md#m6-multi-cycle-cores-at-the-boards-pin-clocks) meets them |
 | `examples/pypeline/arty` (blink and VGA, 25 MHz) | `board.vhd` (an `MMCME2_BASE` and the port map), `arty.xdc`, Makefile with `build.tcl` | One command; Vivado; PLL phase (4) |
 | `examples/pypeline/pico_ice` (blink and VGA at 25 MHz) | `top.sv` (an `icepll` PLL), `ice40.pcf`, Makefile | One command; OSS CAD Suite; PLL phase (4) |
 | `examples/pypeline/pico_ice/i2s_rx_eth_tx` (two clocks) | The same wrapper, plus a hand-written nextpnr clocks file | Stays manual |

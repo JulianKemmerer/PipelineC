@@ -982,6 +982,36 @@ def get_tests() -> list:
             requires=[riscv_gcc],
         )
     )
+    # The Arty measurement top reaches both memory ends and takes one ECALL.
+    tests.append(
+        Test(
+            "riscv_measure_arty_sim",
+            "native_sim",
+            [INST_DIR / "riscv_measure_top_test.py", "--board", "arty"],
+            needs_out_dir=True,
+            requires=[riscv_gcc],
+        )
+    )
+    # The pico-ice measurement top reaches both memory ends without traps.
+    tests.append(
+        Test(
+            "riscv_measure_pico_ice_sim",
+            "native_sim",
+            [INST_DIR / "riscv_measure_top_test.py", "--board", "pico_ice"],
+            needs_out_dir=True,
+            requires=[riscv_gcc],
+        )
+    )
+    # The measurement top's size diagnostic names the required and given sizes.
+    tests.append(
+        Test(
+            "riscv_measure_top_params_test",
+            "native_sim",
+            [INST_DIR / "riscv_measure_top_test.py", "--params_error"],
+            needs_out_dir=True,
+            requires=[riscv_gcc],
+        )
+    )
     # Check the hello and echo firmware at the UART pins in native simulation.
     for program in ("hello", "echo"):
         tests.append(

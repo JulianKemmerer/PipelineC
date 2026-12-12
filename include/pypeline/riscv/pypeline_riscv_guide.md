@@ -596,8 +596,12 @@ in a RAM section with its load address in ROM. Here the linker takes the same
 layout as the core, and the loader initializes each RAM directly. A separate
 NOLOAD BSS section gives startup precise bounds for clearing it on reset.
 The linker emits separate ELF load segments for IMEM and DMEM so neither includes ELF headers when the base is inside a page. It puts `.text.init` first, maps read-only data and writable data to
-DMEM, and defines `__stacktop`, `__bss_start` and `_end`. It places a firmware
-`.tohost` section at `TOHOST` as NOLOAD in its own ELF segment and provides
+DMEM, and defines `__stacktop`, `__bss_start` and `_end`. A program can put one
+instruction in `.imem_end`, at IMEM's last word, to check that fetches reach the
+end of IMEM. A larger section overflows the region and stops the link. The
+linker discards the empty section, so a program without it gets the same image.
+The linker places a firmware `.tohost` section at `TOHOST` as NOLOAD in its own
+ELF segment and provides
 the `tohost` symbol for firmware that uses the linker-defined mailbox. The
 upstream `p` test environment needs both `TOHOST` and the IMEM base to be
 64-byte aligned. The linker checks the mailbox address and the loader checks

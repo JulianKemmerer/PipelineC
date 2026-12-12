@@ -52,6 +52,7 @@ Delete this file when its milestones are done.
   - [Memories](#memories)
   - [What it reuses](#what-it-reuses)
   - [Measuring and testing](#measuring-and-testing)
+  - [Configurations tried](#configurations-tried)
   - [Phases](#phases)
 - [M7: One-command board bitstreams](#m7-one-command-board-bitstreams)
 - [Deferred](#deferred)
@@ -287,10 +288,10 @@ rewiring them. The user runs the checks.
 **Why it comes first:** the single-cycle core does fetch, decode, execute, memory and
 write-back in one clock, and that critical path keeps it below each board's pin clock:
 
-| Board | Pin clock | Single-cycle board top's estimate |
+| Board | Pin clock | [Single-cycle board top's estimate](#single-cycle-baselines) |
 |---|---|---|
-| Arty A7-100T | 100 MHz, `CLK100MHZ` on E3 (`board.arty.clocks`) | 44.82 MHz, Vivado |
-| pico-ice | 12 MHz from the RP2040, on `ICE_35` | 10.56 MHz, nextpnr-ice40 |
+| Arty A7-100T | 100 MHz, `CLK100MHZ` on E3 (`board.arty.clocks`) | 39.014 MHz, Vivado |
+| pico-ice | 12 MHz from the RP2040, on `ICE_35` | 10.76 MHz, nextpnr-ice40 |
 
 - **Why not a PLL:** the M5 board tops run from a PLL in a hand-written wrapper, at 25 MHz
   on Arty and 15.938 MHz on pico-ice. The pico-ice build writes its bitstream with
@@ -1177,9 +1178,12 @@ redirect.
     ([Arty](../examples/pypeline/arty/riscv/README.md#checklist),
     [pico-ice](../examples/pypeline/pico_ice/riscv/README.md#checklist)) check readiness
     for M7, `traps.c` the traps, and `checksum.c` initialized data that isn't zero.
-  - A capacity check builds the memories at the sizes above and reaches distant
-    addresses in them. A short ROM padded to size can lose most of its logic to
-    [specialization](#measuring-the-hardware).
+  - [`software/capacity.c`](../examples/pypeline/riscv/software/capacity.c) builds
+    the memories at the sizes above, fetches the last word of IMEM, and stores to
+    and loads from the last word of DMEM and the word half a memory below it.
+    A short ROM padded to size can lose most of its logic to
+    [specialization](#measuring-the-hardware). The Arty's single-cycle IMEM maps
+    to LUT logic as a ROM, as shown in [Configurations tried](#configurations-tried).
   - The first bench run checks the loaded contents, apart from the fit.
 
 ### What it reuses
@@ -1281,16 +1285,18 @@ See [The single-cycle system](#the-single-cycle-system).
 
 **What to record:**
 
-- **One top per board,** fixed before any ranking and like M7's: the pin clock with no
-  PLL, no VGA on the Arty, and fixed reset, pins and outputs.
+- **One top per board,** [Arty `measure_top.py`](../examples/pypeline/arty/riscv/measure_top.py)
+  and [pico-ice `measure_top.py`](../examples/pypeline/pico_ice/riscv/measure_top.py).
+  Both use M7's pin clocks and fix the inputs before any ranking, as recorded in
+  [Configurations tried](#configurations-tried).
   - M5's board tops don't serve. The Arty's runs its VGA display on a 25 MHz pixel clock.
     The pico-ice's takes its reset from the PLL's lock and its UART divisor from the PLL's
     rate, and `RUN_REPORT` changes its TX path.
   - M5's manual builds stay as they are.
 - **Per board, configuration and style:** the clock estimate; each class's cycles, the
   longest of which is the configuration's count ([Configurations](#configurations)); and
-  their ratio, the instructions per second. The configurations tried go in a table here,
-  like the [baselines](#single-cycle-baselines). Each board's best ratio answers goal 2,
+  their ratio, the instructions per second. Record them in
+  [Configurations tried](#configurations-tried). Each board's best ratio answers goal 2,
   and each style's best configuration that meets the pin clock answers goal 1.
 - **With each number, what it was measured on:** the revision, the top, the style, the
   normalized lines, the part, the tools, the timing stage (synthesis or routed), the
@@ -1351,6 +1357,48 @@ retire. No new counter CSR is needed.
   pico-ice may run faster than its numbers say. The rates a board's PLL can make, and
   bench runs, are recorded apart from the estimates.
 
+### Configurations tried
+
+The [Arty](../examples/pypeline/arty/riscv/measure_top.py) and
+[pico-ice](../examples/pypeline/pico_ice/riscv/measure_top.py) measurement tops run
+[`software/capacity.c`](../examples/pypeline/riscv/software/capacity.c) on the
+example's full memory map. Both use the board's pin clock directly and a two-cycle
+power-on reset. The Arty uses `CLK100MHZ` at 100 MHz, the board's USB-UART and GPIO
+pin files, and RGB LED 0 for the run state. The VGA display is [deferred](#deferred).
+The Arty builds 64 KiB of IMEM and 32 KiB of DMEM with traps. The pico-ice uses
+`ICE_35` at 12 MHz, the active-low RGB LED for the run state, `ICE_27` for RX and
+`ICE_25` for console TX until halt and the run report afterwards. It builds 4 KiB
+of IMEM and 2 KiB of DMEM without traps.
+The capacity program's cycles break ties between configurations of the same
+count, after routed margin.
+
+The single-cycle comparisons use the working tree based on `55ba3f3f`, with
+unconstrained pins. The pico-ice open-tools command sets placement seed 1.
+Both firmware projects use `riscv32-unknown-elf-gcc` 12.1.0 (`g1ea978e3066`).
+The SHA-256 of `software/firmware/fw.elf` is
+`cdd0df0e594fc410d2b1369f0a7ead7942461565cfb5df30034cb69c57aeee3d`
+on the Arty and `85423dadfb567a44ec21217883b42d21cd098f7ebb68b653e7ce4f9d1d1cb620`
+on the pico-ice. The single-cycle core takes one cycle per instruction class, so
+its estimated instructions per second equal its estimated clock frequency.
+
+| Board, tool and stage | Core | Estimate | Instructions per second | Capacity program | Resources and memories | Limiting path |
+|---|---|---|---|---|---|---|
+| Arty A7-100T `xc7a100tcsg324-1`, Vivado 2019.2 (build 2708876), out-of-context synthesis | Single-cycle | 43.592 MHz | 43.592 million | 193 cycles, 192 retired. `exit=00000001 cycles=000000C1 sig=BD7D9385 pc=00000038 retired=000000C0` | 7,723 slice LUTs, including 4,184 LUT RAM, 829 registers, zero block RAM tiles and DSPs. The ROM report lists `16384x31` as `LUT`. The distributed RAM final mapping lists DMEM as `RAM256X1S x 1024` and the register file as `RAM32M x 12` | `pc_register/pc_reg[7]/C` to `register_file/regs/ram_mem_reg_r1_0_31_0_5/RAMA/WE`. The build reports no `TIMING LOOPS!` |
+| pico-ice `ICE40UP5K-SG48`, Yosys 0.48+51 (`17a53b838`) and nextpnr-ice40 0.7-142 (`55bd7608`), synthesis stopped after ABC9 | Single-cycle | Over capacity at ABC9 | — | 155 cycles, 155 retired. `exit=00000001 cycles=0000009B sig=95D1723E pc=00000038 retired=0000009B` | ABC9 reports 21,369 `$lut` cells, 35 `SB_DFF`, 17,586 `SB_DFFE`, 428 `SB_DFFSR`, 272 `SB_DFFESR` and two parameterized `SB_RAM40_4K` cells. See the memory passes below | — |
+
+In the pico-ice log, `MEMORY_MAP` reports `created 512 $dff cells and 0 static
+cells of width 8` for each of DMEM's four byte lanes and `created 32 $dff cells
+and 0 static cells of width 32` for the register file. IMEM expands with
+`0 write mux blocks`. Optimization consolidates identical inputs in its constant
+read mux tree. The block RAM mapping pass maps the console RX and TX FIFOs
+`via $__ICE40_RAM4K_`.
+The ABC9 snapshot has 18,321 flip-flops for the UP5K's 5,280. Yosys was stopped
+after 43 min 33 s in whole-design synthesis, before the final `SB_LUT4` tally
+and JSON export. nextpnr printed `ERROR: Failed to open JSON file 'top_f508b974.json'.`
+The run left no packed logic-cell count, placement estimate or limiting path.
+The first invocation selected Diamond automatically and stopped at license
+checkout. The counts above come from the explicit `--syn_tool open_tools` run.
+
 ### Phases
 
 Each phase below is one session of work, taken in this order, and starts when the one
@@ -1365,25 +1413,6 @@ design text above that no later phase uses.
 Phases up to 14 are M6, and M7 starts after them. Phases 15 and 16 are the two later
 steps, which M7 doesn't wait for.
 
-4. **Fix one measurement top per board.**
-   - Each is like M7's tops, and fixed before any ranking: the board's pin clock with no
-     PLL, no VGA on the Arty, and a reset, pins, outputs and firmware fixed here and
-     recorded with each number ([What to record](#measuring-and-testing)). This phase
-     also fixes the program whose cycles break the searches' ties.
-   - The Arty's clock is `board.arty.clocks`' `clk100`. The pico-ice has no clock module
-     yet ([bitstream planning's phase 2](bitstream_planning.md#phases)), so its top
-     declares its 12 MHz clock. M5's tops and manual builds stay, and M7's board tops can
-     start from these.
-   - The memories at the searches' sizes ([Memories](#memories)): 64 KiB and 32 KiB with
-     traps on the Arty, and 4 KiB and 2 KiB without on the pico-ice.
-   - A capacity program that reaches the far end of each memory, kept apart from the
-     boards' bring-up images.
-   - Tests: the Arty top's synthesis test (`synth_vivado` on `xc7a100tcsg324-1`), and the
-     capacity program natively on the single-cycle core. The pico-ice top's synthesis
-     test comes in phase 5, with a core that fits it.
-   - Records: the single-cycle core on each top, with its estimate, its resources and
-     each memory's inference, as the first rows of the table of configurations tried. A
-     top it doesn't fit records that.
 5. **Write the FSM core: the first spike.**
    - The FSM core, in `include/pypeline/riscv/`, ports `fsm_riscv_decl.h`
      ([Two coding styles](#two-coding-styles)) on one table filled by hand: memories that
@@ -1479,7 +1508,8 @@ steps, which M7 doesn't wait for.
     - On the pico-ice's measurement top at 12 MHz, for each style: the configurations in
       order of their cycles per instruction, all of one count before any of the next,
       until a count at which one meets the clock. Each runs phase 8's sample first. Ties
-      go to the larger routed margin, then to fewer cycles on phase 4's program.
+      go to the larger routed margin, then to fewer cycles on the
+      [capacity program](#configurations-tried).
     - The winners are rebuilt in nextpnr with their pins constrained, at 12 MHz. If one
       fails, the next candidate is tried.
     - Records: each configuration tried, in both styles, with its conditions; the

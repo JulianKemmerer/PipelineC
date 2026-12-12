@@ -122,7 +122,7 @@ and the [generated header](../../../include/pypeline/riscv/pypeline_riscv_guide.
 | [`top.py`](top.py) | Clock (`-D CLK_MHZ=25.0` by default, port `clk_25p0`), reset, simulation pin imports, UART bit period, the `passed` pin and the simulation deadline. |
 | [`hardware/soc.py`](hardware/soc.py) | Memory regions, peripheral registration and firmware selection. Its `core_main` wires device status and incoming streams to the CPU, then routes controls and outgoing streams back. Board wrappers read halt, PC and exit code on `cpu_status`. |
 | Device directories | [Cycle counter](clock/), [GPIO](gpio/), [population count](compute/), [FIFO loopback](fifo_loopback/) and [UART console](console/). Shared register types live at each device's root, beside its `hardware/` and any `software/` programs. |
-| [`software/`](software/) | CPU-only programs, including the default checksum and the ECALL test. |
+| [`software/`](software/) | CPU-only programs, including the default checksum, the ECALL test and the [capacity program](software/capacity.c). |
 
 ## Adding a device
 
@@ -182,6 +182,12 @@ the handler ran once and returned with MRET; it needs the default
 `WITH_TRAPS=1`. Success prints `TOHOST code=1 return_value=0`. For a
 per-instruction trace add `-D RISCV_TRACE=1`. For longer firmware set
 `-D MAX_CYCLES=...`.
+
+[`capacity.c`](software/capacity.c) fetches IMEM's last word, stores to and loads
+from DMEM's last word and the word half a memory below it, and checks every load
+and store width. It builds with or without traps and is the firmware for the
+[Arty](../arty/riscv/README.md#measurement-top) and
+[pico-ice](../pico_ice/riscv/README.md#measurement-top) measurement tops.
 
 Select one of `PROGRAM`, `ISA_TEST` and `FIRMWARE`. `-D PROGRAM=<path>` takes
 a `.c` path relative to the example root, including for board tops and copied

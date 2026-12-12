@@ -86,6 +86,42 @@ Blink and the echo never halt. Run them for a set number of cycles, such as
 its LED register as `LEDs <3><2><1><0>`, 1 for a lit LED. The RGB LED shows bits 0 to 2:
 red, green and blue. The simulated RX pin stays idle, so the echo receives nothing.
 
+## Measurement top
+
+[`measure_top.py`](measure_top.py) gives the [M6 searches](../../../../docs/cpu_planning.md#configurations-tried)
+one set of conditions for comparing cores. The RP2040 clocks the SoC directly at
+12 MHz on `ICE_35`, and a two-register power-on reset holds it in reset for the
+first two cycles. The top builds `software/capacity.c` without traps, with 4 KiB
+of IMEM and 2 KiB of DMEM. Other values for the program, traps or sizes stop the
+build with an error.
+
+The top always builds the run report. The active-low RGB LED shows the run
+state. `ICE_25` carries console TX until halt, then sends the report about once
+a second. `ICE_27` carries console RX. Use this top for simulation and synthesis
+estimates. Pin-clock bench bitstreams come with
+[M7](../../../../docs/cpu_planning.md#m7-one-command-board-bitstreams).
+
+```sh
+./src/pypelinec examples/pypeline/pico_ice/riscv/measure_top.py --sim --comb --run all \
+  -D PROGRAM=software/capacity.c -D WITH_TRAPS=0 -D IMEM_SIZE=4096 -D DMEM_SIZE=2048 \
+  --out_dir "$OUT/pico_measure_sim"
+```
+
+```
+exit=00000001 cycles=0000009B sig=95D1723E pc=00000038 retired=0000009B
+```
+
+Select the open-tools backend for the Yosys and nextpnr fit check:
+
+```sh
+./src/pypelinec examples/pypeline/pico_ice/riscv/measure_top.py --comb --syn_tool open_tools \
+  -D PROGRAM=software/capacity.c -D WITH_TRAPS=0 -D IMEM_SIZE=4096 -D DMEM_SIZE=2048 \
+  --out_dir "$OUT/pico_measure_synth"
+```
+
+At these memory sizes the single-cycle core exceeds the UP5K's capacity in the
+intermediate Yosys mapping. See the [measurement record](../../../../docs/cpu_planning.md#configurations-tried).
+
 ## Checklist
 
 | Program | Passes when |

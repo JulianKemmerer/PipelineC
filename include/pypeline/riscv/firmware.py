@@ -131,6 +131,9 @@ def _linker_script(entry, layout):
     # (.rodata) belong in DMEM with .data. .bss is zeroed by the startup code
     # rather than stored in the image. The upstream environment's mailbox has
     # its own segment outside DMEM. The stack starts at the end of DMEM.
+    # A program can put one word in .imem_end to test fetches at IMEM's last
+    # word. A larger section overflows IMEM and ld stops. ld discards the empty
+    # section when a program leaves it unused, preserving that program's image.
     return f"""OUTPUT_ARCH("riscv")
 ENTRY({entry})
 PHDRS
@@ -147,6 +150,7 @@ MEMORY
 SECTIONS
 {{
   .text : {{ KEEP(*(.text.init)) *(.text .text.*) }} > imem :code
+  .imem_end 0x{layout.imem_last - 3:08x} : {{ KEEP(*(.imem_end)) }} > imem :code
   .rodata : {{ *(.rodata .rodata.*) *(.srodata .srodata.*) }} > dmem :data
   .data : {{ *(.data .data.*) *(.sdata .sdata.*) }} > dmem :data
   .bss (NOLOAD) : ALIGN(4) {{

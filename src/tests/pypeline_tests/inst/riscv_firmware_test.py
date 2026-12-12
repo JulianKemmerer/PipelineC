@@ -351,6 +351,27 @@ def test_linker_symbols_and_dmem_sections():
         assert fw.dmem_init[(symbols["table"] - layout.dmem_base) // 4] == 0x89ABCDEF
 
 
+def test_imem_end_holds_the_last_word():
+    program = r"""
+__asm__(".section .imem_end,\"ax\",@progbits\n"
+        ".globl last_word\n"
+        "last_word: ret\n"
+        ".previous\n");
+void last_word(void);
+int main(void) { last_word(); return 0; }
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "main.c"
+        layout = AddressMap(imem_size=1024, dmem_size=128)
+        source.write_text(program)
+        fw = _build(sources=[source], layout=layout)
+        assert fw.imem_init[-1] == 0x00008067, hex(fw.imem_init[-1])
+
+        source.write_text(program.replace("last_word: ret", r"last_word: nop\nret"))
+        with TestCase().assertRaisesRegex(RuntimeError, r"\.imem_end.*region.*imem"):
+            _build(sources=[source], layout=layout)
+
+
 def test_invalid_address_maps_rejected():
     for fields in (
         dict(imem_base=2),

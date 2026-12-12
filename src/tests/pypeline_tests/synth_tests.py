@@ -311,6 +311,25 @@ def get_tests() -> list:
             requires=[riscv_gcc],
         )
     )
+    # The Arty measurement top on the A7-100T's committed cache.
+    # The pico-ice test comes with the first core that fits its measurement top.
+    tests.append(
+        _synth_test(
+            "riscv_measure_arty",
+            [
+                EXAMPLES_PYPELINE_DIR / "arty/riscv/measure_top.py",
+                "--comb",
+                "-D",
+                "PROGRAM=software/capacity.c",
+                "-D",
+                "IMEM_SIZE=65536",
+                "-D",
+                "DMEM_SIZE=32768",
+            ],
+            VIVADO,
+            requires=[riscv_gcc],
+        )
+    )
     # End-to-end combinational sky130 timing, including both initialized memories.
     # The trap build runs the traps demo, whose CSR accesses keep the trap unit.
     for name, extra_args in (

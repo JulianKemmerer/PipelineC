@@ -2628,6 +2628,15 @@ Python wrapper registered as `native_sim:riscv_console_print_test`. It runs
 top's `PROGRAM=console/software/hello.c` natively, and compares the lines printed during the cycles
 with the expected text.
 
+### inst/riscv_measure_top_test.py
+
+Python wrapper registered as `native_sim:riscv_measure_arty_sim`,
+`native_sim:riscv_measure_pico_ice_sim` and `native_sim:riscv_measure_top_params_test`.
+Each board run checks the successful exit, retirement count and trace accesses
+to the last IMEM word and the last DMEM word and its half-size alias. The
+parameter check requires the Arty top to report its required and supplied IMEM
+sizes.
+
 ### inst/riscv_mem_map_stream_test.py
 
 Python wrapper registered as `native_vs_vhdl_sim:riscv_mem_map_stream_test`.
@@ -3465,6 +3474,10 @@ Added:
 - `riscv_board_arty_sim` (`native_sim`)
 - `riscv_board_pico_ice` (`synth_open_tools`)
 - `riscv_board_pico_ice_sim` (`native_sim`)
+- `riscv_measure_arty` (`synth_vivado`)
+- `riscv_measure_arty_sim` (`native_sim`)
+- `riscv_measure_pico_ice_sim` (`native_sim`)
+- `riscv_measure_top_params_test` (`native_sim`)
 - `riscv_mem_map_stream_test` (`native_vs_vhdl_sim`)
 - `riscv_pipelined_unit_late_take_test` (`native_sim`)
 - `riscv_pipelined_unit_test` (`native_vs_vhdl_sim`)
