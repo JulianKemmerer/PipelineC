@@ -18,12 +18,17 @@ registers.
 | Stage | Textbook blocks | Function | Notes |
 |---|---|---|---|
 | — | PC | [`pc_register`](single_cycle.py) | Loads the next PC at the clock edge. A halt sends it to the reset vector and stops the core |
-| IF | Instruction memory, PC + 4 adder | [`if_stage`](single_cycle.py) | Passes the PC on, as the IF/ID register does |
-| ID | Control unit, immediate generator, register file | [`id_stage`](single_cycle.py): [`rv32i.decode`](rv32i.py), [`rv32i.imm_gen`](rv32i.py), [`register_file`](single_cycle.py) | Instruction fields `rd`, `rs1`, `rs2`, `funct3`, `funct7`; control signals `reg_write`, `result_src`, `mem_read`, `mem_write`, `pc_src`; `read_data1`, `read_data2` |
+| IF | Instruction memory, PC + 4 adder | [`if_stage`](single_cycle.py) calls `if_request`, the IMEM, and `if_answer` | Passes the PC on, as the IF/ID register does |
+| ID | Control unit, immediate generator, register file | [`id_stage`](single_cycle.py) calls `id_request` ([`rv32i.decode`](rv32i.py) and [`rv32i.imm_gen`](rv32i.py)), `register_file`, and `id_answer` | Instruction fields `rd`, `rs1`, `rs2`, `funct3`, `funct7`; control signals `reg_write`, `result_src`, `mem_read`, `mem_write`, `pc_src`; `read_data1`, `read_data2` |
 | EX | ALU, branch comparator, PC + imm adder, PCSrc mux | [`ex_stage`](single_cycle.py): [`rv32i.execute`](rv32i.py), [`rv32i.next_pc_mux`](rv32i.py) | One result: the ALU value, the memory address, or a jump or branch target |
-| MEM | Data memory | [`mem_stage`](single_cycle.py) | Byte and halfword lanes, alignment checks, and the memory-mapped device |
+| MEM | Data memory | [`mem_stage`](single_cycle.py) uses `mem_request`, the data RAM and device port, and `mem_answer` | Byte and halfword lanes, alignment checks, and the memory-mapped device |
 | WB | ResultSrc mux | [`wb_stage`](single_cycle.py): [`rv32i.result_mux`](rv32i.py) | The register write goes back to the register file, and ECALL, EBREAK or a device request goes back to the PC as a halt. With traps enabled, the register write goes through the trap unit and only the device request halts |
 | — | Exception control and CSR registers | [`trap_unit`](traps.py) | With traps enabled, selects the next PC and the final register write after WB |
+
+IF, ID and MEM each call their memory between a request function and an answer
+function that `make_rv32i_stage_logic` builds for a layout, trap option and memory
+index types. The functions in [`stage_logic.py`](stage_logic.py) work regardless of
+when the memory answers, and `rd_write_enable` holds the register file's write rule.
 
 The book figures decide a branch with the ALU's Zero flag and a separate
 target adder. Here `execute` compares the registers itself and returns the

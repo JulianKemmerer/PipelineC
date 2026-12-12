@@ -42,7 +42,8 @@ Read the design from the outside in:
    devices, the firmware build, and `core_main`, which connects the CPU to the
    devices.
 3. [`single_cycle.py`](../../../include/pypeline/riscv/single_cycle.py): the CPU, with one function per
-   datapath stage.
+   datapath stage. [`stage_logic.py`](../../../include/pypeline/riscv/stage_logic.py)
+   contains IF, ID and MEM's request and answer functions.
 4. [`rv32i.py`](../../../include/pypeline/riscv/rv32i.py): the decoder, the immediate generator, the ALU
    and the datapath's two muxes.
 5. A device and the program that uses it, such as the
@@ -58,15 +59,15 @@ signal names, such as `reg_write`, `result_src` and `pc_src`.
 | Textbook block | Where it is |
 |---|---|
 | Program counter (PC) | `pc_register` in [`single_cycle.py`](../../../include/pypeline/riscv/single_cycle.py) |
-| Instruction memory, PC + 4 adder | `imem` and `if_stage` in `single_cycle.py` |
+| Instruction memory, PC + 4 adder | `imem` and `if_stage` in `single_cycle.py`, `if_request` and `if_answer` in `stage_logic.py` |
 | Instruction formats (R, I, S, B, U, J) | the docstring of [`rv32i.py`](../../../include/pypeline/riscv/rv32i.py) |
 | Control unit (main decoder) | `decode` in `rv32i.py`, which sets the control signals of `decoded_t` |
 | Opcode, funct3 and funct7 values | `opcode_t` and the `FUNCT3_*` and `FUNCT7_*` constants in [`encoding.py`](../../../include/pypeline/riscv/encoding.py) |
 | Immediate generator | `imm_gen` in `rv32i.py` |
-| Register file | `register_file` in `single_cycle.py` |
+| Register file | `register_file` in `single_cycle.py`, `id_request`, `id_answer` and `rd_write_enable` in `stage_logic.py` |
 | ALU and branch comparison | `execute` in `rv32i.py` |
 | PCSrc mux (next PC) | `next_pc_mux` in `rv32i.py` |
-| Data memory, with byte and halfword lanes | `dmem` and `mem_stage` in `single_cycle.py` |
+| Data memory, with byte and halfword lanes | `dmem` and `mem_stage` in `single_cycle.py`, `mem_request` and `mem_answer` in `stage_logic.py` |
 | ResultSrc mux (write-back) | `result_mux` in `rv32i.py`, called by `wb_stage` |
 | Memory-mapped I/O: the device address decoder | the function `MemoryMap.build` returns, in [`mem_map.py`](../../../include/pypeline/cpu/mem_map.py) |
 | Exceptions and CSRs | `trap_unit` in [`traps.py`](../../../include/pypeline/riscv/traps.py) |
@@ -96,9 +97,9 @@ address, and the CPU runs it in one clock cycle:
 
 1. **ID:** `decode` sets `mem_write` and the byte mask of a byte store.
 2. **EX:** `execute` adds the base register and the immediate, giving the address.
-3. **MEM:** `mem_stage` finds the address in the MMIO region, not the data RAM's, so
-   the RAM does not write. It sends a `mem_map_req` instead: the word address, the
-   store data moved to its byte lane, and that lane's write enable.
+3. **MEM:** `mem_request` finds the address in the MMIO region and leaves the RAM's
+   write enables clear. `mem_stage` sends the map a `mem_map_req` with the word
+   address, the store data moved to its byte lane, and that lane's write enable.
 4. **Memory map:** the map compares the address with each device's range
    (`address_in_range`) and passes the request on only to the gpio device. Its
    control registers write the byte at the clock edge.
@@ -108,7 +109,7 @@ address, and the CPU runs it in one clock cycle:
    [`gpio_pins.py`](gpio/hardware/gpio_pins.py), drives the `leds` port.
 
 A load such as blinky's `mm_clock->cpu_clock` takes the same path to the map. The
-device answers in the same cycle with `mem_map_rsp`, whose read data `mem_stage`
+device answers in the same cycle with `mem_map_rsp`, whose read data `mem_answer`
 uses in place of the RAM's, and `result_mux` writes the value to `rd`. An address in
 the data RAM's region reads or writes the RAM instead. The CPU guide describes the
 [register kinds](../../../include/pypeline/riscv/pypeline_riscv_guide.md#memory-map)

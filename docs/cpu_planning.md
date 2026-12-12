@@ -102,7 +102,7 @@ M0 to M5 delivered these parts, which later cores reuse:
 
 | Part | Code | Documented in |
 |---|---|---|
-| The single-cycle RV32I core, with one function per textbook stage. Its `decode`, `imm_gen`, `execute` and muxes hold no state | `riscv/single_cycle.py`, `riscv/rv32i.py` | [The datapath](../include/pypeline/riscv/pypeline_riscv_guide.md#the-datapath) |
+| The single-cycle RV32I core, with one function per textbook stage. Its `decode`, `imm_gen`, `execute` and muxes hold no state. IF, ID and MEM use shared request and answer functions | `riscv/single_cycle.py`, `riscv/rv32i.py`, `riscv/stage_logic.py` | [The datapath](../include/pypeline/riscv/pypeline_riscv_guide.md#the-datapath) |
 | Optional machine-mode traps and CSRs, enough for the unmodified riscv-tests `p` environment. The trap unit takes the core's default register write, next PC and halt request through `Feedback` values | `riscv/traps.py` | [Traps and CSRs](../include/pypeline/riscv/pypeline_riscv_guide.md#traps-and-csrs) |
 | The fixed memory port (`mem_map_req_t`, `mem_map_rsp_t`), the memory map with register banks and handshake registers, and `mem_map.h` | `cpu/mem_map_port.py`, `cpu/mem_map.py` | [Core and device port](../include/pypeline/riscv/pypeline_riscv_guide.md#core-and-device-port), [Memory map](../include/pypeline/riscv/pypeline_riscv_guide.md#memory-map), [C header](../include/pypeline/riscv/pypeline_riscv_guide.md#c-header) |
 | The firmware build during import, exported as a Makefile project | `riscv/firmware.py` | [Building firmware](../include/pypeline/riscv/pypeline_riscv_guide.md#building-firmware) |
@@ -847,8 +847,9 @@ The first spike writes one configuration in both styles ([phases 5 and 6](#phase
   a function with state would gate its registers' clock enable
   ([Clock enable via `if` around a call](pypeline_guide.md#clock-enable-via-if-around-a-call)):
   that works, but it makes the hardware hard to see from the source.
-- **The stage logic:** today's stage functions, split at their unit into the pure logic
-  before it and the pure logic after it ([What it reuses](#what-it-reuses)).
+- **The stage logic** in [`stage_logic.py`](../include/pypeline/riscv/stage_logic.py).
+  The single-cycle core's IF, ID and MEM stages call the same request and answer
+  functions around their memories ([What it reuses](#what-it-reuses)).
 - **A CPU's two loops:** the next PC back to the IMEM, and the register write back to the
   register file. Each is a `Feedback` into the unit's call, and the call stays where its
   answer is used. StreamSoC's write-back reaches the register file's write port that way
@@ -1200,11 +1201,10 @@ See [The single-cycle system](#the-single-cycle-system).
 
 - **The datapath's functions:**
   - The stateless `rv32i` functions, unchanged.
-  - Today's stage functions each call a memory in their middle: `if_stage` the IMEM,
-    `id_stage` the register file, and `mem_stage` the data memory and the device port.
-    Split at the memory into the logic before it and the logic after, they serve both
-    coding styles. The single-cycle core's stages then call the two halves with a
-    combinational memory between them, and its wiring stays as it is.
+  - [`stage_logic.py`](../include/pypeline/riscv/stage_logic.py) supplies the pure request
+    and answer logic around the IMEM, the register file, and the data memory and device
+    port. The functions work for both coding styles and the single-cycle core, whose
+    `if_stage`, `id_stage` and `mem_stage` call each pair around a combinational memory.
 - **The trap unit,** at `TRAP`, active once per instruction
   ([When an instruction finishes](#when-an-instruction-finishes)). The faults it handles
   travel with the instruction from the blocks that find them.
@@ -1224,10 +1224,16 @@ See [The single-cycle system](#the-single-cycle-system).
 
 **In this order:**
 
-1. **The reference first.** Before the stage functions are split for sharing
-   ([What it reuses](#what-it-reuses)), save the single-cycle core's traces of fixed ELFs
-   and of its directed fault cases, and keep its own checks passing after the split. Two
-   cores that share a changed decoder or lane shifter can agree on the same error.
+1. **The reference first.** For each change to the shared stage logic
+   ([What it reuses](#what-it-reuses)), save the single-cycle core's `RISCV_TRACE` traces
+   of fixed ELFs before the change and compare them line for line after it. Keep the
+   core's own checks passing. Two cores that share a changed decoder or lane shifter can
+   agree on the same error. Repeat this comparison in every phase that changes the
+   shared logic.
+   - `rv32ui/ld_st` with and without traps, and every `rv32mi` program in `TRAP_ISA_TESTS`.
+   - The example's checksum with and without traps, `traps.c`, `compute.c`, `loopback.c`,
+     `hello.c` and `blinky.c` (`BLINK_CYCLES=32`, 160 cycles).
+   - `riscv_halt_test`, `riscv_reset_test`, `riscv_trap_test` and `riscv_mmio_fields_test`.
 2. **A first spike: both cores on one hand-filled table.** The IMEM, the register file
    and the data memory read on a clock edge, execute is combinational, and there is no
    PC register: 2 cycles, and 3 for a load or store, with the example's map answering in
@@ -1381,23 +1387,9 @@ Its numbers go in this file with their conditions
 ([The bench](#the-bench)). When a phase lands, its entry leaves this list, with any
 design text above that no later phase uses.
 
-Phases 1 to 14 are M6, and M7 starts after them. Phases 15 and 16 are the two later
+Phases up to 14 are M6, and M7 starts after them. Phases 15 and 16 are the two later
 steps, which M7 doesn't wait for.
 
-1. **Split the stage functions** ([What it reuses](#what-it-reuses)).
-   - First, before the split, save the single-cycle core's `RISCV_TRACE` traces of fixed
-     ELFs outside the repository: `rv32ui/ld_st`, the rv32mi fault programs, the
-     example's programs, and the directed cases of the halt, reset, trap and MMIO
-     fixtures.
-   - Move `if_stage`, `id_stage` and `mem_stage` out of `make_rv32i_single_cycle_core`,
-     each split at its memory into the pure logic before it and the pure logic after it,
-     as functions all three cores can call. The single-cycle core calls each pair around
-     its combinational memory, and its wiring stays.
-   - Tests: the traces match the saved ones line for line,
-     `example_riscv_top_with_traps_comb` compares native simulation with GHDL, and
-     `riscv_fit_arty` keeps its LUT and register counts.
-   - Later phases compare with the single-cycle core itself. A phase that changes the
-     shared logic again repeats this comparison.
 2. **Count retired instructions in the run report.**
    - `run_report` takes two more of the core's events each cycle: an instruction
      resolved, and one retired ([the three events](#measuring-and-testing)). `cycles`
@@ -1573,7 +1565,7 @@ steps, which M7 doesn't wait for.
       ([Bars on only some lines](#bars-on-only-some-lines)), that split by class is a
       session of its own before the search goes on: the bypass's next-PC mux and the trap
       unit's second decision in both cores, the parser's place check opened for that bar,
-      and phase 1's comparison repeated.
+      and [the reference comparison](#measuring-and-testing) repeated.
     - Records: each configuration measured, in both styles, kept apart from
       [a latency the build picks](#a-latency-the-build-picks); the board's best ratio;
       and the rates its PLL can make near that estimate, apart from the estimates.
@@ -1600,7 +1592,7 @@ steps, which M7 doesn't wait for.
 16. **Later: a latency for any block** ([its section](#a-latency-for-any-block)).
     - The parser takes a block's START and END. `DECODE` and `WRITE_BACK` take execute's
       wrapper. If a critical path runs through `TRAP`, its pure decision is first split
-      from its CSR update, and phase 1's comparison is repeated.
+      from its CSR update, and [the reference comparison](#measuring-and-testing) is repeated.
     - The FSM core uses the block's `is_start` flag, and the staged core gets a stage of
       the block's own from the stage factory.
     - Letting the register read overlap a decode with a latency is a session of its own,

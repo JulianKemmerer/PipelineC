@@ -12,6 +12,8 @@ cycle runs one instruction through all of them:
     MEM  mem_stage    load or store through the data RAM or a device
     WB   wb_stage     the result mux; rd is written at the clock edge
 
+IF, ID and MEM call their memory between two functions of stage_logic.py.
+
 pypeline_riscv_guide.md#the-datapath maps the stages to the books' blocks and gives
 the differences from their figures; #core-and-device-port covers the memory map port
 and the halt, and #traps-and-csrs the trap unit. The PipelineC predecessor is
@@ -24,22 +26,9 @@ from pypeline import *
 
 from ram import make_ram
 from cpu.mem_map import AddressMap
-from cpu.mem_map_port import (
-    address_in_range,
-    mem_map_req_t,
-    mem_map_rsp_t,
-    region_offset,
-)
-from riscv import rv32i
-from riscv.rv32i import (
-    decode,
-    decoded_t,
-    execute,
-    imm_gen,
-    next_pc_mux,
-    reg_write_t,
-    result_mux,
-)
+from cpu.mem_map_port import mem_map_req_t, mem_map_rsp_t
+from riscv.rv32i import decoded_t, execute, next_pc_mux, reg_write_t, result_mux
+from riscv.stage_logic import id_out_t, if_out_t, make_rv32i_stage_logic
 from riscv.traps import make_trap_unit
 
 # Enable a tagged architectural trace in native and HDL simulation.
@@ -67,25 +56,9 @@ class pc_out_t(NamedTuple):
 
 
 @struct
-class if_out_t(NamedTuple):
-    pc: uint32_t  # the instruction's address, for the stages that need it
-    instr: uint32_t
-    pc_plus4: uint32_t
-    fetch_fault: uint1_t
-
-
-@struct
 class reg_file_out_t(NamedTuple):
     read_data1: uint32_t  # the value of register rs1
     read_data2: uint32_t  # the value of register rs2
-
-
-@struct
-class id_out_t(NamedTuple):
-    decoded: decoded_t  # the instruction's fields and control signals
-    imm: int32_t
-    read_data1: uint32_t
-    read_data2: uint32_t
 
 
 @struct
@@ -145,15 +118,7 @@ def make_rv32i_single_cycle_core(
         byte_write_enables=True,
         init=dmem_init,
     )
-    # A RAM's word index is bits hi:2 of the byte offset from its base; bits
-    # 1:0 pick the byte within the word.
-    imem_hi = 1 + len(imem.addr_t)
-    dmem_hi = 1 + len(dmem.addr_t)
-    # A power-of-two DMEM uses every index value, so any address can index it.
-    # Otherwise an address past the end needs guarding before it indexes the RAM.
-    full_index_range = (
-        layout.dmem_size > 4 and layout.dmem_size & (layout.dmem_size - 1) == 0
-    )
+    stages = make_rv32i_stage_logic(layout, with_traps, imem.addr_t, dmem.addr_t)
 
     @hw_func
     def pc_register(next_pc: uint32_t, halt_request: uint1_t) -> pc_out_t:
@@ -178,20 +143,9 @@ def make_rv32i_single_cycle_core(
     @hw_func
     def if_stage(pc: uint32_t) -> if_out_t:
         """IF: read the instruction at the PC, and compute PC + 4."""
-        offset: uint32_t = region_offset(addr=pc, base=reset_vector)
-        in_rom = address_in_range(addr=pc, base=reset_vector, last=layout.imem_last)
-        rom = imem(imem.p0_in_t(addr=offset[imem_hi:2], valid=1))
-        pc_plus4: uint32_t = pc + 4
-        rv: if_out_t
-        rv.pc = pc
-        rv.instr = rom.p0.rd_data
-        rv.pc_plus4 = pc_plus4
-        rv.fetch_fault = ~(in_rom & (pc[1:0] == 0))
-        if not with_traps:
-            sim_assert(
-                ~rv.fetch_fault, f"invalid fetch pc={hex(pc)} instr={hex(rv.instr)}"
-            )
-        return rv
+        request = stages.if_request(pc)
+        rom = imem(imem.p0_in_t(addr=request.index, valid=1))
+        return stages.if_answer(pc, request.fetch_fault, rom.p0.rd_data)
 
     @hw_func
     def register_file(
@@ -199,24 +153,22 @@ def make_rv32i_single_cycle_core(
     ) -> reg_file_out_t:
         """Read registers rs1 and rs2 (ID). Write register rd at the clock edge (WB).
 
-        Register x0 always reads zero and is never written. Reads see the
-        values from before this cycle's write. A halted core writes nothing.
+        Reads see the values from before this cycle's write.
         """
+        wr_en = stages.rd_write_enable(rd_write, running)
         ram = regs(
             p0=regs.p0_in_t(addr=rs1, valid=1),
             p1=regs.p1_in_t(addr=rs2, valid=1),
             p2=regs.p2_in_t(
                 addr=rd_write.rd,
                 wr_data=rd_write.write_data,
-                wr_en=running & rd_write.reg_write & (rd_write.rd != 0),
+                wr_en=wr_en,
                 valid=1,
             ),
         )
         rv: reg_file_out_t
-        if rs1 != 0:
-            rv.read_data1 = ram.p0.rd_data
-        if rs2 != 0:
-            rv.read_data2 = ram.p1.rd_data
+        rv.read_data1 = ram.p0.rd_data
+        rv.read_data2 = ram.p1.rd_data
         return rv
 
     @hw_func
@@ -227,18 +179,11 @@ def make_rv32i_single_cycle_core(
 
         `rd_write` is the final register write, which comes back from WB or the trap unit.
         """
-        rv: id_out_t
-        rv.decoded = decode(instr)
-        if not with_traps:
-            sim_assert(
-                ~rv.decoded.illegal_instruction,
-                f"illegal instruction pc={hex(pc)} instr={hex(instr)}",
-            )
-        rv.imm = imm_gen(instr)
-        regs_read = register_file(rv.decoded.rs1, rv.decoded.rs2, rd_write, running)
-        rv.read_data1 = regs_read.read_data1
-        rv.read_data2 = regs_read.read_data2
-        return rv
+        request = stages.id_request(pc, instr)
+        regs_read = register_file(
+            request.decoded.rs1, request.decoded.rs2, rd_write, running
+        )
+        return stages.id_answer(request, regs_read.read_data1, regs_read.read_data2)
 
     @hw_func
     def ex_stage(pc: uint32_t, pc_plus4: uint32_t, id_out: id_out_t) -> ex_out_t:
@@ -264,95 +209,24 @@ def make_rv32i_single_cycle_core(
         running: uint1_t,
         mem_map_rsp: mem_map_rsp_t,
     ) -> mem_out_t:
-        """MEM: load or store through the data RAM, or through the device.
-
-        Memory is 32 bits wide. A byte or halfword access uses some byte lanes
-        of the word at `address` with its low two bits cleared: a store
-        shifts its data and byte mask up to the lanes it writes, and a load
-        selects its lanes from the word it reads.
-        """
-        # Which bytes of the word: the decoder's mask moved up by the byte
-        # offset, and store data moved up by eight bits per byte of offset.
-        byte_offset = address[1:0]
-        mask = decoded.mem_byte_mask
-        lanes: uint4_t = mask << byte_offset
-        shift: uint5_t = concat(byte_offset, uint3_t(0))
-        lane_data: uint32_t = write_data << shift
-        # Natural alignment: a word at a multiple of 4, a halfword at an even
-        # address. mask[3] is set only for a word, mask[1] for a halfword or word.
-        aligned = ~((mask[3] & (byte_offset != 0)) | (mask[1] & address[0]))
-        in_ram = address_in_range(
-            addr=address, base=layout.dmem_base, last=layout.dmem_last
-        )
-        in_mmio = address_in_range(
-            addr=address, base=layout.mmio_base, last=layout.mmio_last
-        )
-
-        # The data RAM. The read address can change freely; only an aligned
-        # store inside the RAM, while the core runs, writes it.
-        ram_offset: uint32_t = region_offset(addr=address, base=layout.dmem_base)
-        index: dmem.addr_t = 0
-        if full_index_range:
-            index = ram_offset[dmem_hi:2]
-        elif in_ram:
-            index = ram_offset[dmem_hi:2]
-        ram_write: uint4_t = 0
-        if running & aligned & in_ram & decoded.mem_write:
-            ram_write = lanes
+        """MEM: load or store through the data RAM, or through the device."""
+        request = stages.mem_request(address, write_data, decoded, running)
         ram = dmem(
             dmem.p0_in_t(
-                addr=index,
-                wr_data=lane_data,
-                wr_en=uint_to_array_le(ram_write, 1),
+                addr=request.ram_index,
+                wr_data=request.lane_data,
+                wr_en=uint_to_array_le(request.ram_write, 1),
                 valid=1,
             )
         )
-
-        # The request goes to the caller each cycle. Only an aligned MMIO
-        # access while the core runs enables any byte lane.
-        device_write: uint4_t = 0
-        device_read: uint4_t = 0
-        if running & aligned & in_mmio:
-            if decoded.mem_write:
-                device_write = lanes
-            if decoded.mem_read:
-                device_read = lanes
+        answer = stages.mem_answer(
+            pc, address, decoded, running, request.access, ram.p0.rd_data, mem_map_rsp
+        )
         rv: mem_out_t
-        rv.mem_map_req = mem_map_req_t(
-            addr=concat(address[31:2], uint2_t(0)),
-            wr_data=lane_data,
-            wr_byte_ens=uint_to_array_le(device_write, 1),
-            rd_byte_ens=uint_to_array_le(device_read, 1),
-        )
-
-        rv.mem_out_of_range = (
-            running
-            & (decoded.mem_read | decoded.mem_write)
-            & ~(aligned & (in_ram | (in_mmio & mem_map_rsp.addr_is_mapped)))
-        )
-        rv.misaligned = running & ~aligned
-        if not with_traps:
-            sim_assert(
-                ~rv.mem_out_of_range,
-                f"bad data address={hex(address)} pc={hex(pc)}",
-            )
-        # A load picks its byte or halfword out of the word, then extends it
-        # to 32 bits with copies of its sign bit or with zeros.
-        word: uint32_t = mem_map_rsp.rd_data if in_mmio else ram.p0.rd_data
-        rv.read_data = word
-        match mask:
-            case rv32i.BYTE_MASK:
-                bytes_of_word: uint8_t[4] = uint_to_array_le(word, 8)
-                byte_val: uint8_t = bytes_of_word[byte_offset]
-                rv.read_data = byte_val
-                if decoded.mem_sign_extend:
-                    rv.read_data = int32_t(int8_t(byte_val))
-            case rv32i.HALF_MASK:
-                halves_of_word: uint16_t[2] = uint_to_array_le(word, 16)
-                half_val = halves_of_word[address[1]]
-                rv.read_data = half_val
-                if decoded.mem_sign_extend:
-                    rv.read_data = int32_t(int16_t(half_val))
+        rv.read_data = answer.read_data
+        rv.mem_out_of_range = answer.mem_out_of_range
+        rv.misaligned = answer.misaligned
+        rv.mem_map_req = request.mem_map_req
         return rv
 
     @hw_func
