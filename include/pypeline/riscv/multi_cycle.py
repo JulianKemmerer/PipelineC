@@ -10,6 +10,7 @@ from typing import NamedTuple
 from pypeline import *
 
 from cpu.mem_map_stream import make_mem_map_stream, mem_map_req_if_t, mem_map_resp_if_t
+from riscv.configurations import configuration_log
 from riscv.pipelined_unit import make_pipelined_unit
 from riscv.stage_logic import ex_unit, make_rv32i_stage_logic
 from riscv.traps import make_trap_unit
@@ -17,7 +18,9 @@ from stream.stream_ram import make_stream_ram
 
 
 def make_core_units(imem_init, dmem_init, table, layout, with_traps):
-    """Build the memories, execute, optional trap unit and pure stage logic."""
+    """Print the configuration and build memories, execute, optional trap and pure stage logic."""
+    # Show the bars and their hardware (pypeline_riscv_guide.md#cores-and-configurations).
+    print(configuration_log(table), flush=True)
     imem = make_stream_ram(
         uint32_t,
         layout.imem_size // 4,

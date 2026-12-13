@@ -5,7 +5,7 @@ The default core executes one little-endian RV32I instruction per clock. Set
 `-D CORE=staged` for the [multi-cycle staged core](#the-staged-core). The example top builds
 the C demo or a selected ISA test during design import. Start with the
 [example commands](../../../examples/pypeline/riscv/README.md).
-Select a multi-cycle table with `-D CORE_CONFIG=NAME` ([configurations](#cores-and-configurations)).
+Select a multi-cycle configuration with `-D CORE_CONFIG=NAME` ([configurations](#cores-and-configurations)).
 
 ## The datapath
 
@@ -225,8 +225,9 @@ See [Two coding styles](../../../docs/cpu_planning.md#two-coding-styles).
 [`make_rv32i_core`](cores.py) selects a core by name from `CORES`. The
 single-cycle core ignores the table; the multi-cycle cores use one from
 [`TABLES`](configurations.py). The counts below assume each unit answers at
-its fixed latency and a device answers at the data memory's latency. A device
-can answer sooner or stall longer.
+its fixed latency, including the data memory for load and store. The example map
+answers one cycle after it accepts a device request, independent of the data memory
+output registers. A device can answer sooner or stall longer.
 
 | Name | Configuration | Other | Load, store |
 |---|---|---:|---:|
@@ -244,6 +245,47 @@ Every top importing the example SoC accepts `-D CORE_CONFIG=NAME`, defaulting
 to `REGFILE_BRAM`. A non-default configuration requires `-D CORE=fsm` or
 `-D CORE=staged`. See [Configurations](../../../docs/cpu_planning.md#configurations)
 for the corresponding clock edges.
+
+Write a configuration as instruction lines in [`CONFIGURATIONS`](configurations.py).
+A line starts with `other:`, `load:` or `store:` (classes with identical lines
+can share a comma-separated label); blocks follow in order, and `|` marks a
+clock edge. A line without a colon continues the preceding line; blank lines and
+lines beginning with `#` are ignored. The two lines for `REGFILE_BRAM` are:
+
+```text
+other:       $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start EXE$end WRITE_BACK TRAP NEXT_PC $end
+load, store: $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start EXE$end MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC $end
+```
+
+Every instruction passes through fetch, decode, register read, execute,
+write-back, trap and next-PC; only loads and stores pass through memory. The
+bars become this hardware:
+
+| Place | Hardware |
+|---|---|
+| `FETCH$start` to `FETCH$end` | IMEM registered read and output registers |
+| `REG_RD$start` to `REG_RD$end` | Register file block RAM read and output registers |
+| `REG_RD$end` to `EXE$start` | Execute input register |
+| `EXE$start` to `EXE$end` | Execute pipeline latency |
+| `EXE$end` to `WRITE_BACK` or `MEM$start` | Execute output register, or register in front of data memory |
+| `MEM$start` to `MEM$end` | Data memory registered read and output registers |
+| `NEXT_PC` to `$end` | PC register |
+
+The [configuration checks](../../../docs/cpu_planning.md#configurations) explain
+which bars and combinations are allowed. Each multi-cycle build prints the
+normalized lines and the hardware they set, for example:
+
+```text
+Configuration REGFILE_BRAM: other 2 cycles, load and store 3
+  other:       $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start EXE$end WRITE_BACK TRAP NEXT_PC $end
+  load, store: $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start EXE$end MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC $end
+  FETCH$start | FETCH$end: the IMEM's registered read (imem_out_regs=0)
+  REG_RD$start | REG_RD$end: the register file's block RAM read (regfile_read_latency=1, regfile_out_regs=0)
+  MEM$start | MEM$end: the data memory's registered read (dmem_out_regs=0)
+```
+
+Add a named entry to `CONFIGURATIONS` to select it with `-D CORE_CONFIG=NAME`.
+A build that re-parses the design prints the block once per parse.
 
 In your own top design, bind the parameter as `CORE_STYLE = param("CORE", ...)`.
 A top-level `CORE` binding can shadow a generated stream RAM callable and stop

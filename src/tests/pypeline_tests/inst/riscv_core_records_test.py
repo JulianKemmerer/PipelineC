@@ -7,8 +7,9 @@ native and GHDL prints; fixture and example registrations also select each core.
 --native_only runs native alone and --config selects the table. The deadline uses
 the single-cycle run's cycles times the table's longest line, plus four cycles for
 startup. Blinky compares LED lines over a bounded run; the other programs compare
-instruction records. Later searches and qualification reuse this comparison
-(docs/cpu_planning.md#measuring-and-testing).
+instruction records. The printed configuration lines must describe the table.
+Later searches and the qualification of the winners reuse this comparison
+(docs/cpu_planning.md#measuring-and-testing, step 5).
 """
 
 import argparse
@@ -23,7 +24,7 @@ from _riscv_records import check_distances, compare_records, read_records, recor
 # Import the same cycle table as the example SoC.
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "include/pypeline"))
-from riscv.configurations import TABLES
+from riscv.configurations import TABLES, parse_configuration
 from cpu.mem_map import AddressMap
 
 # top.py pulses reset in cycle 0. Both cores launch their first fetch in cycle 1.
@@ -118,6 +119,9 @@ def check_core(core, program, out_dir, config="REGFILE_BRAM", native_only=False)
     )
     (out_dir / "single_cycle.log").write_text(reference.stdout)
     assert reference.returncode == 0, reference.stderr
+    assert not re.search(
+        r"^Configuration .*:", reference.stdout, re.MULTILINE
+    ), "single-cycle reference printed a configuration"
     if spec.lines is None:
         assert EXIT.search(
             reference.stdout
@@ -162,6 +166,15 @@ def check_core(core, program, out_dir, config="REGFILE_BRAM", native_only=False)
             print(run.stderr, file=sys.stderr)
     assert native_log.is_file(), f"no native log (comparison exited {run.returncode})"
     native = native_log.read_text()
+    # Check every printed block, including builds that re-import the design.
+    lines = native.splitlines()
+    headers = [i for i, line in enumerate(lines) if line.startswith("Configuration ")]
+    assert headers, f"{core} printed no configuration"
+    for i in headers:
+        assert lines[i].startswith(f"Configuration {config}:"), lines[i]
+        assert i + 2 < len(lines), "incomplete configuration block"
+        printed = "\n".join(line.strip() for line in lines[i + 1 : i + 3])
+        assert parse_configuration(config, printed) == table, printed
     actual = read_records(native)
     timing = TIMING.search(native)
     if timing:

@@ -4,7 +4,7 @@ A RISC-V CPU with instruction and data memories, memory-mapped devices and
 firmware written in C. The default core runs one RV32I instruction per clock cycle.
 Set `-D CORE=fsm` for the [FSM core](../../../include/pypeline/riscv/pypeline_riscv_guide.md#the-fsm-core)
 or `-D CORE=staged` for the [staged core](../../../include/pypeline/riscv/pypeline_riscv_guide.md#the-staged-core).
-Choose its clock-edge table with `-D CORE_CONFIG=NAME` ([configurations](../../../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations)).
+Choose its configuration with `-D CORE_CONFIG=NAME` ([configurations](../../../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations)).
 Build
 [`top.py`](top.py) to run this design. It exposes reset, GPIO, UART and a
 `passed` pin for simulation or synthesis. [`hardware/soc.py`](hardware/soc.py)

@@ -33,7 +33,7 @@ def get_tests() -> list:
         ),
         # Compare only the instruction fields used by each kind of RV32I record.
         Test("riscv_records_test", "unit", [INST_DIR / "riscv_records_test.py"]),
-        # Named cycle tables and the duplicate-bar diagnostic.
+        # Parser checks, named configurations and the configuration log text.
         Test(
             "riscv_configurations_test",
             "unit",

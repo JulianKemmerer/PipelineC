@@ -23,7 +23,7 @@ from _riscv_records import read_records, record_cycles
 # Use the repo's driver and board examples.
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "include/pypeline"))
-from riscv.configurations import REGFILE_BRAM
+from riscv.configurations import TABLES
 
 # Allow about four times the longer --run all simulation, including reset.
 MAX_CYCLES = 800
@@ -90,7 +90,9 @@ def run_top(board, cycles, out_dir, defines):
 
 def check_capacity(board_name, core, out_dir):
     board = BOARDS[board_name]
-    longest_line = 1 if core == "single_cycle" else REGFILE_BRAM.cycles_per_instruction
+    longest_line = (
+        1 if core == "single_cycle" else TABLES["REGFILE_BRAM"].cycles_per_instruction
+    )
     run = run_top(
         board,
         MAX_CYCLES * longest_line,

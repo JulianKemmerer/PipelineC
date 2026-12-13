@@ -540,7 +540,7 @@ The registers a configuration can add, where their bars go, and who pays for eac
   `$start` and its `$end`, as execute's do.
 
 Some configurations, in cycles per instruction. The [guide](../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations)
-lists all named tables.
+lists all named configurations.
 
 | Name | Configuration | Other | Load, store |
 |---|---|---|---|
@@ -603,22 +603,21 @@ while each bar stands for specific hardware: a register, or a cycle of a unit's 
 Setting those registers one by one would take knowing the design, and keeping them
 consistent by hand.
 
-- **The build fills one table from the lines,** and that table is all a core reads: for
-  each place between two blocks, the classes whose line has a bar there, and each unit's
-  latency. The build log prints the lines, normalized, beside the hardware each bar
-  becomes: a register, named, or a cycle of a unit's latency.
-- **The table comes first, the parser later.** Both cores use the hand-filled
-  `CoreTable` in [`configurations.py`](../include/pypeline/riscv/configurations.py).
-  The parser is written once the first configurations work in both, and fills the
-  same table from the lines.
+- **The parser fills one table from the lines.** `parse_configuration` in
+  [`configurations.py`](../include/pypeline/riscv/configurations.py) fills a `CoreTable`,
+  which is all a core reads: each register place and each unit's latency. Each multi-cycle
+  core build prints the [normalized lines and their hardware](../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations).
 - **Execute's input and output registers come from the lines too.** Execute's wrapper
   takes its input register when every line has a bar right before `EXE$start`, and its
   output register when every line has one right after `EXE$end`. With
   [boundary registers](pypeline_guide.md#boundary-registers-around-an-auto_pipelined-call)
   around the `AUTO_PIPELINE` call, they are a knob of their own in the search for the most
   instructions per second, beside its latency.
-- **The checks,** each with an error that quotes the line:
+- **The checks,** with an error quoting the relevant lines or naming a missing class:
   - every class has exactly one line;
+  - bars go only where a register in the table above or a unit latency goes, with at
+    most one at each place outside a unit;
+  - load and store have the same bars;
   - each line lists the blocks of the classes it names, in order, between `$start`
     and `$end`;
   - outside the span from `EXE$end` to `WRITE_BACK`, every line has the same bars;
@@ -629,7 +628,8 @@ consistent by hand.
   - a unit's latency is the same on every line that uses it;
   - each memory's own latency lies between its `$start` and `$end` on every line that uses
     it, a store's included, such as the bar at a block RAM data memory.
-- **Each configuration has a name:** `TABLES` holds the named tables, and
+- **Each configuration has a name:** `CONFIGURATIONS` holds the lines, `TABLES`
+  holds the parsed tables, and
   `-D CORE_CONFIG=NAME` picks one for each board top.
 
 ### Bars on only some lines
@@ -1141,8 +1141,8 @@ instruction in and out, and its unit's request and answer:
 ### When an instruction finishes
 
 The two cores must agree on when an instruction is finished, even where a short program
-can't tell them apart. Both settle it before the configuration parser is written, in the
-single-cycle core's order, whatever the names on the lines:
+can't tell them apart. Both settle it in the single-cycle core's order, whatever the
+names on the lines:
 
 1. **Candidates first.** `WRITE_BACK`'s result mux gives the candidate register write,
    and its [`next_pc_mux`](../include/pypeline/riscv/rv32i.py) the candidate next PC. The
@@ -1272,8 +1272,8 @@ See [The single-cycle system](#the-single-cycle-system).
   [`multi_cycle.py`](../include/pypeline/riscv/multi_cycle.py),
   [`configurations.py`](../include/pypeline/riscv/configurations.py) and the common
   [`trace.py`](../include/pypeline/riscv/trace.py) live in `include/pypeline/riscv/`,
-  beside `single_cycle.py` and `pipelined_unit.py`. The configuration parser goes there
-  too. The library guide presents the cores as examples of the two styles.
+  beside `single_cycle.py` and `pipelined_unit.py`. `configurations.py` holds the
+  configuration parser. The library guide presents the cores as examples of the two styles.
 
 ### Measuring and testing
 
@@ -1360,7 +1360,7 @@ See [The single-cycle system](#the-single-cycle-system).
   [Configurations tried](#configurations-tried). Each board's best ratio answers goal 2,
   and each style's best configuration that meets the pin clock answers goal 1.
 - **With each number, what it was measured on:** the revision, the top, the style, the
-  normalized lines, the part, the tools, the timing stage (synthesis or routed), the
+  [normalized lines](../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations), the part, the tools, the timing stage (synthesis or routed), the
   constraints, the seed, the firmware image's hash, the map, traps on or off, the memory
   sizes and the report mode. Also the limiting path and each memory's resources.
   Failures and timeouts are recorded too.
@@ -1588,18 +1588,6 @@ design text above that no later phase uses.
 
 Every phase below is M6, and M7 starts after the last.
 
-9. **Write the configuration parser** ([Configurations](#configurations)).
-   - It turns a configuration's lines, written with the `$start` and `$end` names of
-     [Where the clock edges fall](#where-the-clock-edges-fall), into a `CoreTable`,
-     replacing the hand-filled tables, with each check an error that quotes the line, and
-     execute's input and output registers taken from the lines. The build log prints the
-     normalized lines beside the hardware each bar becomes.
-   - The named configurations become lines. Before the hand-filled tables go, each named
-     configuration's lines give its table exactly. The tables' comments, which write the
-     lines with the old names (`INST_START`, `FETCH_END`), go with them.
-   - Tests: a unit test with a case per check, each error quoting its line, the shapes
-     [Bars on only some lines](#bars-on-only-some-lines) rejects included, and the tables
-     of two named configurations; and the log's lines in one native run per core.
 10. **Check phases 1 to 9, and the user reviews the code.**
     - Before the searches build on them, one session rereads what phases 1 to 9 left:
       the two cores, the units and stage logic they share, the parser, the fixtures and
@@ -1669,6 +1657,8 @@ Every phase below is M6, and M7 starts after the last.
       [a latency the build picks](#a-latency-the-build-picks); each board's best ratio;
       and the rates its PLL can make near that estimate, apart from the estimates.
 14. **A latency the build picks** ([its section](#a-latency-the-build-picks)).
+    - Sweep passes re-parse the design, and the configuration log prints once per parse;
+      make it print once per build.
     - The parser takes `EXE$start * EXE$end`. A build fills in the bars from its
       `latency_profile.json`, checked against the request-to-answer cycles of a
       simulation of the built hardware.
