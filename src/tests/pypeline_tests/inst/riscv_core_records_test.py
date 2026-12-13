@@ -1,9 +1,9 @@
-"""Compare FSM and single-cycle instruction records and the FSM cycle distances.
+"""Compare each multi-cycle core with single-cycle records and table cycle distances.
 
-riscv_fsm_ld_st_records and riscv_fsm_traps_records also compare the FSM's
-native and GHDL prints cycle by cycle. The deadline uses the single-cycle run's
-cycles times REGFILE_BRAM's longest line, plus four cycles for startup.
-The staged core and further configurations reuse this cross-core comparison
+The riscv_fsm_{ld_st,traps}_records and riscv_staged_{ld_st,traps}_records
+registrations also compare native and GHDL prints cycle by cycle. The deadline
+uses the single-cycle run's cycles times REGFILE_BRAM's longest line, plus
+four cycles for startup. Phases 7, 8 and 14 reuse the comparison
 (docs/cpu_planning.md#measuring-and-testing).
 """
 
@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "include/pypeline"))
 from riscv.configurations import REGFILE_BRAM
 
-# top.py pulses reset in cycle 0. The FSM launches its first fetch in cycle 1.
+# top.py pulses reset in cycle 0. Both cores launch their first fetch in cycle 1.
 RESET_CYCLES = 1
 # The two programs use the same ELFs in both cores.
 PROGRAMS = {
@@ -32,7 +32,7 @@ TIMING = re.compile(r"^(\d+) cycles in .+$", re.MULTILINE)
 EXIT = re.compile(r"\bTOHOST code=1\b")
 
 
-def check_core(program, out_dir):
+def check_core(core, program, out_dir):
     out_dir.mkdir(parents=True, exist_ok=True)
     args = [
         sys.executable,
@@ -67,31 +67,31 @@ def check_core(program, out_dir):
         [
             *args,
             "-D",
-            "CORE=fsm",
+            f"CORE={core}",
             "-D",
             f"MAX_CYCLES={bound}",
             "--out_dir",
-            out_dir / "fsm",
+            out_dir / core,
         ]
     )
-    native_log = out_dir / "fsm/native.log"
+    native_log = out_dir / core / "native.log"
     assert native_log.is_file(), f"no native log (comparison exited {run.returncode})"
     native = native_log.read_text()
     actual = read_records(native)
     timing = TIMING.search(native)
     if timing:
-        print(f"FSM: {len(actual)} records, {timing[0]}", flush=True)
+        print(f"{core}: {len(actual)} records, {timing[0]}", flush=True)
     # A wrong write can also make firmware fail. Show its first differing record.
     compare_records(expected, actual)
-    assert run.returncode == 0, f"FSM native/GHDL comparison exited {run.returncode}"
-    assert timing, "FSM run has no native timing line"
+    assert run.returncode == 0, f"{core} native/GHDL comparison exited {run.returncode}"
+    assert timing, f"{core} run has no native timing line"
 
     assert len(EXIT.findall(native)) == 1, "expected one successful TOHOST line"
     assert actual[-1].opcode == 0x23, "final instruction is not the exit store"
     assert actual[-1].fields["pc"] == expected[-1].fields["pc"]
     assert actual[-1].fields["addr"] == "80000000"
     cycles = record_cycles(native)
-    assert len(cycles) == len(actual), "FSM records without cycles"
+    assert len(cycles) == len(actual), f"{core} records without cycles"
     assert (
         cycles[-1] == int(timing[1]) - 1
     ), "exit did not end on the last resolve cycle"
@@ -112,6 +112,7 @@ def check_core(program, out_dir):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out_dir", type=Path, required=True)
+    parser.add_argument("--core", choices=("fsm", "staged"), required=True)
     parser.add_argument("--program", choices=PROGRAMS, required=True)
     options = parser.parse_args()
-    check_core(options.program, options.out_dir)
+    check_core(options.core, options.program, options.out_dir)

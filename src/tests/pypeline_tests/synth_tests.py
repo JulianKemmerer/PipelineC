@@ -329,28 +329,29 @@ def get_tests() -> list:
             requires=[riscv_gcc],
         )
     )
-    # Fit the FSM core and the capacity program's full memories on the UP5K.
-    tests.append(
-        _synth_test(
-            "riscv_measure_pico_ice_fsm",
-            [
-                EXAMPLES_PYPELINE_DIR / "pico_ice/riscv/measure_top.py",
-                "--comb",
-                "-D",
-                "CORE=fsm",
-                "-D",
-                "PROGRAM=software/capacity.c",
-                "-D",
-                "WITH_TRAPS=0",
-                "-D",
-                "IMEM_SIZE=4096",
-                "-D",
-                "DMEM_SIZE=2048",
-            ],
-            OPEN_TOOLS,
-            requires=[riscv_gcc],
+    # Check each multi-cycle core with the capacity program and full memories on the UP5K.
+    for core in ("fsm", "staged"):
+        tests.append(
+            _synth_test(
+                f"riscv_measure_pico_ice_{core}",
+                [
+                    EXAMPLES_PYPELINE_DIR / "pico_ice/riscv/measure_top.py",
+                    "--comb",
+                    "-D",
+                    f"CORE={core}",
+                    "-D",
+                    "PROGRAM=software/capacity.c",
+                    "-D",
+                    "WITH_TRAPS=0",
+                    "-D",
+                    "IMEM_SIZE=4096",
+                    "-D",
+                    "DMEM_SIZE=2048",
+                ],
+                OPEN_TOOLS,
+                requires=[riscv_gcc],
+            )
         )
-    )
     # End-to-end combinational sky130 timing, including both initialized memories.
     # The trap build runs the traps demo, whose CSR accesses keep the trap unit.
     for name, extra_args in (

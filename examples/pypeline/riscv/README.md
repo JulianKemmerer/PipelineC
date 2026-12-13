@@ -2,7 +2,8 @@
 
 A RISC-V CPU with instruction and data memories, memory-mapped devices and
 firmware written in C. The default core runs one RV32I instruction per clock cycle.
-Set `-D CORE=fsm` for the [multi-cycle core](../../../include/pypeline/riscv/pypeline_riscv_guide.md#the-fsm-core).
+Set `-D CORE=fsm` for the [FSM core](../../../include/pypeline/riscv/pypeline_riscv_guide.md#the-fsm-core)
+or `-D CORE=staged` for the [staged core](../../../include/pypeline/riscv/pypeline_riscv_guide.md#the-staged-core).
 Build
 [`top.py`](top.py) to run this design. It exposes reset, GPIO, UART and a
 `passed` pin for simulation or synthesis. [`hardware/soc.py`](hardware/soc.py)
@@ -113,8 +114,8 @@ address, and the single-cycle core runs it in one clock cycle:
 A load such as blinky's `mm_clock->cpu_clock` takes the same path to the map. The
 device answers in the same cycle with `mem_map_rsp`, whose read data `mem_answer`
 uses in place of the RAM's, and `result_mux` writes the value to `rd`. An address in
-the data RAM's region reads or writes the RAM instead. The FSM core uses the same
-address and lane logic, sends a stream request to the RAM or the map, and waits for its
+the data RAM's region reads or writes the RAM instead. Both multi-cycle cores use the same
+address and lane logic, send a stream request to the RAM or the map, and wait for its
 answer. The CPU guide describes the
 [register kinds](../../../include/pypeline/riscv/pypeline_riscv_guide.md#memory-map)
 and the [generated header](../../../include/pypeline/riscv/pypeline_riscv_guide.md#c-header).
@@ -170,7 +171,7 @@ These commands use the repository copy. Substitute the path to your own
 | Checksum demo in GHDL | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --cocotb --ghdl --run all --out_dir "$OUT/ghdl"` |
 | Checksum demo on a core without traps (ECALL and EBREAK halt) | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D WITH_TRAPS=0 --out_dir "$OUT/no-traps"` |
 | ECALL through a C trap handler | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=software/traps.c --out_dir "$OUT/traps"` |
-| ECALL on the multi-cycle FSM core | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D CORE=fsm -D PROGRAM=software/traps.c --out_dir "$OUT/traps-fsm"` |
+| ECALL on the multi-cycle FSM core | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D CORE=fsm -D PROGRAM=software/traps.c --out_dir "$OUT/traps-fsm"`. Use `-D CORE=staged` and a separate output directory for the same demo on the staged core |
 | LED blinky in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run 160 -D PROGRAM=gpio/software/blinky.c -D BLINK_CYCLES=32 --out_dir "$OUT/blinky"` |
 | MMIO population count | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=compute/software/compute.c --out_dir "$OUT/compute"` |
 | FIFO loopback | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=fifo_loopback/software/loopback.c --out_dir "$OUT/loopback"` |

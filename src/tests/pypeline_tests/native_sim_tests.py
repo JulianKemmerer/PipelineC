@@ -1002,22 +1002,23 @@ def get_tests() -> list:
             requires=[riscv_gcc],
         )
     )
-    # The FSM core reaches both memory ends and reports its separate retirement count.
-    tests.append(
-        Test(
-            "riscv_measure_pico_ice_fsm_sim",
-            "native_sim",
-            [
-                INST_DIR / "riscv_measure_top_test.py",
-                "--board",
-                "pico_ice",
-                "--core",
-                "fsm",
-            ],
-            needs_out_dir=True,
-            requires=[riscv_gcc],
+    # Each multi-cycle core reaches both memory ends and reports its retirement count.
+    for core in ("fsm", "staged"):
+        tests.append(
+            Test(
+                f"riscv_measure_pico_ice_{core}_sim",
+                "native_sim",
+                [
+                    INST_DIR / "riscv_measure_top_test.py",
+                    "--board",
+                    "pico_ice",
+                    "--core",
+                    core,
+                ],
+                needs_out_dir=True,
+                requires=[riscv_gcc],
+            )
         )
-    )
     # The measurement top's size diagnostic names the required and given sizes.
     tests.append(
         Test(

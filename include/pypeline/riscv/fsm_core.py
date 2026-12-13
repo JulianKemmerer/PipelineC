@@ -11,22 +11,18 @@ from pypeline import *
 
 from cpu.mem_map import AddressMap
 from cpu.mem_map_port import mem_map_rsp_t
-from cpu.mem_map_stream import make_mem_map_stream, mem_map_req_if_t, mem_map_resp_if_t
-from riscv.pipelined_unit import make_pipelined_unit
+from cpu.mem_map_stream import mem_map_req_if_t, mem_map_resp_if_t
+from riscv.multi_cycle import make_core_units, make_mapped_core
 from riscv.rv32i import next_pc_mux, reg_write_t, result_mux
 from riscv.stage_logic import (
     ex_request_t,
-    ex_unit,
     id_out_t,
     id_request_t,
     if_out_t,
-    make_rv32i_stage_logic,
     mem_access_t,
     mem_answer_t,
 )
 from riscv.trace import RISCV_TRACE, trace_instruction, trace_trap
-from riscv.traps import make_trap_unit
-from stream.stream_ram import make_stream_ram
 
 
 @enum
@@ -65,41 +61,19 @@ def make_rv32i_fsm_core(
     """Return a core with stream device ports, or wrap the ports around a memory map.
 
     The table sets the units' latencies and any cycle between two blocks.
+    multi_cycle.py supplies the units and the optional memory-map wrapper.
     The caller's reset_registers="all" resets the controller and pending transfers.
     """
     reset_vector = layout.imem_base
     mem_front_bar = table.mem_front_bar
     pc_register = table.pc_register
-    imem = make_stream_ram(
-        uint32_t,
-        layout.imem_size // 4,
-        ports=("r",),
-        read_latency=1,
-        out_regs=table.imem_out_regs,
-        init=imem_init,
-    )
-    regs = make_stream_ram(
-        uint32_t,
-        32,
-        ports=("r", "r", "w"),
-        read_latency=table.regfile_read_latency,
-        out_regs=table.regfile_out_regs,
-    )
-    dmem = make_stream_ram(
-        uint32_t,
-        layout.dmem_size // 4,
-        ports=("rw",),
-        read_latency=1,
-        out_regs=table.dmem_out_regs,
-        init=dmem_init,
-        byte_write_enables=True,
-    )
-    execute_unit = make_pipelined_unit(
-        ex_unit, table.exe_latency, table.exe_input_reg, table.exe_output_reg
-    )
-    if with_traps:
-        trap_unit = make_trap_unit(reset_vector)
-    stages = make_rv32i_stage_logic(layout, with_traps, imem.addr_t, dmem.addr_t)
+    units = make_core_units(imem_init, dmem_init, table, layout, with_traps)
+    imem = units.imem
+    regs = units.regs
+    dmem = units.dmem
+    execute_unit = units.execute
+    trap_unit = units.trap_unit
+    stages = units.stages
 
     @hw_func
     def fsm_core(
@@ -368,36 +342,4 @@ def make_rv32i_fsm_core(
     if mem_map is None:
         return fsm_core
 
-    map_stream = make_mem_map_stream(mem_map)
-
-    @struct
-    class riscv_mapped_out_t(NamedTuple):
-        halt: uint1_t
-        resolved: uint1_t
-        retired: uint1_t
-        pc: uint32_t
-        illegal_instruction: uint1_t
-        mem_out_of_range: uint1_t
-        mem_map_outputs: mem_map.outputs_t
-
-    @hw_func
-    def mapped_core(mem_map_inputs: mem_map.inputs_t) -> riscv_mapped_out_t:
-        req_ready: Feedback[uint1_t]
-        answer: Feedback[mem_map_resp_if_t.stream_t]
-        cpu = fsm_core(
-            mem_map_req_if_t.fb_t(req_ready), mem_map_resp_if_t.fwd_t(answer)
-        )
-        mapped = map_stream(cpu.mem_map_req_if, cpu.mem_map_resp_if, mem_map_inputs)
-        req_ready = mapped.req_if.ready
-        answer = mapped.resp_if.stream
-        return riscv_mapped_out_t(
-            cpu.halt,
-            cpu.resolved,
-            cpu.retired,
-            cpu.pc,
-            cpu.illegal_instruction,
-            cpu.mem_out_of_range,
-            mapped.mem_map_outputs,
-        )
-
-    return mapped_core
+    return make_mapped_core(fsm_core, mem_map)

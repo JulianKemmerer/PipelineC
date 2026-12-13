@@ -318,8 +318,8 @@ StreamSoC's CPU needs more:
   (357 lines) at 62.5 MHz. The single-cycle core's estimate on the Arty is below that
   ([baselines](cpu_planning.md#single-cycle-baselines)).
   [M6](cpu_planning.md#m6-multi-cycle-cores-at-the-boards-pin-clocks) has an
-  [FSM core](../include/pypeline/riscv/fsm_core.py) in the same style. The staged
-  core is planned under [Phases](cpu_planning.md#phases).
+  [FSM core](../include/pypeline/riscv/fsm_core.py) in the same style and a
+  [staged core](../include/pypeline/riscv/staged_core.py) using the same units.
 - **Memories that read on a clock edge.** StreamSoC's 64 KiB instruction ROM and 32 KiB
   of data RAM are block RAM. They use `mem_decl.h`'s registered-read memories, which a
   multi-cycle core fits. The single-cycle core's memories read combinationally.
@@ -330,9 +330,8 @@ StreamSoC's CPU needs more:
   audio descriptors) and through async flags, synchronized where they are read
   (`cam_init_done`, `cam_frame_size_valid`). In Pypeline those are `Fifo[T]` ends and
   `Wire[T, ASYNC]` wires, used on the CPU clock by the `@MAIN` that connects the map.
-- **Build cost:** see the FSM measurements under
-  [Builds and their cost](cpu_planning.md#measuring-and-testing). The staged equivalent
-  still needs measurements.
+- **Build cost:** see the measurements for both styles under
+  [Builds and their cost](cpu_planning.md#measuring-and-testing).
 
 ## 5. Dataflow device libraries
 

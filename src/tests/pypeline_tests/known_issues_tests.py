@@ -90,6 +90,19 @@ def get_tests() -> list:
             needs_out_dir=True,
             expect_fail=True,
         ),
+        # A design global overrides a generated module's identically named callee.
+        Test(
+            "top_global_shadows_library_known_issue",
+            "known_issues",
+            [
+                PYPELINEC,
+                INST_DIR / "top_global_shadows_library_design.py",
+                "--comb",
+                "--no_synth",
+            ],
+            needs_out_dir=True,
+            expect_fail=True,
+        ),
         # A hyphen survives in the sim-control entity's generated name.
         Test(
             "sim_control_hyphen_known_issue",

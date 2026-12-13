@@ -247,17 +247,18 @@ the example's local imports and programs come with the copy. Running the example
 in place does not exercise the copy.
 
 The RISC-V trace comparisons depend on call order at the bus join (working
-tree based on `4e285e27`). The default `make_tohost_device` ends both
+tree based on `e02b624e`). The default `make_tohost_device` ends both
 simulations at the end of the exit-store cycle. The single-cycle core's datapath prints
 the instruction and CSR trace
 before the core's memory map, or a top that joins its own device, invokes the
 device. Any additional tagged prints from the top must account for the exit
 cycle. The comparison harness checks both simulator exit codes and compares
 tagged lines within each cycle.
-The FSM core prints its record in the resolve cycle, after the device
-access. The resolve-timed mailbox prints its exit in that same cycle. For
-`traps.c`, native prints the instruction first and GHDL prints the mailbox
-first. The cycle comparator sorts the tagged lines before comparing them.
+Both multi-cycle cores print their records in the resolve cycle, after the
+device access. The resolve-timed mailbox prints its exit in that same cycle.
+For `traps.c` on either core, native prints the instruction first and GHDL prints
+the mailbox first. The cycle comparator sorts the tagged lines before comparing
+them.
 `_riscv_records.py` compares only instruction records across cores, and omits
 device messages, whose cycles can move with the access.
 With `end_at_resolve=True`, cycle-by-cycle agreement alone would also pass if

@@ -2628,19 +2628,20 @@ Python wrapper registered as `native_sim:riscv_console_print_test`. It runs
 top's `PROGRAM=console/software/hello.c` natively, and compares the lines printed during the cycles
 with the expected text.
 
-### inst/riscv_fsm_core_test.py
+### inst/riscv_core_records_test.py
 
-Python wrapper registered as `native_vs_vhdl_sim:riscv_fsm_ld_st_records` and
-`native_vs_vhdl_sim:riscv_fsm_traps_records`. Each compares the FSM's native
-and GHDL traces cycle by cycle, then compares the finished instructions with a
-native single-cycle reference. The cycle-distance check and the last-record
-check cover early or late fetch and a simulation ending before the exit store resolves.
+Python wrapper registered in `native_vs_vhdl_sim` as `riscv_fsm_ld_st_records`,
+`riscv_fsm_traps_records`, `riscv_staged_ld_st_records` and `riscv_staged_traps_records`.
+Each compares the selected core's native and GHDL traces cycle by cycle, then
+compares the finished instructions with a native single-cycle reference. The
+cycle-distance and last-record checks cover early or late fetch and a
+simulation ending before the exit store resolves.
 
 ### inst/riscv_measure_top_test.py
 
 Python wrapper registered as `native_sim:riscv_measure_arty_sim`,
-`native_sim:riscv_measure_pico_ice_sim`, `native_sim:riscv_measure_pico_ice_fsm_sim`
-and `native_sim:riscv_measure_top_params_test`.
+`native_sim:riscv_measure_pico_ice_sim`, `native_sim:riscv_measure_pico_ice_fsm_sim`,
+`native_sim:riscv_measure_pico_ice_staged_sim` and `native_sim:riscv_measure_top_params_test`.
 Each board run selects a core and checks the successful exit, retirement count and trace accesses
 to the last IMEM word and the last DMEM word and its half-size alias. The
 parameter check requires the Arty top to report its required and supplied IMEM
@@ -2698,7 +2699,8 @@ compiler.
 
 ### inst/riscv_stalled_load_test.py
 
-Hardware fixture registered as `native_vs_vhdl_sim:riscv_stalled_load_test`.
+Hardware fixture registered in `native_vs_vhdl_sim` as `riscv_stalled_load_test`
+for the FSM and `riscv_stalled_load_staged` for the staged core.
 `riscv_stalled_load_design.S` reads a device that stalls acceptance and delays
 its answer. The fixture checks the load PC, held request, single acceptance,
 answer-cycle resolve and the exit store's value.
@@ -3504,6 +3506,8 @@ Added:
 - `riscv_measure_pico_ice_fsm` (`synth_open_tools`)
 - `riscv_measure_pico_ice_fsm_sim` (`native_sim`)
 - `riscv_measure_pico_ice_sim` (`native_sim`)
+- `riscv_measure_pico_ice_staged` (`synth_open_tools`)
+- `riscv_measure_pico_ice_staged_sim` (`native_sim`)
 - `riscv_measure_top_params_test` (`native_sim`)
 - `riscv_mem_map_stream_test` (`native_vs_vhdl_sim`)
 - `riscv_pipelined_unit_late_take_test` (`native_sim`)
@@ -3512,6 +3516,9 @@ Added:
 - `riscv_report_retired_test` (`native_sim`)
 - `riscv_report_uart_test` (`native_vs_vhdl_sim`)
 - `riscv_report_vga_test` (`native_sim`)
+- `riscv_staged_ld_st_records` (`native_vs_vhdl_sim`)
+- `riscv_staged_traps_records` (`native_vs_vhdl_sim`)
+- `riscv_stalled_load_staged` (`native_vs_vhdl_sim`)
 - `riscv_stalled_load_test` (`native_vs_vhdl_sim`)
 - `scoped_registration_id_reuse_known_issue` (`known_issues`; #436)
 - `sim_assert_fail_print_test` (`build_report_device_models`)
@@ -3524,6 +3531,7 @@ Added:
 - `stateful_operator_known_issue` (`known_issues`)
 - `stateless_caller_sim_state_loose_test` (`native_sim`)
 - `stateless_caller_sim_state_test_comb` (`native_vs_vhdl_sim`)
+- `top_global_shadows_library_known_issue` (`known_issues`)
 - `top_level_reader_order_test` (`build_report_device_models`)
 - `verilator_run_all_known_issue` (`known_issues`)
 

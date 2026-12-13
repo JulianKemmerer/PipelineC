@@ -1,6 +1,6 @@
 """The SoC: an RV32I core with its memory map, devices and firmware.
 
-Every top imports this module. CORE selects the single-cycle or multi-cycle FSM core.
+Every top imports this module. CORE selects the single-cycle, FSM or staged core.
 The example's README.md describes its files
 (README.md#the-examples-files), how to add a device (README.md#adding-a-device) and
 the programs that PROGRAM, ISA_TEST and FIRMWARE select (README.md#programs).
@@ -24,6 +24,7 @@ from riscv.isa_tests import (
     TRAP_ISA_TESTS,
 )
 from riscv.single_cycle import make_rv32i_single_cycle_core
+from riscv.staged_core import make_rv32i_staged_core
 from riscv.tohost import make_tohost_device
 
 # This example's devices
@@ -48,8 +49,8 @@ WITH_TRAPS = param("WITH_TRAPS", True, help="Enable machine-mode traps and CSRs"
 CORE = param(
     "CORE",
     "single_cycle",
-    choices=("single_cycle", "fsm"),
-    help="RV32I core implementation",
+    choices=("single_cycle", "fsm", "staged"),
+    help="RV32I core implementation (single-cycle, multi-cycle FSM or multi-cycle staged)",
 )
 # Default instruction memory bytes: the C demo's, or an ISA test's, which the
 # physical test environment's prologue and trap vector make longer.
@@ -127,9 +128,13 @@ elif ISA_TEST:
 else:
     fw = firmware.build((program_source,), layout, with_traps=WITH_TRAPS, mem_map=mm)
 
-# The CPU: the selected core, its memories holding the firmware, and the memory map.
+# The CPU: one single-cycle or two multi-cycle styles, with the same firmware and map.
 if CORE == "fsm":
     core = make_rv32i_fsm_core(
+        fw.imem_init, fw.dmem_init, REGFILE_BRAM, layout, WITH_TRAPS, mem_map
+    )
+elif CORE == "staged":
+    core = make_rv32i_staged_core(
         fw.imem_init, fw.dmem_init, REGFILE_BRAM, layout, WITH_TRAPS, mem_map
     )
 else:
@@ -169,7 +174,7 @@ def core_main():
         mem_map_inputs.tohost.resolved = resolved
 
     # The single-cycle core runs one instruction per cycle, with any MMIO access
-    # in that cycle. The FSM core waits for the map adapter's answer.
+    # in that cycle. A multi-cycle core waits for the map adapter's answer.
     cpu = core(mem_map_inputs)
     if CORE != "single_cycle":
         resolved = cpu.resolved

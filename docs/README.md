@@ -120,9 +120,9 @@ end top;
   simulators, synthesis backends, and installing them.
 * The [examples/pypeline](../examples/pypeline) directory has more example code, among
   it a [RISC-V project you can copy](../examples/pypeline/riscv/README.md#copy-and-run) that runs C
-  firmware and upstream ISA tests, with a UART console and optional machine-mode
-  traps and CSRs. Devices keep their hardware, pins and programs in their own
-  directories.
+  firmware and upstream ISA tests on single-cycle, FSM or staged cores, with a UART
+  console and optional machine-mode traps and CSRs. Devices keep their hardware,
+  pins and programs in their own directories.
 * Coming from the C front end? See [`docs/pipelinec_to_pypeline.md`](pipelinec_to_pypeline.md)
   for a pattern-by-pattern translation reference.
 

@@ -747,38 +747,50 @@ def get_tests() -> list:
             requires=["ghdl"],
         )
     )
-    # Check both trap options against single-cycle records and FSM cycle distances.
-    # ld_st takes about 1,350 s alone, with 927 resolved instructions on each core.
-    for program in ("ld_st", "traps"):
+    # Compare both multi-cycle cores with the reference, including trap records and resolve cycles.
+    # ld_st takes about 1,350 s on the FSM and 3,952 s on the staged core when run alone.
+    for core in ("fsm", "staged"):
+        for program in ("ld_st", "traps"):
+            tests.append(
+                Test(
+                    f"riscv_{core}_{program}_records",
+                    "native_vs_vhdl_sim",
+                    [
+                        INST_DIR / "riscv_core_records_test.py",
+                        "--core",
+                        core,
+                        "--program",
+                        program,
+                    ],
+                    needs_out_dir=True,
+                    requires=[riscv_gcc, "ghdl"],
+                    long_pole=program == "ld_st",
+                )
+            )
+    # Hold the device request's ready and delay its answer on each multi-cycle core.
+    for name, core_args in (
+        ("riscv_stalled_load_test", []),
+        ("riscv_stalled_load_staged", ["-D", "CORE=staged"]),
+    ):
         tests.append(
             Test(
-                f"riscv_fsm_{program}_records",
+                name,
                 "native_vs_vhdl_sim",
-                [INST_DIR / "riscv_fsm_core_test.py", "--program", program],
+                [
+                    PYPELINE_SIM_DEBUG,
+                    INST_DIR / "riscv_stalled_load_test.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    "RISCV_TRACE=1",
+                    *core_args,
+                ],
                 needs_out_dir=True,
                 requires=[riscv_gcc, "ghdl"],
-                long_pole=program == "ld_st",
             )
         )
-    # Hold the device request's ready and delay its answer, then check the load's write-back.
-    tests.append(
-        Test(
-            "riscv_stalled_load_test",
-            "native_vs_vhdl_sim",
-            [
-                PYPELINE_SIM_DEBUG,
-                INST_DIR / "riscv_stalled_load_test.py",
-                "--sim",
-                "--comb",
-                "--run",
-                "all",
-                "-D",
-                "RISCV_TRACE=1",
-            ],
-            needs_out_dir=True,
-            requires=[riscv_gcc],
-        )
-    )
     return tests
 
 

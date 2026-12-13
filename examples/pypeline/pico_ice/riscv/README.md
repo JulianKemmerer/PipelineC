@@ -86,11 +86,12 @@ Blink and the echo never halt. Run them for a set number of cycles, such as
 its LED register as `LEDs <3><2><1><0>`, 1 for a lit LED. The RGB LED shows bits 0 to 2:
 red, green and blue. The simulated RX pin stays idle, so the echo receives nothing.
 
-### The FSM core
+### The multi-cycle cores
 
-`-D CORE=fsm` selects the multi-cycle core. Yosys maps its instruction and data
-memories and register file to EBR. An instruction takes two cycles, or three for
-a load or store when the memory or device answers in one cycle. Use the larger
+`-D CORE=fsm` selects the FSM core and `-D CORE=staged` selects the staged core.
+An instruction takes two cycles in either style, or three for a load or store
+when the memory or device answers in one cycle. Yosys maps the FSM core's
+instruction and data memories and register file to EBR. Use the larger
 memory sizes below for the first bench check of booting firmware from EBR.
 The [open-tools fit check](../../../../docs/cpu_planning.md#regfile_bram) exceeds
 the UP5K's logic-cell capacity, so the bench check still needs a fitting image.
@@ -117,7 +118,15 @@ For the report in native simulation, run from the repo root.
   -D IMEM_SIZE=4096 -D DMEM_SIZE=2048 --out_dir "$OUT/pico_lui_fsm"
 ```
 
-The FSM build prints this line at the exit store.
+Run the same firmware on the staged core with:
+
+```sh
+./src/pypelinec examples/pypeline/pico_ice/riscv/riscv_top.py --sim --comb --run all \
+  -D CORE=staged -D PLL_CLK_MHZ=16.0 -D ISA_TEST=rv32ui/lui -D WITH_TRAPS=0 \
+  -D IMEM_SIZE=4096 -D DMEM_SIZE=2048 --out_dir "$OUT/pico_lui_staged"
+```
+
+Both native simulations print this line at the exit store.
 
 ```
 exit=00000001 cycles=0000003C sig=047C7E0C pc=0000008C retired=0000001D
@@ -130,7 +139,7 @@ one set of conditions for comparing cores. The RP2040 clocks the SoC directly at
 12 MHz on `ICE_35`, and a two-register power-on reset holds it in reset for the
 first two cycles. The top builds `software/capacity.c` without traps, with 4 KiB
 of IMEM and 2 KiB of DMEM. Other values for the program, traps or sizes stop the
-build with an error. Add `-D CORE=fsm` to build the multi-cycle FSM core.
+build with an error. Select a multi-cycle core with `-D CORE=fsm` or `-D CORE=staged`.
 
 The top always builds the run report. The active-low RGB LED shows the run
 state. `ICE_25` carries console TX until halt, then sends the report about once
@@ -148,7 +157,7 @@ estimates. Pin-clock bench bitstreams come with
 exit=00000001 cycles=0000009B sig=95D1723E pc=00000038 retired=0000009B
 ```
 
-With `-D CORE=fsm`, the same capacity program prints this report.
+With `-D CORE=fsm` or `-D CORE=staged`, the same capacity program prints this report.
 
 ```
 exit=00000001 cycles=00000158 sig=95D1723E pc=00000038 retired=0000009B
@@ -163,8 +172,8 @@ Select the open-tools backend for the Yosys and nextpnr fit check:
 ```
 
 At these memory sizes the single-cycle core exceeds the UP5K's capacity in the
-intermediate Yosys mapping. The FSM maps the memories to EBR and exceeds the
-logic-cell capacity at placement. See the
+intermediate Yosys mapping. Both multi-cycle cores map the memories to EBR
+and exceed the logic-cell capacity at placement. See the
 [measurement record](../../../../docs/cpu_planning.md#configurations-tried).
 
 ## Checklist

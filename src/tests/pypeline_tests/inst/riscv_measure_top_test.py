@@ -1,11 +1,11 @@
 """Check the fixed RISC-V measurement tops and their capacity firmware.
 
-The native_sim registrations riscv_measure_arty_sim, riscv_measure_pico_ice_sim
-and riscv_measure_pico_ice_fsm_sim check the passing exit, retirement count
-and trace at the memory boundaries.
+The native_sim registrations riscv_measure_arty_sim, riscv_measure_pico_ice_sim,
+riscv_measure_pico_ice_fsm_sim and riscv_measure_pico_ice_staged_sim check the
+passing exit, retirement count and trace at the memory boundaries.
 riscv_measure_top_params_test checks the error for a different IMEM size.
 The cycle bound rounds up to about four times the longer run measured with
-the single-cycle core and --run all, including reset. The FSM bound scales
+the single-cycle core and --run all, including reset. The multi-cycle bound scales
 that by the configuration's longest instruction line. A hang fails on the
 missing report.
 """
@@ -89,7 +89,7 @@ def run_top(board, cycles, out_dir, defines):
 
 def check_capacity(board_name, core, out_dir):
     board = BOARDS[board_name]
-    longest_line = REGFILE_BRAM.cycles_per_instruction if core == "fsm" else 1
+    longest_line = 1 if core == "single_cycle" else REGFILE_BRAM.cycles_per_instruction
     run = run_top(
         board,
         MAX_CYCLES * longest_line,
@@ -155,7 +155,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out_dir", type=Path, required=True)
     parser.add_argument(
-        "--core", choices=("single_cycle", "fsm"), default="single_cycle"
+        "--core", choices=("single_cycle", "fsm", "staged"), default="single_cycle"
     )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--board", choices=BOARDS)

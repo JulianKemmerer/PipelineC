@@ -97,6 +97,15 @@ Two name-resolution gaps found while adding resets (tree after that feature):
 - `_try_eval_const` evaluates a name against module globals, so a global wire whose module global holds what it is bound to (a `_Reset`, a clock pin's `_Clock`) folded to that Python object: `if rst:` built always-true logic. `_refs_bound_wire` now declines those. A `Fifo[T]`'s initializer object is in the same position and escapes only because its attribute reads raise (suspected latent hazard).
 - Only `reset` among the compiler's implicit entity port names is renamed by `_sanitize_vhdl_name` (`_IMPLICIT_PORT_NAMES`); a user local or argument named `clk` or `CLOCK_ENABLE` still collides with the entity's port of that name (suspected; not reproduced).
 
+A design-file global can replace a callable from another module (working tree
+based on `e02b624e`). In `_elaborate_live_func`, the merge puts the
+design-file globals above the called function's own module bindings. The
+stream RAM wrapper's generated `CORE` callable lives in its own synthetic
+module, so a top-level `CORE` setting in the stalled-load fixture obscures
+it. The `top_global_shadows_library_known_issue` reproducer uses a plain
+integer binding, so the collision does not require a parameter. The fixture
+binds the `CORE` parameter to `CORE_STYLE` in Python.
+
 A hardware input has two spellings (working tree based on `b75cfa69`). The
 callee's `_setup_inputs` records their correspondence on `Logic`, so `_elab_call`
 can match Python keywords, read omitted arguments from the live signature and

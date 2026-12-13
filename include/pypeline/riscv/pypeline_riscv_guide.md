@@ -1,7 +1,8 @@
 # RV32I CPU
 
 The default core executes one little-endian RV32I instruction per clock. Set
-`-D CORE=fsm` to build the [multi-cycle FSM core](#the-fsm-core). The example top builds
+`-D CORE=fsm` for the [multi-cycle FSM core](#the-fsm-core) or
+`-D CORE=staged` for the [multi-cycle staged core](#the-staged-core). The example top builds
 the C demo or a selected ISA test during design import. Start with the
 [example commands](../../../examples/pypeline/riscv/README.md).
 
@@ -190,13 +191,29 @@ single-cycle factory. The example uses `REGFILE_BRAM` with registered-read memor
 and combinational execute. It takes two cycles per instruction and three for a load
 or store when the selected memory or device answers in one cycle.
 
-The core calls the instruction memory, register file, data memory, execute and the
-optional trap unit every cycle. Its device port uses request and answer streams.
-Pass a memory map to wrap it with `make_mem_map_stream`, or connect a device directly
-to the streams. For a mapped mailbox, enable `end_at_resolve` and send the core's
+The units come from [`multi_cycle.py`](multi_cycle.py). The core calls the instruction
+memory, register file, data memory, execute and the optional trap unit every cycle. Its device port uses request and answer streams.
+Pass a memory map to join it to `make_mem_map_stream` through the shared wrapper
+in `multi_cycle.py`, or connect a device directly to the streams. For a mapped mailbox, enable `end_at_resolve` and send the core's
 `resolved` event back to the mailbox, as the [example SoC](../../../examples/pypeline/riscv/hardware/soc.py)
 does. Each resolved instruction has one trace record. The `pc` output identifies the
 instruction in flight, and a halted core holds the PC of the instruction that stopped it.
+See [Two coding styles](../../../docs/cpu_planning.md#two-coding-styles).
+
+## The staged core
+
+[`make_rv32i_staged_core`](staged_core.py) takes the same `CoreTable` and options
+as the FSM factory, and builds the same units from [`multi_cycle.py`](multi_cycle.py).
+`make_stage` supplies the hold and request/answer handshakes for fetch, decode,
+execute and memory. Its hooks form the context, decide whether to wait before
+START, issue the request and finish the instruction. Fetch uses the held PC
+with the registered IMEM answer. Write-back resolves the instruction, calls
+the trap unit and sends the register write and next PC.
+
+An interface function wires the five stages. Decode uses a two-read adapter and
+memory uses a RAM/device adapter. A sink consumes the register file's write
+answers. The device port, map wrapper, mailbox, trace and `pc` have the
+[behavior described for the FSM core](#the-fsm-core).
 See [Two coding styles](../../../docs/cpu_planning.md#two-coding-styles).
 
 ## Address map and reset
@@ -252,8 +269,8 @@ Pass the hardware function returned by `mm.build()` as `mem_map=` when
 constructing a core with its own devices. The core joins the map to MEM's
 request and response port with `Feedback`. For the single-cycle core the map
 answers the current instruction's load and fault check in the same cycle,
-and its halt request reaches the PC without adding a clock cycle. The FSM
-core uses [`make_mem_map_stream`](../cpu/mem_map_stream.py), which returns the
+and its halt request reaches the PC without adding a clock cycle. Both
+multi-cycle cores use [`make_mem_map_stream`](../cpu/mem_map_stream.py), which returns the
 claim, data and halt one cycle after accepting the access.
 
 The core's `mem_map_inputs` argument has type `mem_map.inputs_t`. Its result
@@ -306,8 +323,8 @@ does with its own map.
 The fixed request and response types are `mem_map_req_t` and `mem_map_rsp_t`
 in `cpu.mem_map_port`. The legacy PipelineC names are
 `riscv_mem_map_mod_in_t` and `riscv_mem_map_mod_out_t`.
-The FSM core takes the reverse half of `mem_map_req_if` and the forward half of
-`mem_map_resp_if`. It returns the other halves in its result. Their types come
+Each multi-cycle core takes the reverse half of `mem_map_req_if` and the forward
+half of `mem_map_resp_if`. It returns the other halves in its result. Their types come
 from `cpu.mem_map_stream`. A load or store waits for the selected unit's answer.
 
 Separate call sites instantiate independent cores, including when they use
@@ -321,12 +338,12 @@ instruction retires, including the one that halts the core. With traps enabled,
 ECALL and EBREAK enter the handler, and the device can still halt the core.
 On the first halt cycle the PC identifies the stopping instruction. At the
 edge the single-cycle core's PC returns to the reset vector, where it stays
-until reset. The FSM core holds the stopping instruction's PC. Subsequent
+until reset. The multi-cycle cores hold the stopping instruction's PC. Subsequent
 cycles disable register writes and RAM/MMIO transfers. The peripheral continues
 clocking. A testbench that needs the stopping PC or fault flags captures them
 on the first halt cycle. FENCE follows each core's ordinary non-memory instruction timing.
 The Harvard cores have read-only
-instruction memory. FENCE.I is an illegal instruction in both configurations.
+instruction memory. FENCE.I is an illegal instruction in all three cores.
 
 The request has a word-aligned byte address (`addr`), `wr_data` and the
 four-bit lane arrays `wr_byte_ens` and `rd_byte_ens`. Store data and enables
@@ -680,10 +697,11 @@ runs to its exit store. The top asserts a `MAX_CYCLES` deadline.
 `-D RISCV_TRACE=1` prints, for each instruction, the PC and
 instruction word, the register write (`reg_write`, `rd` and the data), and
 the memory access (`mem_write`, the address, rs2's value and the unshifted
-byte mask). Both cores use [`trace.py`](trace.py). In single-cycle native logs
-the instruction line comes before any messages from its device. The FSM
+byte mask). All three cores use [`trace.py`](trace.py). In single-cycle native logs
+the instruction line comes before any messages from its device. A multi-cycle
 core prints its record in the resolve cycle, the instruction's last cycle.
-The resolve-timed mailbox shares that cycle with the exit-store record.
+The resolve-timed mailbox prints its exit in the same cycle, after the
+exit-store record in native simulation and before it in GHDL for the traps demo.
 With traps enabled, a second line appears for trap
 entry, MRET and CSR writes. It includes the cause for trap entry, the final
 next PC, and the CSR address and write operand when a CSR write is enabled.

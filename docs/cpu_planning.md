@@ -137,17 +137,22 @@ The constraints below hold until a milestone lifts them:
     map (both with Python 3.8, run one after the other).
   - Native simulation has not been profiled.
 - **`REGFILE_BRAM` native simulation:** on `rv32ui/ld_st` with traps off, tracing on,
-  the full example map, 4 KiB IMEM and 1 KiB DMEM, both cores resolve 927 instructions.
-  The single-cycle reference takes 928 simulated cycles at 586 ms/cycle and 586 ms per
-  resolved instruction. The FSM takes 2,243 cycles at 344 ms/cycle and 833 ms per
-  resolved instruction. The FSM's native simulator shares the machine briefly with its
-  GHDL comparison, so the timing comparison is rough. Conditions: working tree based
-  on `4e285e27`, Intel Core i5-750, Python 3.14.4, RISC-V GCC 12.1.0
-  (`g1ea978e3066`), ELF SHA-256
+  the full example map, 4 KiB IMEM and 1 KiB DMEM, all three cores resolve 927
+  instructions. The working tree based on `e02b624e` runs the single-cycle reference for
+  928 simulated cycles at 577 ms/cycle and 577 ms per resolved instruction. The staged
+  core takes 2,243 cycles at 1,498 ms/cycle and 3,625 ms per resolved instruction.
+  The FSM takes the same 2,243 cycles at 364 ms/cycle and 881 ms per instruction
+  on that tree. On the working tree based on `4e285e27`, the FSM takes those cycles at
+  344 ms/cycle and 833 ms per resolved instruction. The reference in that wrapper
+  takes 543.604 s, against 299.299 s in the saved base-tree run. Their simulation
+  output matches, and the time difference is unprofiled.
+  The staged comparison runs alone, with its native and GHDL runs overlapping
+  briefly. The current FSM native run shares the machine with board builds. The
+  earlier FSM wrapper also overlaps its native and GHDL runs. The timing
+  comparison is rough. Both trees use an Intel Core i5-750, Python 3.14.4,
+  RISC-V GCC 12.1.0 (`g1ea978e3066`) and ELF SHA-256
   `1f94585fd2cb6e80fb8d28e4fa353b78ae394bfb25e96eb8a4f4953379f9a8db`.
-  The saved single-cycle trace on the base tree takes 299.299 s, against 543.604 s
-  from the comparison wrapper. Their simulation output matches, and the time
-  difference is unprofiled.
+  See [Comparing the styles](#comparing-the-styles).
 - **Program lengths:** the ISA programs run 6 to 928 cycles in the trap-free
   environment. In the `p` environment they run 83 to 1,005 cycles for rv32ui and 99 to
   291 for rv32mi.
@@ -850,16 +855,17 @@ configurations, units and stage logic, and both use valid/ready handshakes
   holding the instruction for its own bars. No state register names the step: each
   stage's `valid` bit says whether it holds the instruction.
 
-The first configuration in both styles is `REGFILE_BRAM`. The FSM implementation
-is [`fsm_core.py`](../include/pypeline/riscv/fsm_core.py). The staged core is under
-[Phases](#phases).
+The first spike runs [`REGFILE_BRAM`](#regfile_bram) in both styles,
+[`fsm_core.py`](../include/pypeline/riscv/fsm_core.py) and
+[`staged_core.py`](../include/pypeline/riscv/staged_core.py).
 
 **Shared by both:**
 
 - **The units,** with stream-interface ports ([Handshakes](#handshakes)):
   `make_stream_ram` for the IMEM, the register file and the data memory, execute's
-  wrapper, and the core's own device port. A wrapper calls `make_mem_map_stream`
-  alongside a core built with a map. The stalled-load fixture connects its test
+  wrapper, and the core's own device port. Both cores build these units through
+  `multi_cycle.py`, whose mapped wrapper calls `make_mem_map_stream` alongside
+  a core built with a map. The stalled-load fixture connects its test
   device directly to that port.
 - **Every unit is called every cycle, outside any `if`,** as StreamSoC calls its units. A
   unit that a cycle doesn't use gets a request with `valid` 0. An `if` around the call of
@@ -979,10 +985,10 @@ instruction in and out, and its unit's request and answer:
 | Stage | Blocks | Unit |
 |---|---|---|
 | Fetch | `FETCH_START`, `FETCH_END` | The IMEM |
-| Decode | `DECODE`, `REG_RD_START`, `REG_RD_END` | The register file's read ports |
+| Decode | `DECODE`, `REG_RD_START`, `REG_RD_END` | The register file's read ports through `reg_read_pair` |
 | Execute | `EXE_START`, `EXE_END` | Execute's pipeline |
-| Memory | `MEM_START`, `MEM_END` | The data memory and the device port |
-| Write-back | `WRITE_BACK`, `TRAP`, `NEXT_PC` | None. It drives the register file's write port |
+| Memory | `MEM_START`, `MEM_END` | The data memory and the device port through `mem_route` |
+| Write-back | `WRITE_BACK`, `TRAP`, `NEXT_PC` | It calls the trap unit and drives the register file's write port and the next PC |
 
 - **Each stage holds an instruction for its own bars, and passes it on otherwise.** An
   instruction whose line lists the stage's unit starts the unit, waits in the stage for
@@ -990,8 +996,9 @@ instruction in and out, and its unit's request and answer:
   cycle, as an `add` passes through memory. A bar between two stages' blocks is a
   register between the stages, for the classes whose line has it.
 - **That hold is all the control the chain needs.** It is a register for the instruction,
-  a `valid` bit, an `issued` bit and a few muxes, the same in every stage, so one factory
-  can build each stage from its unit and the logic before and after it. The `issued` bit
+  a `valid` bit, an `issued` bit and a few muxes. `make_stage` builds fetch, decode,
+  execute and memory from hooks for START and END. An optional start hook forms
+  the held context, and a bar hook delays selected instructions before START. The `issued` bit
   tells an instruction waiting for its unit to accept the request from one waiting for
   the answer: a unit can be busy, and can answer late. With one instruction in flight,
   the stages' `valid` bits are a one-hot state register: the same FSM as the FSM core's,
@@ -1000,22 +1007,28 @@ instruction in and out, and its unit's request and answer:
   unit in write-back: a fetch fault from fetch, an illegal instruction from decode, a
   misaligned or unmapped access from memory. The register file and the next PC are the
   two loops above.
+- **Fetch holds the reset vector at reset.** Its instruction register gives the
+  core's `pc`, including in the resolve cycle and after halt. Fetch uses the
+  stage factory's registered-response path. Its END reads the held PC and
+  the IMEM answer, so the arriving next PC has no combinational path to
+  fetch's output.
 - **The wiring is an [interface function](pypeline_guide.md#interface-functions-write-feedforward-get-the-reverse-wired):**
   straight-line calls in dataflow order, each stage followed by its unit. Each stage uses
   its unit's answer before the unit's call, and fetch and the register file use
   write-back's next PC and register write before write-back's call. Each of these becomes
   a generated `Feedback`.
-- **The stages themselves are written by hand,** since a stage's `ready` depends on
-  whether it holds an instruction, and an interface function can't compute a `ready` from
-  state. The wiring keeps within the rest of its limits: no `if`, since each stage steers
-  its own instruction, and one consumer per interface.
+- **Write-back is written by hand.** It holds no instruction. It calls the trap unit
+  every cycle, enabling it when the instruction resolves, and sends the register
+  write and next PC. The stage factory implements each other stage's `ready` from
+  its hold register. The interface function wires one consumer per interface,
+  including a sink for the register file's write answers.
 - **The ring needs no extra cut,** since the IMEM's request `ready` is a constant 1 and
   its answer's `valid` comes from its registered read (Shared by both, above).
 - **Native simulation:** a stage can put its pure logic under an `if` on holding or
   receiving an instruction, so idle stages skip their code, as the FSM core skips other
   states' blocks. Its unit's call stays outside the `if`.
 - **Costs:** an instruction register in each stage with a unit, the hold's muxes, and two
-  more ports per stage for its unit.
+  more ports per stage for its unit. See the [measured comparison](#comparing-the-styles).
 
 **Not suited:**
 
@@ -1045,7 +1058,7 @@ instruction in and out, and its unit's request and answer:
   - A write answers too. Its answer echoes the request, write enables included, with the
     word as it was before the write. The memory stage takes it as the store's answer, and
     never as a load's, and the register file's write port's answers go to a sink.
-  - The FSM keeps every answer's `ready` at 1, including the IMEM, the register
+  - Both multi-cycle cores keep every answer's `ready` at 1, including the IMEM, the register
     file's read and write ports, execute, the DMEM and the device port.
     StreamSoC similarly ties its data memory's `ready_for_outputs` to 1.
     At zero latency a port's request
@@ -1192,7 +1205,7 @@ redirect.
     on the pico-ice measurement and board tops ([Configurations tried](#regfile_bram)).
     `make_ram` writes the initial words as a VHDL signal's initial value, as the C
     front end's registered-read RAMs do for StreamSoC's pico-ice firmware. The
-    [pico-ice bench run](../examples/pypeline/pico_ice/riscv/README.md#the-fsm-core)
+    [pico-ice bench run](../examples/pypeline/pico_ice/riscv/README.md#the-multi-cycle-cores)
     checks that the board boots the firmware from EBR.
 - **Check what each build infers:** each memory's block RAM count in the synthesis report,
   and its byte writes. An overall count includes the console's FIFOs.
@@ -1231,10 +1244,12 @@ See [The single-cycle system](#the-single-cycle-system).
   registered-read memories and `riscv_dmem()`; and the legacy mem map module's `valid`
   and `ready` signals, which the single-cycle port left out.
 - **Location:** [`fsm_core.py`](../include/pypeline/riscv/fsm_core.py),
+  [`staged_core.py`](../include/pypeline/riscv/staged_core.py),
+  [`multi_cycle.py`](../include/pypeline/riscv/multi_cycle.py),
   [`configurations.py`](../include/pypeline/riscv/configurations.py) and the common
   [`trace.py`](../include/pypeline/riscv/trace.py) live in `include/pypeline/riscv/`,
-  beside `single_cycle.py` and `pipelined_unit.py`. The staged core and configuration
-  parser go there too. The library guide presents the cores as examples of the two styles.
+  beside `single_cycle.py` and `pipelined_unit.py`. The configuration parser goes there
+  too. The library guide presents the cores as examples of the two styles.
 
 ### Measuring and testing
 
@@ -1372,17 +1387,21 @@ retire. No new counter CSR is needed.
   program's event count on the reference core, the configuration's count, the startup
   and the test devices' bounded waits, with a timeout kept for a lost answer. Today's
   4,020 leaves no slack for `ld_st`'s 1,005 events at 4 cycles each.
-- **Build cost:** the FSM Arty measurement takes 8 s to parse and elaborate, and
-  9 min 1 s for whole-design Vivado synthesis. The pico-ice measurement takes 9 s
-  to parse and elaborate, and 33 min 55 s for Yosys and nextpnr through the failed
-  placement. The matching board build takes 6 s and 33 min 49 s. These are wall
-  times with other jobs sharing the machine, for the conditions in
-  [Configurations tried](#configurations-tried). In the pico-ice capacity build,
-  Yosys attributes 69% of its CPU time to `opt_clean` and 17% to `flatten`.
+- **Build cost:** on the working tree based on `e02b624e`, the Arty FSM measurement
+  takes 7 s to parse and elaborate and 7 min 3 s for whole-design Vivado synthesis.
+  The staged measurement takes 22 s and 11 min 32 s. The pico-ice FSM measurement
+  takes 10 s and 37 min 55 s through the failed placement.
+  The staged pico-ice measurement takes 12 s and 47 min 7 s through its
+  failed placement.
+  On the earlier tree based on `4e285e27`, the FSM Arty measurement takes 8 s and
+  9 min 1 s, the pico-ice measurement takes 9 s and 33 min 55 s, and the matching
+  pico-ice board build takes 6 s and 33 min 49 s. Other jobs share the machine,
+  so the wall times are rough. In both pico-ice FSM capacity builds, Yosys
+  attributes 69% of its CPU time to `opt_clean` and 17% to `flatten`.
   The saved single-cycle summary has utilization and timing and records a
   stopped pico-ice build. The phase 4 scratch logs with separate build times are
-  unavailable. The staged core's build cost still needs measurement
-  ([StreamSoC gap 4](pypeline_stream_soc_gaps.md#4-multi-cycle-risc-v-cpu-and-block-ram-memories)).
+  unavailable. See [Configurations tried](#configurations-tried) and
+  [StreamSoC gap 4](pypeline_stream_soc_gaps.md#4-multi-cycle-risc-v-cpu-and-block-ram-memories).
 - **Goal 2's numbers are estimates** until a PLL clocks a board at them
   ([bitstream planning's later phases](bitstream_planning.md#phases)). nextpnr's iCE40
   estimate is pessimistic ([Measuring the hardware](#measuring-the-hardware)), so the
@@ -1418,7 +1437,9 @@ its estimated instructions per second equal its estimated clock frequency.
 | Arty A7-100T `xc7a100tcsg324-1`, Vivado 2019.2 (build 2708876), out-of-context synthesis | Single-cycle | 43.592 MHz | 43.592 million | 193 cycles, 192 retired. `exit=00000001 cycles=000000C1 sig=BD7D9385 pc=00000038 retired=000000C0` | 7,723 slice LUTs, including 4,184 LUT RAM, 829 registers, zero block RAM tiles and DSPs. The ROM report lists `16384x31` as `LUT`. The distributed RAM final mapping lists DMEM as `RAM256X1S x 1024` and the register file as `RAM32M x 12` | `pc_register/pc_reg[7]/C` to `register_file/regs/ram_mem_reg_r1_0_31_0_5/RAMA/WE`. The build reports no `TIMING LOOPS!` |
 | pico-ice `ICE40UP5K-SG48`, Yosys 0.48+51 (`17a53b838`) and nextpnr-ice40 0.7-142 (`55bd7608`), synthesis stopped after ABC9 | Single-cycle | Over capacity at ABC9 | — | 155 cycles, 155 retired. `exit=00000001 cycles=0000009B sig=95D1723E pc=00000038 retired=0000009B` | ABC9 reports 21,369 `$lut` cells, 35 `SB_DFF`, 17,586 `SB_DFFE`, 428 `SB_DFFSR`, 272 `SB_DFFESR` and two parameterized `SB_RAM40_4K` cells. See the memory passes below | — |
 | Arty A7-100T `xc7a100tcsg324-1`, Vivado 2019.2 (build 2708876), out-of-context synthesis | FSM, [`REGFILE_BRAM`](#regfile_bram) | 47.021 MHz | 15.674 million | 433 cycles, 192 retired. `exit=00000001 cycles=000001B1 sig=BD7D9385 pc=00000038 retired=000000C0` | 3,509 slice LUTs, including 40 LUT RAM, 1,246 registers, 24.5 block RAM tiles (23 RAMB36E1 and 3 RAMB18E1) and zero DSPs | IMEM `ram_p0_rd1_reg_8/CLKARDCLK` to IMEM `ram_p0_rd1_reg_0/ADDRARDADDR[10]`. Vivado reports no timing-loop warning |
-| pico-ice `ICE40UP5K-SG48`, Yosys 0.48+51 (`17a53b838`) and nextpnr-ice40 0.7-142 (`55bd7608`), packed | FSM, [`REGFILE_BRAM`](#regfile_bram) | Placement fails over capacity | — | 344 cycles, 155 retired. `exit=00000001 cycles=00000158 sig=95D1723E pc=00000038 retired=0000009B` | 5,301 of 5,280 logic cells and 18 of 30 `SB_RAM40_4K` | — |
+| pico-ice `ICE40UP5K-SG48`, Yosys 0.48+51 (`17a53b838`) and nextpnr-ice40 0.7-142 (`55bd7608`), packed | FSM, [`REGFILE_BRAM`](#regfile_bram) | Placement fails over capacity | — | 344 cycles, 155 retired. `exit=00000001 cycles=00000158 sig=95D1723E pc=00000038 retired=0000009B` | 5,294 of 5,280 logic cells and 18 of 30 `SB_RAM40_4K` | — |
+| Arty A7-100T `xc7a100tcsg324-1`, Vivado 2019.2 (build 2708876), out-of-context synthesis | Staged, [`REGFILE_BRAM`](#regfile_bram) | 44.707 MHz | 14.902 million | 433 cycles, 192 retired. `exit=00000001 cycles=000001B1 sig=BD7D9385 pc=00000038 retired=000000C0` | 3,581 slice LUTs, including 40 LUT RAM, 1,225 registers, 24.5 block RAM tiles (23 RAMB36E1 and 3 RAMB18E1) and zero DSPs | IMEM `ram_p0_rd1_reg_9/CLKARDCLK` to IMEM `ram_p0_rd1_reg_0/ADDRARDADDR[10]`. Vivado reports zero combinational loops |
+| pico-ice `ICE40UP5K-SG48`, Yosys 0.48+51 (`17a53b838`) and nextpnr-ice40 0.7-142 (`55bd7608`), packed | Staged, [`REGFILE_BRAM`](#regfile_bram) | Placement fails over capacity | — | 344 cycles, 155 retired. `exit=00000001 cycles=00000158 sig=95D1723E pc=00000038 retired=0000009B` | 5,786 of 5,280 logic cells and 18 of 30 `SB_RAM40_4K` | — |
 
 In the pico-ice log, `MEMORY_MAP` reports `created 512 $dff cells and 0 static
 cells of width 8` for each of DMEM's four byte lanes and `created 32 $dff cells
@@ -1430,12 +1451,12 @@ The ABC9 snapshot has 18,321 flip-flops for the UP5K's 5,280. Yosys was stopped
 after 43 min 33 s in whole-design synthesis, before the final `SB_LUT4` tally
 and JSON export. nextpnr printed `ERROR: Failed to open JSON file 'top_f508b974.json'.`
 The run left no packed logic-cell count, placement estimate or limiting path.
-The first invocation selected Diamond automatically and stopped at license
-checkout. The counts above come from the explicit `--syn_tool open_tools` run.
+The command passes `--syn_tool open_tools`, since `pypelinec` selects Diamond
+for iCE40 parts where Diamond is installed.
 
 #### REGFILE_BRAM
 
-The FSM uses the following instruction lines. The three-cycle memory line sets
+Both multi-cycle cores use the following instruction lines. The three-cycle memory line sets
 the rate used in the instructions-per-second column.
 
 ```text
@@ -1443,37 +1464,82 @@ other:       INST_START FETCH_START | FETCH_END DECODE REG_RD_START | REG_RD_END
 load, store: INST_START FETCH_START | FETCH_END DECODE REG_RD_START | REG_RD_END EXE_START EXE_END MEM_START | MEM_END WRITE_BACK TRAP NEXT_PC INST_END
 ```
 
-The FSM measurements use the working tree based on `4e285e27`, unconstrained pins,
-the same board-specific memory sizes, trap settings and full map as the single-cycle
-measurements, and GCC 12.1.0 (`g1ea978e3066`). The Arty uses Vivado's default synthesis
-settings. Its native and synthesis firmware SHA-256 is
-`cdd0df0e594fc410d2b1369f0a7ead7942461565cfb5df30034cb69c57aeee3d`. The
-pico-ice uses ABC9 and nextpnr seed 1. Its capacity firmware SHA-256 is
-`85423dadfb567a44ec21217883b42d21cd098f7ebb68b653e7ce4f9d1d1cb620`.
+The multi-cycle measurement rows use the working tree based on `e02b624e`,
+unconstrained pins, the same board-specific memory sizes, trap settings and full
+map as the single-cycle measurements, and `riscv32-unknown-elf-gcc` 12.1.0
+(`g1ea978e3066`). The Arty uses Vivado's default out-of-context synthesis
+settings. The Arty firmware SHA-256 is
+`cdd0df0e594fc410d2b1369f0a7ead7942461565cfb5df30034cb69c57aeee3d` in
+the FSM synthesis, staged synthesis and staged native runs. The rebuilt FSM
+matches its `4e285e27` timing estimate, utilization and path endpoints.
+The pico-ice uses ABC9 and nextpnr seed 1. Its capacity firmware SHA-256 is
+`85423dadfb567a44ec21217883b42d21cd098f7ebb68b653e7ce4f9d1d1cb620` in
+both native runs and both synthesis builds.
 
-The Arty's Vivado ROM report lists the IMEM as `16384x31 | Block RAM`. The final RAM
-mapping lists the DMEM as `8 K x 32` with eight `RAMB36` primitives, one write enable
+For both styles, the Arty's Vivado ROM report lists the IMEM as `16384x31 | Block RAM`.
+The final RAM mapping lists the DMEM as `8 K x 32` with eight `RAMB36` primitives, one write enable
 per RAM across the byte lanes. Vivado recognizes the register file as a
 `true dual port RAM template` and reports both `ram_mem_reg_1` and `ram_mem_reg_2` as
 `implemented as a Block RAM`. The final distributed RAM mapping lists `RAM32M x 2`
-for each console FIFO and `RAM32M x 6` for the loopback FIFO.
+for each console FIFO and `RAM32M x 6` for the loopback FIFO. The staged
+Arty build reports zero combinational loops and prints no `TIMING LOOPS!` warning
+([#318](issues_inventory.md#issue-318)).
 
-On both pico-ice tops, Yosys's `MEMORY_LIBMAP` reports
+On both FSM pico-ice tops, Yosys's `MEMORY_LIBMAP` reports
 `mapping memory ... via $__ICE40_RAM4K_` for IMEM, each of the DMEM's four byte
 lanes, the register file and both console FIFOs. The loopback FIFO's
 `MEMORY_MAP` creates `4 $dff cells and 0 static cells of width 32`.
 Both Yosys `SCC` passes report zero strongly connected components, and neither
 nextpnr log reports a logic loop before placement fails. The failure is
-`Failed to expand region ... of 5301 ICESTORM_LCs` on the measurement top.
+`Failed to expand region ... of 5294 ICESTORM_LCs` on the measurement top
+on the working tree based on `e02b624e`. On the earlier tree based on
+`4e285e27`, nextpnr packed 5,301 cells with the same 18 EBRs. The rebuild uses
+the same ELF, tool versions, seed and unconstrained pins, with the same
+memory inference and zero SCCs. Yosys maps 4,276 `SB_LUT4` cells on the current
+tree, up from 4,272, with equal flip-flop, carry and EBR counts. The registered
+fit check fails on both trees.
+
+On the staged pico-ice measurement top, `MEMORY_LIBMAP` also reports
+`via $__ICE40_RAM4K_` for IMEM, all four DMEM byte lanes, the register
+file and both console FIFOs. The loopback FIFO's `MEMORY_MAP` creates
+`4 $dff cells and 0 static cells of width 32`. The `SCC` pass reports zero
+strongly connected components, and nextpnr reports no logic-loop warning.
+The pack uses 506 more logic cells than are available. Placement reports
+`no BELs remaining to implement cell type 'ICESTORM_LC'` for a cell in
+the memory stage. Both pico-ice styles need successful placement before
+nextpnr can report a limiting path or a clock estimate.
 
 The pico-ice board top runs `rv32ui/lui` without traps, with the same memory sizes
 and map, the run report and a 16 MHz PLL setting. The native and synthesis ELF
 SHA-256 is `6663972b411d195c0dc899c75958db7937e16fd45e4a0ae3fcb8bbc355b73f03`.
 With the same tools, unconstrained pins and seed 1, its packed netlist has
 5,307 logic cells and 18 `SB_RAM40_4K`. Placement fails on the logic-cell count.
-The native result is 60 active cycles and 29 retirements. Its
-[bench check](../examples/pypeline/pico_ice/riscv/README.md#the-fsm-core) needs a
+The native result is 60 active cycles and 29 retirements. The staged native
+run of the same board top and ELF on the working tree based on `e02b624e`
+has the same result. The FSM
+[bench check](../examples/pypeline/pico_ice/riscv/README.md#the-multi-cycle-cores) needs a
 fitting image.
+
+#### Comparing the styles
+
+The FSM reads the table at its state transitions. The staged core reads the
+same table at its fetch and memory bar hooks. Both use the registered answers
+from the units built in `multi_cycle.py` to count those units' latencies. The
+two cores give identical `ld_st` records and resolve cycles. The staged
+simulation takes roughly four times as long on the same machine
+([simulation conditions](#simulation-and-test-cost)).
+
+| Measurement on the working tree based on `e02b624e` | FSM | Staged |
+|---|---:|---:|
+| Core source lines | 299 | 495 |
+| Native `ld_st` | 2.746 cycles/s, 1.135 instructions/s | 0.668 cycles/s, 0.276 instructions/s |
+| Arty out-of-context synthesis | 47.021 MHz, 15.674 million instructions/s, 3,509 slice LUTs, 1,246 registers, 24.5 BRAM tiles | 44.707 MHz, 14.902 million instructions/s, 3,581 slice LUTs, 1,225 registers, 24.5 BRAM tiles |
+| pico-ice packed | Placement fails, 5,294 logic cells and 18 EBRs | Placement fails, 5,786 logic cells and 18 EBRs |
+
+Python's tokenizer counts lines with code, excluding comments, docstrings and
+blank lines. The shared source has 78 lines in `multi_cycle.py`, 43 in
+`configurations.py`, 37 in `pipelined_unit.py`, 221 in `stage_logic.py`, 35 in
+`trace.py`, 186 in `traps.py` and 50 in `mem_map_stream.py`.
 
 ### Phases
 
@@ -1489,18 +1555,6 @@ design text above that no later phase uses.
 Phases up to 14 are M6, and M7 starts after them. Phases 15 and 16 are the two later
 steps, which M7 doesn't wait for.
 
-6. **Write the staged core, and compare the two styles.**
-   - A stage factory builds a stage from its unit and the logic before and after it: the
-     instruction register, its `valid` and `issued` bits, and the hold's muxes. Five
-   stages, wired by an interface function, take `REGFILE_BRAM`, the FSM core's units and
-   the shared rules
-     ([Two coding styles](#two-coding-styles)). An idle stage's logic sits under an `if`,
-     and its unit's call outside it.
-   - `CORE` gains the staged core.
-   - Tests: reuse `riscv_fsm_ld_st_records`, `riscv_fsm_traps_records`,
-     `riscv_stalled_load_test` and the capacity and fit checks for the staged core.
-   - Records: add the staged core to [Configurations tried](#configurations-tried)
-     and compare the two styles' source, native speed and clock estimates.
 7. **Check the cycle boundaries.**
    - More tables filled by hand, each with a name, and a `-D` parameter that picks one
      ([Configurations](#configurations)): the shortest fetch loop (a combinational
