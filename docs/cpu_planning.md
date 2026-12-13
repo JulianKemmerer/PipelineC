@@ -1588,27 +1588,6 @@ design text above that no later phase uses.
 
 Every phase below is M6, and M7 starts after the last.
 
-8. **Run the fixtures on M6, and compare the cores.**
-   - The halt, reset, trap and MMIO fixtures take the core and the configuration through
-     `make_rv32i_core` and `CORE_CONFIG`, and their expected cycles from the table, where
-     they now build the single-cycle factory and assert literal cycle numbers.
-   - New cases ([When an instruction finishes](#when-an-instruction-finishes),
-     [Two coding styles](#two-coding-styles)):
-     - a reset during an unaccepted request, a pending answer and execute, after which no
-       stale answer finishes the first instruction;
-     - the store to the hole at `tohost + 8`, with traps on;
-     - a halted core sends no request, while its devices go on running;
-     - a run's end: one exit line, one last record at the store's PC, no next fetch, and
-       several halted cycles where the mailbox doesn't end the simulation.
-   - The example's programs on both cores. Those whose control flow doesn't depend on
-     timing are compared record by record with the single-cycle core. Those that read the
-     clock or poll the FIFO, the UART or the switches are checked by the bytes they move,
-     their order, their exit and bounded progress.
-   - The sample a configuration runs before its numbers are trusted: one short program
-     with each load and store width, a branch, a jump and a trap, registered with the
-     core and the configuration as parameters.
-   - Tests: the fixtures natively on both cores, at the spike's configuration and at
-     `MOST_BARS`, and in GHDL once per core.
 9. **Write the configuration parser** ([Configurations](#configurations)).
    - It turns a configuration's lines, written with the `$start` and `$end` names of
      [Where the clock edges fall](#where-the-clock-edges-fall), into a `CoreTable`,
