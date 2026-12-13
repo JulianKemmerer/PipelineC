@@ -2563,7 +2563,10 @@ captured factory arguments, so each configuration is its own entity and cache id
 
 `register_inferred_ops(mult=True, scope=hot_func)` is the escape hatch: pin one op back to
 the built-in inferred path (via the `INFERRED` sentinel) for one scope, overriding a broader
-soft registration everywhere else.
+soft registration everywhere else. Its `cmp=True` stops the build, since comparisons have no
+inferred lowering ([below](#default-replacements-for-c-generated-operators);
+[#445](issues_inventory.md#issue-445)), and a scope can be shadowed by an earlier
+unscoped lookup ([#385](issues_inventory.md#issue-385)).
 
 ### Current defaults
 

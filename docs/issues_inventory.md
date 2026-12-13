@@ -108,6 +108,7 @@ example to place the entry.
 | [#379](#issue-379) | Python | Native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module | Yes, in process |
 | [#401](#issue-401) | Python | Native simulation keeps the Python values of a struct built with `_replace()` or `_make()` | Yes |
 | [#438](#issue-438) | Python | A store through a struct or array local bound without an annotation changes the original array, or crashes, in native simulation | Yes, native and GHDL |
+| [#444](#issue-444) | Python | `~` on a comparison is Python's integer NOT in native simulation (-1 or -2, true in an `if`) | Yes, native and GHDL |
 | [#356](#issue-356) | Both | String literals containing `_` produce invalid VHDL | Yes, GHDL |
 | [#357](#issue-357) | Both | A `char` register with an integer initial value: invalid VHDL in C, rejected in Python | Yes, GHDL |
 | [#371](#issue-371) | Both | `@pipeline_latency`/`FUNC_LATENCY` on a wire-only body produces invalid VHDL | Yes, GHDL |
@@ -115,6 +116,7 @@ example to place the entry.
 | [#420](#issue-420) | Both | A Vivado build crashes when a `@MAIN`'s registers are reached only through paths with no timing requirement | Python yes, Vivado; C from the code |
 | [#137](#issue-137) | Both | Internal user clocks are left unconstrained in Quartus | No |
 | [#422](#issue-422) | Both | A Quartus build of a design with three or more clocks ignores its clock groups and stops at a clock crossing | Python yes, Quartus; C from the code |
+| [#446](#issue-446) | Both | Timing a function fails when its ports outnumber the part's I/O (nextpnr-ice40, GateMate, Efinity Trion) | Python yes, nextpnr-ice40, GateMate and Efinity; C from the code |
 | [#71](#issue-71) | Both | `f().x` crashes the elaborator | Yes |
 | [#304](#issue-304) | Both | A missing input file gives an unhelpful error | Yes |
 | [#381](#issue-381) | Both | After the sweep meets timing, a failed trim trial is kept and the build ends TIMING NOT MET | Yes |
@@ -123,12 +125,14 @@ example to place the entry.
 | [#441](#issue-441) | Python | A top-level global replaces a name a library-generated function uses during elaboration | Yes |
 | [#358](#issue-358) | Python | `@enum` members named like a VHDL reserved word, or like a port of a function that uses them, produce invalid VHDL | Yes, GHDL |
 | [#359](#issue-359) | Python | An array of a different length, or a plain integer, written to an array or struct target is accepted and produces invalid VHDL | Yes, GHDL |
+| [#443](#issue-443) | Python | A shift by a variable amount gives invalid VHDL unless the amount has ceil(log2(width)) bits, and native simulation truncates a wider amount | Yes, GHDL |
 | [#383](#issue-383) | Python | A `@struct` whose name starts with `signed` is converted as a VHDL `signed`, giving invalid VHDL | Yes, GHDL |
 | [#391](#issue-391) | Python | `AUTO_PIPELINE(f, latency=2)` of a function with a variable multiply cannot realize 2 clocks | Yes |
 | [#402](#issue-402) | Python | A module-level struct or array constant used directly in a hardware function does not elaborate | Yes |
 | [#362](#issue-362) | Python | Unsupported constructs crash with internal errors | Yes |
 | [#412](#issue-412) | Python | A boolean used as a hardware constant breaks VHDL generation | Yes |
 | [#414](#issue-414) | Python | An operator implementation with `Reg` state crashes elaboration, and native simulation gives all its uses one state | Yes |
+| [#445](#issue-445) | Python | `register_inferred_ops(cmp=True)` stops every build that compares integers | Yes |
 | [#440](#issue-440) | Python | A hyphen in the source filename breaks VHDL generation for simulation-control calls | Yes |
 | [#439](#issue-439) | Python | Printing a whole multidimensional character array produces invalid VHDL | Yes, GHDL |
 | [#421](#issue-421) | Python | A called function defined at an indented level fails when a multi-line string in it starts further left | Yes |
@@ -141,6 +145,7 @@ example to place the entry.
 | [#365](#issue-365) | Both | `--coarse --sweep` may crash on narrow leaves | Not reproduced |
 | [#397](#issue-397) | Both | The sweep resynthesizes every MAIN together on each pass, so whole-design synthesis dominates a multi-MAIN build (feature request) | No, from the issue |
 | [#390](#issue-390) | Both | A hierarchy with inferred multiplies is sliced as if its DSP leaves shrank with it: a Karatsuba body needs 10–34 stages where ~5 would do | Yes, Vivado |
+| [#447](#issue-447) | Both | Synthesis retiming moves timing tops' registers, so measured delays leave out logic (Efinity's timing runs retime today) | Python yes, Efinity and Yosys; C from the code |
 | [#396](#issue-396) | Both | AUTO_PIPELINE does not know DSP48 boundaries, so its registers land in the fabric (feature request) | No, from the issue |
 | [#393](#issue-393) | Both | sky130 area estimates leave out primitives whose delay is modeled from measured widths | Yes |
 | [#372](#issue-372) | Python | `AUTO_PIPELINE(latency=N)` adds N cuts when `@pipeline_latency` calls already supply N cycles | Yes |
@@ -332,14 +337,15 @@ example to place the entry.
 **[`scope=` operator registrations are ignored on top-level functions and leak through shared callees][i385]**
 
 - **Front ends:** Python.
-- **What happens:** `register_operator(..., scope=f)`, and the `scope=` of the library's `register_*` helpers (`register_soft_ops(scope=my_func)` in the guide), are meant to apply a registration only while `f` is elaborated. Native simulation applies it to `f` and everything `f` calls. Hardware elaboration differs in two ways:
+- **What happens:** `register_operator(..., scope=f)`, and the `scope=` of the library's `register_*` helpers (`register_soft_ops(scope=my_func)` in the guide), are meant to apply a registration only while `f` is elaborated. Native simulation applies it to `f` and everything `f` calls. Hardware elaboration differs in three ways:
   - **Top-level functions:** on a plain module-level `@hw_func`, the registration is ignored. With `register_soft_add(scope=f)`, `f` is built with the built-in `BIN_OP_PLUS`, with no warning. A scoped operator on a `@struct` type is then missing altogether, and the build stops with the internal error `('Is built in C function named', 'BIN_OP_PLUS_pair_t_…', …, 'raw VHDL or not?')`, while native simulation runs the registered operator.
   - **Shared callees:** on a factory closure, the registration applies, to its callees too. But a callee is one entity, and its name does not include the registrations it looked up. A callee reached from a scoped and an unscoped caller is built once, under whichever caller is elaborated first, and both callers use it. Swapping the two calls in the `@MAIN` switches both callers between the soft and the built-in adder.
+  - **An earlier unscoped lookup:** `pypeline._resolve_generic_operator` memoizes a lookup that a global matcher registration answers into the exact-type registry, and an exact-type entry wins before any matcher is scanned. Pushing a scope clears only the matcher cache. So once any unscoped function has looked up an operator on the same types, a scoped matcher registration for them is ignored, even on a factory closure. The default comparisons, negate, shifts, `/` and `%` are matcher registrations, so a scoped comparator flavor loses to the default whenever another function compares the same types first. A library therefore can't choose an operator flavor for one of its functions: whether the scope applies depends on what the design elaborates first. On the iCE40 UP5K, the default parallel-prefix comparator costs about 57 logic cells per 32-bit less-than, against about 33 for `register_soft_cmp_sub_swapped` (Yosys 0.48+51, `synth_ice40 -abc9`, one unsigned and one signed compare).
 
   Native simulation sends integer `+`, `-` and `*` to the built-in arithmetic whatever is registered, so those results agree with the hardware. Comparisons, division, modulo, shifts, unary operators and `@struct` operators do dispatch to registered implementations in simulation.
-- **Where to look:** `PARSE_FILE` Step 7 (`src/PY_TO_LOGIC.py`) elaborates top-level functions without `_push_scoped_registrations`; `_elaborate_live_func` pushes them for factory closures and operator targets. The `@hw_func` wrapper in `src/pypeline.py` pushes them in native simulation. The docs disagree: the guide's Custom Operators section says `scope=` covers "only my_func's own body", and `register_operator`'s docstring says "and its callees". The chosen direction is the native simulation's: a scope reaches callees, and a callee's entity name includes the registrations it looked up, so unrelated scopes add no entities.
-- **Reproduce:** `python3 src/tests/pypeline_tests/known_issues_tests.py -t scoped_operator_registration_known_issue` (XFAIL while the bug is present; a few seconds, in process). The designs are `src/tests/pypeline_tests/inst/scoped_operator_top_level_design.py` and `scoped_operator_shared_callee_design.py`.
-- **Workaround:** register globally, without `scope=`, and pin the exceptions back to the built-in operator with exact-type `INFERRED` registrations, as `operator_scope_test.py` does.
+- **Where to look:** `PARSE_FILE` Step 7 (`src/PY_TO_LOGIC.py`) elaborates top-level functions without `_push_scoped_registrations`; `_elaborate_live_func` pushes them for factory closures and operator targets. The `@hw_func` wrapper in `src/pypeline.py` pushes them in native simulation. `_resolve_generic_operator` (`src/pypeline.py`) writes a resolved global matcher entry into `_operator_registry`, which `_push_scoped_registrations` doesn't clear or shadow. The docs disagree: the guide's Custom Operators section says `scope=` covers "only my_func's own body", and `register_operator`'s docstring says "and its callees". The chosen direction is the native simulation's: a scope reaches callees, and a callee's entity name includes the registrations it looked up, so unrelated scopes add no entities.
+- **Reproduce:** `python3 src/tests/pypeline_tests/known_issues_tests.py -t scoped_operator_registration_known_issue` (XFAIL while the bug is present; a few seconds, in process). The designs are `src/tests/pypeline_tests/inst/scoped_operator_top_level_design.py`, `scoped_operator_shared_callee_design.py` and `scoped_operator_memo_design.py`.
+- **Workaround:** in a design, register globally, without `scope=`, and pin the exceptions back to the built-in operator with exact-type `INFERRED` registrations, as `operator_scope_test.py` does. That works for `+`, `-` and `*` only: comparisons have no inferred lowering, so pinning them stops the build ([#445][i445]). A library can't register globally without changing every design that imports it, so it has no workaround: write the function so it doesn't need another operator flavor.
 
 ### Issue #436
 
@@ -708,6 +714,29 @@ example to place the entry.
 - **Workaround:** annotate the local where it is bound (`copy: uint8_t[2] = arr`,
   `changed: record_t = initial`), or build the new value from its fields.
 
+### Issue #444
+
+**[Native simulation: `~` on a comparison is Python's integer NOT][i444]**
+
+- **Front ends:** Python, native simulation only.
+- **Intended behavior:** the hardware's value: a comparison is `uint1_t`, so `~` of it
+  is a one-bit NOT, 1 or 0.
+- **What happens:** `SimVal` inherits `int`'s `==` and `!=`, which return a Python
+  `bool`, so `~(a == b)` is -2 or -1. Both are true in an `if` and in `|`: with an
+  unannotated `checked = count == 3`, `sim_assert(~checked | ok, ...)` can never fail
+  natively. Inside `&` with a one-bit value the result happens to match the hardware.
+  An AST scan of `include/pypeline`, `examples/pypeline` and the test fixtures found
+  no other `~` of a comparison or of a local bound to one.
+- **Where to look:** `SimVal` in `src/pypeline.py`: `__eq__` and `__ne__` come from
+  `int`, and `__lt__` and the other orderings return a plain `bool` when no soft
+  comparator handles them. Returning a `uint1_t` `SimVal` from every comparison fixes
+  `~`; check the cost on the native hot path (`SIM_RAW_INTS`).
+- **Reproduce:** `run_all.py --category known_issues -t invert_comparison_known_issue -j 1`
+  (XFAIL while the bug is present; needs GHDL). `pypeline_sim_debug.py` compares native
+  simulation with GHDL on `inst/invert_comparison_design.py`.
+- **Workaround:** annotate the local (`is_three: uint1_t = count == 3`), or compare
+  with `!=` instead of inverting.
+
 ## Invalid HDL, crashes and misleading errors
 
 ### Issue #356
@@ -783,6 +812,49 @@ example to place the entry.
 - **Where to look:** the Quartus branch of `SYN.WRITE_CLK_CONSTRAINTS_FILE`. The [SYN complexity review](code_reviews/complexity_review/SYN_COMPLEXITY_REVIEW.md#duplication-and-simplification) found the joined commands with mocked file IO. Ending each command with a newline fixes the file.
 - **Reproduce:** `run_all.py --category known_issues -t quartus_three_clock_groups_known_issue -j 1`. Needs Quartus.
 - **Workaround:** with Quartus, keep a design to two clocks, or build with `--no_synth` and write the clock groups yourself.
+
+### Issue #446
+
+**[Timing a function fails when its ports outnumber the part's I/O (nextpnr-ice40, GateMate, Efinity Trion)][i446]**
+
+- **Front ends:** both (the timing tops are shared). Reproduced with Python.
+- **Intended behavior:** timing a function doesn't depend on the part's I/O: the
+  timing top's ports stay off it, as with Vivado (`-mode out_of_context`), Quartus
+  (`VIRTUAL_PIN`), nextpnr-ecp5 (`--out-of-context`), OpenXC7 (`-noiopad`, then
+  `delete -port`) and Efinity Titanium.
+- **What happens:** to time a function, the build places it in a top of its own with
+  registers on its inputs and output (`SYN.ADD_PATH_DELAY_TO_LOOKUP`).
+  - nextpnr-ice40, which has no out-of-context mode, and GateMate's `p_r` give each
+    port bit a package pin. Efinity puts each on a core input or output, of which
+    Trion has few (`T8F81`: 96 and 113).
+  - A top with more port bits than that fails to place, and the build exits nonzero.
+    A two-input 32-bit operator has 97 port bits, so on the iCE40 UP5K's SG48 package
+    (39 pins) none can be timed. On GateMate's CCGM1A1 (144 pins) and Trion `T8F81`,
+    none wider than 47 bits can.
+  - The logs: nextpnr-ice40 `Unable to find a placement location for cell
+    'return_output[25]$sb_io'`; `p_r` `FATAL ERROR: Pin count to high: Pins needed:
+    385, Pins available: 144`, which the build reports only as `Command failed`;
+    Efinity `io : 385/209 resources used`.
+  - Anything that times functions reaches it: a fixed-latency `AUTO_PIPELINE`, with
+    `--comb` too, `AUTO_FSM` scheduling, and every build without `--comb`.
+- **Where to look:** the iCE40 branch of `OPEN_TOOLS.SYN_AND_REPORT_TIMING_NEW` writes
+  the JSON straight from `synth_ice40`. As `OPEN_TOOLS.XC7_YOSYS_COMMANDS` does, a
+  `delete -port TOP` before `write_json`, for single-function timing tops only (the
+  multi-MAIN design keeps its pins), lets nextpnr-ice40 place the logic alone. In a
+  local copy, the reproducer then passed (`PASS Clock clk_12p0 FMAX: 65.270 MHz`).
+  GateMate's Yosys step (`CC_TOOLS`) may take the same change; not tried. Efinity
+  synthesizes the VHDL itself. A timing top with few ports, its input registers
+  loaded through a shift chain and its output register reduced to one pin, would work
+  for every tool; not tried.
+- **Reproduce:** `run_all.py --category known_issues -t ice40_wide_operator_ports_known_issue -j 1`
+  (XFAIL while the bug is present). `inst/ice40_wide_operator_ports_design.py` builds
+  `AUTO_PIPELINE(mask_and_add, latency=1)` around 32-bit logic for `ICE40UP5K-SG48`
+  with `--comb`. It needs Yosys and nextpnr-ice40 and fails without them too, so read
+  the operator's log for the `$sb_io` line.
+- **Workaround:** on those tools, time no function with more port bits than the part
+  has I/O: build with `--comb` and write the registers around a wide function as
+  `Reg`s, not as an `AUTO_PIPELINE` latency or inside an `AUTO_FSM`. For timing
+  estimates, build for a part whose tool keeps the ports off its I/O.
 
 ### Issue #71
 
@@ -955,6 +1027,36 @@ example to place the entry.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t compound_target_type_known_issue -j 1` (XFAIL while the bug is present). [`inst/compound_target_type_test.py`](../src/tests/pypeline_tests/inst/compound_target_type_test.py) parses each form in process and asserts an error naming the target and its type.
 - **Workaround:** keep array lengths equal. For a zero of an array or struct type, read a local declared without a value, which starts at zero for any type (`zero: pair_t`, then `s = zero`). A library factory can zero a value of the caller's type that way: `make_serializer` and `make_deserializer` zero their lanes with `zero_elem: elem_t`.
 
+### Issue #443
+
+**[A shift by a variable amount builds invalid VHDL unless the amount has ceil(log2(width)) bits][i443]**
+
+- **Front ends:** Python (the default soft shifter is Pypeline's).
+- **Intended behavior:** Python's result, as for any integer operator: the amount's
+  value, zero-extended when it is narrower than the shifter's port, and a value
+  shifted out entirely (0, or all sign bits for a negative signed value) when the
+  amount is the width or more.
+- **What happens:** the default soft shifter (`operators.soft_shift`) takes its amount
+  as `uint<ceil(log2(width))>_t`: `uint5_t` for a 32-bit value, `uint6_t` for a 33-bit
+  one. The elaborator wires the caller's amount to that port unconverted, so any other
+  amount width gives VHDL that GHDL rejects (`actual constraints don't match formal
+  ones`): a `uint32_t` shifted by a `uint8_t`, an `int33_t` by a `uint5_t`, a
+  `uint12_t` left by a `uint3_t`. Native simulation runs, but truncates a wider
+  amount: `uint32_t(0x80000000) >> uint8_t(40)` gives `0x800000` instead of 0.
+- **Where to look:** `register_left_operator` matches the left operand only and takes
+  the right operand's type from the registered function, and the call site in
+  `PY_TO_LOGIC` passes the amount as it is. A fix converts it at the call:
+  zero-extend a narrower amount, and saturate a wider one (any set bit above the
+  port's width means a shift past the end) before truncating. The soft shifter's
+  native model needs the same rule.
+- **Reproduce:** `run_all.py --category known_issues -k variable_shift_amount_width -j 3`
+  runs `variable_shift_amount_width_<form>_known_issue` for the forms `narrow_right`,
+  `wide_right` and `narrow_left` (`inst/variable_shift_amount_width_design.py` with
+  `-D FORM=`; XFAIL while the bug is present; need GHDL). `wide_right` also fails
+  natively, on the design's assertion of the shifted-out value.
+- **Workaround:** give the amount the port's width (`amount: uint6_t = n` for a 33-bit
+  value), and clamp a wider amount by hand first.
+
 ### Issue #383
 
 **[a `@struct` whose name starts with `signed` is converted as a VHDL `signed`][i383]**
@@ -1042,6 +1144,41 @@ example to place the entry.
 - **Where to look:** the crash: nothing drives the instance's clock-enable input. `FuncElaborator._elab_submodule_instance` adds that input for a callee that needs it (`LOGIC.LOGIC_NEEDS_CLOCK_ENABLE`). The registered-operator paths in `FuncElaborator._elab_binop`, `_elab_compare` and `_elab_unaryop` call `_add_submodule_instance` directly and skip that step (from the code; verified for `/`). Native simulation: `SimVal._dispatch_binary` in `src/pypeline.py` could push a frame for the operator's own call site (the user's line) around the implementation.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t stateful_operator_known_issue -j 1` (XFAIL while either bug is present; needs GHDL). `pypeline_sim_debug.py` runs `inst/stateful_operator_design.py`, which fails at elaboration; once elaboration works it reports MISMATCH until native simulation is fixed.
 - **Workaround:** call the implementation directly (`counting_div(a7, b1)`). That builds, and native simulation matches GHDL.
+
+### Issue #445
+
+**[`register_inferred_ops(cmp=True)` stops every build that compares integers][i445]**
+
+- **Front ends:** Python.
+- **Intended behavior:** what the docstring promises: with `cmp=True`, a comparison is
+  built as the HDL operator (`<` on `unsigned` or `signed` operands resized to a
+  common width), as `+`, `-` and `*` are when pinned to `INFERRED`. If an inferred
+  comparison isn't wanted, the alternative is to drop `cmp` and give `INFERRED` on a
+  family without a lowering its own error, naming the operator and the registration.
+- **What happens:** `register_inferred_ops` pins operators back to the built-in
+  inferred path, and its `cmp=True` registers `INFERRED` for `GT`, `GTE`, `LT` and
+  `LTE`. Integer comparisons have no inferred lowering, so the first comparison
+  reaches the guard and stops the build: `Pypeline build reached the
+  C-code-generation/cpp/pycparser path for 'BIN_OP_LT_uint32_t_uint32_t' -- this
+  should be unreachable from Pypeline.` `register_operator(op, ..., INFERRED)` does the
+  same for every family without an inferred lowering: unary `NEGATE`, the comparisons,
+  `DIV`, `MOD` and a shift by a variable amount. On the iCE40 UP5K (Yosys 0.48+51,
+  `synth_ice40 -abc9 -dsp`), one unsigned and one signed 32-bit less-than take 114
+  `SB_LUT4` with the default `make_soft_cmp_prefix`, 66 `SB_LUT4` and 64 `SB_CARRY`
+  with `register_soft_cmp_sub_swapped`, and 65 and 63 as hand-written VHDL `a < b`.
+- **Where to look:** `register_inferred_ops` in `include/pypeline/operators/soft.py`.
+  `LOGIC.BUILD_C_BUILT_IN_SUBMODULE_FUNC_LOGIC` raises the guard's error, and
+  `PY_TO_LOGIC` decides which built-in binary operators have a raw-VHDL lowering;
+  [`pypeline_DESIGN.md`](pypeline_DESIGN.md#default-replacements-for-c-generated-operators)
+  lists the families without one. `live_root_default_ops_test.test_guard_armed_during_elaboration`
+  asserts the guard's error for `GT` pinned to `INFERRED`, and changes with either fix.
+- **Reproduce:** `run_all.py --category known_issues -t inferred_cmp_pin_known_issue -j 1`
+  (XFAIL while the bug is present). `inst/inferred_cmp_pin_design.py` compares two
+  `uint32_t` after `register_inferred_ops(cmp=True)`.
+- **Workaround:** register a cheaper soft flavor globally:
+  `register_soft_cmp_sub_swapped()` subtracts and takes the sign, close to the
+  inferred comparator's size on the iCE40. A scoped registration of it is not reliable
+  ([#385][i385]).
 
 ### Issue #440
 
@@ -1198,6 +1335,44 @@ example to place the entry.
 - **Workaround:** a single inferred product (`make_inferred_mult`) for a body whose depth matters.
   WireGuard's `inferred_body` choice takes the feedback body from 10 stages to 3, at more DSPs.
 
+### Issue #447
+
+**[Synthesis retiming moves timing tops' registers, so measured delays leave out logic][i447]**
+
+- **Front ends:** both (the timing tops are shared). Reproduced with Python.
+- **Intended behavior:** a function's measured delay covers all of its logic, from its
+  input registers to its output register: timing runs never let the tool move a
+  timing top's registers.
+- **What happens:** a tool that retimes moves the timing top's registers into the
+  function. The logic a register moves past then sits between a port and a register,
+  which isn't timed, so the measured delay is too small, and `AUTO_PIPELINE`,
+  `AUTO_FSM` and the sweep place registers from it. Nothing fails.
+  - The registers' `syn_keep`, `keep` and `dont_touch` don't stop it. Efinity 2021.1
+    documents none of the three (it lists `syn_preserve` and `async_reg`), and Yosys
+    moved the registers anyway (GHDL warns `unhandled attribute "syn_keep"`).
+  - Efinity's timing runs retime today: `EFINITY.py` writes `retiming=1`. On Trion
+    `T8F81`, a 32-bit `mask_and_add` ((a & b) + b) measures 3.961 ns against 8.799 ns
+    for its adder alone, and its timing top has 128 flip-flops instead of 96.
+  - Yosys does the same when retiming is on: `synth_ecp5 -noabc9 -retime` took a
+    LUT-only 128-bit parity top on ECP5 from 257 flip-flops and 5.93 ns to 298 and
+    3.73 ns. The build's Yosys flows don't retime.
+  - Vivado and Diamond turn retiming off. Quartus and Gowin leave the tool's default:
+    Quartus showed no retiming with `mask_and_add`; Gowin was not checked.
+- **Where to look:** the `retiming` parameter in `EFINITY.py`'s project XML. With
+  `retiming=0`, the reproducer measures 9.100 ns against 8.799 ns, with 96 flip-flops.
+  The 72 committed delays in `cache/delay/efinity/Ti60F225/` were measured with
+  retiming on, and the delay cache key (`SYN.GET_CACHED_LOGIC_FILE_KEY`, the
+  operator's name per tool and part) doesn't cover the setting, so they have to be
+  deleted. `syn_preserve` on the registers kept Efinity's original output register,
+  but retiming still added a retimed copy of it.
+- **Reproduce:** `run_all.py --category known_issues -t efinity_retiming_timing_top_known_issue -j 1`
+  (XFAIL while the bug is present; needs Efinity).
+  `inst/efinity_retiming_timing_top_test.py` builds
+  `inst/efinity_retiming_timing_top_design.py` from an empty delay cache of its own and
+  compares the two delays. Its exit 2 means no Efinity or a failed build, so read the
+  log for the FAIL line.
+- **Workaround:** none from a design: the backends' scripts set retiming.
+
 ### Issue #396
 
 **[AUTO_PIPELINE does not know DSP48 boundaries, so its registers land in the fabric][i396]**
@@ -1312,6 +1487,11 @@ example to place the entry.
 [i440]: https://github.com/JulianKemmerer/PipelineC/issues/440
 [i441]: https://github.com/JulianKemmerer/PipelineC/issues/441
 [i442]: https://github.com/JulianKemmerer/PipelineC/issues/442
+[i443]: https://github.com/JulianKemmerer/PipelineC/issues/443
+[i444]: https://github.com/JulianKemmerer/PipelineC/issues/444
+[i445]: https://github.com/JulianKemmerer/PipelineC/issues/445
+[i446]: https://github.com/JulianKemmerer/PipelineC/issues/446
+[i447]: https://github.com/JulianKemmerer/PipelineC/issues/447
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

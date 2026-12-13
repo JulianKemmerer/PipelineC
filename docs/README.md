@@ -1220,6 +1220,14 @@ pypelinec design.py --syn_tool device_models
 net/interconnect delay; its area and delay results are useful for consistent local
 comparisons, not signoff.
 
+Timing a function places it in a top of its own. With `open_tools` on an iCE40 part,
+and with `cc_tools`, each of that top's port bits needs a package pin; with `efinity`
+on a Trion part, a core input or output. So a function with more port bits than the
+part has of those can't be timed ([#446](issues_inventory.md#issue-446)).
+A 32-bit operator has 97 port bits, against the `ICE40UP5K-SG48`'s 39 pins. Builds time functions inside a fixed-latency
+`AUTO_PIPELINE`, inside an `AUTO_FSM`, and everywhere without `--comb`. On those tools,
+build with `--comb` and write the registers around a wide function as `Reg`s.
+
 ### Automatic implementation and sweeps
 
 The default sweep places pipeline registers through eligible combinational logic and

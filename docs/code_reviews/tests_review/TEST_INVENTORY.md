@@ -3536,6 +3536,7 @@ Added:
 - `compound_target_type_known_issue` (`known_issues`)
 - `conditional_feedback_known_issue` (`known_issues`; issue #146's Pypeline `Feedback` form)
 - `conditional_global_decl_test` (`elab_introspect`)
+- `efinity_retiming_timing_top_known_issue` (`known_issues`; `efinity`; issue #447)
 - `example_riscv_compute_tb_sim` (`native_sim`; the example's standalone compute device testbench, without a CPU or firmware)
 - `example_riscv_top_blinky_comb` (`native_vs_vhdl_sim`; the example's blinky trace for a fixed 160 cycles)
 - `example_riscv_top_loopback_<core>_sim` (`native_sim`)
@@ -3545,7 +3546,10 @@ Added:
 - `global_wire_unshared_readback_test_comb` (`native_vs_vhdl_sim`)
 - `hw_func_default_arg` (`elab`)
 - `hw_func_default_arg_error_test` (`elab_introspect`)
+- `ice40_wide_operator_ports_known_issue` (`known_issues`; `open_tools`; issue #446)
 - `if_branch_const_<form>_known_issue` (`known_issues`; forms `if` and `ternary`)
+- `inferred_cmp_pin_known_issue` (`known_issues`; issue #445)
+- `invert_comparison_known_issue` (`known_issues`; issue #444)
 - `keyword_call_error_test` (`elab_introspect`)
 - `keyword_call_test_comb` (`native_vs_vhdl_sim`)
 - `library_factory_array_elem_test_comb` (`native_vs_vhdl_sim`)
@@ -3609,6 +3613,7 @@ Added:
 - `struct_plain_value_alias_<form>_known_issue` (`known_issues`; forms `str_int`, `list_tuple` and `sanitized_str`)
 - `top_global_shadows_library_known_issue` (`known_issues`)
 - `top_level_reader_order_test` (`build_report_device_models`)
+- `variable_shift_amount_width_<form>_known_issue` (`known_issues`; forms `narrow_right`, `wide_right` and `narrow_left`; issue #443)
 - `verilator_run_all_known_issue` (`known_issues`)
 
 Fixed and promoted out of `known_issues`:
@@ -3649,6 +3654,7 @@ Gained cases:
 - `module_compound_const_known_issue`: its design gained a fifth form (a struct taken from a module-level table by a loop)
 - `reset_sim_timeline_test`: the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset
 - `reset_sweep_path_test`: one case
+- `scoped_operator_registration_known_issue`: a third design, `scoped_operator_memo_design.py` (a scoped comparator flavor shadowed by an earlier unscoped lookup of the same types; #385)
 - `self_check_global_inst_test` (both registrations): an instance whose interface port nests interfaces
 - `sim_print_test` (`native_sim`): one case
 

@@ -463,13 +463,32 @@ def get_tests() -> list:
         )
     )
     # scope= registrations: ignored on a plain top-level @hw_func (PARSE_FILE
-    # Step 7), and a callee shared by a scoped and an unscoped caller is one
-    # entity built under whichever came first. Issue #385.
+    # Step 7), a callee shared by a scoped and an unscoped caller is one
+    # entity built under whichever came first, and a scoped matcher loses to
+    # the exact-type memo of an earlier unscoped lookup of the same types.
+    # Issue #385.
     tests.append(
         Test(
             name="scoped_operator_registration_known_issue",
             category="known_issues",
             cmd=[INST_DIR / "scoped_operator_registration_test.py"],
+            needs_out_dir=True,
+            expect_fail=True,
+        )
+    )
+    # register_inferred_ops(cmp=True) pins the comparisons to INFERRED, which
+    # has no lowering for them, so LOGIC.PYPELINE_NO_SW_LIB_GUARD stops the
+    # build. A few seconds, --no_synth. Issue #445.
+    tests.append(
+        Test(
+            name="inferred_cmp_pin_known_issue",
+            category="known_issues",
+            cmd=[
+                PYPELINEC,
+                INST_DIR / "inferred_cmp_pin_design.py",
+                "--comb",
+                "--no_synth",
+            ],
             needs_out_dir=True,
             expect_fail=True,
         )
@@ -556,6 +575,44 @@ def get_tests() -> list:
             requires=["ghdl"],
         )
     )
+    # A shift by a variable amount whose width is not ceil(log2(width)) of the
+    # shifted value: the soft shifter's amount port takes that width, the
+    # caller's amount is wired to it unconverted, and GHDL rejects the VHDL
+    # ("actual constraints don't match formal ones"). Native simulation gives
+    # Python's results for the narrow amounts, and shifts by the wide amount's
+    # low bits. One registration per form, since GHDL stops at the first: an
+    # int33_t by a uint5_t, a uint32_t by a uint8_t (by 40, past the width)
+    # and a uint12_t left by a uint3_t. Needs GHDL. Issue #443.
+    for form in ("narrow_right", "wide_right", "narrow_left"):
+        tests.append(
+            Test(
+                name=f"variable_shift_amount_width_{form}_known_issue",
+                category="known_issues",
+                cmd=[
+                    PYPELINE_SIM_DEBUG,
+                    INST_DIR / "variable_shift_amount_width_design.py",
+                    "--sim", "--comb", "--run", "all", "-D", f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+                requires=["ghdl"],
+            )
+        )
+    # Native simulation's `==` returns a Python bool, so `~` on a comparison,
+    # held in a local or applied directly, is -1 or -2 instead of a one-bit
+    # NOT: true in an `if` and in `|`. The native/GHDL comparison of the
+    # printed values differs while the bug is present. Needs GHDL. Issue #444.
+    tests.append(
+        Test(
+            name="invert_comparison_known_issue",
+            category="known_issues",
+            cmd=[PYPELINE_SIM_DEBUG, INST_DIR / "invert_comparison_design.py",
+                 "--sim", "--comb", "--run", "all"],
+            needs_out_dir=True,
+            expect_fail=True,
+            requires=["ghdl"],
+        )
+    )
     # --sim --comb --verilator --run all stops with a TypeError in
     # VERILATOR.DO_SIM (args.run is "all"), and the Verilator model ignores
     # sim_finish(). Fails while the crash is present; passes when the run
@@ -614,6 +671,43 @@ def get_tests() -> list:
             needs_out_dir=True,
             expect_fail=True,
             syn_tool="quartus",
+        )
+    )
+    # A fixed-latency AUTO_PIPELINE build for ICE40UP5K-SG48: the timing top
+    # of a 32-bit operator keeps its 97 port bits, nextpnr-ice40 (which has no
+    # out-of-context mode) needs a pin for each, and the SG48 package has 39,
+    # so it stops with "Unable to find a placement location for cell
+    # ...$sb_io". Needs Yosys and nextpnr-ice40: without them the build also
+    # fails, so read the operator's log for that line. About 10 s. Issue #446.
+    tests.append(
+        Test(
+            name="ice40_wide_operator_ports_known_issue",
+            category="known_issues",
+            cmd=[
+                PYPELINEC,
+                INST_DIR / "ice40_wide_operator_ports_design.py",
+                "--comb",
+            ]
+            + SYN_TOOL_ARGS["open_tools"],
+            needs_out_dir=True,
+            expect_fail=True,
+            syn_tool="open_tools",
+        )
+    )
+    # Efinity's synthesis retiming (EFINITY.py writes retiming=1) moves a
+    # timing top's output register back through mask_and_add's adder, so on
+    # Trion T8F81 the 32-bit mask_and_add measures less than its adder alone.
+    # The wrapper compares the two "Path delay" lines, from an empty delay
+    # cache of its own; exit 2 (no Efinity, a failed build) is not this bug,
+    # so read the log for the FAIL line. About 1 min. Issue #447.
+    tests.append(
+        Test(
+            name="efinity_retiming_timing_top_known_issue",
+            category="known_issues",
+            cmd=[INST_DIR / "efinity_retiming_timing_top_test.py"],
+            needs_out_dir=True,
+            expect_fail=True,
+            syn_tool="efinity",
         )
     )
     # A called function defined at an indented level (under a module-level

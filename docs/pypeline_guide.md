@@ -2311,6 +2311,12 @@ elaboration, use the `scope=` keyword:
 register_unary_operator("NEGATE", my_t, negate_my_t, scope=my_function)
 ```
 
+The hardware doesn't always follow a scope
+([#385](issues_inventory.md#issue-385)). It is ignored on a plain module-level
+`@hw_func`. It is also ignored for an operator on types that another function has
+already used, when the global registration is a type matcher, as the defaults are. Check
+the operator's entity names in the generated VHDL, or register globally instead.
+
 Registered operators work in native simulation too: `a + b` on two registered struct
 values calls the implementation, and an operator with no registration raises
 `TypeError`.

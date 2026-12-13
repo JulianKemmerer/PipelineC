@@ -604,6 +604,23 @@ no lowering for `>`, fell through to the C front end's C-code-generation path, a
 
 See [Default replacements for C-generated operators](pypeline_DESIGN.md#default-replacements-for-c-generated-operators).
 
+**Known issue: pinning comparisons to `INFERRED`.**
+`inferred_cmp_pin_design.py` (`inferred_cmp_pin_known_issue`, known_issues,
+`--comb --no_synth`) calls `register_inferred_ops(cmp=True)` and compares two
+`uint32_t`. Comparisons have no inferred lowering, so the build stops at
+`PYPELINE_NO_SW_LIB_GUARD`. It passes once the build succeeds. Tracked as
+[#445](issues_inventory.md#issue-445).
+
+**Known issue: a variable shift amount of another width.**
+`variable_shift_amount_width_design.py` (known_issues, needs GHDL; one registration per
+`-D FORM`, `variable_shift_amount_width_<form>_known_issue`) shifts by a variable amount
+whose width differs from the default soft shifter's `ceil(log2(width))`-bit amount port:
+an `int33_t` by a `uint5_t` (`narrow_right`), a `uint32_t` by a `uint8_t` of 40
+(`wide_right`) and a `uint12_t` left by a `uint3_t` (`narrow_left`). GHDL rejects each
+one's VHDL, and native simulation shifts the wide form by the amount's low bits. Each
+asserts Python's result, so each passes once both simulators agree with it. Tracked as
+[#443](issues_inventory.md#issue-443).
+
 **Known issue: a wire-only `@pipeline_latency` body.**
 `pipeline_latency_wire_body_design.py` (known_issues) declares `@pipeline_latency(1)`
 on `return x`. Its entity's sensitivity list ends in a dangling comment, which GHDL
@@ -624,6 +641,24 @@ Tracked as bug [#372](https://github.com/JulianKemmerer/PipelineC/issues/372).
 realized 1 clock(s)"; the same body with a constant multiply builds. It passes
 once the planner can place the cuts. Tracked as bug
 [#391](https://github.com/JulianKemmerer/PipelineC/issues/391).
+
+**Known issue: operator timing tops on the iCE40 UP5K.**
+`ice40_wide_operator_ports_design.py` (`ice40_wide_operator_ports_known_issue`,
+known_issues, `open_tools`) builds `AUTO_PIPELINE(mask_and_add, latency=1)` around 32-bit logic for
+`ICE40UP5K-SG48`, with `--comb`. Each operator is timed in a top of its own, and
+nextpnr-ice40, which has no out-of-context mode, gives each of its port bits a
+package pin: a 32-bit AND needs 97 against the package's 39, so
+placement fails and the build exits nonzero. It passes once the build reports the
+12 MHz clock. Tracked as [#446](issues_inventory.md#issue-446).
+
+**Known issue: Efinity retiming inside timing tops.**
+`efinity_retiming_timing_top_test.py` (`efinity_retiming_timing_top_known_issue`,
+known_issues, `efinity`) builds the same `mask_and_add` pipeline for Trion `T8F81` with `--comb`, from
+an empty delay cache of its own, and compares the measured delays. Efinity's synthesis
+retiming, which `EFINITY.py` turns on, moves the timing top's output register back
+through the adder, so `mask_and_add` measures less than its adder alone. The wrapper
+exits 1 while it does, and 2 when the build fails or prints no delays (Efinity not
+installed included). Tracked as [#447](issues_inventory.md#issue-447).
 
 ## AUTO_PIPELINE latency constraint coverage
 
@@ -1272,6 +1307,7 @@ The global FIFO tests above also cover the generic instance code on its FIFO kin
 | `local_one_type_errors_known_issue` | `known_issues` | In process: binding another struct type, or declaring a scalar or struct again with another type, gives no error naming the local and both types |
 | `compound_target_type_known_issue` | `known_issues` | In process: an array of another length, or a plain integer, written to an array or struct target (a local, an initializer, an element, a field, a `Reg`, a return value) gives no error naming the target and its type ([#359](issues_inventory.md#issue-359)) |
 | `native_untyped_array_store_known_issue`, `native_untyped_struct_store_known_issue`, `native_untyped_struct_named_store_known_issue` | `known_issues` (needs GHDL) | Native simulation against GHDL, asserting the hardware's values: a store through a local bound without an annotation changes the original array, and a field store by attribute or by name raises ([#438](issues_inventory.md#issue-438)) |
+| `invert_comparison_known_issue` | `known_issues` (needs GHDL) | Native simulation against GHDL: `~` of an unannotated local bound to a comparison, or of a comparison itself, is Python's integer NOT in native simulation (`-1` or `-2`, true in an `if`), where the hardware's one-bit NOT gives 1 or 0 ([#444](issues_inventory.md#issue-444)) |
 | `loop_iter_naming_test` | `elab_introspect` | Loop-bound function calls, shadowing, non-callable errors and inline constructor names by iteration, alongside loop unrolling and naming |
 | `self_check_loop_unpack_test` | `native_sim`, `native_vs_vhdl_sim` (`_comb`) | Independent state for calls through loop variables, tuples and attributes, plus two inline constructor types and an omitted field |
 

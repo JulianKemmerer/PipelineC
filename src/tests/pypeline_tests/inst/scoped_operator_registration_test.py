@@ -12,12 +12,16 @@ instantiated:
   scoped_operator_shared_callee_design.py
     a factory-closure callee reached from a scoped and an unscoped caller is
     one entity, built under whichever caller came first.
+  scoped_operator_memo_design.py
+    a scoped comparator flavor is ignored once an unscoped function elaborated
+    earlier looked up the same operator and types: the lookup's exact-type memo
+    shadows the scoped matcher registration.
 
 Same in-process approach as operator_scope_test.py: this is about what got
 instantiated, which native sim never sees.
 
-Exits 1 while either bug is present (registered expect_fail in
-known_issues_tests.py), 0 once both are fixed.
+Exits 1 while any of the three is present (registered expect_fail in
+known_issues_tests.py), 0 once all are fixed.
 """
 import json
 import os
@@ -28,6 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..", "..", "..", "..")
 TOP_LEVEL_DESIGN = os.path.join(HERE, "scoped_operator_top_level_design.py")
 SHARED_CALLEE_DESIGN = os.path.join(HERE, "scoped_operator_shared_callee_design.py")
+MEMO_DESIGN = os.path.join(HERE, "scoped_operator_memo_design.py")
 
 
 def child(design, out_dir):
@@ -78,6 +83,16 @@ def adder_kind(subs, func_name):
     return ",".join(sorted(kinds)) or "none"
 
 
+def comparator_kind(subs, func_name):
+    kinds = set()
+    for sub in subs[func_name]:
+        if sub.startswith("soft_cmp_sub_swapped"):
+            kinds.add("subtract")
+        elif sub.startswith("soft_cmp_prefix"):
+            kinds.add("prefix")
+    return ",".join(sorted(kinds)) or "none"
+
+
 def main():
     out_dir = sys.argv[sys.argv.index("--out_dir") + 1]
     failures = []
@@ -104,6 +119,17 @@ def main():
             print(f"{caller} -> {helpers[0]}: {kind} adder")
             if kind != want:
                 failures.append(f"{caller}'s helper uses the {kind} adder, expected {want}")
+
+    subs, err = elaborate(MEMO_DESIGN, os.path.join(out_dir, "memo"))
+    if subs is None:
+        failures.append(f"memo design does not elaborate: {err}")
+    else:
+        kind = comparator_kind(subs, find(subs, "scoped_less"))
+        print(f"scoped_less comparator: {kind}")
+        if kind != "subtract":
+            failures.append(
+                f"scoped_less uses the {kind} comparator, not the scoped subtract one"
+            )
 
     for f in failures:
         print("FAIL: " + f)

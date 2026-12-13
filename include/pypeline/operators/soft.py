@@ -318,7 +318,8 @@ def register_mux(scope=None):
 def register_inferred_ops(mult=False, add=False, sub=False, cmp=False, scope=None):
     """Escape hatch: pin specific ops back to the built-in inferred path,
     overriding a broader soft registration for this scope (e.g. keep one
-    hot function's multiply on a DSP while the rest of the design is soft)."""
+    hot function's multiply on a DSP while the rest of the design is soft).
+    cmp=True stops the build: comparisons have no inferred lowering (#445)."""
     if mult:
         register_operator("INFERRED_MULT", any_integer_t, any_integer_t, INFERRED, scope=scope)
     if add:
