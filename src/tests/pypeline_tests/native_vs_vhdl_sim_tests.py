@@ -751,6 +751,80 @@ def get_tests() -> list:
     # Compare both multi-cycle cores with the reference, including trap records and resolve cycles.
     # ld_st takes about 1,350 s on the FSM and 3,952 s on the staged core when run alone.
     for core in ("fsm", "staged"):
+        # Fault and field records agree with the single-cycle reference and both simulators.
+        # Staged trap took 1,555 s; FSM/staged MMIO took 1,699/4,168 s with other jobs.
+        for program in ("trap_test", "mmio_fields"):
+            tests.append(
+                Test(
+                    f"riscv_{core}_{program}_regfile_bram",
+                    "native_vs_vhdl_sim",
+                    [
+                        INST_DIR / "riscv_core_records_test.py",
+                        "--core",
+                        core,
+                        "--program",
+                        program,
+                        "--config",
+                        "REGFILE_BRAM",
+                    ],
+                    needs_out_dir=True,
+                    requires=[riscv_gcc, "ghdl"],
+                    long_pole=program == "mmio_fields" or core == "staged",
+                )
+            )
+        # Halted independent cores and a live-RAM restart agree in both simulators.
+        # Staged reset took 2,664 s with other jobs sharing the machine.
+        for fixture, filename in (
+            ("halt", "riscv_halt_test.py"),
+            ("reset", "riscv_reset_test.py"),
+        ):
+            tests.append(
+                Test(
+                    f"riscv_{fixture}_{core}_regfile_bram",
+                    "native_vs_vhdl_sim",
+                    [
+                        PYPELINE_SIM_DEBUG,
+                        INST_DIR / filename,
+                        "--sim",
+                        "--comb",
+                        "--run",
+                        "all",
+                        "-D",
+                        "RISCV_TRACE=1",
+                        "-D",
+                        f"CORE={core}",
+                    ],
+                    needs_out_dir=True,
+                    requires=["ghdl"] if fixture == "halt" else [riscv_gcc, "ghdl"],
+                    long_pole=core == "staged" and fixture == "reset",
+                )
+            )
+        # Reset the request, answer and execute pipeline with all bars present.
+        for point in ("request", "answer", "execute"):
+            tests.append(
+                Test(
+                    f"riscv_stalled_load_reset_{point}_{core}_most_bars",
+                    "native_vs_vhdl_sim",
+                    [
+                        PYPELINE_SIM_DEBUG,
+                        INST_DIR / "riscv_stalled_load_test.py",
+                        "--sim",
+                        "--comb",
+                        "--run",
+                        "all",
+                        "-D",
+                        "RISCV_TRACE=1",
+                        "-D",
+                        f"CORE={core}",
+                        "-D",
+                        "CORE_CONFIG=MOST_BARS",
+                        "-D",
+                        f"RESET_AT={point}",
+                    ],
+                    needs_out_dir=True,
+                    requires=[riscv_gcc, "ghdl"],
+                )
+            )
         for program in ("ld_st", "traps"):
             tests.append(
                 Test(

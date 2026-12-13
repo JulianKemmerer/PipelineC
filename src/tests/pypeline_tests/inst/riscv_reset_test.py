@@ -1,8 +1,11 @@
-"""Reset the running C demo after it has started using DMEM and boot it again."""
+"""Reset the running C demo after it has started using DMEM and boot it again.
+
+The riscv_reset_test and riscv_reset_<core>_regfile_bram registrations run
+the single-cycle and both multi-cycle cores in native simulation and GHDL.
+"""
 
 from pathlib import Path
 from pypeline import (
-    Feedback,
     MAIN,
     Reg,
     Wire,
@@ -11,15 +14,26 @@ from pypeline import (
     sim_print,
     uint1_t,
     uint32_t,
+    param,
 )
-from cpu.mem_map import AddressMap
-from cpu.mem_map_port import mem_map_rsp_t
-from riscv.tohost import make_tohost_device
+from cpu.mem_map import AddressMap, MemoryMap
 from riscv import firmware
-from riscv.single_cycle import make_rv32i_single_cycle_core, riscv_out_t
+from riscv.configurations import TABLES
+from riscv.cores import CORES, make_rv32i_core
+from riscv_mailbox_design import make_fixture_mailbox, make_mailbox_core
+
+# A global CORE shadows the stream RAM's generated callable during elaboration
+# (docs/issues_inventory.md#tbd-top-level-globals-shadow-a-generated-modules-callable).
+CORE_STYLE = param("CORE", "single_cycle", choices=CORES)
+# The selected multi-cycle configuration controls the timeout.
+CORE_CONFIG = param("CORE_CONFIG", "REGFILE_BRAM", choices=tuple(TABLES))
+table = TABLES[CORE_CONFIG]
+cycles_per_instruction = (
+    1 if CORE_STYLE == "single_cycle" else table.cycles_per_instruction
+)
 
 # Leave RAM live across a mid-program reset (startup has cleared .bss).
-RESET_AT = 90
+RESET_AT = 90 * cycles_per_instruction
 # Hardware comparison uses the same reset vector as the linker.
 RESET_VECTOR = 0x8000
 # Relocate all windows and place the mailbox inside the MMIO region.
@@ -37,12 +51,18 @@ fw = firmware.build(
     ],
     layout=layout,
 )
-core = make_rv32i_single_cycle_core(
-    imem_init=fw.imem_init,
-    dmem_init=fw.dmem_init,
+mm = MemoryMap(layout)
+mm.add("tohost", make_fixture_mailbox(layout, CORE_STYLE))
+mem_map = mm.build()
+core = make_rv32i_core(
+    CORE_STYLE,
+    fw.imem_init,
+    fw.dmem_init,
+    table,
     layout=layout,
+    mem_map=mem_map,
 )
-tohost_device = make_tohost_device(tohost=layout.tohost)
+mailbox_core = make_mailbox_core(core, mem_map)
 # Generator and CPU share the default clock.
 cpu_rst: Wire[uint1_t] = make_reset()
 cycle: Wire[uint32_t]
@@ -57,18 +77,16 @@ def reset_gen():
 
 
 @MAIN(reset=cpu_rst, reset_registers="all")
-def riscv() -> riscv_out_t:
-    mem_map_rsp: Feedback[mem_map_rsp_t]
-    device_halt: Feedback[uint1_t]
-    sim_assert(cycle < 9000, f"reset demo timed out at {cycle}")
-    o = core(mem_map_rsp=mem_map_rsp, device_halt=device_halt)
+def riscv() -> core.return_t:
+    sim_assert(
+        cycle < 9000 * cycles_per_instruction, f"reset demo timed out at {cycle}"
+    )
+    inputs: mem_map.inputs_t
+    o = mailbox_core(inputs)
     if (cycle == RESET_AT) | (cycle == RESET_AT + 1):
         sim_print(f"reset cycle={cycle} pc={o.pc}", debug=True)
         sim_assert(
             (o.pc == RESET_VECTOR) == (cycle == RESET_AT + 1),
             f"restart pc={o.pc} at {cycle}",
         )
-    mm_out = tohost_device(req=o.mem_map_req)
-    mem_map_rsp = mm_out.rsp
-    device_halt = mm_out.halt
     return o

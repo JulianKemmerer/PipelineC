@@ -1,4 +1,5 @@
-// Exercise dependencies, control flow, memory and trapping instructions.
+// The sample in docs/cpu_planning.md#measuring-and-testing covers dependencies,
+// control flow, every load/store width and trapping instructions.
     .text
     .globl _start
 _start:
@@ -21,6 +22,23 @@ _start:
     sw x2, 0(t0)
     lw t1, 0(t0)
     bne t1, x2, fail
+    // Signed and unsigned byte and halfword loads preserve each stored value.
+    li t1, 0x80
+    sb t1, 1(t0)
+    li t1, 0x8001
+    sh t1, 2(t0)
+    lb t1, 1(t0)
+    li t2, -128
+    bne t1, t2, fail
+    lbu t1, 1(t0)
+    li t2, 128
+    bne t1, t2, fail
+    lh t1, 2(t0)
+    li t2, -32767
+    bne t1, t2, fail
+    lhu t1, 2(t0)
+    li t2, 32769
+    bne t1, t2, fail
     // A misaligned load traps with cause 4.
     lw t1, 1(t0)
     csrr t1, mcause

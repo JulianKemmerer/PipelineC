@@ -9,6 +9,8 @@ from pathlib import Path
 import sys
 from typing import NamedTuple
 
+from _riscv_cycles import line_cycles
+
 # Import the simulation driver's tagged-line parser.
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from pypeline_sim_debug import _cycles_of_debug_lines
@@ -57,31 +59,31 @@ def record_cycles(text):
     ]
 
 
-def check_distances(records, cycles, table, first_fetch, device_base=None):
+def record_access(record, mmio):
+    if record.opcode not in (0x03, 0x23):
+        return None
+    trap = _fields(record.trap) if record.trap is not None else {}
+    fault = trap.get("trap") == "1"
+    if int(record.fields["addr"], 16) in mmio and (
+        not fault or int(trap["cause"], 0) in (5, 7)
+    ):
+        return "device"
+    if fault:
+        return "no_request"
+    return "ram"
+
+
+def check_distances(records, cycles, table, first_fetch, mmio):
     """Check resolve edges (docs/cpu_planning.md#where-the-clock-edges-fall).
 
-    The fixture's mapped devices answer in one cycle, independently of the
-    data memory's output registers. device_base identifies their address range.
+    Mapped devices answer independently of the data memory's output registers.
+    With a front bar, fetch faults and illegal words whose opcode resembles a
+    load or store are not covered by this check.
     """
     assert len(records) == len(cycles), "records without cycles"
     previous = first_fetch - table.pc_register
     for index, (record, cycle) in enumerate(zip(records, cycles)):
-        distance = table.other_cycles
-        if record.opcode in (0x03, 0x23):
-            trap = _fields(record.trap) if record.trap is not None else {}
-            if trap.get("trap") == "1":
-                assert int(trap["cause"], 0) in (
-                    4,
-                    6,
-                ), f"record {index}: cycle check covers only misaligned memory faults"
-                distance += table.mem_front_bar
-            else:
-                distance = table.memory_cycles
-                if (
-                    device_base is not None
-                    and int(record.fields["addr"], 16) >= device_base
-                ):
-                    distance -= table.dmem_out_regs
+        distance = line_cycles(table, record_access(record, mmio))
         assert (
             cycle == previous + distance
         ), f"record {index} at cycle {cycle}, expected {previous + distance}"

@@ -103,6 +103,19 @@ def get_tests() -> list:
             needs_out_dir=True,
             expect_fail=True,
         ),
+        # A factory's struct name loses specialization of same-qualname callables.
+        Test(
+            "canonical_callable_struct_known_issue",
+            "known_issues",
+            [
+                PYPELINEC,
+                INST_DIR / "canonical_callable_struct_design.py",
+                "--comb",
+                "--no_synth",
+            ],
+            needs_out_dir=True,
+            expect_fail=True,
+        ),
         # A hyphen survives in the sim-control entity's generated name.
         Test(
             "sim_control_hyphen_known_issue",

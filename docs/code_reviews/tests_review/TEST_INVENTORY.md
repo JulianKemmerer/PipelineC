@@ -1174,6 +1174,13 @@ Python entry registered; custom entrypoint/manual calls. Registration(s): `unit:
 | [test_hardware_body_read_site](../../../src/tests/pypeline_tests/inst/bottom_up_report_test.py#L114) | Hardware body read site. |
 | [test_documented_sizing_attributes](../../../src/tests/pypeline_tests/inst/bottom_up_report_test.py#L125) | Documented sizing attributes. |
 
+### inst/canonical_callable_struct_design.py
+
+Fixture registered as `known_issues:canonical_callable_struct_known_issue`.
+Two same-qualname callable arguments capture different constants and make a
+factory's generated struct collide during elaboration. The staged-core halt
+fixture reaches the same failure with different instruction images.
+
 ### inst/c_structs_pkg_relayout_test.py
 
 Python entry registered; module auto-discovery. Registration(s): `elab_introspect:c_structs_pkg_relayout_test`.
@@ -2616,10 +2623,18 @@ Python entry registered; module auto-discovery. Registration(s): `unit:registrat
 ### inst/riscv_console_test.py
 
 Hardware fixture with `PROGRAM=hello` and `PROGRAM=echo`, each registered in
-`native_sim` and `native_vs_vhdl_sim`. A ROM-driven transmitter supplies the
+`native_sim` and `native_vs_vhdl_sim` on the single-cycle core, with both
+multi-cycle cores registered in `native_sim`. A ROM-driven transmitter supplies the
 echo input. A receiver checks the serialized output, including the firmware
 number formatting. GHDL prints no console text;
 `native_sim:riscv_console_print_test` checks the native console's lines.
+
+### inst/_riscv_cycles.py and inst/_riscv_records.py
+
+Python helpers shared by the core fixtures and records wrapper. The first
+computes line lengths, instruction schedules and the execute-reset cycle; the
+second parses and compares traces and checks resolve distances. Their synthetic
+cases run in `unit:riscv_records_test`.
 
 ### inst/riscv_console_print_test.py
 
@@ -2639,6 +2654,8 @@ simulation ending before the exit store resolves.
 The cycles and lw_sw registrations also use `riscv_cycles_design.py` and its
 two assembly programs to check named tables and run reports. The shortest and
 most-registered tables run in both simulators; the other tables run natively.
+Trap, MMIO, checksum and compute programs also compare records; blinky compares
+the ordered LED lines over a bounded run. The wrapper selects the core and table.
 
 ### inst/riscv_configurations_test.py
 
@@ -2648,8 +2665,24 @@ named table's counts and the error for coincident execute and memory bars.
 ### inst/riscv_cycles_design.py
 
 Hardware fixture for `riscv_core_records_test.py`. Its directed assembly checks
-dependent writes, control flow, traps and the exit store; the separate `lw`/`sw`
-program checks the worked-example run report.
+dependent writes, every load and store width, control flow, traps and the exit
+store; the separate `lw`/`sw` program checks the worked-example run report.
+
+### inst/riscv_halt_test.py
+
+Hardware fixture checking independent cores, a clock-enabled instance and a
+device that keeps ticking while a core is halted. The halt registrations run
+the single-cycle and both multi-cycle implementations. The staged `REGFILE_BRAM`
+GHDL build hits the [callable-struct naming collision](../../issues_inventory.md#tbd-factory-structs-collide-for-distinct-callable-closures).
+
+### inst/riscv_mailbox_design.py
+
+Shared hardware fixture wiring the mailbox's resolve input to each core.
+
+### inst/riscv_mmio_fields_test.py
+
+Hardware fixture checking firmware's writes to nested and array MMIO fields;
+the records wrapper also compares both multi-cycle cores.
 
 ### inst/riscv_measure_top_test.py
 
@@ -2686,8 +2719,14 @@ combination of boundary registers. The same fixture supplies the late-take test.
 Python entry registered as `unit:riscv_records_test`. It checks
 `_riscv_records.py` on short synthetic traces, including ignored fields, tagged
 cycles, trap grouping, write-back and address differences, missing records,
-PC-register startup, misaligned accesses, unsupported access faults and the
-different latencies of the mailbox and data memory.
+PC-register startup, instruction schedules, the execute-reset configuration
+error, misaligned and access faults and the different latencies of the mailbox
+and data memory.
+
+### inst/riscv_reset_test.py
+
+Hardware fixture restarting a running checksum program with its RAM contents
+intact; the reset registrations cover each core.
 
 ### inst/riscv_report_retired_test.py
 
@@ -2720,7 +2759,14 @@ for the FSM and `riscv_stalled_load_staged` for the staged core; the other
 named tables run in the `native_sim:riscv_stalled_load_<core>_<table>` registrations.
 `riscv_stalled_load_design.S` reads a device that stalls acceptance and delays
 its answer. The fixture checks the load PC, held request, single acceptance,
-answer-cycle resolve and the exit store's value.
+answer-cycle resolve and the exit store's value. Reset registrations interrupt
+a request, answer or execute pipeline and repeat the checks after restart; the
+fixture watches the quiet port and running device after halt.
+
+### inst/riscv_trap_test.py
+
+Hardware fixture running directed assembly traps, including the unclaimed
+load and store at the mailbox hole, on each core.
 
 ### inst/self_timed_factory_test.py
 
@@ -3492,11 +3538,13 @@ Added:
 - `bit_store_test` (`native_sim`)
 - `bit_store_test_comb` (`native_vs_vhdl_sim`)
 - `c_inst_array_order_known_issue` (`known_issues`)
+- `canonical_callable_struct_known_issue` (`known_issues`)
 - `compound_target_type_known_issue` (`known_issues`)
 - `conditional_feedback_known_issue` (`known_issues`; issue #146's Pypeline `Feedback` form)
 - `conditional_global_decl_test` (`elab_introspect`)
 - `example_riscv_compute_tb_sim` (`native_sim`; the example's standalone compute device testbench, without a CPU or firmware)
 - `example_riscv_top_blinky_comb` (`native_vs_vhdl_sim`; the example's blinky trace for a fixed 160 cycles)
+- `example_riscv_top_loopback_<core>_sim` (`native_sim`)
 - `global_wire_access_test` (`elab_introspect`)
 - `global_wire_bit_select_test_comb` (`native_vs_vhdl_sim`)
 - `global_wire_nested_split_test_comb` (`native_vs_vhdl_sim`)
@@ -3521,8 +3569,12 @@ Added:
 - `riscv_board_arty_sim` (`native_sim`)
 - `riscv_board_pico_ice` (`synth_open_tools`)
 - `riscv_board_pico_ice_sim` (`native_sim`)
+- `riscv_console_{hello,echo}_<core>_sim` (`native_sim`)
+- `riscv_<core>_{checksum,compute,blinky}_regfile_bram` (`native_sim`)
+- `riscv_<core>_{trap_test,mmio_fields}_{regfile_bram,most_bars}` (`native_sim`, `native_vs_vhdl_sim`)
 - `riscv_fsm_ld_st_records` (`native_vs_vhdl_sim`)
 - `riscv_fsm_traps_records` (`native_vs_vhdl_sim`)
+- `riscv_halt_<core>_{regfile_bram,most_bars}` (`native_sim`, `native_vs_vhdl_sim`)
 - `riscv_measure_arty` (`synth_vivado`)
 - `riscv_measure_arty_sim` (`native_sim`)
 - `riscv_measure_pico_ice_fsm` (`synth_open_tools`; recorded packed logic exceeds UP5K capacity and placement fails, see [Configurations tried](../../cpu_planning.md#configurations-tried))
@@ -3535,6 +3587,7 @@ Added:
 - `riscv_pipelined_unit_late_take_test` (`native_sim`)
 - `riscv_pipelined_unit_test` (`native_vs_vhdl_sim`)
 - `riscv_records_test` (`unit`)
+- `riscv_reset_<core>_regfile_bram` (`native_vs_vhdl_sim`)
 - `riscv_report_retired_test` (`native_sim`)
 - `riscv_report_uart_test` (`native_vs_vhdl_sim`)
 - `riscv_report_vga_test` (`native_sim`)
@@ -3542,6 +3595,7 @@ Added:
 - `riscv_staged_traps_records` (`native_vs_vhdl_sim`)
 - `riscv_stalled_load_staged` (`native_vs_vhdl_sim`)
 - `riscv_stalled_load_test` (`native_vs_vhdl_sim`)
+- `riscv_stalled_load_reset_<point>_<core>_<table>` (`native_sim`, `native_vs_vhdl_sim`)
 - `scoped_registration_id_reuse_known_issue` (`known_issues`; #436)
 - `sim_assert_fail_print_test` (`build_report_device_models`)
 - `sim_finish_print_test_comb` (`native_vs_vhdl_sim`)

@@ -21,17 +21,27 @@ from pypeline import (
 )
 from riscv import firmware
 from riscv.tohost import tohost_out_t
-from riscv.single_cycle import make_rv32i_single_cycle_core
+from riscv.configurations import TABLES
+from riscv.cores import CORES, make_rv32i_core
 from uart_text_design import make_text_check, make_text_source
 
 # The two programs cover the formatting and bidirectional data paths.
 PROGRAM = param(name="PROGRAM", default="hello", choices=("hello", "echo"))
+# A global CORE shadows the stream RAM's generated callable during elaboration
+# (docs/issues_inventory.md#tbd-top-level-globals-shadow-a-generated-modules-callable).
+CORE_STYLE = param("CORE", "single_cycle", choices=CORES)
+# The selected table sets the deadline.
+CORE_CONFIG = param("CORE_CONFIG", "REGFILE_BRAM", choices=tuple(TABLES))
+table = TABLES[CORE_CONFIG]
+cycles_per_instruction = (
+    1 if CORE_STYLE == "single_cycle" else table.cycles_per_instruction
+)
 # Exercise the shortest bit period in both simulators.
 CLKS_PER_BIT = 2
 # Use the example's smaller CPU window with enough DMEM for constants and stack.
 layout = AddressMap(dmem_size=128)
 # Keep a stuck device from running indefinitely.
-DEADLINE = 4020
+DEADLINE = 4020 * cycles_per_instruction
 
 
 @hw_func
@@ -64,8 +74,8 @@ software = (
     Path(__file__).resolve().parents[4] / "examples/pypeline/riscv/console/software"
 )
 fw = firmware.build(sources=(software / (PROGRAM + ".c"),), layout=layout, mem_map=mm)
-core = make_rv32i_single_cycle_core(
-    layout=layout, imem_init=fw.imem_init, dmem_init=fw.dmem_init, mem_map=mem_map
+core = make_rv32i_core(
+    CORE_STYLE, fw.imem_init, fw.dmem_init, table, layout=layout, mem_map=mem_map
 )
 
 # Mirror the text in the example's console/software/hello.c and echo.c.

@@ -1,10 +1,13 @@
 """Compare each multi-cycle core with single-cycle records and table cycle distances.
 
-The ld_st and traps programs use the SoC; cycles and lw_sw use a lean fixture.
+The ld_st, traps, checksum, compute and blinky programs use the SoC; cycles and
+lw_sw use a lean fixture; trap_test and mmio_fields run their directed fixtures.
 The riscv_{fsm,staged}_{ld_st,traps}_records and cycles registrations compare
-native and GHDL prints; --native_only runs native alone. --config selects the
-table. The deadline uses the single-cycle run's cycles times the table's longest
-line, plus four cycles for startup. Phases 8 and 14 reuse the comparison
+native and GHDL prints; fixture and example registrations also select each core.
+--native_only runs native alone and --config selects the table. The deadline uses
+the single-cycle run's cycles times the table's longest line, plus four cycles for
+startup. Blinky compares LED lines over a bounded run; the other programs compare
+instruction records. Later searches and qualification reuse this comparison
 (docs/cpu_planning.md#measuring-and-testing).
 """
 
@@ -13,6 +16,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from typing import NamedTuple
 
 from _riscv_records import check_distances, compare_records, read_records, record_cycles
 
@@ -20,30 +24,69 @@ from _riscv_records import check_distances, compare_records, read_records, recor
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "include/pypeline"))
 from riscv.configurations import TABLES
+from cpu.mem_map import AddressMap
 
 # top.py pulses reset in cycle 0. Both cores launch their first fetch in cycle 1.
 RESET_CYCLES = 1
+
+
+class Program(NamedTuple):
+    top: Path
+    defines: list
+    report: bool = False
+    layout: AddressMap = AddressMap()
+    run: int | None = None
+    lines: str | None = None
+
+
 # Each program uses the same ELF in both cores; fixture programs print a report.
 PROGRAMS = {
-    "ld_st": (
+    "ld_st": Program(
         ROOT / "examples/pypeline/riscv/top.py",
         ["-D", "ISA_TEST=rv32ui/ld_st", "-D", "WITH_TRAPS=0"],
         False,
     ),
-    "traps": (
+    "traps": Program(
         ROOT / "examples/pypeline/riscv/top.py",
         ["-D", "PROGRAM=software/traps.c"],
         False,
     ),
-    "cycles": (
+    "cycles": Program(
         ROOT / "src/tests/pypeline_tests/inst/riscv_cycles_design.py",
         ["-D", "CASE=cycles"],
         True,
     ),
-    "lw_sw": (
+    "lw_sw": Program(
         ROOT / "src/tests/pypeline_tests/inst/riscv_cycles_design.py",
         ["-D", "CASE=lw_sw"],
         True,
+        AddressMap(
+            imem_size=0x100,
+            dmem_base=0x100,
+            dmem_size=0x100,
+            mmio_base=0x200,
+            mmio_size=0x100,
+            tohost=0x200,
+        ),
+    ),
+    "trap_test": Program(ROOT / "src/tests/pypeline_tests/inst/riscv_trap_test.py", []),
+    "mmio_fields": Program(
+        ROOT / "src/tests/pypeline_tests/inst/riscv_mmio_fields_test.py",
+        [],
+        layout=AddressMap(imem_size=4096),
+    ),
+    "checksum": Program(
+        ROOT / "examples/pypeline/riscv/top.py", ["-D", "WITH_TRAPS=0"]
+    ),
+    "compute": Program(
+        ROOT / "examples/pypeline/riscv/top.py",
+        ["-D", "PROGRAM=compute/software/compute.c"],
+    ),
+    "blinky": Program(
+        ROOT / "examples/pypeline/riscv/top.py",
+        ["-D", "PROGRAM=gpio/software/blinky.c", "-D", "BLINK_CYCLES=32"],
+        run=160,
+        lines="LEDs ",
     ),
 }
 # The native simulator reports the number of cycles and their wall time.
@@ -56,36 +99,42 @@ REPORT = re.compile(
 
 def check_core(core, program, out_dir, config="REGFILE_BRAM", native_only=False):
     out_dir.mkdir(parents=True, exist_ok=True)
-    top, defines, has_report = PROGRAMS[program]
+    spec = PROGRAMS[program]
     table = TABLES[config]
     args = [
         sys.executable,
         ROOT / "src/pypelinec",
-        top,
+        spec.top,
         "--sim",
         "--comb",
         "--run",
-        "all",
+        str(spec.run) if spec.run is not None else "all",
         "-D",
         "RISCV_TRACE=1",
-        *defines,
+        *spec.defines,
     ]
     reference = subprocess.run(
         [*args, "--out_dir", out_dir / "single_cycle"], capture_output=True, text=True
     )
     (out_dir / "single_cycle.log").write_text(reference.stdout)
     assert reference.returncode == 0, reference.stderr
-    assert EXIT.search(reference.stdout), "single-cycle run did not exit successfully"
+    if spec.lines is None:
+        assert EXIT.search(
+            reference.stdout
+        ), "single-cycle run did not exit successfully"
     timing = TIMING.search(reference.stdout)
     assert timing, "single-cycle run has no native timing line"
     bound = int(timing[1]) * table.cycles_per_instruction + 4
+    if spec.lines is not None:
+        bound = spec.run * table.cycles_per_instruction
+        args[6] = str(bound)
     # The single-cycle core also traces the reset cycle, whose write is cancelled.
     reference_cycles = record_cycles(reference.stdout)
     records = read_records(reference.stdout)
     assert len(records) == len(reference_cycles), "single-cycle records without cycles"
     expected = [r for c, r in zip(reference_cycles, records) if c >= RESET_CYCLES]
     if program == "cycles":
-        assert len(expected) < 64, f"fixture has {len(expected)} instructions"
+        assert len(expected) < 96, f"fixture has {len(expected)} instructions"
     print(f"single-cycle: {len(expected)} records, {timing[0]}", flush=True)
 
     if not native_only:
@@ -118,9 +167,27 @@ def check_core(core, program, out_dir, config="REGFILE_BRAM", native_only=False)
     if timing:
         print(f"{core}: {len(actual)} records, {timing[0]}", flush=True)
     # A wrong write can also make firmware fail. Show its first differing record.
-    compare_records(expected, actual)
+    if spec.lines is None:
+        compare_records(expected, actual)
     assert run.returncode == 0, f"{core} native/GHDL comparison exited {run.returncode}"
     assert timing, f"{core} run has no native timing line"
+
+    if spec.lines is not None:
+
+        def line_payloads(text):
+            return [
+                line[len(spec.lines) :]
+                for line in text.splitlines()
+                if line.startswith(spec.lines)
+            ]
+
+        expected_lines = line_payloads(reference.stdout)
+        actual_lines = line_payloads(native)
+        assert len(expected_lines) >= 4, "reference emitted fewer than four lines"
+        assert (
+            actual_lines[: len(expected_lines)] == expected_lines
+        ), "device lines differ"
+        return
 
     assert len(EXIT.findall(native)) == 1, "expected one successful TOHOST line"
     assert actual[-1].opcode == 0x23, "final instruction is not the exit store"
@@ -131,10 +198,14 @@ def check_core(core, program, out_dir, config="REGFILE_BRAM", native_only=False)
     assert (
         cycles[-1] == int(timing[1]) - 1
     ), "exit did not end on the last resolve cycle"
-    # Each fixture places the mailbox at the start of its mapped device range.
-    device_base = int(expected[-1].fields["addr"], 16)
-    check_distances(actual, cycles, table, RESET_CYCLES, device_base)
-    if has_report:
+    check_distances(
+        actual,
+        cycles,
+        table,
+        RESET_CYCLES,
+        range(spec.layout.mmio_base, spec.layout.mmio_last + 1),
+    )
+    if spec.report:
         reports = [m for line in native.splitlines() if (m := REPORT.search(line))]
         assert len(reports) == 1, f"expected one run report, found {len(reports)}"
         report = reports[0]

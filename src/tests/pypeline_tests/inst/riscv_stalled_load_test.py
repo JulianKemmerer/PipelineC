@@ -4,6 +4,8 @@ The fixture connects a late device directly to the selected core's stream port a
 checks each row in docs/cpu_planning.md#measuring-and-testing before the exit store.
 The riscv_stalled_load_test and riscv_stalled_load_staged registrations cover
 the FSM and staged cores; per-table registrations cover the other configurations.
+The riscv_stalled_load_reset_<point>_<core>_<table> registrations reset with
+work in flight and repeat the checks after restart.
 """
 
 from pathlib import Path
@@ -22,13 +24,18 @@ from riscv import firmware
 from riscv.configurations import TABLES
 from riscv.cores import make_rv32i_core
 
+from _riscv_cycles import execute_reset_cycle, schedule
+
 # Multi-cycle implementation under test.
-# A top-level CORE binding shadows the generated stream RAM's own CORE in elaboration.
+# A top-level CORE binding shadows the generated stream RAM's own CORE in elaboration
+# (docs/issues_inventory.md#tbd-top-level-globals-shadow-a-generated-modules-callable).
 CORE_STYLE = param(
     "CORE", "fsm", choices=("fsm", "staged"), help="RV32I core implementation"
 )
 # The multi-cycle core's clock-edge configuration.
 CORE_CONFIG = param("CORE_CONFIG", "REGFILE_BRAM", choices=tuple(TABLES))
+# Optionally reset while the load is in flight.
+RESET_AT = param("RESET_AT", "", choices=("", "request", "answer", "execute"))
 
 # Default map, with a device word beyond the two-word exit mailbox.
 layout = AddressMap()
@@ -37,6 +44,8 @@ TOHOST = layout.tohost
 # The load waits two cycles to be accepted and three more for its answer.
 READY_HOLD = 2
 ANSWER_HOLD = 3
+# Watch the port after the exit store resolves.
+HALTED_CYCLES = 4
 
 # The one load in the fixture follows the assembler's expansion of `li`.
 fw = firmware.build(
@@ -46,16 +55,36 @@ fw = firmware.build(
     bootstrap=False,
     with_traps=False,
 )
-LOAD_PC = layout.imem_base + 4 * next(
-    i for i, word in enumerate(fw.imem_init) if word & 0x7F == 0x03
-)
+LOAD_INDEX = next(i for i, word in enumerate(fw.imem_init) if word & 0x7F == 0x03)
+LOAD_PC = layout.imem_base + 4 * LOAD_INDEX
 # MAX_CYCLES rule: instruction count times the longest line, reset and device waits.
 EXIT_INDEX = next(i for i, word in enumerate(fw.imem_init) if word & 0x7F == 0x23)
+EXIT_PC = layout.imem_base + 4 * EXIT_INDEX
+table = TABLES[CORE_CONFIG]
+load_request = schedule(table, [None] * LOAD_INDEX + ["device"], 1)[-1].request
+# The checker's resettable counter is zero on the first released cycle.
+first_resolve = schedule(table, [None], 1)[0].resolve - 1
+first_request = load_request - 1
+reset_cycles = {
+    "": 0,
+    "request": load_request + 1,
+    "answer": load_request + READY_HOLD + 1,
+}
+RESET_CYCLE = (
+    execute_reset_cycle(table, load_request)
+    if RESET_AT == "execute"
+    else reset_cycles[RESET_AT]
+)
+# A hardware boolean constant breaks VHDL generation (docs/issues_inventory.md#issue-412).
+RESET_ENABLED = int(RESET_AT != "")
 DEADLINE = (
     (EXIT_INDEX + 1) * TABLES[CORE_CONFIG].cycles_per_instruction
     + 1
     + READY_HOLD
     + ANSWER_HOLD
+    + HALTED_CYCLES
+    + RESET_CYCLE
+    + 1
 )
 # The fixture owns the device port and omits the standard map.
 core = make_rv32i_core(
@@ -68,6 +97,7 @@ class late_device_out_t(NamedTuple):
     req_if: mem_map_req_if_t.fb_t
     resp_if: mem_map_resp_if_t.fwd_t
     stored_word: uint32_t
+    ticks: uint32_t
 
 
 @hw_func
@@ -78,6 +108,7 @@ def late_device(
     remaining: Reg[uint8_t]
     exit_pending: Reg[uint1_t]
     stored_word: Reg[uint32_t]
+    ticks: Reg[uint32_t]
     rv: late_device_out_t
     request = req_if.stream
     late = request.data.addr == LATE_WORD
@@ -113,22 +144,38 @@ def late_device(
             stored_word = request.data.wr_data
             exit_pending = 1
     rv.stored_word = stored_word
+    rv.ticks = ticks
+    ticks += 1
     return rv
 
 
-# Both simulators pulse reset at the start.
-rst: Input[uint1_t] = make_reset()
+# The generator does not reset when the core and device restart.
+cpu_rst: Wire[uint1_t] = make_reset()
+cycle: Wire[uint32_t]
 
 
-@MAIN(reset=rst, reset_registers="all")
+@MAIN
+def reset_gen():
+    count: Reg[uint32_t]
+    cycle = count
+    cpu_rst = (count == 0) | (RESET_ENABLED & (count == RESET_CYCLE))
+    count += 1
+
+
+@MAIN(reset=cpu_rst, reset_registers="all")
 def stalled_load():
-    cycle: Reg[uint32_t]
+    local_cycle: Reg[uint32_t]
     saw_request: Reg[uint1_t]
     first_cycle: Reg[uint32_t]
     first_payload: Reg[mem_map_req_t]
     accepted_count: Reg[uint8_t]
     taken_count: Reg[uint8_t]
     rows_seen: Reg[uint8_t]
+    exit_count: Reg[uint8_t]
+    seen_resolve: Reg[uint1_t]
+    halted_cycles: Reg[uint8_t]
+    halt_seen: Reg[uint1_t]
+    last_ticks: Reg[uint32_t]
     req_ready: Feedback[uint1_t]
     answer: Feedback[mem_map_resp_if_t.stream_t]
 
@@ -144,9 +191,20 @@ def stalled_load():
     is_load = request.valid & (request.data.addr == LATE_WORD)
     taken = answer.valid & cpu.mem_map_resp_if.ready
 
+    if cpu.resolved & ~seen_resolve:
+        sim_assert(
+            local_cycle == first_resolve, "first resolve after reset at wrong cycle"
+        )
+        sim_assert(cpu.pc == layout.imem_base, "first resolve after reset at wrong PC")
+        seen_resolve = 1
+    if request.valid & req_ready & (request.data.addr == TOHOST):
+        exit_count += 1
+        sim_assert(exit_count == 1, "exit accepted more than once")
+
     if is_load & ~saw_request:
+        sim_assert(local_cycle == first_request, "load request at wrong cycle")
         saw_request = 1
-        first_cycle = cycle
+        first_cycle = local_cycle
         first_payload = request.data
     if is_load & req_ready:
         accepted_count += 1
@@ -156,7 +214,7 @@ def stalled_load():
         sim_assert(taken_count == 1, "load answer taken more than once")
 
     # Check each cycle relative to the first valid request (T).
-    age = cycle - first_cycle
+    age = local_cycle - first_cycle
     if saw_request & (age <= READY_HOLD + ANSWER_HOLD):
         rows_seen += 1
         if age <= READY_HOLD:
@@ -196,6 +254,18 @@ def stalled_load():
             rows_seen == READY_HOLD + ANSWER_HOLD + 1, "missing stalled-load cycles"
         )
         sim_assert(device.stored_word == 1, "exit store did not write the loaded value")
+        sim_assert(cpu.pc == EXIT_PC, "exit resolved at the wrong PC")
+        sim_assert(exit_count == 1, "expected one exit acceptance")
+        halt_seen = 1
+        last_ticks = device.ticks
+    elif halt_seen:
+        sim_assert(cpu.halt & ~cpu.resolved, "halted core resolved again")
+        sim_assert(~request.valid, "halted core sent a request")
+        sim_assert(cpu.pc == EXIT_PC, "halted core changed PC")
+        sim_assert(device.ticks == last_ticks + 1, "device stopped while core halted")
+        last_ticks = device.ticks
+        halted_cycles += 1
+    if halted_cycles == HALTED_CYCLES:
         sim_print("stalled load passed", debug=True)
         sim_finish()
-    cycle += 1
+    local_cycle += 1

@@ -1,13 +1,28 @@
-"""Run firmware that reads and writes mapped fields at every RV32 width."""
+"""Run firmware that reads and writes mapped fields at every RV32 width.
+
+The riscv_mmio_fields_test and riscv_<core>_mmio_fields_<table> registrations
+run the single-cycle and both multi-cycle cores; the latter compare records.
+"""
 
 from pathlib import Path
 
 from pypeline import *
 from cpu.mem_map import AddressMap, MemoryMap
-from cpu.mem_map_port import mem_map_rsp_t
 from riscv import firmware
-from riscv.tohost import make_tohost_device
-from riscv.single_cycle import make_rv32i_single_cycle_core
+from riscv.configurations import TABLES
+from riscv.cores import CORES, make_rv32i_core
+from riscv_mailbox_design import make_fixture_mailbox, make_mailbox_core
+
+# A global CORE shadows the stream RAM's generated callable during elaboration
+# (docs/issues_inventory.md#tbd-top-level-globals-shadow-a-generated-modules-callable).
+CORE_STYLE = param("CORE", "single_cycle", choices=CORES)
+# The selected table sets the instruction bound.
+CORE_CONFIG = param("CORE_CONFIG", "REGFILE_BRAM", choices=tuple(TABLES))
+table = TABLES[CORE_CONFIG]
+cycles_per_instruction = (
+    1 if CORE_STYLE == "single_cycle" else table.cycles_per_instruction
+)
+MAX_CYCLES = param("MAX_CYCLES", 4096 * cycles_per_instruction)
 
 
 @struct
@@ -35,11 +50,10 @@ expected = type_from_bytes(
 )
 # Each C leaf initially reads 5, including nested fields and array elements.
 reset = mmio_fields_t(5, 5, 5, 5, 5, [5, 5], mmio_nested_t(5, 5, 5))
-# Keep the exit mailbox beside the register map so assertions see its outputs
-# before the mailbox finishes simulation on the same cycle.
+# Check the register map's outputs in the cycle the mailbox ends simulation.
 layout = AddressMap(imem_size=4096)
-device = make_tohost_device(tohost=layout.tohost)
 mm = MemoryMap(layout=layout)
+mm.add("tohost", make_fixture_mailbox(layout, CORE_STYLE))
 mm.add("ctrl", ctrl_regs_t=mmio_fields_t, base=layout.tohost + 8, reset=reset)
 mm.add("status", status_regs_t=mmio_fields_t)
 mem_map = mm.build()
@@ -48,27 +62,26 @@ fw = firmware.build(
     layout=layout,
     mem_map=mm,
 )
-core = make_rv32i_single_cycle_core(
-    imem_init=fw.imem_init, dmem_init=fw.dmem_init, layout=layout
+core = make_rv32i_core(
+    CORE_STYLE, fw.imem_init, fw.dmem_init, table, layout, mem_map=mem_map
 )
+mailbox_core = make_mailbox_core(core, mem_map)
+
+# Both simulators pulse reset at the start.
+rst: Input[uint1_t] = make_reset()
 
 
-@MAIN
+@MAIN(reset=rst, reset_registers="all")
 def check() -> uint1_t:
     cycle: Reg[uint32_t]
-    sim_assert(cycle < 4096, f"MMIO field test timed out at {cycle}")
+    sim_assert(cycle < MAX_CYCLES, f"MMIO field test timed out at {cycle}")
     cycle += 1
-    mem_map_rsp: Feedback[mem_map_rsp_t]
-    device_halt: Feedback[uint1_t]
-    cpu = core(mem_map_rsp=mem_map_rsp, device_halt=device_halt)
     status: mmio_fields_t = expected
-    result = mem_map(
-        req=cpu.mem_map_req, mem_map_inputs=mem_map.inputs_t(status=status)
-    )
-    if (cpu.mem_map_req.addr == layout.tohost) & (
-        array_to_uint_le(cpu.mem_map_req.wr_byte_ens) != 0
-    ):
-        got = result.mem_map_outputs.ctrl
+    inputs: mem_map.inputs_t
+    inputs.status = status
+    cpu = mailbox_core(inputs)
+    if cpu.halt & cpu.resolved:
+        got = cpu.mem_map_outputs.ctrl
         sim_assert(got.first_byte == status.first_byte, "first_byte")
         sim_assert(got.second_byte == status.second_byte, "second_byte")
         sim_assert(got.half == status.half, "half")
@@ -79,9 +92,4 @@ def check() -> uint1_t:
         sim_assert(got.nested.low == status.nested.low, "nested.low")
         sim_assert(got.nested.high == status.nested.high, "nested.high")
         sim_assert(got.nested.half == status.nested.half, "nested.half")
-    mailbox = device(req=cpu.mem_map_req)
-    mem_map_rsp = result.rsp
-    if mailbox.rsp.addr_is_mapped:
-        mem_map_rsp = mailbox.rsp
-    device_halt = result.halt | mailbox.halt
-    return mailbox.outputs.exit_code == 1
+    return cpu.mem_map_outputs.tohost.exit_code == 1

@@ -5,20 +5,20 @@ from pathlib import Path
 from pypeline import *
 
 from cpu.mem_map import AddressMap, MemoryMap
-from cpu.mem_map_port import mem_map_req_t
 from cpu.run_report import run_report, run_report_t
 from riscv import firmware
 from riscv.configurations import TABLES
 from riscv.cores import CORES, make_rv32i_core
-from riscv.tohost import make_tohost_device, tohost_inputs_t
+from riscv_mailbox_design import make_fixture_mailbox, make_mailbox_core
 
-# A global CORE shadows the stream RAM's generated callable during elaboration.
+# A global CORE shadows the stream RAM's generated callable during elaboration
+# (docs/issues_inventory.md#tbd-top-level-globals-shadow-a-generated-modules-callable).
 CORE_STYLE = param("CORE", "single_cycle", choices=CORES)
 # The selected multi-cycle configuration and directed program.
 CORE_CONFIG = param("CORE_CONFIG", "REGFILE_BRAM", choices=tuple(TABLES))
 CASE = param("CASE", "cycles", choices=("cycles", "lw_sw"))
-# The wrapper supplies an exact bound; the default covers 64 instructions and reset.
-MAX_CYCLES = param("MAX_CYCLES", 64 * TABLES[CORE_CONFIG].cycles_per_instruction + 1)
+# The wrapper supplies an exact bound; the default covers 96 instructions and reset.
+MAX_CYCLES = param("MAX_CYCLES", 96 * TABLES[CORE_CONFIG].cycles_per_instruction + 1)
 
 # The worked example uses a small map; the other fixture uses the default map.
 layout = (
@@ -45,20 +45,7 @@ fw = firmware.build(
 )
 # The mailbox is the fixture's only device.
 mm = MemoryMap(layout)
-mailbox = make_tohost_device(layout.tohost, end_at_resolve=CORE_STYLE != "single_cycle")
-if CORE_STYLE == "single_cycle":
-    # A map requires an input even when its only device does not need one.
-    @hw_func
-    def mailbox_with_input(
-        req: mem_map_req_t, inputs: tohost_inputs_t
-    ) -> mailbox.return_t:
-        return mailbox(req)
-
-    mailbox_with_input.base = mailbox.base
-    mailbox_with_input.size = mailbox.size
-    mm.add("tohost", mailbox_with_input)
-else:
-    mm.add("tohost", mailbox)
+mm.add("tohost", make_fixture_mailbox(layout, CORE_STYLE))
 mem_map = mm.build()
 core = make_rv32i_core(
     CORE_STYLE,
@@ -69,6 +56,7 @@ core = make_rv32i_core(
     with_traps,
     mem_map,
 )
+mailbox_core = make_mailbox_core(core, mem_map)
 
 # Both simulators pulse reset at the start.
 rst: Input[uint1_t] = make_reset()
@@ -79,16 +67,8 @@ run_result: Output[run_report_t]
 @MAIN(reset=rst, reset_registers="all")
 def cycles_main():
     cycle: Reg[uint32_t]
-    # Native simulation discovers Feedback declarations at function scope (#146).
-    resolved: Feedback[uint1_t]
     inputs: mem_map.inputs_t
-    if CORE_STYLE != "single_cycle":
-        inputs.tohost.resolved = resolved
-    cpu = core(inputs)
-    if CORE_STYLE != "single_cycle":
-        resolved = cpu.resolved
-    else:
-        resolved = 0
+    cpu = mailbox_core(inputs)
     # Count through the resolving exit store and enforce the simulation deadline.
     run_result = run_report(
         rst,

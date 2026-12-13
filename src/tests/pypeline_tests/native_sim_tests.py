@@ -985,6 +985,140 @@ def get_tests() -> list:
     )
     # Compare each table's instruction records and resolve cycles to the reference.
     for core in ("fsm", "staged"):
+        # Compare faults and field accesses with every available pipeline bar.
+        # FSM trap/MMIO took 1,055/2,027 s and staged 2,498/6,223 s with other jobs.
+        for program in ("trap_test", "mmio_fields"):
+            tests.append(
+                Test(
+                    f"riscv_{core}_{program}_most_bars",
+                    "native_sim",
+                    [
+                        INST_DIR / "riscv_core_records_test.py",
+                        "--core",
+                        core,
+                        "--program",
+                        program,
+                        "--config",
+                        "MOST_BARS",
+                        "--native_only",
+                    ],
+                    needs_out_dir=True,
+                    requires=[riscv_gcc],
+                    long_pole=True,
+                )
+            )
+        # Independent instances halt while their device keeps running.
+        tests.append(
+            Test(
+                f"riscv_halt_{core}_most_bars",
+                "native_sim",
+                [
+                    PYPELINEC,
+                    INST_DIR / "riscv_halt_test.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"CORE={core}",
+                    "-D",
+                    "CORE_CONFIG=MOST_BARS",
+                ],
+                needs_out_dir=True,
+            )
+        )
+        # Compare program records or timed LED transitions against the reference.
+        # Staged checksum, compute and blinky took 2,783 s, 1,324 s and 949 s;
+        # FSM checksum took 970 s, with other jobs sharing the machine.
+        for program in ("checksum", "compute", "blinky"):
+            tests.append(
+                Test(
+                    f"riscv_{core}_{program}_regfile_bram",
+                    "native_sim",
+                    [
+                        INST_DIR / "riscv_core_records_test.py",
+                        "--core",
+                        core,
+                        "--program",
+                        program,
+                        "--config",
+                        "REGFILE_BRAM",
+                        "--native_only",
+                    ],
+                    needs_out_dir=True,
+                    requires=[riscv_gcc],
+                    long_pole=core == "staged" or program == "checksum",
+                )
+            )
+        # The FIFO polling program checks the data and its successful exit.
+        tests.append(
+            Test(
+                f"example_riscv_top_loopback_{core}_sim",
+                "native_sim",
+                [
+                    PYPELINEC,
+                    EXAMPLES_PYPELINE_DIR / "riscv/top.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"CORE={core}",
+                    "-D",
+                    "PROGRAM=fifo_loopback/software/loopback.c",
+                ],
+                needs_out_dir=True,
+                requires=[riscv_gcc],
+            )
+        )
+        # Check console output and echo input at the UART pins.
+        # Staged hello took 1,229 s with other jobs sharing the machine.
+        for program in ("hello", "echo"):
+            tests.append(
+                Test(
+                    f"riscv_console_{program}_{core}_sim",
+                    "native_sim",
+                    [
+                        PYPELINEC,
+                        INST_DIR / "riscv_console_test.py",
+                        "--sim",
+                        "--comb",
+                        "--run",
+                        "all",
+                        "-D",
+                        f"PROGRAM={program}",
+                        "-D",
+                        f"CORE={core}",
+                    ],
+                    needs_out_dir=True,
+                    requires=[riscv_gcc],
+                    long_pole=core == "staged" and program == "hello",
+                )
+            )
+        # Reset during a stalled request or a pending answer.
+        for point in ("request", "answer"):
+            tests.append(
+                Test(
+                    f"riscv_stalled_load_reset_{point}_{core}_regfile_bram",
+                    "native_sim",
+                    [
+                        PYPELINEC,
+                        INST_DIR / "riscv_stalled_load_test.py",
+                        "--sim",
+                        "--comb",
+                        "--run",
+                        "all",
+                        "-D",
+                        "RISCV_TRACE=1",
+                        "-D",
+                        f"CORE={core}",
+                        "-D",
+                        f"RESET_AT={point}",
+                    ],
+                    needs_out_dir=True,
+                    requires=[riscv_gcc],
+                )
+            )
         for config in TABLES:
             if config not in ("REGFILE_COMB", "MOST_BARS"):
                 tests.append(

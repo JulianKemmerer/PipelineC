@@ -120,6 +120,8 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 | [#304](#issue-304) | Both | A missing input file gives an unhelpful error | Yes |
 | [#381](#issue-381) | Both | After the sweep meets timing, a failed trim trial is kept and the build ends TIMING NOT MET | Yes |
 | [#406](#issue-406) | Both | `--verilator --run all` crashes, and the Verilator model ignores `sim_finish()` | Yes, Python design |
+| [TBD: callable struct names](#tbd-factory-structs-collide-for-distinct-callable-closures) | Python | Same-qualname callables with different closures give a factory's struct conflicting identities under one canonical name | Yes |
+| [TBD: top-level global shadowing](#tbd-top-level-globals-shadow-a-generated-modules-callable) | Python | A top-level global replaces a generated library module's callable during elaboration | Yes |
 | [#358](#issue-358) | Python | `@enum` members named like a VHDL reserved word, or like a port of a function that uses them, produce invalid VHDL | Yes, GHDL |
 | [#359](#issue-359) | Python | An array of a different length, or a plain integer, written to an array or struct target is accepted and produces invalid VHDL | Yes, GHDL |
 | [#383](#issue-383) | Python | A `@struct` whose name starts with `signed` is converted as a VHDL `signed`, giving invalid VHDL | Yes, GHDL |
@@ -818,6 +820,50 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 - **Where to look:** `VERILATOR.DO_SIM`'s `if args.run <= 0:`. `--run all` parses to `pypeline_sim.RUN_ALL`, which `COCOTB` checks for. Either refuse `--run all` for Verilator with an error that asks for a cycle count, or bring `sim_finish()` out as a port that the generated `main.cpp` watches.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t verilator_run_all_known_issue -j 1` (XFAIL while the bug is present; needs GHDL, Yosys and Verilator, about 40 seconds). `inst/verilator_run_all_test.py` passes once the run exits 0 by the cycle after `sim_finish()`.
 - **Workaround:** pass a cycle count, `--run N`.
+
+### TBD: Factory structs collide for distinct callable closures
+
+- **Front end:** Python. A GitHub issue number is pending.
+- **Intended behavior:** a factory can use callables with the same qualified name but
+  different captured values, and each resulting hardware function uses its own callable.
+- **What happens:** a factory's `@struct` canonical name encodes a callable argument by
+  its module and qualified name, while its type identity includes the callable's closure.
+  Two specializations can therefore get one canonical name and different identities;
+  elaboration stops with `Conflicting definitions for canonical type`. The staged-core
+  halt fixture reaches this with two cores using different instruction images. Native
+  simulation runs, but the `REGFILE_BRAM` GHDL build cannot elaborate, with tracing on
+  or off.
+- **Where to look:** `encode_param_value`, `_struct` and `_name_identity` in
+  `src/pypeline.py`, and `_register_struct_recursive` in `src/PY_TO_LOGIC.py`. Type names
+  and identities need compatible specialization rules; generated-name and cache effects
+  need the same two-parse checks as other naming changes.
+- **Reproduce:** `run_all.py --category known_issues -t canonical_callable_struct_known_issue -j 1`
+  (XFAIL while the bug is present). The fixture
+  [`canonical_callable_struct_design.py`](../src/tests/pypeline_tests/inst/canonical_callable_struct_design.py)
+  passes two closures capturing 1 and 2 to a record-producing factory. With both capturing
+  1, the design elaborates. The real failing registration is
+  `native_vs_vhdl_sim:riscv_halt_staged_regfile_bram`.
+- **Workaround:** compile the specializations in separate designs. The halt fixture needs
+  its three independent cores in one design, so this does not preserve that check; giving
+  the cores the same address map also fails when their instruction images differ.
+
+### TBD: Top-level globals shadow a generated module's callable
+
+- **Front end:** Python. A GitHub issue number is pending.
+- **Intended behavior:** a generated function resolves its own module's callable, even
+  when the top design binds the same Python name.
+- **What happens:** a top-level `CORE = 0` replaces the generated stream RAM module's
+  `CORE` callable during elaboration, which fails with `Call to unknown function 'CORE'`.
+  Binding a `CORE` parameter reaches the same shadowing with a different error.
+- **Where to look:** `FuncElaborator._elaborate_live_func` in `src/PY_TO_LOGIC.py` merges
+  the callee's module globals, then the top design's globals, then closure values. Check
+  the other consumers of that merged namespace before changing the precedence.
+- **Reproduce:** `run_all.py --category known_issues -t top_global_shadows_library_known_issue -j 1`
+  (XFAIL while the bug is present). The
+  [`top_global_shadows_library_design.py`](../src/tests/pypeline_tests/inst/top_global_shadows_library_design.py)
+  control with `-D SHADOW_CORE=0` elaborates.
+- **Workaround:** the CPU fixtures bind `CORE_STYLE = param("CORE", ...)`, retaining the
+  public `-D CORE=...` spelling without shadowing the generated callable.
 
 ### Issue #358
 

@@ -199,6 +199,7 @@ in `multi_cycle.py`, or connect a device directly to the streams. For a mapped m
 `resolved` event back to the mailbox, as the [example SoC](../../../examples/pypeline/riscv/hardware/soc.py)
 does. Each resolved instruction has one trace record. The `pc` output identifies the
 instruction in flight, and a halted core holds the PC of the instruction that stopped it.
+It sends no device request while halted; the map's devices continue to run.
 See [Two coding styles](../../../docs/cpu_planning.md#two-coding-styles).
 
 ## The staged core
@@ -243,6 +244,10 @@ Every top importing the example SoC accepts `-D CORE_CONFIG=NAME`, defaulting
 to `REGFILE_BRAM`. A non-default configuration requires `-D CORE=fsm` or
 `-D CORE=staged`. See [Configurations](../../../docs/cpu_planning.md#configurations)
 for the corresponding clock edges.
+
+In your own top design, bind the parameter as `CORE_STYLE = param("CORE", ...)`.
+A top-level `CORE` binding can shadow a generated stream RAM callable and stop
+elaboration ([known issue](../../../docs/issues_inventory.md#tbd-top-level-globals-shadow-a-generated-modules-callable)).
 
 ## Address map and reset
 
@@ -290,6 +295,10 @@ and the register file retain their contents. The architectural x0 always reads
 zero. C startup sets the stack pointer and clears `.bss` on every boot.
 Initialized writable `.data` retains the program's last writes across reset.
 Reload the image to restore its initial values.
+
+Reset also clears a multi-cycle core's pending requests and answers. A device
+connected to its stream port must share that reset or discard any pending answer,
+so a stale answer cannot finish an instruction after restart.
 
 ## Core and device port
 

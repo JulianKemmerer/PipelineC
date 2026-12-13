@@ -46,6 +46,19 @@ after_load_mmio:
     li t0, 123
     bne a1, t0, fail
 
+    // The unclaimed store traps precisely and never writes the mailbox.
+    li TESTNUM, 10
+    la t0, tohost
+    li a2, 0
+    expect_trap CAUSE_STORE_ACCESS, store_mmio, after_store_mmio
+store_mmio:
+    sw zero, 8(t0)
+after_store_mmio:
+    addi a2, a2, 1
+    check_trap
+    li t1, 1
+    bne a2, t1, fail
+
     li TESTNUM, 5
     la t0, __stacktop
     expect_trap CAUSE_STORE_ACCESS, store_past_dmem, after_store

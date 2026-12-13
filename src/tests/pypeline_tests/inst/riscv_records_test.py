@@ -4,9 +4,16 @@ from pathlib import Path
 import sys
 
 from _riscv_records import check_distances, compare_records, read_records, record_cycles
+from _riscv_cycles import execute_reset_cycle, line_cycles, schedule
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "include/pypeline"))
-from riscv.configurations import DMEM_FRONT_REG, MEM_OUT_REGS, STREAMSOC_COMB_EXE
+from riscv.configurations import (
+    DMEM_FRONT_REG,
+    MEM_OUT_REGS,
+    MOST_BARS,
+    REGFILE_BRAM,
+    STREAMSOC_COMB_EXE,
+)
 
 # Representative branch, load and trap traces in the shared format.
 BRANCH = (
@@ -69,24 +76,83 @@ def test_load_address_differs():
 
 
 def test_distances():
-    check_distances(read_records(BRANCH), [3], STREAMSOC_COMB_EXE, 1)
+    check_distances(read_records(BRANCH), [3], STREAMSOC_COMB_EXE, 1, range(0))
     store = LOAD.replace("0000A103", "0010A023")
     misaligned = TRAP.replace("cause=11", "cause=6")
-    check_distances(read_records(f"{store}\n{misaligned}"), [4], DMEM_FRONT_REG, 1)
+    check_distances(
+        read_records(f"{store}\n{misaligned}"), [4], DMEM_FRONT_REG, 1, range(0)
+    )
     invalid = TRAP.replace("cause=11", "cause=5")
-    try:
-        check_distances(read_records(f"{LOAD}\n{invalid}"), [4], DMEM_FRONT_REG, 1)
-    except AssertionError as exc:
-        assert "only misaligned" in str(exc)
-    else:
-        raise AssertionError("access fault accepted by distance checker")
+    check_distances(
+        read_records(f"{LOAD}\n{invalid}"), [4], DMEM_FRONT_REG, 1, range(0)
+    )
 
 
 def test_device_response_latency():
     # RAM uses its output register; the mapped mailbox answers in one cycle.
-    check_distances(read_records(LOAD), [7], MEM_OUT_REGS, 1, 0x80000000)
+    check_distances(
+        read_records(LOAD), [7], MEM_OUT_REGS, 1, range(0x80000000, 0x80000100)
+    )
     mmio = LOAD.replace("40000000", "80000000")
-    check_distances(read_records(mmio), [6], MEM_OUT_REGS, 1, 0x80000000)
+    check_distances(
+        read_records(mmio), [6], MEM_OUT_REGS, 1, range(0x80000000, 0x80000100)
+    )
+
+
+def test_schedules():
+    assert schedule(REGFILE_BRAM, [None, "ram", "device"], 1) == [
+        (1, None, 3),
+        (3, 5, 6),
+        (6, 8, 9),
+    ]
+    assert schedule(MOST_BARS, [None, "ram", "device"], 1) == [
+        (1, None, 9),
+        (10, 18, 20),
+        (21, 29, 30),
+    ]
+    assert schedule(None, [None, "ram", "device"], 1) == [
+        (1, None, 1),
+        (2, 2, 2),
+        (3, 3, 3),
+    ]
+
+
+def test_device_and_access_fault_distances():
+    mmio = range(0x80000000, 0x80000100)
+    store = LOAD.replace("0000A103", "0010A023")
+    device_store = store.replace("40000000", "80000000")
+    gap_store = store.replace("40000000", "20000000")
+    access_fault = TRAP.replace("cause=11", "cause=7")
+    # The device answers one cycle before the RAM's output register.
+    check_distances(read_records(device_store), [10], MOST_BARS, 1, mmio)
+    check_distances(read_records(store), [11], MOST_BARS, 1, mmio)
+    check_distances(
+        read_records(f"{device_store}\n{access_fault}"), [10], MOST_BARS, 1, mmio
+    )
+    check_distances(
+        read_records(f"{gap_store}\n{access_fault}"), [9], MOST_BARS, 1, mmio
+    )
+
+
+def test_execute_reset_requires_pipeline():
+    assert execute_reset_cycle(MOST_BARS, 30) == 27
+    try:
+        execute_reset_cycle(REGFILE_BRAM, 10)
+    except ValueError as exc:
+        assert "REGFILE_BRAM" in str(exc)
+        assert "execute reset" in str(exc)
+    else:
+        raise AssertionError("execute reset accepted a combinational pipeline")
+
+
+def test_unknown_access_is_rejected():
+    for table in (None, REGFILE_BRAM):
+        try:
+            line_cycles(table, "typo")
+        except ValueError as exc:
+            assert "typo" in str(exc)
+        else:
+            raise AssertionError("unknown access accepted by cycle rule")
 
 
 if __name__ == "__main__":
