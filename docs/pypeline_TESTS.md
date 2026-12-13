@@ -1271,6 +1271,7 @@ The global FIFO tests above also cover the generic instance code on its FIFO kin
 | `local_one_type_{fresh_struct,wider_value}_known_issue` | `known_issues` (needs GHDL) | Native simulation against GHDL, asserting the intended value: a struct declared again in an unrolled loop keeps the previous iteration's field in hardware; an unannotated local bound to a wider value keeps it in native simulation ([#425](issues_inventory.md#issue-425)) |
 | `local_one_type_errors_known_issue` | `known_issues` | In process: binding another struct type, or declaring a scalar or struct again with another type, gives no error naming the local and both types |
 | `compound_target_type_known_issue` | `known_issues` | In process: an array of another length, or a plain integer, written to an array or struct target (a local, an initializer, an element, a field, a `Reg`, a return value) gives no error naming the target and its type ([#359](issues_inventory.md#issue-359)) |
+| `native_untyped_array_store_known_issue`, `native_untyped_struct_store_known_issue`, `native_untyped_struct_named_store_known_issue` | `known_issues` (needs GHDL) | Native simulation against GHDL, asserting the hardware's values: a store through a local bound without an annotation changes the original array, and a field store by attribute or by name raises ([#438](issues_inventory.md#issue-438)) |
 | `loop_iter_naming_test` | `elab_introspect` | Loop-bound function calls, shadowing, non-callable errors and inline constructor names by iteration, alongside loop unrolling and naming |
 | `self_check_loop_unpack_test` | `native_sim`, `native_vs_vhdl_sim` (`_comb`) | Independent state for calls through loop variables, tuples and attributes, plus two inline constructor types and an omitted field |
 
@@ -1322,7 +1323,7 @@ Every test that compiles firmware requires the RISC-V gcc and skips without it
 | `riscv_fsm_ld_st_records`, `riscv_fsm_traps_records`, `riscv_staged_ld_st_records`, `riscv_staged_traps_records` | `native_vs_vhdl_sim` (`--comb`) | both multi-cycle cores on `REGFILE_BRAM` run `rv32ui/ld_st` without traps and `traps.c` with traps. Native and GHDL compare cycle by cycle. `riscv_core_records_test.py` checks the single-cycle core's architectural records, the multi-cycle distances and the exit-store resolve |
 | `riscv_stalled_load_test`, `riscv_stalled_load_staged` | `native_vs_vhdl_sim` (`--comb`) | each multi-cycle core holds the same load request for two cycles, waits three cycles for its answer, and resolves the load once at its PC. The exit store checks the loaded word; the port remains quiet while the device runs after halt |
 | `riscv_stalled_load_reset_<point>_<core>_<table>` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | reset during a request, a pending answer or the execute pipeline restarts the core and device, then repeats the stalled-load checks |
-| `riscv_halt_<core>_<table>`, `riscv_reset_<core>_regfile_bram` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | both multi-cycle cores run the halt and reboot fixtures with table-derived cycles and live memories. The staged halt `REGFILE_BRAM` GHDL build currently hits the [callable-struct naming collision](issues_inventory.md#tbd-factory-structs-collide-for-distinct-callable-closures) |
+| `riscv_halt_<core>_<table>`, `riscv_reset_<core>_regfile_bram` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | both multi-cycle cores run the halt and reboot fixtures with table-derived cycles and live memories. The staged halt `REGFILE_BRAM` GHDL build currently hits [#437](issues_inventory.md#issue-437), the callable-struct naming collision |
 | `riscv_<core>_trap_test_<table>` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | both multi-cycle cores run the directed trap fixture, including an unclaimed MMIO store, against the single-cycle instruction records |
 | `riscv_<core>_{checksum,compute,blinky}_regfile_bram` | `native_sim` | both multi-cycle cores run the example programs; checksum and compute compare instruction records, while blinky checks LED transitions in order |
 | `example_riscv_top_loopback_<core>_sim`, `riscv_console_{hello,echo}_<core>_sim` | `native_sim` | both multi-cycle cores run the polling FIFO and console programs, checking their data and progress |
@@ -1895,7 +1896,7 @@ exercise generated helpers and specialization reuse in real hardware builds.
 `canonical_callable_struct_known_issue` (`known_issues`) elaborates a factory
 whose same-qualname callable arguments capture different constants. Their generated
 records collide even though the callables have different identities
-([inventory](issues_inventory.md#tbd-factory-structs-collide-for-distinct-callable-closures)).
+([#437](issues_inventory.md#issue-437)).
 
 **Known issue: large numpy arguments.** `numpy_factory_arg_identity_test.py`
 (known_issues) builds two specializations of one factory whose only difference is

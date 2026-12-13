@@ -2673,7 +2673,7 @@ store; the separate `lw`/`sw` program checks the worked-example run report.
 Hardware fixture checking independent cores, a clock-enabled instance and a
 device that keeps ticking while a core is halted. The halt registrations run
 the single-cycle and both multi-cycle implementations. The staged `REGFILE_BRAM`
-GHDL build hits the [callable-struct naming collision](../../issues_inventory.md#tbd-factory-structs-collide-for-distinct-callable-closures).
+GHDL build hits [#437](../../issues_inventory.md#issue-437), the callable-struct naming collision.
 
 ### inst/riscv_mailbox_design.py
 
@@ -3528,11 +3528,6 @@ added since.
 
 Added:
 
-- `riscv_configurations_test` (`unit`)
-- `riscv_<core>_cycles_<table>` (`native_sim` and `native_vs_vhdl_sim`)
-- `riscv_<core>_lw_sw_report` (`native_sim`)
-- `riscv_stalled_load_<core>_<table>` (`native_sim`)
-
 - `auto_fsm_no_pins_test` (`synth_device_models`)
 - `bit_store_error_test` (`elab_introspect`)
 - `bit_store_test` (`native_sim`)
@@ -3562,6 +3557,7 @@ Added:
 - `module_prefix_build_test` (`build_report_device_models`)
 - `module_prefix_unit_test` (`unit`)
 - `module_value_bound_wire_test_comb` (`native_vs_vhdl_sim`)
+- `native_untyped_array_store_known_issue` (`known_issues`; #438)
 - `pipelined_unit_synth_top` (`synth_device_models`)
 - `raw_mode_compound_local_known_issue` (`known_issues`)
 - `reversed_bit_slice_known_issue` (`known_issues`)
@@ -3569,8 +3565,11 @@ Added:
 - `riscv_board_arty_sim` (`native_sim`)
 - `riscv_board_pico_ice` (`synth_open_tools`)
 - `riscv_board_pico_ice_sim` (`native_sim`)
+- `riscv_configurations_test` (`unit`)
 - `riscv_console_{hello,echo}_<core>_sim` (`native_sim`)
 - `riscv_<core>_{checksum,compute,blinky}_regfile_bram` (`native_sim`)
+- `riscv_<core>_cycles_<table>` (`native_sim` and `native_vs_vhdl_sim`)
+- `riscv_<core>_lw_sw_report` (`native_sim`)
 - `riscv_<core>_{trap_test,mmio_fields}_{regfile_bram,most_bars}` (`native_sim`, `native_vs_vhdl_sim`)
 - `riscv_fsm_ld_st_records` (`native_vs_vhdl_sim`)
 - `riscv_fsm_traps_records` (`native_vs_vhdl_sim`)
@@ -3593,6 +3592,7 @@ Added:
 - `riscv_report_vga_test` (`native_sim`)
 - `riscv_staged_ld_st_records` (`native_vs_vhdl_sim`)
 - `riscv_staged_traps_records` (`native_vs_vhdl_sim`)
+- `riscv_stalled_load_<core>_<table>` (`native_sim`)
 - `riscv_stalled_load_staged` (`native_vs_vhdl_sim`)
 - `riscv_stalled_load_test` (`native_vs_vhdl_sim`)
 - `riscv_stalled_load_reset_<point>_<core>_<table>` (`native_sim`, `native_vs_vhdl_sim`)

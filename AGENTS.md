@@ -433,7 +433,10 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   enforces it), `*_design.py` files are fixtures; regression cases and known-issue
   reproducers live there, not in category drivers. Register each new file in the right
   runner module with a comment saying what it checks; a new case in an existing file uses
-  that file's registration when it exercises the case.
+  that file's registration when it exercises the case. Describe a new registration in its
+  `docs/pypeline_TESTS.md` row and list its name in the
+  [inventory's History](docs/code_reviews/tests_review/TEST_INVENTORY.md#registry-changes-after-the-snapshot);
+  the inventory's per-file sections are a snapshot, so don't add or extend them.
 - **Synthesizing tests use `device_models` (sky130) by default,** one tool per test; Vivado only for
   Vivado-specific behavior, on a part with a committed cache
   ([Choosing a synthesis tool](docs/pypeline_TESTS.md#choosing-a-synthesis-tool)).
@@ -449,7 +452,8 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   capture the bug, use explicit assertions and document the verdict. Investigate an
   XPASS; once the fix is verified, promote the reproducer to its normal category, rewrite
   comments that describe the bug as present, and update the inventory. An unrelated setup
-  failure is not a reproduction: read each XFAIL log for the entry's error.
+  failure is not a reproduction: read each XFAIL log for the entry's error. A test of
+  your own work that a known bug makes fail goes there too, not into the default run.
 
 ### Report results honestly
 
@@ -479,7 +483,9 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
 - **Every source change updates its docs:** every design doc describing the changed code,
   and the user docs, including the top-level [`README.md`](README.md) (with its
   Pypeline-versus-PipelineC feature table) and [`docs/README.md`](docs/README.md) when a
-  user-visible feature is added, removed or limited. For a changed flag, configuration
+  user-visible feature is added, removed or limited. Those two name features and link to
+  their guides: a new option or variant of a listed feature changes its guide, not them.
+  For a changed flag, configuration
   variable, output path or function name, grep all of `docs/` and `README.md` and fix
   every occurrence, tables included. Rewrite only what the change makes false or
   incomplete: a command that still works keeps its one spelling.
@@ -494,13 +500,16 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   with no owner, a duplicated rule), not what you changed (`git log` has that). Put it in
   the section that covers it, name the functions and tree (`(working tree based on
   <commit>)`), give evidence, and label suspicions. Write what stays true after your
-  change: "in `<commit>`, X did Y" about the bug you just fixed is a change record.
+  change: "in `<commit>`, X did Y" about the bug you just fixed is a change record. A bug
+  with a reproducer goes in the issues inventory ([Issues](#issues)), not also in a review.
 - **Reference, not a logbook:** docs describe the code now, in the present tense, with no
   dated entries, "recently added", "now supports" or session write-ups. A reason worth
   keeping goes in the file's `## History` section, under the entry owning the topic
   ([conventions](docs/pypeline_DESIGN.md#documentation-conventions)).
 - **Edit in place:** change the section that covers the subject; never append summary
-  paragraphs or trailing notes.
+  paragraphs or trailing notes. Other docs link to that section rather than restate what
+  grows with the work (the cores a top accepts, a plan's status), so the next change edits
+  one place.
 - **Finished plan items leave the plan:** when you complete a plan's to-do list, delete
   the done items (or the section) and every status line or link saying work waits on
   them; don't rewrite them as a description of the new code, and don't name
@@ -571,7 +580,10 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   local assigned a wider value, but a local keeps the type of its first value, so the
   hardware's truncation was right and native simulation was wrong.)
 - **Cite known issues by GitHub issue number.** Use that number as the sole identifier
-  in docs and code comments. Link to the inventory entry using its `#issue-<number>`
+  in docs and code comments. Until it exists, name the reproducer's registration
+  (`known_issues:<name>`), never a TBD placeholder or anchor; when it arrives, the
+  inventory entry and the registration's comment take it, and other citations switch when
+  next edited. Link to the inventory entry using its `#issue-<number>`
   anchor, for example [#82](docs/issues_inventory.md#issue-82). The guide gives the
   workaround and the design doc gives the code rule. The inventory entry holds the
   trigger, reproducer and fix plan. Priority determines where an entry appears and can

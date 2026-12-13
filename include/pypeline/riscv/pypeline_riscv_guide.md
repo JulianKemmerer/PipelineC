@@ -247,7 +247,7 @@ for the corresponding clock edges.
 
 In your own top design, bind the parameter as `CORE_STYLE = param("CORE", ...)`.
 A top-level `CORE` binding can shadow a generated stream RAM callable and stop
-elaboration ([known issue](../../../docs/issues_inventory.md#tbd-top-level-globals-shadow-a-generated-modules-callable)).
+elaboration ([#441](../../../docs/issues_inventory.md#issue-441)).
 
 ## Address map and reset
 

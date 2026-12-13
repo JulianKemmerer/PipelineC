@@ -3,7 +3,7 @@
 The riscv_halt_test and riscv_halt_<core>_<table> registrations run each core;
 expected cycles come from its table.
 Staged REGFILE_BRAM GHDL elaboration hits the callable-struct naming collision
-in docs/issues_inventory.md#tbd-factory-structs-collide-for-distinct-callable-closures.
+(#437, docs/issues_inventory.md#issue-437).
 """
 
 from typing import NamedTuple
@@ -17,7 +17,7 @@ from riscv.cores import CORES, make_rv32i_core
 from _riscv_cycles import schedule
 
 # A global CORE shadows the stream RAM's generated callable during elaboration
-# (docs/issues_inventory.md#tbd-top-level-globals-shadow-a-generated-modules-callable).
+# (#441, docs/issues_inventory.md#issue-441).
 CORE_STYLE = param("CORE", "single_cycle", choices=CORES)
 # The table determines the expected instruction cycles.
 CORE_CONFIG = param("CORE_CONFIG", "REGFILE_BRAM", choices=tuple(TABLES))

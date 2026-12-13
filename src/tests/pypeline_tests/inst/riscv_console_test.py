@@ -28,7 +28,7 @@ from uart_text_design import make_text_check, make_text_source
 # The two programs cover the formatting and bidirectional data paths.
 PROGRAM = param(name="PROGRAM", default="hello", choices=("hello", "echo"))
 # A global CORE shadows the stream RAM's generated callable during elaboration
-# (docs/issues_inventory.md#tbd-top-level-globals-shadow-a-generated-modules-callable).
+# (#441, docs/issues_inventory.md#issue-441).
 CORE_STYLE = param("CORE", "single_cycle", choices=CORES)
 # The selected table sets the deadline.
 CORE_CONFIG = param("CORE_CONFIG", "REGFILE_BRAM", choices=tuple(TABLES))

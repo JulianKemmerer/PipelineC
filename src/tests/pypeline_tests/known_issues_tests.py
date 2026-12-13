@@ -90,7 +90,8 @@ def get_tests() -> list:
             needs_out_dir=True,
             expect_fail=True,
         ),
-        # A design global overrides a generated module's identically named callee.
+        # Issue #441. A design global overrides a generated module's identically
+        # named callee.
         Test(
             "top_global_shadows_library_known_issue",
             "known_issues",
@@ -103,7 +104,8 @@ def get_tests() -> list:
             needs_out_dir=True,
             expect_fail=True,
         ),
-        # A factory's struct name loses specialization of same-qualname callables.
+        # Issue #437. A factory's struct name loses specialization of
+        # same-qualname callables.
         Test(
             "canonical_callable_struct_known_issue",
             "known_issues",
@@ -116,7 +118,7 @@ def get_tests() -> list:
             needs_out_dir=True,
             expect_fail=True,
         ),
-        # A hyphen survives in the sim-control entity's generated name.
+        # Issue #440. A hyphen survives in the sim-control entity's generated name.
         Test(
             "sim_control_hyphen_known_issue",
             "known_issues",
@@ -124,14 +126,31 @@ def get_tests() -> list:
             needs_out_dir=True,
             expect_fail=True,
         ),
-        # A plain binding of a struct is inferred by the elaborator, but the
-        # native AST rewriter only supports field stores on typed locals.
+        # Issue #438. A plain binding of a struct is inferred by the elaborator, but
+        # the native AST rewriter only supports field stores on typed locals.
         Test(
             "native_untyped_struct_store_known_issue",
             "known_issues",
             [
                 PYPELINE_SIM_DEBUG,
                 INST_DIR / "native_untyped_struct_store_design.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+            ],
+            needs_out_dir=True,
+            expect_fail=True,
+            requires=["ghdl"],
+        ),
+        # Issue #438's array form: an element store through a plain binding
+        # changes the original array in native simulation, not in GHDL.
+        Test(
+            "native_untyped_array_store_known_issue",
+            "known_issues",
+            [
+                PYPELINE_SIM_DEBUG,
+                INST_DIR / "native_untyped_array_store_design.py",
                 "--sim",
                 "--comb",
                 "--run",
@@ -413,7 +432,7 @@ def get_tests() -> list:
     # elaboration fails with a KeyError on the instance's CLOCK_ENABLE, and
     # native sim gives both uses one register (each is called from the same
     # line of SimVal._dispatch_binary). pypeline_sim_debug.py fails at
-    # elaboration, then reports MISMATCH until both are fixed. Issue TBD.
+    # elaboration, then reports MISMATCH until both are fixed. Issue #414.
     tests.append(
         Test(
             name="stateful_operator_known_issue",
@@ -485,8 +504,8 @@ def get_tests() -> list:
                 expect_fail=True,
             )
         )
-    # A whole char grid infers %s, whose to_string accepts only one row.
-    # GHDL rejects the call while native simulation prints a list of rows.
+    # Issue #439. A whole char grid infers %s, whose to_string accepts only one
+    # row. GHDL rejects the call while native simulation prints a list of rows.
     tests.append(
         Test(
             name="sim_print_char_array_grid_known_issue",
@@ -670,7 +689,8 @@ def get_tests() -> list:
                 expect_fail=True,
             )
         )
-    # Untyped compound locals are not tracked by the native field-store rewriter.
+    # Issue #438. Untyped compound locals are not tracked by the native
+    # field-store rewriter.
     tests.append(
         Test(
             "native_untyped_struct_named_store_known_issue",

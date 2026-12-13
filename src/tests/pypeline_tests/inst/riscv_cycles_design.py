@@ -12,7 +12,7 @@ from riscv.cores import CORES, make_rv32i_core
 from riscv_mailbox_design import make_fixture_mailbox, make_mailbox_core
 
 # A global CORE shadows the stream RAM's generated callable during elaboration
-# (docs/issues_inventory.md#tbd-top-level-globals-shadow-a-generated-modules-callable).
+# (#441, docs/issues_inventory.md#issue-441).
 CORE_STYLE = param("CORE", "single_cycle", choices=CORES)
 # The selected multi-cycle configuration and directed program.
 CORE_CONFIG = param("CORE_CONFIG", "REGFILE_BRAM", choices=tuple(TABLES))

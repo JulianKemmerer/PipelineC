@@ -83,8 +83,6 @@ and build problems ahead of simulation-only problems, with Python before C when 
 other criteria tie. When the scope is unknown, use the front end of the documented
 example to place the entry.
 
-Existing reports marked TBD are awaiting GitHub issue numbers.
-
 | Issue | Front ends | Problem | Verified |
 |---|---|---|---|
 | [#202](#issue-202) | Both | Signed `%` gives the wrong sign when the divisor is negative | Yes, GHDL |
@@ -109,6 +107,7 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 | [#355](#issue-355) | Python | `@sim_input` ignores its arguments and call site within a cycle | Yes |
 | [#379](#issue-379) | Python | Native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module | Yes, in process |
 | [#401](#issue-401) | Python | Native simulation keeps the Python values of a struct built with `_replace()` or `_make()` | Yes |
+| [#438](#issue-438) | Python | A store through a struct or array local bound without an annotation changes the original array, or crashes, in native simulation | Yes, native and GHDL |
 | [#356](#issue-356) | Both | String literals containing `_` produce invalid VHDL | Yes, GHDL |
 | [#357](#issue-357) | Both | A `char` register with an integer initial value: invalid VHDL in C, rejected in Python | Yes, GHDL |
 | [#371](#issue-371) | Both | `@pipeline_latency`/`FUNC_LATENCY` on a wire-only body produces invalid VHDL | Yes, GHDL |
@@ -120,8 +119,8 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 | [#304](#issue-304) | Both | A missing input file gives an unhelpful error | Yes |
 | [#381](#issue-381) | Both | After the sweep meets timing, a failed trim trial is kept and the build ends TIMING NOT MET | Yes |
 | [#406](#issue-406) | Both | `--verilator --run all` crashes, and the Verilator model ignores `sim_finish()` | Yes, Python design |
-| [TBD: callable struct names](#tbd-factory-structs-collide-for-distinct-callable-closures) | Python | Same-qualname callables with different closures give a factory's struct conflicting identities under one canonical name | Yes |
-| [TBD: top-level global shadowing](#tbd-top-level-globals-shadow-a-generated-modules-callable) | Python | A top-level global replaces a generated library module's callable during elaboration | Yes |
+| [#437](#issue-437) | Python | Same-qualname callables with different closures give a factory's struct conflicting identities under one canonical name | Yes |
+| [#441](#issue-441) | Python | A top-level global replaces a name a library-generated function uses during elaboration | Yes |
 | [#358](#issue-358) | Python | `@enum` members named like a VHDL reserved word, or like a port of a function that uses them, produce invalid VHDL | Yes, GHDL |
 | [#359](#issue-359) | Python | An array of a different length, or a plain integer, written to an array or struct target is accepted and produces invalid VHDL | Yes, GHDL |
 | [#383](#issue-383) | Python | A `@struct` whose name starts with `signed` is converted as a VHDL `signed`, giving invalid VHDL | Yes, GHDL |
@@ -130,14 +129,13 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 | [#362](#issue-362) | Python | Unsupported constructs crash with internal errors | Yes |
 | [#412](#issue-412) | Python | A boolean used as a hardware constant breaks VHDL generation | Yes |
 | [#414](#issue-414) | Python | An operator implementation with `Reg` state crashes elaboration, and native simulation gives all its uses one state | Yes |
-| TBD | Python | A hyphen in the source filename breaks VHDL generation for simulation-control calls | Yes |
-| TBD | Python | Printing a whole multidimensional character array produces invalid VHDL | Yes, GHDL |
+| [#440](#issue-440) | Python | A hyphen in the source filename breaks VHDL generation for simulation-control calls | Yes |
+| [#439](#issue-439) | Python | Printing a whole multidimensional character array produces invalid VHDL | Yes, GHDL |
 | [#421](#issue-421) | Python | A called function defined at an indented level fails when a multi-line string in it starts further left | Yes |
 | [#366](#issue-366) | Python | AUTO_FSM deeply opened schedules may fail to elaborate | No, needs a long AUTO_FSM search |
 | [#175](#issue-175) | C | IO registers on functions that touch global wires break the build (Python fixed) | No |
 | [#388](#issue-388) | C | Any C float `+` or `*` stops the build at `GET_RAW_HDL_WIRES_DECL_TEXT` | Yes |
 | [#415](#issue-415) | Python | `--mode raw` native simulation crashes on struct and array locals | Yes |
-| TBD | Python | A field store to an inferred struct local crashes native simulation | Yes, native and GHDL |
 | [#398](#issue-398) | Python | No formal equivalence check of generated HDL against the source or another build (feature request) | No, from the issue |
 | [#168](#issue-168) | Both | Enum literals shared by two enum types can produce invalid VHDL | No |
 | [#365](#issue-365) | Both | `--coarse --sweep` may crash on narrow leaves | Not reproduced |
@@ -681,6 +679,35 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t native_struct_replace_cast_known_issue -j 1` (XFAIL while the bug is present). `src/tests/pypeline_tests/inst/native_struct_replace_cast_test.py` asserts the hardware's values for a wire, a typed local and a `Reg`.
 - **Workaround:** build the struct with its constructor (`pair_t(a=..., lanes=...)`), or write the field (`w.a = 300`), which native simulation casts to the field's type. WireGuard needs no workaround: its sources call neither `_replace` nor `_make`.
 
+### Issue #438
+
+**[Native simulation: storing into a struct or array local bound without an annotation crashes, or changes the original][i438]**
+
+- **Front ends:** Python, native simulation only. The generated hardware copies the value
+  when the local is bound.
+- **Intended behavior:** a plain binding of a struct or array local (`copy = arr`) has
+  value semantics, as in hardware: a store through it changes only that local.
+- **What happens:**
+  - an array: after `copy = arr` and `copy[0] = 7`, native simulation reads 7 from
+    `arr[0]` too, while GHDL keeps `arr[0]`;
+  - a struct: after `changed = initial`, `changed.value = 7` raises
+    `AttributeError: can't set attribute` on the immutable NamedTuple, and
+    `changed['value'] = 7` raises `TypeError`. GHDL runs both with value semantics. A
+    struct bound from a call's result (`changed = make_record(a)`) raises the same way
+    natively.
+- **Where to look:** `pypeline._TypedAnnAssignRewriter` turns a field or element store
+  into an update of the whole value only for names in `_compound_declared`: compound
+  arguments and annotated locals. It leaves a plain binding out, even when the bound
+  value's type is known, so the store runs as Python on the shared list or the immutable
+  tuple.
+- **Reproduce:** `run_all.py --category known_issues -t native_untyped_array_store_known_issue -j 1`
+  for the array, and `native_untyped_struct_store_known_issue` and
+  `native_untyped_struct_named_store_known_issue` for the struct (XFAIL while the bug is
+  present; need GHDL). Each compares native simulation with GHDL, and the designs assert
+  the hardware's values.
+- **Workaround:** annotate the local where it is bound (`copy: uint8_t[2] = arr`,
+  `changed: record_t = initial`), or build the new value from its fields.
+
 ## Invalid HDL, crashes and misleading errors
 
 ### Issue #356
@@ -821,9 +848,11 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t verilator_run_all_known_issue -j 1` (XFAIL while the bug is present; needs GHDL, Yosys and Verilator, about 40 seconds). `inst/verilator_run_all_test.py` passes once the run exits 0 by the cycle after `sim_finish()`.
 - **Workaround:** pass a cycle count, `--run N`.
 
-### TBD: Factory structs collide for distinct callable closures
+### Issue #437
 
-- **Front end:** Python. A GitHub issue number is pending.
+**[A factory's `@struct` gets one name for callable arguments that differ only in what they capture][i437]**
+
+- **Front end:** Python.
 - **Intended behavior:** a factory can use callables with the same qualified name but
   different captured values, and each resulting hardware function uses its own callable.
 - **What happens:** a factory's `@struct` canonical name encodes a callable argument by
@@ -847,14 +876,20 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
   its three independent cores in one design, so this does not preserve that check; giving
   the cores the same address map also fails when their instruction images differ.
 
-### TBD: Top-level globals shadow a generated module's callable
+### Issue #441
 
-- **Front end:** Python. A GitHub issue number is pending.
+**[A top-level name in the design replaces a name a library-generated function uses][i441]**
+
+- **Front end:** Python.
 - **Intended behavior:** a generated function resolves its own module's callable, even
   when the top design binds the same Python name.
 - **What happens:** a top-level `CORE = 0` replaces the generated stream RAM module's
-  `CORE` callable during elaboration, which fails with `Call to unknown function 'CORE'`.
-  Binding a `CORE` parameter reaches the same shadowing with a different error.
+  `CORE` callable during elaboration, which fails with `Call to unknown function 'CORE'`;
+  `CORE = param("CORE", 0)` fails the same way. Only functions a library generates
+  with `_exec_generated_func` are affected: a function imported from an ordinary library
+  module keeps its module's constant when the design binds the same name. The other
+  generated namespaces (`make_ram`'s `RAM_OUT_T` and `VHDL_TEXT`, the stream interface
+  casts' `plain_t` and `half_t`) are exposed the same way, from the code.
 - **Where to look:** `FuncElaborator._elaborate_live_func` in `src/PY_TO_LOGIC.py` merges
   the callee's module globals, then the top design's globals, then closure values. Check
   the other consumers of that merged namespace before changing the precedence.
@@ -1003,7 +1038,9 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t stateful_operator_known_issue -j 1` (XFAIL while either bug is present; needs GHDL). `pypeline_sim_debug.py` runs `inst/stateful_operator_design.py`, which fails at elaboration; once elaboration works it reports MISMATCH until native simulation is fixed.
 - **Workaround:** call the implementation directly (`counting_div(a7, b1)`). That builds, and native simulation matches GHDL.
 
-### Simulation-control calls in a hyphenated Python filename break VHDL generation
+### Issue #440
+
+**[`sim_finish`, `sim_print` or `sim_assert` in a Python file whose name has a hyphen breaks VHDL generation][i440]**
 
 - **Front end:** Python.
 - **What happens:** on `990ce05a`, a MAIN in `sim-control_design.py` that calls
@@ -1018,7 +1055,9 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 - **Reproduce:** `run_all.py --category known_issues -t sim_control_hyphen_known_issue -j 1`.
 - **Workaround:** give the Python source a basename made of letters, digits and underscores.
 
-### Printing a whole multidimensional character array produces invalid VHDL
+### Issue #439
+
+**[`sim_print` of a whole multidimensional `char_t` array produces invalid VHDL][i439]**
 
 - **Front end:** Python. Native simulation prints the list of rows for
   `sim_print(f"grid=<{grid}>")` on a `char_t[2][4]`. GHDL rejects the generated
@@ -1086,23 +1125,6 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 - **Where to look:** `_build_reg_sim_func` in `src/pypeline.py` (`if not SIM_RAW_INTS:` around `_TypedAnnAssignRewriter`) and [Raw Mode Detail](pypeline_sim_DESIGN.md#raw-mode-detail). Keeping the rewriter's zero-initialization and whole-value field and element writes in raw mode, and skipping only its casts, is the likely fix.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t raw_mode_compound_local_known_issue -j 1` (XFAIL while the bug is present). `inst/raw_mode_compound_local_test.py` has one test per form. Once it passes, also add `"raw"` to the `stateless_caller_sim_state` modes in `native_sim_tests.py`.
 - **Workaround:** `--mode loose`, which keeps the rewriter and skips only the width masking.
-
-### Field stores to inferred struct locals crash native simulation
-
-- **Front end:** Python.
-- **What happens:** binding a typed struct to a plain local (`changed = initial`)
-  and then assigning `changed.value = 7` elaborates with value semantics.
-  Strict native simulation attempts to write the field on an immutable
-  NamedTuple and raises `AttributeError: can't set attribute`. A named field write
-  such as `changed['value'] = 7` raises `TypeError` because the inferred
-  local stays an immutable tuple.
-- **Where to look:** `pypeline._TypedAnnAssignRewriter` tracks compound arguments
-  and annotated locals for field stores. It leaves a plain binding out of
-  `_compound_declared`, even when its assigned value carries a known struct type.
-- **Reproduce:** `run_all.py --category known_issues -t native_untyped_struct_store_known_issue -j 1`.
-  Use `native_untyped_struct_named_store_known_issue` for the string-subscript form.
-- **Workaround:** explicitly annotate the local before assigning its fields
-  or construct the desired struct directly from its field values.
 
 ## Missing features that block designs
 
@@ -1280,6 +1302,11 @@ Existing reports marked TBD are awaiting GitHub issue numbers.
 [i422]: https://github.com/JulianKemmerer/PipelineC/issues/422
 [i425]: https://github.com/JulianKemmerer/PipelineC/issues/425
 [i436]: https://github.com/JulianKemmerer/PipelineC/issues/436
+[i437]: https://github.com/JulianKemmerer/PipelineC/issues/437
+[i438]: https://github.com/JulianKemmerer/PipelineC/issues/438
+[i439]: https://github.com/JulianKemmerer/PipelineC/issues/439
+[i440]: https://github.com/JulianKemmerer/PipelineC/issues/440
+[i441]: https://github.com/JulianKemmerer/PipelineC/issues/441
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

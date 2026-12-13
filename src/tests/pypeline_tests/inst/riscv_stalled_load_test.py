@@ -28,7 +28,7 @@ from _riscv_cycles import execute_reset_cycle, schedule
 
 # Multi-cycle implementation under test.
 # A top-level CORE binding shadows the generated stream RAM's own CORE in elaboration
-# (docs/issues_inventory.md#tbd-top-level-globals-shadow-a-generated-modules-callable).
+# (#441, docs/issues_inventory.md#issue-441).
 CORE_STYLE = param(
     "CORE", "fsm", choices=("fsm", "staged"), help="RV32I core implementation"
 )
