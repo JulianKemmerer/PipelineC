@@ -157,7 +157,7 @@ The constraints below hold until a milestone lifts them:
   environment. In the `p` environment they run 83 to 1,005 cycles for rv32ui and 99 to
   291 for rv32mi.
 - **The cycle limit:** `MAX_CYCLES` defaults to 4,020, four times the longest program
-  (trap-enabled `ld_st`).
+  (trap-enabled `ld_st`), scaled by the configuration's cycles per instruction.
 - **What this means for M6:** a multi-cycle core multiplies each count by its cycles per
   instruction. `MAX_CYCLES` and the native test times grow with it, unless each cycle
   simulates faster, as it can when it runs only its own blocks
@@ -533,15 +533,18 @@ The registers a configuration can add, where their bars go, and who pays for eac
   it ([A latency for any block](#a-latency-for-any-block)). Its bars then go between its
   START and its END, as execute's do.
 
-Some configurations, in cycles per instruction:
+Some configurations, in cycles per instruction. The [guide](../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations)
+lists all named tables.
 
-| Configuration | Other | Load, store |
-|---|---|---|
-| A combinational register file, and the next PC straight to the IMEM | 1 | 2 |
-| The register file in block RAM, and the next PC still straight to the IMEM | 2 | 3 |
-| The same, with execute at `AUTO_PIPELINE(latency=1)` | 3 | 4 |
-| StreamSoC with a combinational execute (the wiki's "~3-N") | 3 | 4 |
-| StreamSoC as built in the repo | 5 + N | 6 + N |
+| Name | Configuration | Other | Load, store |
+|---|---|---|---|
+| `REGFILE_COMB` | A combinational register file, and the next PC straight to the IMEM | 1 | 2 |
+| `REGFILE_BRAM` | The register file in block RAM, and the next PC still straight to the IMEM | 2 | 3 |
+| `EXE_LATENCY_1` | The same, with execute at `AUTO_PIPELINE(latency=1)` | 3 | 4 |
+| `STREAMSOC_COMB_EXE` | StreamSoC with a combinational execute (the wiki's "~3-N") | 3 | 4 |
+| `STREAMSOC` | StreamSoC as built in the repo, with N = 0 | 5 | 6 |
+
+StreamSoC with N execute pipeline registers takes 5 + N and 6 + N cycles.
 
 - **A configuration's cycles per instruction are its longest line's:** the bars on the
   line with the most, which is how many cycles its slowest instruction takes when each
@@ -620,8 +623,8 @@ consistent by hand.
   - a unit's latency is the same on every line that uses it;
   - each memory's own latency lies between its START and END on every line that uses
     it, a store's included, such as the bar at a block RAM data memory.
-- **Each configuration has a name,** and a `-D` parameter picks one, so that each board
-  top can name its own.
+- **Each configuration has a name:** `TABLES` holds the named tables, and
+  `-D CORE_CONFIG=NAME` picks one for each board top.
 
 ### Bars on only some lines
 
@@ -1011,7 +1014,8 @@ instruction in and out, and its unit's request and answer:
   core's `pc`, including in the resolve cycle and after halt. Fetch uses the
   stage factory's registered-response path. Its END reads the held PC and
   the IMEM answer, so the arriving next PC has no combinational path to
-  fetch's output.
+  fetch's output. Fetch takes the next PC in the cycle it passes the held
+  instruction onward, when the shortest loop resolves it in that same cycle.
 - **The wiring is an [interface function](pypeline_guide.md#interface-functions-write-feedforward-get-the-reverse-wired):**
   straight-line calls in dataflow order, each stage followed by its unit. Each stage uses
   its unit's answer before the unit's call, and fetch and the register file use
@@ -1019,8 +1023,9 @@ instruction in and out, and its unit's request and answer:
   a generated `Feedback`.
 - **Write-back is written by hand.** It holds no instruction. It calls the trap unit
   every cycle, enabling it when the instruction resolves, and sends the register
-  write and next PC. The stage factory implements each other stage's `ready` from
-  its hold register. The interface function wires one consumer per interface,
+  write and next PC. The stage factory implements each stage's `ready` from
+  its hold register; fetch also uses the registered IMEM answer to allow overlap.
+  The interface function wires one consumer per interface,
   including a sink for the register file's write answers.
 - **The ring needs no extra cut,** since the IMEM's request `ready` is a constant 1 and
   its answer's `valid` comes from its registered read (Shared by both, above).
@@ -1245,6 +1250,7 @@ See [The single-cycle system](#the-single-cycle-system).
   and `ready` signals, which the single-cycle port left out.
 - **Location:** [`fsm_core.py`](../include/pypeline/riscv/fsm_core.py),
   [`staged_core.py`](../include/pypeline/riscv/staged_core.py),
+  [`cores.py`](../include/pypeline/riscv/cores.py),
   [`multi_cycle.py`](../include/pypeline/riscv/multi_cycle.py),
   [`configurations.py`](../include/pypeline/riscv/configurations.py) and the common
   [`trace.py`](../include/pypeline/riscv/trace.py) live in `include/pypeline/riscv/`,
@@ -1385,8 +1391,10 @@ retire. No new counter CSR is needed.
 - **Test cost:** native test times grow with the cycles per instruction
   ([Simulation and test cost](#simulation-and-test-cost)). `MAX_CYCLES` comes from a
   program's event count on the reference core, the configuration's count, the startup
-  and the test devices' bounded waits, with a timeout kept for a lost answer. Today's
-  4,020 leaves no slack for `ld_st`'s 1,005 events at 4 cycles each.
+  and the test devices' bounded waits, with a timeout kept for a lost answer. `top.py`
+  defaults to 4,020 times the configuration count. The records wrapper uses the
+  reference run's events times the count plus four cycles; the stalled-load fixture
+  adds reset and its device's bounded waits to its instruction count times the count.
 - **Build cost:** on the working tree based on `e02b624e`, the Arty FSM measurement
   takes 7 s to parse and elaborate and 7 min 3 s for whole-design Vivado synthesis.
   The staged measurement takes 22 s and 11 min 32 s. The pico-ice FSM measurement
@@ -1398,9 +1406,9 @@ retire. No new counter CSR is needed.
   pico-ice board build takes 6 s and 33 min 49 s. Other jobs share the machine,
   so the wall times are rough. In both pico-ice FSM capacity builds, Yosys
   attributes 69% of its CPU time to `opt_clean` and 17% to `flatten`.
-  The saved single-cycle summary has utilization and timing and records a
-  stopped pico-ice build. The phase 4 scratch logs with separate build times are
-  unavailable. See [Configurations tried](#configurations-tried) and
+  The single-cycle Arty build has recorded utilization and timing; the pico-ice
+  build stopped before completion. Separate build times are unavailable for these
+  builds. See [Configurations tried](#configurations-tried) and
   [StreamSoC gap 4](pypeline_stream_soc_gaps.md#4-multi-cycle-risc-v-cpu-and-block-ram-memories).
 - **Goal 2's numbers are estimates** until a PLL clocks a board at them
   ([bitstream planning's later phases](bitstream_planning.md#phases)). nextpnr's iCE40
@@ -1555,29 +1563,10 @@ design text above that no later phase uses.
 Phases up to 14 are M6, and M7 starts after them. Phases 15 and 16 are the two later
 steps, which M7 doesn't wait for.
 
-7. **Check the cycle boundaries.**
-   - More tables filled by hand, each with a name, and a `-D` parameter that picks one
-     ([Configurations](#configurations)): the shortest fetch loop (a combinational
-     register file and execute, and no PC register), a PC register, execute at latencies
-     1 and 2, execute's input and output registers, a memory's output register, a
-     register in front of the data memory, and StreamSoC's two configurations.
-   - `MAX_CYCLES` from a program's event count on the single-cycle core, the
-     configuration's count, the startup and the test devices' bounded waits, with a
-     timeout kept for a lost answer ([Builds and their cost](#measuring-and-testing)).
-   - Tests, natively on both cores, as directed assembly fixtures whose expected cycles
-     come from the table (step 3 of [Measuring and testing](#measuring-and-testing)):
-     - the shortest fetch loop's cycles;
-     - the request-to-answer and fetch-to-fetch distances, with no cut, one cut and
-       several cuts inside execute;
-     - `addi x1, x1, 1`, then a read of `x1`;
-     - a taken branch, JALR, MRET and a faulting jump that writes no link register;
-     - the stalled load on each configuration;
-     - the run report's 5 cycles and 2 retirements for the `lw` and `sw` example.
-   - One GHDL run per core, on the configuration with the most bars.
 8. **Run the fixtures on M6, and compare the cores.**
-   - The halt, reset, trap and MMIO fixtures take the core and the configuration as
-     parameters, and their expected cycles from the table, where they now build the
-     single-cycle factory and assert literal cycle numbers.
+   - The halt, reset, trap and MMIO fixtures take the core and the configuration through
+     `make_rv32i_core` and `CORE_CONFIG`, and their expected cycles from the table, where
+     they now build the single-cycle factory and assert literal cycle numbers.
    - New cases ([When an instruction finishes](#when-an-instruction-finishes),
      [Two coding styles](#two-coding-styles)):
      - a reset during an unaccepted request, a pending answer and execute, after which no
@@ -1593,8 +1582,8 @@ steps, which M7 doesn't wait for.
    - The sample a configuration runs before its numbers are trusted: one short program
      with each load and store width, a branch, a jump and a trap, registered with the
      core and the configuration as parameters.
-   - Tests: the fixtures natively on both cores, at the spike's configuration and at the
-     one with the most bars, and in GHDL once per core.
+   - Tests: the fixtures natively on both cores, at the spike's configuration and at
+     `MOST_BARS`, and in GHDL once per core.
 9. **Write the configuration parser** ([Configurations](#configurations)).
    - It turns a configuration's lines into a `CoreTable`, replacing the hand-filled tables,
      with each check an error that quotes the line, and execute's input and output

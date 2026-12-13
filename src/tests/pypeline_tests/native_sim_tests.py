@@ -22,6 +22,7 @@ from common import (
 )
 
 from riscv.isa_tests import ISA_TESTS, TRAP_ISA_TESTS
+from riscv.configurations import TABLES
 
 # fmt: off
 PLAIN_PYTHON_TEST_FILES = [
@@ -982,6 +983,72 @@ def get_tests() -> list:
             requires=[riscv_gcc],
         )
     )
+    # Compare each table's instruction records and resolve cycles to the reference.
+    for core in ("fsm", "staged"):
+        for config in TABLES:
+            if config not in ("REGFILE_COMB", "MOST_BARS"):
+                tests.append(
+                    Test(
+                        f"riscv_{core}_cycles_{config.lower()}",
+                        "native_sim",
+                        [
+                            INST_DIR / "riscv_core_records_test.py",
+                            "--core",
+                            core,
+                            "--program",
+                            "cycles",
+                            "--config",
+                            config,
+                            "--native_only",
+                        ],
+                        needs_out_dir=True,
+                        requires=[riscv_gcc],
+                    )
+                )
+        # The two-instruction worked example checks the run report.
+        tests.append(
+            Test(
+                f"riscv_{core}_lw_sw_report",
+                "native_sim",
+                [
+                    INST_DIR / "riscv_core_records_test.py",
+                    "--core",
+                    core,
+                    "--program",
+                    "lw_sw",
+                    "--config",
+                    "REGFILE_COMB",
+                    "--native_only",
+                ],
+                needs_out_dir=True,
+                requires=[riscv_gcc],
+            )
+        )
+        # Hold a load request and its answer on each non-default table.
+        for config in TABLES:
+            if config != "REGFILE_BRAM":
+                tests.append(
+                    Test(
+                        f"riscv_stalled_load_{core}_{config.lower()}",
+                        "native_sim",
+                        [
+                            PYPELINEC,
+                            INST_DIR / "riscv_stalled_load_test.py",
+                            "--sim",
+                            "--comb",
+                            "--run",
+                            "all",
+                            "-D",
+                            "RISCV_TRACE=1",
+                            "-D",
+                            f"CORE={core}",
+                            "-D",
+                            f"CORE_CONFIG={config}",
+                        ],
+                        needs_out_dir=True,
+                        requires=[riscv_gcc],
+                    )
+                )
     # The Arty measurement top reaches both memory ends and takes one ECALL.
     tests.append(
         Test(

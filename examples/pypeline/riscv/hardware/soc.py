@@ -1,6 +1,7 @@
 """The SoC: an RV32I core with its memory map, devices and firmware.
 
-Every top imports this module. CORE selects the single-cycle, FSM or staged core.
+Every top imports this module. CORE selects the single-cycle, FSM or staged core;
+CORE_CONFIG selects the multi-cycle core's configuration.
 The example's README.md describes its files
 (README.md#the-examples-files), how to add a device (README.md#adding-a-device) and
 the programs that PROGRAM, ISA_TEST and FIRMWARE select (README.md#programs).
@@ -14,8 +15,8 @@ from pypeline import *
 # Pypeline libraries
 from cpu.mem_map import AddressMap, MemoryMap
 from riscv import firmware
-from riscv.configurations import REGFILE_BRAM
-from riscv.fsm_core import make_rv32i_fsm_core
+from riscv.configurations import TABLES
+from riscv.cores import CORES, make_rv32i_core
 from riscv.isa_tests import (
     INCLUDES,
     ISA_TESTS,
@@ -23,8 +24,6 @@ from riscv.isa_tests import (
     RISCV_TESTS_DIR,
     TRAP_ISA_TESTS,
 )
-from riscv.single_cycle import make_rv32i_single_cycle_core
-from riscv.staged_core import make_rv32i_staged_core
 from riscv.tohost import make_tohost_device
 
 # This example's devices
@@ -49,9 +48,19 @@ WITH_TRAPS = param("WITH_TRAPS", True, help="Enable machine-mode traps and CSRs"
 CORE = param(
     "CORE",
     "single_cycle",
-    choices=("single_cycle", "fsm", "staged"),
+    choices=CORES,
     help="RV32I core implementation (single-cycle, multi-cycle FSM or multi-cycle staged)",
 )
+# The clock-edge configuration of a multi-cycle core.
+CORE_CONFIG = param(
+    "CORE_CONFIG",
+    "REGFILE_BRAM",
+    choices=tuple(TABLES),
+    help="Multi-cycle core configuration",
+)
+# The selected table and the longest instruction's fixed-latency count.
+table = TABLES[CORE_CONFIG]
+cycles_per_instruction = 1 if CORE == "single_cycle" else table.cycles_per_instruction
 # Default instruction memory bytes: the C demo's, or an ISA test's, which the
 # physical test environment's prologue and trap vector make longer.
 default_imem_size = 1024
@@ -70,6 +79,10 @@ if sum(bool(program) for program in (PROGRAM, ISA_TEST, FIRMWARE)) > 1:
     raise ValueError("Choose one of PROGRAM, ISA_TEST and FIRMWARE.")
 if ISA_TEST in TRAP_ISA_TESTS and not WITH_TRAPS:
     raise ValueError("rv32mi ISA tests require traps; remove -D WITH_TRAPS=0")
+if CORE == "single_cycle" and CORE_CONFIG != "REGFILE_BRAM":
+    raise ValueError(
+        f"CORE_CONFIG={CORE_CONFIG} requires -D CORE=fsm or -D CORE=staged"
+    )
 
 # Root of the example: PROGRAM paths are relative to it, from every top.
 EXAMPLE_DIR = Path(__file__).resolve().parents[1]
@@ -129,18 +142,9 @@ else:
     fw = firmware.build((program_source,), layout, with_traps=WITH_TRAPS, mem_map=mm)
 
 # The CPU: one single-cycle or two multi-cycle styles, with the same firmware and map.
-if CORE == "fsm":
-    core = make_rv32i_fsm_core(
-        fw.imem_init, fw.dmem_init, REGFILE_BRAM, layout, WITH_TRAPS, mem_map
-    )
-elif CORE == "staged":
-    core = make_rv32i_staged_core(
-        fw.imem_init, fw.dmem_init, REGFILE_BRAM, layout, WITH_TRAPS, mem_map
-    )
-else:
-    core = make_rv32i_single_cycle_core(
-        fw.imem_init, fw.dmem_init, layout, WITH_TRAPS, mem_map
-    )
+core = make_rv32i_core(
+    CORE, fw.imem_init, fw.dmem_init, table, layout, WITH_TRAPS, mem_map
+)
 
 
 @struct

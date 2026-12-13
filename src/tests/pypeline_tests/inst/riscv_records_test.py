@@ -1,6 +1,12 @@
 """Unit checks for the cross-core RV32I trace comparison."""
 
-from _riscv_records import compare_records, read_records, record_cycles
+from pathlib import Path
+import sys
+
+from _riscv_records import check_distances, compare_records, read_records, record_cycles
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "include/pypeline"))
+from riscv.configurations import DMEM_FRONT_REG, MEM_OUT_REGS, STREAMSOC_COMB_EXE
 
 # Representative branch, load and trap traces in the shared format.
 BRANCH = (
@@ -60,6 +66,27 @@ def test_load_address_differs():
     check_difference(
         LOAD, LOAD.replace("40000000", "40000004"), "record 0 differs in addr"
     )
+
+
+def test_distances():
+    check_distances(read_records(BRANCH), [3], STREAMSOC_COMB_EXE, 1)
+    store = LOAD.replace("0000A103", "0010A023")
+    misaligned = TRAP.replace("cause=11", "cause=6")
+    check_distances(read_records(f"{store}\n{misaligned}"), [4], DMEM_FRONT_REG, 1)
+    invalid = TRAP.replace("cause=11", "cause=5")
+    try:
+        check_distances(read_records(f"{LOAD}\n{invalid}"), [4], DMEM_FRONT_REG, 1)
+    except AssertionError as exc:
+        assert "only misaligned" in str(exc)
+    else:
+        raise AssertionError("access fault accepted by distance checker")
+
+
+def test_device_response_latency():
+    # RAM uses its output register; the mapped mailbox answers in one cycle.
+    check_distances(read_records(LOAD), [7], MEM_OUT_REGS, 1, 0x80000000)
+    mmio = LOAD.replace("40000000", "80000000")
+    check_distances(read_records(mmio), [6], MEM_OUT_REGS, 1, 0x80000000)
 
 
 if __name__ == "__main__":

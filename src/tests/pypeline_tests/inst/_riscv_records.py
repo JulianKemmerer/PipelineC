@@ -57,6 +57,37 @@ def record_cycles(text):
     ]
 
 
+def check_distances(records, cycles, table, first_fetch, device_base=None):
+    """Check resolve edges (docs/cpu_planning.md#where-the-clock-edges-fall).
+
+    The fixture's mapped devices answer in one cycle, independently of the
+    data memory's output registers. device_base identifies their address range.
+    """
+    assert len(records) == len(cycles), "records without cycles"
+    previous = first_fetch - table.pc_register
+    for index, (record, cycle) in enumerate(zip(records, cycles)):
+        distance = table.other_cycles
+        if record.opcode in (0x03, 0x23):
+            trap = _fields(record.trap) if record.trap is not None else {}
+            if trap.get("trap") == "1":
+                assert int(trap["cause"], 0) in (
+                    4,
+                    6,
+                ), f"record {index}: cycle check covers only misaligned memory faults"
+                distance += table.mem_front_bar
+            else:
+                distance = table.memory_cycles
+                if (
+                    device_base is not None
+                    and int(record.fields["addr"], 16) >= device_base
+                ):
+                    distance -= table.dmem_out_regs
+        assert (
+            cycle == previous + distance
+        ), f"record {index} at cycle {cycle}, expected {previous + distance}"
+        previous = cycle
+
+
 def _compare_fields(index, lhs, rhs, expected, actual, fields):
     for field in fields:
         assert (

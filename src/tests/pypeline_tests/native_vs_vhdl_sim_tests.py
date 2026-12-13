@@ -35,6 +35,7 @@ from common import (
 )
 
 from riscv.isa_tests import ISA_TESTS, TRAP_ISA_TESTS
+from riscv.configurations import TABLES
 
 # fmt: off
 # (filename, source_dir, extra_args) -- extra_args always includes --sim and
@@ -765,6 +766,26 @@ def get_tests() -> list:
                     needs_out_dir=True,
                     requires=[riscv_gcc, "ghdl"],
                     long_pole=program == "ld_st",
+                )
+            )
+    # Compare the shortest fetch loop and most registers in native simulation and GHDL.
+    for core in ("fsm", "staged"):
+        for config in (TABLES["REGFILE_COMB"], TABLES["MOST_BARS"]):
+            tests.append(
+                Test(
+                    f"riscv_{core}_cycles_{config.name.lower()}",
+                    "native_vs_vhdl_sim",
+                    [
+                        INST_DIR / "riscv_core_records_test.py",
+                        "--core",
+                        core,
+                        "--program",
+                        "cycles",
+                        "--config",
+                        config.name,
+                    ],
+                    needs_out_dir=True,
+                    requires=[riscv_gcc, "ghdl"],
                 )
             )
     # Hold the device request's ready and delay its answer on each multi-cycle core.

@@ -4,6 +4,7 @@ A RISC-V CPU with instruction and data memories, memory-mapped devices and
 firmware written in C. The default core runs one RV32I instruction per clock cycle.
 Set `-D CORE=fsm` for the [FSM core](../../../include/pypeline/riscv/pypeline_riscv_guide.md#the-fsm-core)
 or `-D CORE=staged` for the [staged core](../../../include/pypeline/riscv/pypeline_riscv_guide.md#the-staged-core).
+Choose its clock-edge table with `-D CORE_CONFIG=NAME` ([configurations](../../../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations)).
 Build
 [`top.py`](top.py) to run this design. It exposes reset, GPIO, UART and a
 `passed` pin for simulation or synthesis. [`hardware/soc.py`](hardware/soc.py)
@@ -187,7 +188,8 @@ table, string and libgcc division. `traps.c` takes an ECALL and checks that
 the handler ran once and returned with MRET; it needs the default
 `WITH_TRAPS=1`. Success prints `TOHOST code=1 return_value=0`. For a
 per-instruction trace add `-D RISCV_TRACE=1`. For longer firmware set
-`-D MAX_CYCLES=...`.
+`-D MAX_CYCLES=...`. The default scales with the selected configuration's
+cycles per instruction.
 
 [`capacity.c`](software/capacity.c) fetches IMEM's last word, stores to and loads
 from DMEM's last word and the word half a memory below it, and checks every load

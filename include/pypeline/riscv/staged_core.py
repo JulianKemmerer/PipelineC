@@ -99,6 +99,7 @@ def make_stage(
     bar=None,
     reset_ctx=None,
     registered_response=False,
+    overlap=False,
 ):
     """Build a stage for a core with one instruction in flight.
 
@@ -113,6 +114,8 @@ def make_stage(
 
     Use registered_response when every instruction uses the unit and every
     answer comes after the acceptance cycle. END then uses the held context.
+    overlap allows a new input when the held instruction leaves. Use it only
+    when the answer valid comes from a register, to avoid a request-ready loop.
     """
     (ctx_t,) = hw_arg_types(unit_request)
     _, answer_t = hw_arg_types(finish)
@@ -143,7 +146,12 @@ def make_stage(
         issued: Reg[uint1_t]
         rv: stage_out_t
         rv.held = held
-        rv.in_if.ready = ~holding
+        leaving: uint1_t = 0
+        if overlap:
+            leaving = holding & issued & resp_if.stream.valid
+        remaining = holding & ~leaving
+        pending = issued & ~leaving
+        rv.in_if.ready = ~holding | leaving
         arriving = in_if.stream.valid & rv.in_if.ready
         ctx = held
         wait_bar: uint1_t = 0
@@ -154,13 +162,13 @@ def make_stage(
                 ctx = start(in_if.stream.data)
             if bar is not None:
                 wait_bar = bar(ctx)
-        active = holding | (arriving & ~wait_bar)
+        active = remaining | (arriving & ~wait_bar)
 
         # START presents the request until the unit accepts it.
         request: req_if_t.stream_t
         if active:
             request = unit_request(ctx)
-        valid = request.valid & ~issued
+        valid = request.valid & ~pending
         rv.req_if.stream = req_if_t.stream_t(request.data, valid)
         accepted = valid & req_if.ready
 
@@ -174,24 +182,33 @@ def make_stage(
         done: uint1_t
         if registered_response:
             sim_assert(~active | request.valid, "registered stage must use its unit")
-            answered = holding & issued & resp_if.stream.valid
+            answered = remaining & pending & resp_if.stream.valid
             done = answered
             finish_ctx = held
             answer = resp_if.stream.data
         else:
-            answered = request.valid & (issued | accepted) & resp_if.stream.valid
+            answered = (
+                request.valid & (pending | accepted) & resp_if.stream.valid & ~leaving
+            )
             done = active & (~request.valid | answered)
             finish_ctx = ctx
             if request.valid:
                 answer = resp_if.stream.data
-        sim_assert(~resp_if.stream.valid | answered, "unexpected stage unit answer")
+        sim_assert(
+            ~resp_if.stream.valid | answered | leaving, "unexpected stage unit answer"
+        )
 
         # The next stage has room whenever this instruction finishes.
         result: out_t
-        if done:
+        if leaving:
+            result = finish(held, resp_if.stream.data)
+        elif done:
             result = finish(finish_ctx, answer)
-        rv.out_if.stream = out_if_t.stream_t(result, done)
-        sim_assert(~done | out_if.ready, "next stage did not take the instruction")
+        sim_assert(~(leaving & done), "two instructions leave the stage")
+        rv.out_if.stream = out_if_t.stream_t(result, done | leaving)
+        sim_assert(
+            ~(done | leaving) | out_if.ready, "next stage did not take the instruction"
+        )
 
         # Keep the context at an explicit bar or while the unit is pending.
         if done:
@@ -200,7 +217,10 @@ def make_stage(
         elif active | wait_bar:
             held = ctx
             holding = 1
-            issued = issued | accepted
+            issued = pending | accepted
+        elif leaving:
+            holding = 0
+            issued = 0
         return rv
 
     return stage
@@ -254,6 +274,8 @@ def make_rv32i_staged_core(
     def fetch_bar(_pc: uint32_t) -> uint1_t:
         return 1
 
+    # The next PC can arrive as fetch passes its instruction on; IMEM's
+    # registered answer makes this overlap safe (docs/cpu_planning.md#two-coding-styles).
     fetch = make_stage(
         next_pc_if_t,
         fetched_if_t,
@@ -264,6 +286,7 @@ def make_rv32i_staged_core(
         bar=fetch_bar if pc_register else None,
         reset_ctx=layout.imem_base,
         registered_response=imem.latency > 0,
+        overlap=True,
     )
 
     # Decode before holding so the registered read's END starts from registers.

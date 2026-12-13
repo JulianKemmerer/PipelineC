@@ -71,6 +71,8 @@ at 100 MHz, and a two-register power-on reset holds it in reset for the first
 two cycles. The top builds `software/capacity.c` with traps, 64 KiB of IMEM and
 32 KiB of DMEM. Other values for the program, traps or sizes stop the build with
 an error. Select a multi-cycle core with `-D CORE=fsm` or `-D CORE=staged`.
+Select its [configuration](../../../../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations)
+with `-D CORE_CONFIG=NAME`.
 
 RGB LED 0 shows the run state. Displaying the counts and signature on VGA at
 this clock is [deferred](../../../../docs/cpu_planning.md#deferred). The console

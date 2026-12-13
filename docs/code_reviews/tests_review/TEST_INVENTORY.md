@@ -2636,6 +2636,20 @@ Each compares the selected core's native and GHDL traces cycle by cycle, then
 compares the finished instructions with a native single-cycle reference. The
 cycle-distance and last-record checks cover early or late fetch and a
 simulation ending before the exit store resolves.
+The cycles and lw_sw registrations also use `riscv_cycles_design.py` and its
+two assembly programs to check named tables and run reports. The shortest and
+most-registered tables run in both simulators; the other tables run natively.
+
+### inst/riscv_configurations_test.py
+
+Python entry registered as `unit:riscv_configurations_test`. It checks each
+named table's counts and the error for coincident execute and memory bars.
+
+### inst/riscv_cycles_design.py
+
+Hardware fixture for `riscv_core_records_test.py`. Its directed assembly checks
+dependent writes, control flow, traps and the exit store; the separate `lw`/`sw`
+program checks the worked-example run report.
 
 ### inst/riscv_measure_top_test.py
 
@@ -2645,7 +2659,7 @@ Python wrapper registered as `native_sim:riscv_measure_arty_sim`,
 Each board run selects a core and checks the successful exit, retirement count and trace accesses
 to the last IMEM word and the last DMEM word and its half-size alias. The
 parameter check requires the Arty top to report its required and supplied IMEM
-sizes.
+sizes, and rejects a non-default configuration on the single-cycle core.
 
 ### inst/riscv_mem_map_stream_test.py
 
@@ -2671,7 +2685,9 @@ combination of boundary registers. The same fixture supplies the late-take test.
 
 Python entry registered as `unit:riscv_records_test`. It checks
 `_riscv_records.py` on short synthetic traces, including ignored fields, tagged
-cycles, trap grouping, write-back and address differences, and missing records.
+cycles, trap grouping, write-back and address differences, missing records,
+PC-register startup, misaligned accesses, unsupported access faults and the
+different latencies of the mailbox and data memory.
 
 ### inst/riscv_report_retired_test.py
 
@@ -2700,7 +2716,8 @@ compiler.
 ### inst/riscv_stalled_load_test.py
 
 Hardware fixture registered in `native_vs_vhdl_sim` as `riscv_stalled_load_test`
-for the FSM and `riscv_stalled_load_staged` for the staged core.
+for the FSM and `riscv_stalled_load_staged` for the staged core; the other
+named tables run in the `native_sim:riscv_stalled_load_<core>_<table>` registrations.
 `riscv_stalled_load_design.S` reads a device that stalls acceptance and delays
 its answer. The fixture checks the load PC, held request, single acceptance,
 answer-cycle resolve and the exit store's value.
@@ -3465,6 +3482,11 @@ added since.
 
 Added:
 
+- `riscv_configurations_test` (`unit`)
+- `riscv_<core>_cycles_<table>` (`native_sim` and `native_vs_vhdl_sim`)
+- `riscv_<core>_lw_sw_report` (`native_sim`)
+- `riscv_stalled_load_<core>_<table>` (`native_sim`)
+
 - `auto_fsm_no_pins_test` (`synth_device_models`)
 - `bit_store_error_test` (`elab_introspect`)
 - `bit_store_test` (`native_sim`)
@@ -3503,10 +3525,10 @@ Added:
 - `riscv_fsm_traps_records` (`native_vs_vhdl_sim`)
 - `riscv_measure_arty` (`synth_vivado`)
 - `riscv_measure_arty_sim` (`native_sim`)
-- `riscv_measure_pico_ice_fsm` (`synth_open_tools`)
+- `riscv_measure_pico_ice_fsm` (`synth_open_tools`; recorded packed logic exceeds UP5K capacity and placement fails, see [Configurations tried](../../cpu_planning.md#configurations-tried))
 - `riscv_measure_pico_ice_fsm_sim` (`native_sim`)
 - `riscv_measure_pico_ice_sim` (`native_sim`)
-- `riscv_measure_pico_ice_staged` (`synth_open_tools`)
+- `riscv_measure_pico_ice_staged` (`synth_open_tools`; recorded packed logic exceeds UP5K capacity and placement fails, see [Configurations tried](../../cpu_planning.md#configurations-tried))
 - `riscv_measure_pico_ice_staged_sim` (`native_sim`)
 - `riscv_measure_top_params_test` (`native_sim`)
 - `riscv_mem_map_stream_test` (`native_vs_vhdl_sim`)

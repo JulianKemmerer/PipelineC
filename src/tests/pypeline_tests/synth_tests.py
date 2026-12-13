@@ -330,6 +330,8 @@ def get_tests() -> list:
         )
     )
     # Check each multi-cycle core with the capacity program and full memories on the UP5K.
+    # The recorded packed logic exceeds its capacity and placement fails
+    # (docs/cpu_planning.md#configurations-tried).
     for core in ("fsm", "staged"):
         tests.append(
             _synth_test(

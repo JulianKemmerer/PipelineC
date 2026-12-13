@@ -89,7 +89,7 @@ red, green and blue. The simulated RX pin stays idle, so the echo receives nothi
 ### The multi-cycle cores
 
 `-D CORE=fsm` selects the FSM core and `-D CORE=staged` selects the staged core.
-An instruction takes two cycles in either style, or three for a load or store
+With `REGFILE_BRAM`, an instruction takes two cycles in either style, or three for a load or store
 when the memory or device answers in one cycle. Yosys maps the FSM core's
 instruction and data memories and register file to EBR. Use the larger
 memory sizes below for the first bench check of booting firmware from EBR.
@@ -140,6 +140,8 @@ one set of conditions for comparing cores. The RP2040 clocks the SoC directly at
 first two cycles. The top builds `software/capacity.c` without traps, with 4 KiB
 of IMEM and 2 KiB of DMEM. Other values for the program, traps or sizes stop the
 build with an error. Select a multi-cycle core with `-D CORE=fsm` or `-D CORE=staged`.
+Select its [configuration](../../../../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations)
+with `-D CORE_CONFIG=NAME`.
 
 The top always builds the run report. The active-low RGB LED shows the run
 state. `ICE_25` carries console TX until halt, then sends the report about once

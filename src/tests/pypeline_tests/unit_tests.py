@@ -33,6 +33,12 @@ def get_tests() -> list:
         ),
         # Compare only the instruction fields used by each kind of RV32I record.
         Test("riscv_records_test", "unit", [INST_DIR / "riscv_records_test.py"]),
+        # Named cycle tables and the duplicate-bar diagnostic.
+        Test(
+            "riscv_configurations_test",
+            "unit",
+            [INST_DIR / "riscv_configurations_test.py"],
+        ),
     ]
     # The design diagram page renders in headless Chrome: every view of four
     # designs (three Pypeline, one C) draws without a script error, with the

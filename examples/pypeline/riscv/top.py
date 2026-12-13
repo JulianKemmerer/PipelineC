@@ -20,8 +20,9 @@ import gpio.hardware.gpio_pins as gpio_pins
 # Build parameters (-D NAME=value)
 # Clock rate of the CPU, its devices and the simulation checks.
 CLK_MHZ = param("CLK_MHZ", 25.0, help="Clock rate in MHz")
-# Simulation deadline in clock cycles, checked by native and VHDL simulation.
-MAX_CYCLES = param("MAX_CYCLES", 4020)
+# Four times the longest program's single-cycle event count, scaled by the
+# configuration (docs/cpu_planning.md#measuring-and-testing).
+MAX_CYCLES = param("MAX_CYCLES", 4020 * soc.cycles_per_instruction)
 # The UART MAC's minimum bit period keeps serial frames short in simulation.
 UART_CLKS_PER_BIT = param("UART_CLKS_PER_BIT", 2)
 

@@ -3,7 +3,7 @@
 The fixture connects a late device directly to the selected core's stream port and
 checks each row in docs/cpu_planning.md#measuring-and-testing before the exit store.
 The riscv_stalled_load_test and riscv_stalled_load_staged registrations cover
-the FSM and staged cores.
+the FSM and staged cores; per-table registrations cover the other configurations.
 """
 
 from pathlib import Path
@@ -19,15 +19,16 @@ from cpu.mem_map_stream import (
     mem_map_stream_resp_t,
 )
 from riscv import firmware
-from riscv.configurations import REGFILE_BRAM
-from riscv.fsm_core import make_rv32i_fsm_core
-from riscv.staged_core import make_rv32i_staged_core
+from riscv.configurations import TABLES
+from riscv.cores import make_rv32i_core
 
 # Multi-cycle implementation under test.
 # A top-level CORE binding shadows the generated stream RAM's own CORE in elaboration.
 CORE_STYLE = param(
     "CORE", "fsm", choices=("fsm", "staged"), help="RV32I core implementation"
 )
+# The multi-cycle core's clock-edge configuration.
+CORE_CONFIG = param("CORE_CONFIG", "REGFILE_BRAM", choices=tuple(TABLES))
 
 # Default map, with a device word beyond the two-word exit mailbox.
 layout = AddressMap()
@@ -36,7 +37,6 @@ TOHOST = layout.tohost
 # The load waits two cycles to be accepted and three more for its answer.
 READY_HOLD = 2
 ANSWER_HOLD = 3
-DEADLINE = 64
 
 # The one load in the fixture follows the assembler's expansion of `li`.
 fw = firmware.build(
@@ -49,9 +49,18 @@ fw = firmware.build(
 LOAD_PC = layout.imem_base + 4 * next(
     i for i, word in enumerate(fw.imem_init) if word & 0x7F == 0x03
 )
+# MAX_CYCLES rule: instruction count times the longest line, reset and device waits.
+EXIT_INDEX = next(i for i, word in enumerate(fw.imem_init) if word & 0x7F == 0x23)
+DEADLINE = (
+    (EXIT_INDEX + 1) * TABLES[CORE_CONFIG].cycles_per_instruction
+    + 1
+    + READY_HOLD
+    + ANSWER_HOLD
+)
 # The fixture owns the device port and omits the standard map.
-make_core = make_rv32i_fsm_core if CORE_STYLE == "fsm" else make_rv32i_staged_core
-core = make_core(fw.imem_init, fw.dmem_init, REGFILE_BRAM, layout)
+core = make_rv32i_core(
+    CORE_STYLE, fw.imem_init, fw.dmem_init, TABLES[CORE_CONFIG], layout
+)
 
 
 @struct

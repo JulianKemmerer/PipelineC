@@ -5,6 +5,7 @@ The default core executes one little-endian RV32I instruction per clock. Set
 `-D CORE=staged` for the [multi-cycle staged core](#the-staged-core). The example top builds
 the C demo or a selected ISA test during design import. Start with the
 [example commands](../../../examples/pypeline/riscv/README.md).
+Select a multi-cycle table with `-D CORE_CONFIG=NAME` ([configurations](#cores-and-configurations)).
 
 ## The datapath
 
@@ -187,7 +188,7 @@ Add `-D WITH_TRAPS=0` to export the view without traps.
 
 [`make_rv32i_fsm_core`](fsm_core.py) takes the initial instruction and data words,
 a [`CoreTable`](configurations.py), and the same layout, trap and map options as the
-single-cycle factory. The example uses `REGFILE_BRAM` with registered-read memories
+single-cycle factory. The example defaults to `REGFILE_BRAM` with registered-read memories
 and combinational execute. It takes two cycles per instruction and three for a load
 or store when the selected memory or device answers in one cycle.
 
@@ -209,12 +210,39 @@ execute and memory. Its hooks form the context, decide whether to wait before
 START, issue the request and finish the instruction. Fetch uses the held PC
 with the registered IMEM answer. Write-back resolves the instruction, calls
 the trap unit and sends the register write and next PC.
+Fetch accepts that next PC as it passes the held instruction onward, using the
+registered IMEM answer to allow the overlap.
 
 An interface function wires the five stages. Decode uses a two-read adapter and
 memory uses a RAM/device adapter. A sink consumes the register file's write
 answers. The device port, map wrapper, mailbox, trace and `pc` have the
 [behavior described for the FSM core](#the-fsm-core).
 See [Two coding styles](../../../docs/cpu_planning.md#two-coding-styles).
+
+## Cores and configurations
+
+[`make_rv32i_core`](cores.py) selects a core by name from `CORES`. The
+single-cycle core ignores the table; the multi-cycle cores use one from
+[`TABLES`](configurations.py). The counts below assume each unit answers at
+its fixed latency and a device answers at the data memory's latency. A device
+can answer sooner or stall longer.
+
+| Name | Configuration | Other | Load, store |
+|---|---|---:|---:|
+| `REGFILE_COMB` | Combinational register file | 1 | 2 |
+| `REGFILE_BRAM` | Register file in block RAM | 2 | 3 |
+| `EXE_LATENCY_1` | One execute pipeline register | 3 | 4 |
+| `EXE_LATENCY_2` | Two execute pipeline registers | 4 | 5 |
+| `MEM_OUT_REGS` | Output register on each memory | 4 | 6 |
+| `DMEM_FRONT_REG` | Register before the data memory | 2 | 4 |
+| `STREAMSOC_COMB_EXE` | PC register with combinational execute | 3 | 4 |
+| `STREAMSOC` | PC and execute boundary registers | 5 | 6 |
+| `MOST_BARS` | StreamSoC, two execute cuts and memory output registers | 9 | 11 |
+
+Every top importing the example SoC accepts `-D CORE_CONFIG=NAME`, defaulting
+to `REGFILE_BRAM`. A non-default configuration requires `-D CORE=fsm` or
+`-D CORE=staged`. See [Configurations](../../../docs/cpu_planning.md#configurations)
+for the corresponding clock edges.
 
 ## Address map and reset
 
