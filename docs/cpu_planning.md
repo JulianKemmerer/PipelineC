@@ -1588,27 +1588,11 @@ design text above that no later phase uses.
 
 Every phase below is M6, and M7 starts after the last.
 
-10. **Check phases 1 to 9, and the user reviews the code.**
-    - Before the searches build on them, one session rereads what phases 1 to 9 left:
-      the two cores, the units and stage logic they share, the parser, the fixtures and
-      their registrations, and the docs. It checks them against this plan's design and
-      AGENTS.md:
-      - the design text above matches the code, and text no later phase uses is gone;
-      - every handshake is a stream interface, every stateful call sits outside the
-        `if`s, no type has a field for a feature that is off, and no RAM's contents are
-        reset;
-      - each test shows something no other test does, and its header and the coverage
-        docs say what it runs.
-    - It fixes what it finds, repeats [the reference comparison](#measuring-and-testing)
-      if the shared logic changed, and runs the tests its fixes touch.
-    - It gives the user a reading guide: the files in reading order, what each holds, and
-      the questions of code quality it couldn't settle.
-    - The user's review comes back as notes. The phase lands when they are applied and
-      the tests they touch pass, in that session or one after it.
-11. **Fit both cores on the pico-ice.**
+10. **Fit both cores on the pico-ice.**
     - Neither style's pico-ice build places yet
       ([Configurations tried](#configurations-tried)). Goal 1's search there needs both to
-      place, and M7's pico-ice board top needs a build that does.
+      place, and M7's pico-ice board top needs a build that does. It comes before the
+      user's review, so the review reads the cores the searches build on.
     - Start from where the cells go: the rough split under [REGFILE_BRAM](#regfile_bram),
       redone for both styles, beside StreamSoC's FSM core, which fits the same part with
       the same memory sizes ([StreamSoC's core](#streamsocs-core)).
@@ -1626,6 +1610,23 @@ Every phase below is M6, and M7 starts after the last.
       configuration measured and the one with the most registers. If a style can't, the
       phase reports what it would take, and the user decides whether goal 1 on the
       pico-ice keeps that style.
+11. **Check phases 1 to 10, and the user reviews the code.**
+    - Before the searches build on them, one session rereads what phases 1 to 10 left:
+      the two cores, the units and stage logic they share, the parser, the fixtures and
+      their registrations, the pico-ice cuts, and the docs. It checks them against this
+      plan's design and AGENTS.md:
+      - the design text above matches the code, and text no later phase uses is gone;
+      - every handshake is a stream interface, every stateful call sits outside the
+        `if`s, no type has a field for a feature that is off, and no RAM's contents are
+        reset;
+      - each test shows something no other test does, and its header and the coverage
+        docs say what it runs.
+    - It fixes what it finds, repeats [the reference comparison](#measuring-and-testing)
+      if the shared logic changed, and runs the tests its fixes touch.
+    - It gives the user a reading guide: the files in reading order, what each holds, and
+      the questions of code quality it couldn't settle.
+    - The user's review comes back as notes. The phase lands when they are applied and
+      the tests they touch pass, in that session or one after it.
 12. **Search for goal 1 on both boards** ([Configurations](#configurations)).
     - On each board's measurement top at its pin clock, for each style: the
       configurations in order of their cycles per instruction, all of one count before any
