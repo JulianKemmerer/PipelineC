@@ -238,6 +238,22 @@ def test_factory_module_closure_design_reparses():
     assert "_module_module_value_wire_ref_ports_design_" in writer, writer
     print("test_factory_module_closure_design_reparses PASS:", writer)
 
+
+def test_callable_specialized_types_reparse():
+    # A @struct's and an @interface's names carry a digest of the closure
+    # each factory call was given (#437); the closures are new objects on
+    # the second parse, and the names are the same
+    ps1, _ = parse_twice_and_compare(
+        os.path.join(INST_DIR, "canonical_callable_struct_design.py")
+    )
+    names = sorted(
+        name
+        for name in ps1.struct_to_field_type_dict
+        if name.startswith(("value_t_", "port_if_fwd_t_"))
+    )
+    assert len(names) == 4, names
+    print("test_callable_specialized_types_reparse PASS:", names)
+
 def test_design_source_is_frozen_across_reparses():
     # pypelinec re-parses the design in later AUTO_PIPELINE passes, possibly
     # hours later. Edits to design files in the meantime must not reach those
@@ -324,5 +340,6 @@ if __name__ == "__main__":
     test_user_names_design_reparses()
     test_reset_design_reparses()
     test_factory_module_closure_design_reparses()
+    test_callable_specialized_types_reparse()
     test_design_source_is_frozen_across_reparses()
     print("All double PARSE_FILE tests passed.")

@@ -1176,10 +1176,10 @@ Python entry registered; custom entrypoint/manual calls. Registration(s): `unit:
 
 ### inst/canonical_callable_struct_design.py
 
-Fixture registered as `known_issues:canonical_callable_struct_known_issue`.
-Two same-qualname callable arguments capture different constants and make a
-factory's generated struct collide during elaboration. The staged-core halt
-fixture reaches the same failure with different instruction images.
+Fixture registered as `elab:canonical_callable_struct` and parsed twice by
+`double_parse_file_test.py`. A factory's `@struct` and an `@interface` each take
+two same-qualname closures that capture different constants, and must elaborate
+as two types each ([#437](https://github.com/JulianKemmerer/PipelineC/issues/437)).
 
 ### inst/c_structs_pkg_relayout_test.py
 
@@ -2672,8 +2672,7 @@ store; the separate `lw`/`sw` program checks the worked-example run report.
 
 Hardware fixture checking independent cores, a clock-enabled instance and a
 device that keeps ticking while a core is halted. The halt registrations run
-the single-cycle and both multi-cycle implementations. The staged `REGFILE_BRAM`
-GHDL build hits [#437](../../issues_inventory.md#issue-437), the callable-struct naming collision.
+the single-cycle and both multi-cycle implementations.
 
 ### inst/riscv_mailbox_design.py
 
@@ -3533,7 +3532,7 @@ Added:
 - `bit_store_test` (`native_sim`)
 - `bit_store_test_comb` (`native_vs_vhdl_sim`)
 - `c_inst_array_order_known_issue` (`known_issues`)
-- `canonical_callable_struct_known_issue` (`known_issues`)
+- `canonical_callable_struct` (`elab`)
 - `compound_target_type_known_issue` (`known_issues`)
 - `conditional_feedback_known_issue` (`known_issues`; issue #146's Pypeline `Feedback` form)
 - `conditional_global_decl_test` (`elab_introspect`)
@@ -3607,12 +3606,14 @@ Added:
 - `stateful_operator_known_issue` (`known_issues`)
 - `stateless_caller_sim_state_loose_test` (`native_sim`)
 - `stateless_caller_sim_state_test_comb` (`native_vs_vhdl_sim`)
+- `struct_plain_value_alias_<form>_known_issue` (`known_issues`; forms `str_int`, `list_tuple` and `sanitized_str`)
 - `top_global_shadows_library_known_issue` (`known_issues`)
 - `top_level_reader_order_test` (`build_report_device_models`)
 - `verilator_run_all_known_issue` (`known_issues`)
 
 Fixed and promoted out of `known_issues`:
 
+- `canonical_callable_struct_known_issue` (added after the snapshot; #437), now `elab:canonical_callable_struct`, whose design also elaborates an `@interface` form
 - `factory_module_closure_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `unit:factory_module_closure_test`
 - `global_wire_bit_select_<form>_known_issue` (four registrations, added after the snapshot; forms `imported_bit`, `imported_slice`, `imported_store` and `top_first_read`), now the one `native_vs_vhdl_sim:global_wire_bit_select_test_comb` (their design was renamed to `inst/global_wire_bit_select_test.py` and runs every form in one build)
 - `global_wire_unshared_readback_known_issue` (its row says where)
@@ -3641,7 +3642,8 @@ Gained cases:
 - `cocotb_verdict_test`: a `sim_assert` failing on the `sim_finish()` cycle
 - `diagram_render_test`: its feedback-data case draws the wire `diagram_test`'s second new case adds
 - `diagram_test`: two cases, the second a wire of an interface nesting an interface, whose forward data is not feedback
-- `double_parse_file_test`: a factory that holds a module
+- `double_parse_file_test`: two (a factory that holds a module, and a factory's struct and interface specialized on closures)
+- `factory_closure_naming_test`: two (struct keys for callable and object factory arguments that differ, and for closures that match)
 - `global_wire_errors_test`: two (a module picked by a runtime `if` or ternary, and a write the pre-scan missed)
 - `interface_type_error_test`: a global wire of a 2-D array of `.fwd_t`
 - `module_compound_const_known_issue`: its design gained a fifth form (a struct taken from a module-level table by a loop)

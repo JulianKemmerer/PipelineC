@@ -1678,7 +1678,6 @@ def NamedTuple(cls=None, **kwargs):
 NamedTuple = typing.NamedTuple
 
 
-_PARAM_VALUE_ADDR_RE = _re_ctype.compile(r" at 0x[0-9a-fA-F]+")
 _PARAM_VALUE_ILLEGAL_CHARS_RE = _re_ctype.compile(r"[^A-Za-z0-9_]+")
 
 
@@ -1695,9 +1694,11 @@ def _sanitize_param_fragment(s: str) -> str:
 def encode_param_value(val) -> str:
     """Deterministic, VHDL-identifier-safe encoding of one factory-parameter/
     closure value, for embedding in a generated canonical entity/type name.
-    Shared by struct()/enum() here and by PY_TO_LOGIC._canonical_func_name
-    (which imports it from here; pypeline.py itself has zero dependency on
-    the compiler and must stay that way, so this stays self-contained).
+    Shared by struct() here, by @interface and interface functions
+    (include/pypeline/interface.py, interface_func.py) and by
+    PY_TO_LOGIC._canonical_func_name (which imports it from here; pypeline.py
+    itself has zero dependency on the compiler and must stay that way, so
+    this stays self-contained).
 
     Must be a pure function of `val` -- no memory addresses, no id()s, no call
     order -- since the AUTO_PIPELINE .latency pin-and-confirm loop re-executes
@@ -1746,12 +1747,17 @@ def encode_param_value(val) -> str:
         # its address, which would rename the struct on every design
         # re-execution -- and the AUTO_PIPELINE .latency pin-and-confirm loop
         # re-executes designs in-process, matching entities across passes by
-        # name. module+qualname is enough identity for this suffix; the
-        # struct's structural distinctness is already carried by its field
-        # types in the canonical name. (PY_TO_LOGIC._callable_canonical_name
-        # does a richer, factory-closure-recursing version of this same idea
-        # for hw_func closure params -- this is the simpler, dependency-free
-        # fallback used here and anywhere a live compiler isn't available.)
+        # name. A module-level function is its module and qualname. A nested
+        # function or lambda adds a digest of its typed snapshot: every
+        # function one nested def (or lambda) makes shares its qualname, while
+        # their captured values, defaults and (for lambdas) code differ, and
+        # a struct's field types need not show the difference. Registration
+        # rejects one canonical type name with two identities
+        # (PY_TO_LOGIC._register_struct_recursive).
+        # (PY_TO_LOGIC._callable_canonical_name does a richer, factory-closure-
+        # recursing version of this same idea for hw_func closure params --
+        # this is the simpler, dependency-free fallback used here and anywhere
+        # a live compiler isn't available.)
         import inspect
 
         if getattr(val, "_is_auto_comb_delay_opt_pragma", False):
@@ -1770,17 +1776,23 @@ def encode_param_value(val) -> str:
         if qual:
             mod = getattr(unwrapped, "__module__", "") or ""
             dotted = (f"{mod}.{qual}" if mod else qual).replace(".<locals>.", "_")
-            return _mangle_type(
+            readable = _mangle_type(
                 dotted.replace(".", "_").replace("<", "_").replace(">", "_")
             )
+            if "<" not in qual:
+                return readable
+            # '.<locals>.' or '<lambda>': the qualname names a definition,
+            # not one function
+            return readable + "_h" + _name_digest(_name_identity(unwrapped))
         # Unintrospectable callable (no qualname) -- fall through below.
-    # Last resort: any other value (or an unintrospectable callable) gets a
-    # labeled hash of its address-stripped repr, so encoding never raises --
-    # an opaque-but-labeled term beats elaboration failing outright.
+    # Last resort: any other value (or an unintrospectable callable, such as
+    # an object with __call__) gets its type name and a digest of its typed
+    # snapshot, so encoding never raises -- an opaque-but-labeled term beats
+    # elaboration failing outright. Not a digest of its repr: a default repr
+    # without its address is the same for every instance of a class, while
+    # the snapshot reads the object's attributes (_stable_key).
     type_name = _sanitize_param_fragment(type(val).__name__)
-    addr_free_repr = _PARAM_VALUE_ADDR_RE.sub("", repr(val))
-    h = _hashlib.sha256(addr_free_repr.encode()).hexdigest()[:8]
-    return f"{type_name}_{h}"
+    return f"{type_name}_{_name_digest(_name_identity(val))[:8]}"
 
 
 def collapse_overflow_name(full: str, fallback_prefix: str, max_len: int) -> str:

@@ -2,8 +2,6 @@
 
 The riscv_halt_test and riscv_halt_<core>_<table> registrations run each core;
 expected cycles come from its table.
-Staged REGFILE_BRAM GHDL elaboration hits the callable-struct naming collision
-(#437, docs/issues_inventory.md#issue-437).
 """
 
 from typing import NamedTuple

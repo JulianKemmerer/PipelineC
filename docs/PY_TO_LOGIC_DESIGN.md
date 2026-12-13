@@ -1632,8 +1632,10 @@ ones referenced directly in the class body. Each value is formatted by the share
 `pypeline.encode_param_value` (a pypeline C type contributes its own canonical name,
 `int` contributes its value with a `neg` prefix for negatives since a bare `-` is not legal
 inside a VHDL identifier, `bool`/`None`/`str`/`float`/`dict`/`IntEnum` member and a module (its import name) each
-have their own encoding, anything else a labeled hash — see `encode_param_value`
-in `pypeline.py`). A bare, module-level `@struct` (no enclosing factory function) is unaffected.
+have their own encoding, a function its module and qualname (plus a digest of what a
+nested function or lambda captures), anything else a labeled digest of its typed
+snapshot — see [`@struct` Decorator](pypeline_DESIGN.md#struct-decorator) and
+`encode_param_value` in `pypeline.py`). A bare, module-level `@struct` (no enclosing factory function) is unaffected.
 
 **Nested factory structs:**
 

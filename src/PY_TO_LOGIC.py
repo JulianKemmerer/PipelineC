@@ -915,8 +915,8 @@ def _canonical_func_name(
     Each parameter value is encoded via pypeline.encode_param_value (C type/
     struct/enum -> canonical type name; int/bool -> value string; str/float/
     dict/IntEnum member -> a readable encoding; list/tuple -> recursively
-    encoded and joined; anything else -> a labeled hash of its address-
-    stripped repr, so encoding never raises), except a callable value, which
+    encoded and joined; anything else -> a labeled digest of its typed
+    snapshot, so encoding never raises), except a callable value, which
     uses _callable_canonical_name for a readable, hierarchical name that
     recurses into the callable's own factory-closure naming if applicable.
 

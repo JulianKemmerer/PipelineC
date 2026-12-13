@@ -119,7 +119,7 @@ example to place the entry.
 | [#304](#issue-304) | Both | A missing input file gives an unhelpful error | Yes |
 | [#381](#issue-381) | Both | After the sweep meets timing, a failed trim trial is kept and the build ends TIMING NOT MET | Yes |
 | [#406](#issue-406) | Both | `--verilator --run all` crashes, and the Verilator model ignores `sim_finish()` | Yes, Python design |
-| [#437](#issue-437) | Python | Same-qualname callables with different closures give a factory's struct conflicting identities under one canonical name | Yes |
+| [#442](#issue-442) | Python | Look-alike plain factory arguments (`"1"` and `1`, a list and a tuple, strings equal after sanitizing) give a factory's struct one canonical name with two identities | Yes |
 | [#441](#issue-441) | Python | A top-level global replaces a name a library-generated function uses during elaboration | Yes |
 | [#358](#issue-358) | Python | `@enum` members named like a VHDL reserved word, or like a port of a function that uses them, produce invalid VHDL | Yes, GHDL |
 | [#359](#issue-359) | Python | An array of a different length, or a plain integer, written to an array or struct target is accepted and produces invalid VHDL | Yes, GHDL |
@@ -848,33 +848,38 @@ example to place the entry.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t verilator_run_all_known_issue -j 1` (XFAIL while the bug is present; needs GHDL, Yosys and Verilator, about 40 seconds). `inst/verilator_run_all_test.py` passes once the run exits 0 by the cycle after `sim_finish()`.
 - **Workaround:** pass a cycle count, `--run N`.
 
-### Issue #437
+### Issue #442
 
-**[A factory's `@struct` gets one name for callable arguments that differ only in what they capture][i437]**
+**[A factory's `@struct` gets one name for look-alike plain arguments][i442]**
 
 - **Front end:** Python.
-- **Intended behavior:** a factory can use callables with the same qualified name but
-  different captured values, and each resulting hardware function uses its own callable.
-- **What happens:** a factory's `@struct` canonical name encodes a callable argument by
-  its module and qualified name, while its type identity includes the callable's closure.
-  Two specializations can therefore get one canonical name and different identities;
-  elaboration stops with `Conflicting definitions for canonical type`. The staged-core
-  halt fixture reaches this with two cores using different instruction images. Native
-  simulation runs, but the `REGFILE_BRAM` GHDL build cannot elaborate, with tracing on
-  or off.
-- **Where to look:** `encode_param_value`, `_struct` and `_name_identity` in
-  `src/pypeline.py`, and `_register_struct_recursive` in `src/PY_TO_LOGIC.py`. Type names
-  and identities need compatible specialization rules; generated-name and cache effects
-  need the same two-parse checks as other naming changes.
-- **Reproduce:** `run_all.py --category known_issues -t canonical_callable_struct_known_issue -j 1`
-  (XFAIL while the bug is present). The fixture
-  [`canonical_callable_struct_design.py`](../src/tests/pypeline_tests/inst/canonical_callable_struct_design.py)
-  passes two closures capturing 1 and 2 to a record-producing factory. With both capturing
-  1, the design elaborates. The real failing registration is
-  `native_vs_vhdl_sim:riscv_halt_staged_regfile_bram`.
-- **Workaround:** compile the specializations in separate designs. The halt fixture needs
-  its three independent cores in one design, so this does not preserve that check; giving
-  the cores the same address map also fails when their instruction images differ.
+- **Intended behavior:** each distinct factory argument names its own type, since
+  factory arguments distinguish types with equal layouts
+  ([`@struct` Decorator](pypeline_DESIGN.md#struct-decorator)).
+- **What happens:** a factory's `@struct` canonical name encodes its arguments readably
+  (`encode_param_value`), while its type identity is a typed snapshot of them
+  (`_name_identity`). The string `"1"` and the integer `1` both encode as `1`, `[1, 2]`
+  and `(1, 2)` as `1_2`, and `"a-b"` and `"a_b"` as `a_b`. Two specializations of one
+  factory then get one canonical name with two identities, and elaboration stops with
+  `Conflicting definitions for canonical type`. `@interface` factories use the same
+  encoder, so they should fail the same way (from the code, not run). Function names
+  are not affected: they always end in a digest of the typed snapshot.
+- **Where to look:** the `str` and `list`/`tuple` branches of `encode_param_value` in
+  `src/pypeline.py`, and `_register_struct_recursive` in `src/PY_TO_LOGIC.py`, which
+  raises the error. Either append a digest only where the encoding drops something (a
+  string that sanitizing changes or that reads as another type's encoding, and one of
+  list or tuple), as `encode_param_value` does for nested functions, lambdas and objects
+  with no encoding of their own, which keeps every other key; or append the identity
+  digest to every factory type key, as function keys do, which ends this class of bug
+  but renames every factory struct's and interface's key and the exact keys
+  `factory_closure_naming_test.py` asserts.
+- **Reproduce:** `run_all.py --category known_issues -k struct_plain_value_alias -j 3`
+  (three XFAILs while the bug is present, one per form). The fixture
+  [`struct_plain_value_alias_design.py`](../src/tests/pypeline_tests/inst/struct_plain_value_alias_design.py)
+  takes `-D FORM=str_int|list_tuple|sanitized_str`. With the same argument twice, the
+  design elaborates.
+- **Workaround:** pass each argument with one type throughout the design: all lists or
+  all tuples, all integers or all strings, and strings that are already identifiers.
 
 ### Issue #441
 
@@ -1302,11 +1307,11 @@ example to place the entry.
 [i422]: https://github.com/JulianKemmerer/PipelineC/issues/422
 [i425]: https://github.com/JulianKemmerer/PipelineC/issues/425
 [i436]: https://github.com/JulianKemmerer/PipelineC/issues/436
-[i437]: https://github.com/JulianKemmerer/PipelineC/issues/437
 [i438]: https://github.com/JulianKemmerer/PipelineC/issues/438
 [i439]: https://github.com/JulianKemmerer/PipelineC/issues/439
 [i440]: https://github.com/JulianKemmerer/PipelineC/issues/440
 [i441]: https://github.com/JulianKemmerer/PipelineC/issues/441
+[i442]: https://github.com/JulianKemmerer/PipelineC/issues/442
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

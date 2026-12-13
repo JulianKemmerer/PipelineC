@@ -104,20 +104,6 @@ def get_tests() -> list:
             needs_out_dir=True,
             expect_fail=True,
         ),
-        # Issue #437. A factory's struct name loses specialization of
-        # same-qualname callables.
-        Test(
-            "canonical_callable_struct_known_issue",
-            "known_issues",
-            [
-                PYPELINEC,
-                INST_DIR / "canonical_callable_struct_design.py",
-                "--comb",
-                "--no_synth",
-            ],
-            needs_out_dir=True,
-            expect_fail=True,
-        ),
         # Issue #440. A hyphen survives in the sim-control entity's generated name.
         Test(
             "sim_control_hyphen_known_issue",
@@ -191,6 +177,26 @@ def get_tests() -> list:
                 needs_out_dir=True,
                 expect_fail=True,
                 requires=["ghdl"],
+            )
+        )
+    # Look-alike plain factory arguments ("1" and 1, a list and a tuple, strings
+    # equal after sanitizing) give a factory's struct one canonical name with two
+    # identities, and elaboration stops with "Conflicting definitions". Each form
+    # stops elaboration, so each has its own registration. Issue #442.
+    for form in ("str_int", "list_tuple", "sanitized_str"):
+        tests.append(
+            Test(
+                f"struct_plain_value_alias_{form}_known_issue",
+                "known_issues",
+                [
+                    PYPELINEC,
+                    INST_DIR / "struct_plain_value_alias_design.py",
+                    "--no_synth",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
             )
         )
     # Native sim keeps the Python values of a struct built with _replace() or

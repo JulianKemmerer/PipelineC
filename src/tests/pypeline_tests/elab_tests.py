@@ -72,6 +72,20 @@ def get_tests() -> list:
             needs_out_dir=True,
         )
     )
+    # A factory's @struct and @interface specialized on same-qualname closures
+    # that capture different constants get one canonical name each (issue #437).
+    tests.append(
+        Test(
+            name="canonical_callable_struct",
+            category="elab",
+            cmd=[
+                PYPELINEC,
+                INST_DIR / "canonical_callable_struct_design.py",
+                "--no_synth",
+            ],
+            needs_out_dir=True,
+        )
+    )
     # A --no_synth build with simulation hooks, and a MAIN calling
     # a hook failing elaboration
     for variant in ("no_synth", "call_from_hw"):

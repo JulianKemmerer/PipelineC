@@ -583,6 +583,19 @@ Factory arguments distinguish types with equal bit layouts but different setting
 `make_fixed_t(4, 8)` and `make_fixed_t(8, 4)` remain distinct even if both contain
 `val: int12_t`. An interface argument carries its complete structural identity,
 including payload width, rather than the bare Python class name `stream_if_t`.
+`encode_param_value` writes each argument into the key:
+- **A module-level function** is its module and qualname.
+- **A nested function or a lambda** is its module and qualname plus `_h` and a digest
+  of its typed snapshot ([`_name_identity`](#naming-metadata)). Every closure one
+  nested def makes shares that qualname, and they differ in what they capture (as two
+  cores' stage functions capture their instruction images), so the qualname alone
+  would give two specializations one key with two identities.
+- **An object with no encoding of its own** (a callable object or a plain object) is
+  its type name and eight digits of the same digest. Its repr, with the address
+  stripped, is the same for every instance of a class.
+
+`@interface` and interface functions use the same encoding for their factory
+arguments.
 
 VHDL presentation uses a 192-character base budget and a 240-character composed
 identifier budget, retaining useful scalar settings and explicit hashes where

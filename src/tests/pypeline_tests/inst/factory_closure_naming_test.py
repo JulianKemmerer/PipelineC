@@ -482,7 +482,7 @@ def test_list_closure_param_float_element_is_readable():
 def test_unencodable_closure_param_gets_labeled_hash_not_error():
     # A closure value of a type encode_param_value has no dedicated encoding
     # for (e.g. an arbitrary object) must still produce a valid identifier --
-    # a labeled hash of its address-stripped repr -- rather than raising, so
+    # a labeled digest of its typed snapshot -- rather than raising, so
     # an unusual factory parameter type never blocks elaboration outright.
     class Weird:
         pass
@@ -669,6 +669,82 @@ def test_struct_factory_param_suffix_overflow_collapses_safely():
     assert t._pypeline_ctype_name.isidentifier(), t._pypeline_ctype_name
     assert t._pypeline_ctype_name.startswith("overflow_t")
     print("test_struct_factory_param_suffix_overflow_collapses_safely PASS")
+
+
+def _make_callable_struct(func):
+    @PL.struct
+    class callable_t(PL.NamedTuple):
+        val: PL.uint8_t
+
+    return callable_t
+
+
+def _make_branch_def(first):
+    # One qualname, two bodies
+    if first:
+
+        def pick(x):
+            return x + 1
+
+    else:
+
+        def pick(x):
+            return x + 2
+
+    return pick
+
+
+class _Gain:
+    # A callable object: no qualname of its own, its state is its attributes
+    def __init__(self, k):
+        self.k = k
+
+    def __call__(self, x):
+        return x * self.k
+
+
+class _Settings:
+    # Its default repr is the same for every instance once the address goes
+    def __init__(self, k):
+        self.k = k
+
+
+def test_struct_factory_callable_args_that_differ_get_distinct_names():
+    # Each pair shares what a readable encoding shows (a module and qualname,
+    # or a type name) and differs in captured values, code or attributes.
+    # #437: each pair named one struct type with two identities, which
+    # registration rejects as conflicting definitions.
+    pairs = {
+        "closures": (make_negative_offset(1), make_negative_offset(2)),
+        "lambdas": (lambda x: x + 1, lambda x: x + 2),
+        "branch defs": (_make_branch_def(True), _make_branch_def(False)),
+        "callable objects": (_Gain(2), _Gain(3)),
+        "objects": (_Settings(2), _Settings(3)),
+        "closures in lists": ([make_negative_offset(1)], [make_negative_offset(2)]),
+    }
+    for label, (a, b) in pairs.items():
+        ta, tb = _make_callable_struct(a), _make_callable_struct(b)
+        assert ta._pypeline_name_info.identity != tb._pypeline_name_info.identity
+        assert ta._pypeline_ctype_name != tb._pypeline_ctype_name, (
+            label,
+            ta._pypeline_ctype_name,
+        )
+        assert ta._pypeline_ctype_name.isidentifier(), ta._pypeline_ctype_name
+    print("test_struct_factory_callable_args_that_differ_get_distinct_names PASS")
+
+
+def test_struct_factory_callable_args_that_match_share_a_name():
+    # Two closures capturing equal values are one specialization
+    a = _make_callable_struct(make_negative_offset(1))
+    b = _make_callable_struct(make_negative_offset(1))
+    assert a._pypeline_ctype_name == b._pypeline_ctype_name, (
+        a._pypeline_ctype_name,
+        b._pypeline_ctype_name,
+    )
+    # A module-level function is its module and qualname, with no digest
+    t = _make_callable_struct(round_a)
+    assert t._pypeline_ctype_name.endswith("_round_a"), t._pypeline_ctype_name
+    print("test_struct_factory_callable_args_that_match_share_a_name PASS")
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -1086,6 +1162,8 @@ if __name__ == "__main__":
     test_struct_factory_param_suffix_scalar_ctype_value()
     test_struct_factory_param_suffix_negative_value_safe()
     test_struct_factory_param_suffix_overflow_collapses_safely()
+    test_struct_factory_callable_args_that_differ_get_distinct_names()
+    test_struct_factory_callable_args_that_match_share_a_name()
     test_hw_func_name_elides_redundant_module_prefix()
     test_enum_sequential_values_elided_sparse_kept()
     test_overflow_collapse_never_lands_mid_token()

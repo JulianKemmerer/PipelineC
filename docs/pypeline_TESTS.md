@@ -1323,7 +1323,7 @@ Every test that compiles firmware requires the RISC-V gcc and skips without it
 | `riscv_fsm_ld_st_records`, `riscv_fsm_traps_records`, `riscv_staged_ld_st_records`, `riscv_staged_traps_records` | `native_vs_vhdl_sim` (`--comb`) | both multi-cycle cores on `REGFILE_BRAM` run `rv32ui/ld_st` without traps and `traps.c` with traps. Native and GHDL compare cycle by cycle. `riscv_core_records_test.py` checks the single-cycle core's architectural records, the multi-cycle distances and the exit-store resolve |
 | `riscv_stalled_load_test`, `riscv_stalled_load_staged` | `native_vs_vhdl_sim` (`--comb`) | each multi-cycle core holds the same load request for two cycles, waits three cycles for its answer, and resolves the load once at its PC. The exit store checks the loaded word; the port remains quiet while the device runs after halt |
 | `riscv_stalled_load_reset_<point>_<core>_<table>` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | reset during a request, a pending answer or the execute pipeline restarts the core and device, then repeats the stalled-load checks |
-| `riscv_halt_<core>_<table>`, `riscv_reset_<core>_regfile_bram` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | both multi-cycle cores run the halt and reboot fixtures with table-derived cycles and live memories. The staged halt `REGFILE_BRAM` GHDL build currently hits [#437](issues_inventory.md#issue-437), the callable-struct naming collision |
+| `riscv_halt_<core>_<table>`, `riscv_reset_<core>_regfile_bram` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | both multi-cycle cores run the halt and reboot fixtures with table-derived cycles and live memories |
 | `riscv_<core>_trap_test_<table>` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | both multi-cycle cores run the directed trap fixture, including an unclaimed MMIO store, against the single-cycle instruction records |
 | `riscv_<core>_{checksum,compute,blinky}_regfile_bram` | `native_sim` | both multi-cycle cores run the example programs; checksum and compute compare instruction records, while blinky checks LED transitions in order |
 | `example_riscv_top_loopback_<core>_sim`, `riscv_console_{hello,echo}_<core>_sim` | `native_sim` | both multi-cycle cores run the polling FIFO and console programs, checking their data and progress |
@@ -1892,11 +1892,26 @@ exercise generated helpers and specialization reuse in real hardware builds.
   identity only when its key is split, as its site and then its goals, and reaches a
   product through a closure, a list, a dict, a bundle and a factory argument.
 
-**Known issue: callable factory arguments in struct names.**
-`canonical_callable_struct_known_issue` (`known_issues`) elaborates a factory
-whose same-qualname callable arguments capture different constants. Their generated
-records collide even though the callables have different identities
-([#437](issues_inventory.md#issue-437)).
+**Callable and object factory arguments in type names.**
+- **`canonical_callable_struct` (elab):** a factory's `@struct` and an `@interface`,
+  each specialized on two closures of one nested def that capture different constants,
+  elaborate as two types each. Before
+  [#437](https://github.com/JulianKemmerer/PipelineC/issues/437) was fixed, each pair
+  got one name with two identities and elaboration stopped.
+- **`factory_closure_naming_test.py` (unit):** struct keys differ for closures,
+  lambdas, defs picked by a branch, callable objects, plain objects and closures in
+  lists; closures capturing equal values share one key, and a module-level function's
+  key has no digest.
+- **`double_parse_file_test.py` (elab_introspect):** that design's four type names
+  are the same on both parses.
+
+**Known issue: look-alike plain factory arguments in struct names
+([#442](issues_inventory.md#issue-442)).**
+`struct_plain_value_alias_<form>_known_issue` (`known_issues`; forms `str_int`,
+`list_tuple` and `sanitized_str`) specializes one factory's `@struct` on the string
+`"1"` and the integer `1`, on a list and a tuple with equal elements, or on `"a-b"`
+and `"a_b"`. Each pair encodes to one key with two identities, and elaboration stops
+with "Conflicting definitions for canonical type".
 
 **Known issue: large numpy arguments.** `numpy_factory_arg_identity_test.py`
 (known_issues) builds two specializations of one factory whose only difference is

@@ -1,12 +1,18 @@
-"""Same-qualname callable specializations collide in a factory's struct name.
+"""Factory types specialized on same-qualname callables that capture different constants.
 
-The two transforms bind different constants but the enclosing struct names
-encode only their shared callable qualname. Elaboration should build both.
+make_wrapper defines a @struct and make_port an @interface, each taking a
+transform argument. The two transforms are closures of one nested def, so they
+share a module and qualname and differ only in their captured offset. Each
+factory's two types must get two canonical names: before #437 was fixed, each
+pair got one name with two identities and elaboration stopped with
+"Conflicting definitions for canonical type".
 """
 
 from typing import NamedTuple
 
 from pypeline import *
+
+from interface import interface
 
 
 def make_transform(offset):
@@ -29,13 +35,32 @@ def make_wrapper(transform):
     return wrapper
 
 
+def make_port(transform):
+    @interface
+    class port_if_t(NamedTuple):
+        data: uint8_t
+        ready: Feedback[uint1_t]
+
+    @hw_func
+    def source(x: uint8_t) -> port_if_t.fwd_t:
+        return port_if_t.fwd_t(transform(x))
+
+    return source
+
+
 # Both closures have the same qualname, but different captured constants.
-first = make_wrapper(make_transform(1))
-second = make_wrapper(make_transform(2))
+add_one = make_transform(1)
+add_two = make_transform(2)
+first = make_wrapper(add_one)
+second = make_wrapper(add_two)
+first_port = make_port(add_one)
+second_port = make_port(add_two)
 
 
 @MAIN
 def main(x: uint8_t) -> uint8_t:
     a = first(x)
     b = second(x)
-    return a.value + b.value
+    c = first_port(x)
+    d = second_port(x)
+    return a.value + b.value + c.data + d.data
