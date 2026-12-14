@@ -3549,7 +3549,7 @@ Added:
 - `ice40_wide_operator_ports_known_issue` (`known_issues`; `open_tools`; issue #446)
 - `if_branch_const_<form>_known_issue` (`known_issues`; forms `if` and `ternary`)
 - `inferred_cmp_pin_known_issue` (`known_issues`; issue #445)
-- `invert_comparison_known_issue` (`known_issues`; issue #444)
+- `invert_comparison_test_comb` (`native_vs_vhdl_sim`; issue #444)
 - `keyword_call_error_test` (`elab_introspect`)
 - `keyword_call_test_comb` (`native_vs_vhdl_sim`)
 - `library_factory_array_elem_test_comb` (`native_vs_vhdl_sim`)
@@ -3626,6 +3626,7 @@ Fixed and promoted out of `known_issues`:
 - `hex_negative_known_issue` (added after the snapshot), now `native_vs_vhdl_sim:sim_print_hex_signed_test_comb`
 - `hw_func_default_arg_known_issue` (its row says where)
 - `interface_array_wire_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `native_vs_vhdl_sim:interface_array_wire_test_comb` (its design was renamed to `inst/interface_array_wire_test.py`)
+- `invert_comparison_known_issue` (added after the snapshot; #444), now `native_vs_vhdl_sim:invert_comparison_test_comb` (its design was renamed to `inst/invert_comparison_test.py`)
 - `keyword_renamed_param_<form>_known_issue` (two registrations, added after the snapshot; #423, forms `reserved` and `underscore`), now covered by `native_vs_vhdl_sim:keyword_call_test_comb` and `elab_introspect:keyword_call_error_test`
 - `library_factory_array_elem_known_issue` (its row says where; its design was renamed to `inst/library_factory_array_elem_test.py`)
 - `local_one_type_first_read_scalar_known_issue` (added after the snapshot), now `native_vs_vhdl_sim:local_scalar_zero_test_comb`, which runs this form and `fresh_scalar` in one build

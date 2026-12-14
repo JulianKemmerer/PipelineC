@@ -584,21 +584,6 @@ def get_tests() -> list:
                 requires=["ghdl"],
             )
         )
-    # Native simulation's `==` returns a Python bool, so `~` on a comparison,
-    # held in a local or applied directly, is -1 or -2 instead of a one-bit
-    # NOT: true in an `if` and in `|`. The native/GHDL comparison of the
-    # printed values differs while the bug is present. Needs GHDL. Issue #444.
-    tests.append(
-        Test(
-            name="invert_comparison_known_issue",
-            category="known_issues",
-            cmd=[PYPELINE_SIM_DEBUG, INST_DIR / "invert_comparison_design.py",
-                 "--sim", "--comb", "--run", "all"],
-            needs_out_dir=True,
-            expect_fail=True,
-            requires=["ghdl"],
-        )
-    )
     # --sim --comb --verilator --run all stops with a TypeError in
     # VERILATOR.DO_SIM (args.run is "all"), and the Verilator model ignores
     # sim_finish(). Fails while the crash is present; passes when the run

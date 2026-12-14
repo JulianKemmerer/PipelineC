@@ -108,7 +108,6 @@ example to place the entry.
 | [#379](#issue-379) | Python | Native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module | Yes, in process |
 | [#401](#issue-401) | Python | Native simulation keeps the Python values of a struct built with `_replace()` or `_make()` | Yes |
 | [#438](#issue-438) | Python | A store through a struct or array local bound without an annotation changes the original array, or crashes, in native simulation | Yes, native and GHDL |
-| [#444](#issue-444) | Python | `~` on a comparison is Python's integer NOT in native simulation (-1 or -2, true in an `if`) | Yes, native and GHDL |
 | [#356](#issue-356) | Both | String literals containing `_` produce invalid VHDL | Yes, GHDL |
 | [#357](#issue-357) | Both | A `char` register with an integer initial value: invalid VHDL in C, rejected in Python | Yes, GHDL |
 | [#371](#issue-371) | Both | `@pipeline_latency`/`FUNC_LATENCY` on a wire-only body produces invalid VHDL | Yes, GHDL |
@@ -712,29 +711,6 @@ example to place the entry.
   the hardware's values.
 - **Workaround:** annotate the local where it is bound (`copy: uint8_t[2] = arr`,
   `changed: record_t = initial`), or build the new value from its fields.
-
-### Issue #444
-
-**[Native simulation: `~` on a comparison is Python's integer NOT][i444]**
-
-- **Front ends:** Python, native simulation only.
-- **Intended behavior:** the hardware's value: a comparison is `uint1_t`, so `~` of it
-  is a one-bit NOT, 1 or 0.
-- **What happens:** `SimVal` inherits `int`'s `==` and `!=`, which return a Python
-  `bool`, so `~(a == b)` is -2 or -1. Both are true in an `if` and in `|`: with an
-  unannotated `checked = count == 3`, `sim_assert(~checked | ok, ...)` can never fail
-  natively. Inside `&` with a one-bit value the result happens to match the hardware.
-  An AST scan of `include/pypeline`, `examples/pypeline` and the test fixtures found
-  no other `~` of a comparison or of a local bound to one.
-- **Where to look:** `SimVal` in `src/pypeline.py`: `__eq__` and `__ne__` come from
-  `int`, and `__lt__` and the other orderings return a plain `bool` when no soft
-  comparator handles them. Returning a `uint1_t` `SimVal` from every comparison fixes
-  `~`; check the cost on the native hot path (`SIM_RAW_INTS`).
-- **Reproduce:** `run_all.py --category known_issues -t invert_comparison_known_issue -j 1`
-  (XFAIL while the bug is present; needs GHDL). `pypeline_sim_debug.py` compares native
-  simulation with GHDL on `inst/invert_comparison_design.py`.
-- **Workaround:** annotate the local (`is_three: uint1_t = count == 3`), or compare
-  with `!=` instead of inverting.
 
 ## Invalid HDL, crashes and misleading errors
 
@@ -1476,7 +1452,6 @@ example to place the entry.
 [i441]: https://github.com/JulianKemmerer/PipelineC/issues/441
 [i442]: https://github.com/JulianKemmerer/PipelineC/issues/442
 [i443]: https://github.com/JulianKemmerer/PipelineC/issues/443
-[i444]: https://github.com/JulianKemmerer/PipelineC/issues/444
 [i445]: https://github.com/JulianKemmerer/PipelineC/issues/445
 [i446]: https://github.com/JulianKemmerer/PipelineC/issues/446
 [i447]: https://github.com/JulianKemmerer/PipelineC/issues/447
