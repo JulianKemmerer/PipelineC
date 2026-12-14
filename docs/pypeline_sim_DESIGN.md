@@ -445,6 +445,17 @@ the common already-correctly-typed case. Native-sim-only: VHDL elaboration
 structurally and generates per-field VHDL assignments directly from annotated types.
 Regression test: `src/tests/pypeline_tests/inst/struct_ctor_narrow_test.py`.
 
+`NamedTuple._make` builds its tuple with `tuple.__new__`, and `_replace` builds its result
+with `_make`, so `@struct` also gives each class a `_make` that calls `_typed_new` (directly,
+as `deepcopy` does, so a one-field struct is never taken for a cast). `s._replace(a=300)` on a
+`uint8_t` field therefore holds 44, as `pair_t(a=300, ...)` does, and a list set that way
+packs at the field's element width. As with the constructor, a list field of the result is
+a new list, not the one the original holds. A wrong number of values to `_make` raises
+`NamedTuple`'s own `TypeError`. A field write does not go through this `_make`:
+`_sim_lens_set` copies the struct with `_untyped_replace` (see below), so it does not re-cast
+every field the struct already holds on each write. Regression test:
+`src/tests/pypeline_tests/inst/native_struct_replace_cast_test.py`.
+
 ### `_TypedAnnAssignRewriter` — Truncation at Every Typed Assignment
 
 An `ast.NodeTransformer` applied by `_build_reg_sim_func` to the function body AST.
@@ -574,7 +585,7 @@ rv.dim[i] = expr        →    rv = _sim_lens_set(rv, ["dim", i], expr)
 
 Structs are immutable `NamedTuple`s (see [Struct Support](pypeline_DESIGN.md#struct-support)
 in `pypeline_DESIGN.md`), so `rv.field = expr` cannot mutate in place — it must rebuild `rv`
-via `rv._replace(field=...)`. `_sim_lens_set` (below) does this generically for arbitrarily
+as a copy with that field replaced. `_sim_lens_set` (below) does this generically for arbitrarily
 nested `.field`/`[i]` chains, rewritten by walking the assignment target's `Attribute`/
 `Subscript` chain back to its root `Name` (`_chain_to_path`). Only chains rooted at a name
 tracked by Rule 3/3b are rewritten — an untracked object's `.attr = x` is left as plain Python
@@ -860,7 +871,7 @@ def _sim_lens_set(obj, path, value):
     head, rest = path[0], path[1:]
     if isinstance(head, str):                     # struct field
         child = getattr(obj, head)
-        return obj._replace(**{head: _sim_lens_set(child, rest, value)})
+        return _untyped_replace(obj, **{head: _sim_lens_set(child, rest, value)})
     new_list = list(obj)                            # array index
     new_list[int(head)] = _sim_lens_set(new_list[int(head)], rest, value)
     return new_list
@@ -868,7 +879,11 @@ def _sim_lens_set(obj, path, value):
 
 `path` is a list of field-name strings (`.field`) or indices (`[i]`), root-to-leaf order,
 covering arbitrarily nested chains (`rv.a[i].b = x`, `rv[i].field = x`) with no special-casing
-per shape: structs reconstruct via `_replace` at each level, arrays copy-and-set via `list(obj)`.
+per shape: structs reconstruct via `_untyped_replace` at each level, arrays copy-and-set via
+`list(obj)`. `_untyped_replace` is `NamedTuple._replace` built with `tuple.__new__`, as
+`NamedTuple`'s own `_make` builds it, instead of `@struct`'s typed `_make`, which would re-cast
+every field on every field write; a name that is not a field goes to `obj._replace` for the
+error that Python version raises.
 Each call returns a new top-level value; the rewritten `Assign` rebinds the root variable name
 to it, matching the existing per-statement alias semantics the rest of the simulator already
 uses for hardware variables.
@@ -1042,8 +1057,10 @@ the one-bit NOT, not `~True == -2`), a list of ints written to a `Wire[uint8_t[2
 8 bits per element (`array_to_uint_le` gives `0x0201`, not `5`), and a value wider than the
 wire (or the result of `wire += x`) is truncated to the wire's width. A struct-typed write is
 not wrapped: `_sim_cast_deep` leaves structs as they are, because struct construction
-already types the scalar and array-of-scalar fields (see the `_replace()` limitation under
-Limitations). A wire whose ctype could not be resolved is not wrapped either.
+already types the scalar and array-of-scalar fields, whether the struct is built with its
+constructor, `_make()` or `_replace()` (see the struct constructor paragraph under
+[Bit-Accurate Arithmetic](#bit-accurate-arithmetic)). A wire whose ctype could not be
+resolved is not wrapped either.
 Under `SIM_RAW_INTS` `_sim_cast` is a no-op, so raw mode is unchanged.
 
 **A bit store into a scalar wire is a whole-wire write**, as elaboration builds it:
@@ -3006,16 +3023,6 @@ One trap when writing a design that will be diffed against real VHDL:
   make simulation hardware-accurate for functions decorated with `@hw_func` or `@MAIN`. Inner
   functions must carry `@hw_func` to opt in. See Bit-Accurate Arithmetic section for ctype-chain
   limitations (plain int operands, shifts, `__radd__`).
-- **A struct built with `_replace()` or `_make()` keeps its Python field values**
-  ([#401](https://github.com/JulianKemmerer/PipelineC/issues/401)) — a struct value written to a wire, a typed
-  local or a `Reg` is not cast, because `@struct`'s typed constructor (`_typed_new`) types the
-  fields when the struct is *built*. `NamedTuple._replace` and `_make` bypass that constructor
-  (`_replace` builds its result with `_make`, which calls `tuple.__new__`), so
-  `w = s._replace(a=300)` on a `uint8_t` field stores 300, and a list set that way packs at
-  its elements' own widths. Elaboration rejects `_replace` in hardware code, so only sim-only
-  code builds such a value. Build the struct with its constructor (`pair_t(a=..., lanes=...)`)
-  or write the field (`w.a = 300`, which is cast).
-  `known_issues:native_struct_replace_cast_known_issue` reproduces it.
 - **`Input[T]` wires** — initialized to zero at `sim_reset()`; driving a per-cycle value is
   supported via `@sim_input` (see above).
 - **`@MAIN` arguments** — top-level input ports with no driver: `pypeline_sim.py`

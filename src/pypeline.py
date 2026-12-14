@@ -2168,6 +2168,22 @@ def _struct(cls, name, frame):
 
     cls.__new__ = staticmethod(_typed_new)
 
+    # NamedTuple's _make builds the tuple with tuple.__new__, and _replace
+    # builds its result with _make, so neither would reach _typed_new: a
+    # field would keep the Python value it was given. This _make types the
+    # fields like the constructor (calling _typed_new directly, as deepcopy
+    # does, so a one-field struct is never taken for a cast) and keeps
+    # NamedTuple's error for a wrong number of values.
+    def _typed_make(klass, iterable):
+        values = tuple(iterable)
+        if len(values) != len(klass._fields):
+            raise TypeError(
+                f"Expected {len(klass._fields)} arguments, got {len(values)}"
+            )
+        return _typed_new(klass, *values)
+
+    cls._make = classmethod(_typed_make)
+
     # Instance subscripts by field name are the bracket spelling of getattr.
     # Keep the original positional and slicing behavior for Python callers.
     original_getitem = cls.__getitem__
@@ -9636,20 +9652,35 @@ def _sim_bit_store(base, key, value):
     return _sim_cast(result, ctype)
 
 
+def _untyped_replace(obj, **kwds):
+    """NamedTuple._replace without @struct's typed _make: build the copy with
+    tuple.__new__, as NamedTuple's own _make does. A name left over is not a
+    field; obj._replace raises this Python's NamedTuple error for it."""
+    result = tuple.__new__(type(obj), map(kwds.pop, obj._fields, obj))
+    if kwds:
+        return obj._replace(**kwds)
+    return result
+
+
 def _sim_lens_set(obj, path, value):
     """Return a copy of obj with the nested element at path replaced by value.
 
-    Handles NamedTuple structs (immutable -> _replace) and lists (copy + index set),
-    preserving CharArray for character arrays.
+    Handles NamedTuple structs (immutable -> a copy with one field replaced) and
+    lists (copy + index set), preserving CharArray for character arrays.
     path is a list of field-name strings (struct attribute) or ints (array index),
     root-to-leaf order.
+
+    A struct is copied with _untyped_replace, not obj._replace: @struct's _make
+    re-types every field, and a field write would then pay for re-casting all
+    the fields obj already holds on every write. The value written is stored as
+    given, as before.
     """
     if not path:
         return value
     head, rest = path[0], path[1:]
     if isinstance(head, str):
         child = getattr(obj, head)
-        return obj._replace(**{head: _sim_lens_set(child, rest, value)})
+        return _untyped_replace(obj, **{head: _sim_lens_set(child, rest, value)})
     try:
         new_list = CharArray(obj) if isinstance(obj, CharArray) else list(obj)
     except TypeError:

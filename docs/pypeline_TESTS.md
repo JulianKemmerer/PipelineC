@@ -1208,12 +1208,12 @@ The remaining global wire tests:
   - `w = t + 250` on a `Wire[uint8_t]` and `acc += n` wrap at 8 bits;
   - unpacking `wide, narrow = 300, 257` into wires, or `s.wide, s.narrow = ...` into
     fields, of different types casts each leaf to its own type.
-- `native_struct_replace_cast_known_issue` (`known_issues`, native sim only): a struct
-  built with `_replace()` or `_make()` keeps its Python field values, so a `uint8_t`
-  field set to 300 holds 300 where the hardware holds 44, and a `uint8_t[2]` field set
-  to `[1, 2]` packs to 5, not `0x0201`. `native_struct_replace_cast_test.py` asserts the
-  hardware's answers for a wire, a typed local and a `Reg`
-  ([#401](https://github.com/JulianKemmerer/PipelineC/issues/401)).
+- `native_struct_replace_cast_test` (`native_sim`, native sim only): a struct built
+  with `_replace()` or `_make()` has its fields typed like one built with the
+  constructor, so a `uint8_t` field set to 300 holds 44 and a `uint8_t[2]` field set to
+  `[1, 2]` packs to `0x0201`, on a wire, in a typed local and in a `Reg`. In process,
+  `_make` and `_replace` raise `NamedTuple`'s own errors, and a field write
+  (`_sim_lens_set`) stores the value as given.
 
 **Pipeline timing.** See the guide's
 [Global wires in pipelined code](pypeline_guide.md#global-wires-in-pipelined-code).
