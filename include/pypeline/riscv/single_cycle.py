@@ -27,7 +27,13 @@ from pypeline import *
 from ram import make_ram
 from cpu.mem_map import AddressMap
 from cpu.mem_map_port import mem_map_req_t, mem_map_rsp_t
-from riscv.rv32i import decoded_t, execute, next_pc_mux, reg_write_t, result_mux
+from riscv.rv32i import (
+    decoded_t,
+    execute_shared_units,
+    next_pc_mux,
+    reg_write_t,
+    result_mux,
+)
 from riscv.stage_logic import id_out_t, if_out_t, make_rv32i_stage_logic
 from riscv.trace import RISCV_TRACE, trace_instruction, trace_trap
 from riscv.traps import make_trap_unit
@@ -187,7 +193,7 @@ def make_rv32i_single_cycle_core(
     def ex_stage(pc: uint32_t, pc_plus4: uint32_t, id_out: id_out_t) -> ex_out_t:
         """EX: compute the result, the memory address or the jump target, and the next PC."""
         rv: ex_out_t
-        rv.alu_result = execute(
+        rv.alu_result = execute_shared_units(
             pc,
             pc_plus4,
             id_out.decoded,

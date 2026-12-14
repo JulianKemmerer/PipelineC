@@ -24,7 +24,7 @@ registers.
 | — | PC | [`pc_register`](single_cycle.py) | Loads the next PC at the clock edge. A halt sends it to the reset vector and stops the core |
 | IF | Instruction memory, PC + 4 adder | [`if_stage`](single_cycle.py) calls `if_request`, the IMEM, and `if_answer` | Passes the PC on, as the IF/ID register does |
 | ID | Control unit, immediate generator, register file | [`id_stage`](single_cycle.py) calls `id_request` ([`rv32i.decode`](rv32i.py) and [`rv32i.imm_gen`](rv32i.py)), `register_file`, and `id_answer` | Instruction fields `rd`, `rs1`, `rs2`, `funct3`, `funct7`; control signals `reg_write`, `result_src`, `mem_read`, `mem_write`, `pc_src`; `read_data1`, `read_data2` |
-| EX | ALU, branch comparator, PC + imm adder, PCSrc mux | [`ex_stage`](single_cycle.py): [`rv32i.execute`](rv32i.py), [`rv32i.next_pc_mux`](rv32i.py) | One result: the ALU value, the memory address, or a jump or branch target |
+| EX | ALU, branch comparator, PC + imm adder, PCSrc mux | [`ex_stage`](single_cycle.py): [`rv32i.execute_shared_units`](rv32i.py), [`rv32i.next_pc_mux`](rv32i.py) | One result: the ALU value, the memory address, or a jump or branch target |
 | MEM | Data memory | [`mem_stage`](single_cycle.py) uses `mem_request`, the data RAM and device port, and `mem_answer` | Byte and halfword lanes, alignment checks, and the memory-mapped device |
 | WB | ResultSrc mux | [`wb_stage`](single_cycle.py): [`rv32i.result_mux`](rv32i.py) | The register write goes back to the register file, and ECALL, EBREAK or a device request goes back to the PC as a halt. With traps enabled, the register write goes through the trap unit and only the device request halts |
 | — | Exception control and CSR registers | [`trap_unit`](traps.py) | With traps enabled, selects the next PC and the final register write after WB |
@@ -34,18 +34,21 @@ function that `make_rv32i_stage_logic` builds for a layout, trap option and memo
 index types. The functions in [`stage_logic.py`](stage_logic.py) work regardless of
 when the memory answers, and `rd_write_enable` holds the register file's write rule.
 
-For a core with a pipelined Execute stage, `ex_request_t` groups `execute`'s
-arguments and `ex_unit` computes the result. [`make_pipelined_unit`](pipelined_unit.py)
+For a core with a pipelined Execute stage, `ex_request_t` groups
+`execute_shared_units`'s arguments and `ex_unit` computes the result. [`make_pipelined_unit`](pipelined_unit.py)
 gives the unit request and answer stream ports. The request port's `ready` is
 always 1, and the result arrives `input_reg + latency + output_reg` cycles after
 the request. The consumer takes every result in the cycle it appears.
 [`AUTO_PIPELINE` backpressure is tracked in #122](../../../docs/issues_inventory.md#issue-122).
 
 The book figures decide a branch with the ALU's Zero flag and a separate
-target adder. Here `execute` compares the registers itself and returns the
+target adder. Here `execute_shared_units` compares the registers itself and returns the
 branch's next PC, target or PC + 4, so `pc_src` is set for every branch and
-jump. Loads and stores also handle bytes and halfwords, which the book
-figures leave out.
+jump. As in the books' ALU, the instructions share one adder, one subtractor and one
+shifter: the subtractor's sign answers every less-than, signed or unsigned, and a left
+shift is a right shift of the bit-reversed value. `execute` computes the same results
+with an operator for each instruction, and no core calls it. Loads and stores also
+handle bytes and halfwords, which the book figures leave out.
 
 In [the RV32I decoder](rv32i.py), `match rv.opcode` selects an instruction
 family using the [seven-bit opcode encodings](encoding.py). The subject is
@@ -240,6 +243,7 @@ output registers. A device can answer sooner or stall longer.
 | `STREAMSOC_COMB_EXE` | PC register with combinational execute | 3 | 4 |
 | `STREAMSOC` | PC and execute boundary registers | 5 | 6 |
 | `MOST_BARS` | StreamSoC, two execute cuts and memory output registers | 9 | 11 |
+| `MOST_BARS_EXE_LATENCY_0` | `MOST_BARS` without the execute cuts, for the pico-ice | 7 | 9 |
 
 Every top importing the example SoC accepts `-D CORE_CONFIG=NAME`, defaulting
 to `REGFILE_BRAM`. A non-default configuration requires `-D CORE=fsm` or
@@ -532,8 +536,10 @@ The sender drives `.stream` and the receiver drives `.ready`. Each MAIN
 casts the value it reads to the corresponding port half.
 
 Each handshake register holds one transfer. The CPU's addressed byte lanes win when it writes
-the valid flag in the same cycle the device updates it. The device's stream
-data and flow control come from its registers, so they can connect to a
+the valid flag in the same cycle the device updates it. The flag is one bit in hardware:
+its word reads as 0 or 1, and a store sets it when the word it leaves is nonzero. The
+padding the C layout puts around the data and flag reads as 0 and keeps no store. The
+device's stream data and flow control come from its registers, so they can connect to a
 FIFO with combinational ready.
 
 [`make_mem_map_stream(mem_map)`](../cpu/mem_map_stream.py) wraps a built map

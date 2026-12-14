@@ -93,8 +93,9 @@ With `REGFILE_BRAM`, an instruction takes two cycles in either style, or three f
 when the memory or device answers in one cycle. Yosys maps the FSM core's
 instruction and data memories and register file to EBR. Use the larger
 memory sizes below for the first bench check of booting firmware from EBR.
-The [open-tools fit check](../../../../docs/cpu_planning.md#regfile_bram) exceeds
-the UP5K's logic-cell capacity, so the bench check still needs a fitting image.
+Both styles fit the UP5K in the
+[open-tools fit check](../../../../docs/cpu_planning.md#configurations-tried), and so
+does the FSM board build of the `rv32ui/lui` image below.
 The manual flow for that check runs
 from `examples/pypeline/pico_ice/`, programming each image before moving on to the
 next checklist item.
@@ -141,7 +142,10 @@ first two cycles. The top builds `software/capacity.c` without traps, with 4 KiB
 of IMEM and 2 KiB of DMEM. Other values for the program, traps or sizes stop the
 build with an error. Select a multi-cycle core with `-D CORE=fsm` or `-D CORE=staged`.
 Select its [configuration](../../../../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations)
-with `-D CORE_CONFIG=NAME`.
+with `-D CORE_CONFIG=NAME`. A configuration with bars between `EXE$start` and `EXE$end`
+stops the build with an error: timing execute's pipeline needs more pins than the
+SG48 has ([#446](../../../../docs/issues_inventory.md#issue-446)).
+`MOST_BARS_EXE_LATENCY_0` keeps every other bar of `MOST_BARS`.
 
 The top always builds the run report. The active-low RGB LED shows the run
 state. `ICE_25` carries console TX until halt, then sends the report about once
@@ -175,7 +179,7 @@ Select the open-tools backend for the Yosys and nextpnr fit check:
 
 At these memory sizes the single-cycle core exceeds the UP5K's capacity in the
 intermediate Yosys mapping. Both multi-cycle cores map the memories to EBR
-and exceed the logic-cell capacity at placement. See the
+and place, at `REGFILE_BRAM` and at `MOST_BARS_EXE_LATENCY_0`. See the
 [measurement record](../../../../docs/cpu_planning.md#configurations-tried).
 
 ## Checklist

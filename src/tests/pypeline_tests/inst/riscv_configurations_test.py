@@ -27,6 +27,7 @@ def test_tables():
         "STREAMSOC_COMB_EXE": (3, 4),
         "STREAMSOC": (5, 6),
         "MOST_BARS": (9, 11),
+        "MOST_BARS_EXE_LATENCY_0": (7, 9),
     }
     assert set(TABLES) == set(expected)
     for name, table in TABLES.items():

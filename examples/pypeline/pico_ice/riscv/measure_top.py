@@ -46,6 +46,14 @@ if mismatches:
         "-D PROGRAM=software/capacity.c -D WITH_TRAPS=0 "
         "-D IMEM_SIZE=4096 -D DMEM_SIZE=2048. Got " + ", ".join(mismatches)
     )
+# Execute stays combinational here: timing its pipeline's operators needs more
+# pins than the SG48 has (docs/issues_inventory.md#issue-446).
+if soc.table.exe_latency:
+    raise ValueError(
+        f"CORE_CONFIG={soc.CORE_CONFIG} has bars between EXE$start and EXE$end, "
+        "which the pico-ice measurement top can't build yet (#446). Choose a "
+        "configuration without them, such as MOST_BARS_EXE_LATENCY_0"
+    )
 
 # The console and run report share the RP2040's UART bridge at 115200 baud.
 UART_DIVISOR = uart_clks_per_bit(12.0)

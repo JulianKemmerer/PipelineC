@@ -72,7 +72,8 @@ class AddressMap:
 # macros assign the typed payload, while the size-based helpers copy bytes.
 # mm_handshake_try_write is the one macro without a legacy counterpart.
 _HANDSHAKE_HELPERS = r"""
-/* A handshake register is a data field <name> and a flag <name>_valid.
+/* A handshake register is a data field <name> and a flag <name>_valid,
+ * which reads as 0 or 1. Padding in the record reads as 0.
  * Writing waits for the flag to clear, writes the data, then sets the flag.
  * Reading waits for the flag, reads the data, then clears the flag.
  * The try forms test the flag once and report whether they transferred. */
@@ -583,36 +584,55 @@ def _make_handshake_device(name, data_t, regs_t, base, cpu_writes):
         )
     )
     valid = name + "_valid"
+
+    # Only the data and one flag bit are registers. The CPU sees them through the
+    # C layout: padding reads as 0 and keeps no store, and the flag word reads as
+    # 0 or 1. A store sets the flag when the word it leaves is nonzero.
+    @hw_func
+    def handshake_view(data: data_t, flag: uint1_t) -> regs_t:
+        view: regs_t
+        view[name] = data
+        view[valid] = flag
+        return view
+
     if cpu_writes:
 
         @hw_func
         def handshake_mm_write(req: mem_map_req_t, inputs: inputs_t) -> out_t:
-            regs: Reg[regs_t]
+            data: Reg[data_t]
+            flag: Reg[uint1_t]
+            regs: regs_t = handshake_view(data, flag)
             rv: out_t
             rv.rsp = read_regs(req, regs)
             # The registers drive the stream, and a transfer clears the flag.
-            rv.outputs.stream_if.stream.data = regs[name]
-            rv.outputs.stream_if.stream.valid = regs[valid] != 0
-            if (regs[valid] != 0) & inputs.stream_if.ready:
+            rv.outputs.stream_if.stream.data = data
+            rv.outputs.stream_if.stream.valid = flag
+            if flag & inputs.stream_if.ready:
                 regs[valid] = 0
             # The CPU's store applies last, so its addressed byte lanes win.
-            regs = write_regs(req, regs)
+            written = write_regs(req, regs)
+            data = written[name]
+            flag = written[valid] != 0
             return rv
 
         return handshake_mm_write
 
     @hw_func
     def handshake_mm_read(req: mem_map_req_t, inputs: inputs_t) -> out_t:
-        regs: Reg[regs_t]
+        data: Reg[data_t]
+        flag: Reg[uint1_t]
+        regs: regs_t = handshake_view(data, flag)
         rv: out_t
         rv.rsp = read_regs(req, regs)
         # Ready while the flag is clear; a transfer captures data and sets it.
-        rv.outputs.stream_if.ready = regs[valid] == 0
-        if (regs[valid] == 0) & inputs.stream_if.stream.valid:
+        rv.outputs.stream_if.ready = flag == 0
+        if (flag == 0) & inputs.stream_if.stream.valid:
             regs[name] = inputs.stream_if.stream.data
             regs[valid] = 1
         # The CPU's store applies last, so its addressed byte lanes win.
-        regs = write_regs(req, regs)
+        written = write_regs(req, regs)
+        data = written[name]
+        flag = written[valid] != 0
         return rv
 
     return handshake_mm_read

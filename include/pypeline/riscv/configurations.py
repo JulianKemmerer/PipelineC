@@ -362,6 +362,11 @@ CONFIGURATIONS = {
         "other:       $start FETCH$start | | FETCH$end DECODE REG_RD$start | | REG_RD$end | EXE$start | | EXE$end | WRITE_BACK TRAP NEXT_PC | $end\n"
         "load, store: $start FETCH$start | | FETCH$end DECODE REG_RD$start | | REG_RD$end | EXE$start | | EXE$end | MEM$start | | MEM$end WRITE_BACK TRAP NEXT_PC | $end"
     ),
+    # MOST_BARS with no bars inside execute, which the pico-ice can build (#446).
+    "MOST_BARS_EXE_LATENCY_0": (
+        "other:       $start FETCH$start | | FETCH$end DECODE REG_RD$start | | REG_RD$end | EXE$start EXE$end | WRITE_BACK TRAP NEXT_PC | $end\n"
+        "load, store: $start FETCH$start | | FETCH$end DECODE REG_RD$start | | REG_RD$end | EXE$start EXE$end | MEM$start | | MEM$end WRITE_BACK TRAP NEXT_PC | $end"
+    ),
 }
 
 # The parsed tables a CORE_CONFIG parameter picks from.

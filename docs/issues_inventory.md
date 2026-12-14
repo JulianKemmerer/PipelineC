@@ -853,7 +853,10 @@ example to place the entry.
 - **Workaround:** on those tools, time no function with more port bits than the part
   has I/O: build with `--comb` and write the registers around a wide function as
   `Reg`s, not as an `AUTO_PIPELINE` latency or inside an `AUTO_FSM`. For timing
-  estimates, build for a part whose tool keeps the ports off its I/O.
+  estimates, build for a part whose tool keeps the ports off its I/O. The RISC-V
+  example's pico-ice measurement top (`examples/pypeline/pico_ice/riscv/measure_top.py`)
+  keeps execute combinational this way, and rejects a configuration with bars inside
+  execute; a fix lifts that check.
 
 ### Issue #71
 

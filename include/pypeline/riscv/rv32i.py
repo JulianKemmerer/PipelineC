@@ -237,6 +237,9 @@ def execute(
     memory address for a load or store, and the next PC for a jump or branch.
     A branch compares rs1 with rs2 here and returns its target if taken and
     PC + 4 if not, so `pc_src` can select the result for every branch.
+
+    Each instruction has an operator of its own here. The cores call
+    `execute_shared_units`, which computes the same results in fewer cells.
     """
     result: uint32_t = 0
     # The same register bits read as two's-complement numbers, for SLT,
@@ -323,6 +326,123 @@ def execute(
         case opcode_t.LOAD | opcode_t.STORE:
             # The memory address.
             result = read_data1 + imm_bits
+    return result
+
+
+@hw_func
+def reverse_bits(x: uint32_t) -> uint32_t:
+    """x with its bit order reversed: bit 0 moves to bit 31 and bit 31 to bit 0."""
+    bits: uint1_t[32] = uint_to_array_le(x, 1)
+    reversed_bits: uint1_t[32]
+    for i in range(32):
+        reversed_bits[i] = bits[31 - i]
+    return array_to_uint_le(reversed_bits)
+
+
+@hw_func
+def execute_shared_units(
+    pc: uint32_t,
+    pc_plus4: uint32_t,
+    decoded: decoded_t,
+    imm: int32_t,
+    read_data1: uint32_t,
+    read_data2: uint32_t,
+) -> uint32_t:
+    """ALU and branch unit: compute the instruction's one 32-bit result.
+
+    The result is the arithmetic value for OP, OP-IMM, LUI and AUIPC, the
+    memory address for a load or store, and the next PC for a jump or branch.
+    A branch compares rs1 with rs2 here and returns its target if taken and
+    PC + 4 if not, so `pc_src` can select the result for every branch.
+
+    As in the textbook ALU, the instructions share one adder, one subtractor
+    and one shifter. Their second operand, SrcB, is rs2 for OP and BRANCH and
+    the immediate for the rest. The subtractor's sign answers every less-than,
+    signed or unsigned, so only BEQ and BNE compare for equality on their own.
+    `execute` computes the same results with an operator for each instruction.
+    """
+    result: uint32_t = 0
+    imm_bits: uint32_t = imm
+    # SrcB: rs2 or the immediate.
+    src_b: uint32_t = imm_bits
+    if (decoded.opcode == opcode_t.OP) | (decoded.opcode == opcode_t.BRANCH):
+        src_b = read_data2
+    # The adder: ADD, ADDI, JALR and the load and store address.
+    added: uint32_t = read_data1 + src_b
+    # PCTarget: the branch, JAL and AUIPC adder.
+    pc_plus_imm: uint32_t = pc + imm_bits
+
+    # The subtractor: rs1 - SrcB in 33 bits, both sign-extended for a signed
+    # comparison and zero-extended for SLTU, SLTIU, BLTU and BGEU, so the top
+    # bit is rs1 < SrcB. The low 32 bits are SUB's result.
+    is_unsigned: uint1_t = decoded.funct3[0]
+    if decoded.opcode == opcode_t.BRANCH:
+        is_unsigned = decoded.funct3[1]
+    left_ext: uint33_t = concat(read_data1[31] & ~is_unsigned, read_data1)
+    right_ext: uint33_t = concat(src_b[31] & ~is_unsigned, src_b)
+    difference: uint33_t = left_ext - right_ext
+    subtracted: uint32_t = difference
+    less: uint1_t = difference[32]
+
+    # The shifter shifts right by the low five bits of SrcB. SRA and SRAI shift
+    # in copies of rs1's sign bit, and a left shift reverses the bits on the
+    # way in and on the way out. The amount has the 33-bit shifter's six bits (#443).
+    shamt: uint6_t = src_b[4:0]
+    shift_left: uint1_t = decoded.funct3 == enc.FUNCT3_SLL
+    reversed_rs1 = reverse_bits(read_data1)
+    shift_in: uint32_t = read_data1
+    if shift_left:
+        shift_in = reversed_rs1
+    fill: uint1_t = read_data1[31] & (decoded.funct7 == FUNCT7_SRA) & ~shift_left
+    shift_wide: int33_t = concat(fill, shift_in)
+    shifted_wide: int33_t = shift_wide >> shamt
+    shifted: uint32_t = shifted_wide
+    reversed_shifted = reverse_bits(shifted)
+    shift_result: uint32_t = shifted
+    if shift_left:
+        shift_result = reversed_shifted
+
+    match decoded.opcode:
+        case opcode_t.OP | opcode_t.OP_IMM:
+            match decoded.funct3:
+                case enc.FUNCT3_ADD_SUB:
+                    result = added
+                    if (decoded.opcode == opcode_t.OP) & (decoded.funct7 == FUNCT7_SUB):
+                        result = subtracted
+                case enc.FUNCT3_SLT | enc.FUNCT3_SLTU:
+                    result = less
+                case enc.FUNCT3_AND:
+                    result = read_data1 & src_b
+                case enc.FUNCT3_OR:
+                    result = read_data1 | src_b
+                case enc.FUNCT3_XOR:
+                    result = read_data1 ^ src_b
+                case enc.FUNCT3_SLL | enc.FUNCT3_SRL_SRA:
+                    result = shift_result
+        case opcode_t.AUIPC | opcode_t.JAL:
+            result = pc_plus_imm
+        case opcode_t.LUI:
+            result = imm_bits
+        case opcode_t.BRANCH:
+            taken: uint1_t = 0
+            match decoded.funct3:
+                case enc.FUNCT3_BLT | enc.FUNCT3_BLTU:
+                    taken = less
+                case enc.FUNCT3_BGE | enc.FUNCT3_BGEU:
+                    taken = ~less
+                case enc.FUNCT3_BEQ:
+                    taken = read_data1 == read_data2
+                case enc.FUNCT3_BNE:
+                    taken = read_data1 != read_data2
+            result = pc_plus_imm if taken else pc_plus4
+        case opcode_t.JALR:
+            # JALR clears bit 0 of the sum, so the target is always even.
+            target: uint32_t = added
+            target[0] = 0
+            result = target
+        case opcode_t.LOAD | opcode_t.STORE:
+            # The memory address.
+            result = added
     return result
 
 

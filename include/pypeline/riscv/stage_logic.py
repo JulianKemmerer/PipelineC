@@ -19,7 +19,7 @@ from cpu.mem_map_port import (
 )
 from riscv import rv32i
 from riscv.rv32i import decode, decoded_t, imm_gen, reg_write_t
-from riscv.rv32i import execute
+from riscv.rv32i import execute_shared_units
 
 
 @struct
@@ -57,7 +57,7 @@ class ex_request_t(NamedTuple):
 @hw_func
 def ex_unit(request: ex_request_t) -> uint32_t:
     """Compute execute's result for one instruction."""
-    return execute(
+    return execute_shared_units(
         request.pc,
         request.pc_plus4,
         request.decoded,

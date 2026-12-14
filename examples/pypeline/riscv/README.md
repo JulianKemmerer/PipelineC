@@ -69,7 +69,7 @@ signal names, such as `reg_write`, `result_src` and `pc_src`.
 | Opcode, funct3 and funct7 values | `opcode_t` and the `FUNCT3_*` and `FUNCT7_*` constants in [`encoding.py`](../../../include/pypeline/riscv/encoding.py) |
 | Immediate generator | `imm_gen` in `rv32i.py` |
 | Register file | `register_file` in `single_cycle.py`, `id_request`, `id_answer` and `rd_write_enable` in `stage_logic.py` |
-| ALU and branch comparison | `execute` in `rv32i.py` |
+| ALU and branch comparison | `execute_shared_units` in `rv32i.py` |
 | PCSrc mux (next PC) | `next_pc_mux` in `rv32i.py` |
 | Data memory, with byte and halfword lanes | `dmem` and `mem_stage` in `single_cycle.py`, `mem_request` and `mem_answer` in `stage_logic.py` |
 | ResultSrc mux (write-back) | `result_mux` in `rv32i.py`, called by `wb_stage` |
@@ -100,7 +100,8 @@ default map. The compiler turns the assignment into a byte store, `sb`, to that
 address, and the single-cycle core runs it in one clock cycle:
 
 1. **ID:** `decode` sets `mem_write` and the byte mask of a byte store.
-2. **EX:** `execute` adds the base register and the immediate, giving the address.
+2. **EX:** `execute_shared_units` adds the base register and the immediate, giving the
+   address.
 3. **MEM:** `mem_request` finds the address in the MMIO region and leaves the RAM's
    write enables clear. `mem_stage` sends the map a `mem_map_req` with the word
    address, the store data moved to its byte lane, and that lane's write enable.

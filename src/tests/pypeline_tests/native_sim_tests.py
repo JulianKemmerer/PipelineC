@@ -1220,7 +1220,9 @@ def get_tests() -> list:
                 requires=[riscv_gcc],
             )
         )
-    # The measurement top's size diagnostic names the required and given sizes.
+    # The measurement tops' parameter errors name the required and given sizes,
+    # and the configuration given: a multi-cycle one with the single-cycle core,
+    # and one with bars inside execute on the pico-ice (#446).
     tests.append(
         Test(
             "riscv_measure_top_params_test",
