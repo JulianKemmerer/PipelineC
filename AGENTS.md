@@ -186,8 +186,9 @@ Test commands are under [Testing](#testing).
   you touch code relying on it. A new reader or writer updates a declaration comment
   that names who uses the state (`consumed only by AUTO_FSM`).
 - **Retire what you replace:** delete code that can no longer run, grep `src/` and
-  `docs/` for the old function and rule names and fix every comment and doc citing them,
-  and re-read the comments next to code whose behavior you change. When you change when
+  `docs/` for the old function and rule names and for each function whose behavior you
+  change, fix every comment and doc citing them, and re-read the comments next to code
+  whose behavior you change. When you change when
   a module global is set or reset, grep its name and re-read its declaration comment and
   every comment that names it; re-copy any design-doc listing of code you edited.
   Code that says it mirrors what you changed (a test fixture copying an example's
@@ -261,6 +262,15 @@ Test commands are under [Testing](#testing).
   names can map to one VHDL name. Match keywords, look up signature defaults and name
   arguments in errors by the name the user wrote; use the VHDL name only for wiring and
   emitted text. Test such code with a parameter that gets renamed.
+- **A generated name is legal VHDL as a whole:** letters, digits and single
+  underscores, starting with a letter and not ending in `_`. Build each part made from
+  user text (a Python name, a file name) with the one helper for that kind of text
+  (`_sanitize_vhdl_name` for a Python identifier), never a local `.replace()`, and
+  check the joined name: a part that starts or ends with `_` doubles against its
+  separator. A fix to such a rule fixes every copy of it (grep the old expression), and
+  its test runs GHDL ([Pick the test](#write-tests)).
+  (A fix for a hyphen in a source file name still made `__` from a leading underscore,
+  and two other copies of the old rule still passed spaces and parentheses through.)
 - **C front-end output is not byte-reproducible:** C instance names carry `id()`-derived
   suffixes, so A/B comparisons of C builds normalize them and compare sorted lines.
 
@@ -405,11 +415,15 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   can be wider than the reported setup. #407 was reported with Vivado, but the skipped
   writer depended on a flag only the no-tool fallback set, so every `--no_synth` build
   lost its file list. State that condition in the fix's docs and tests.
-- **Pick the test by the bug's failure mode:** an elaboration failure can be a plain
-  design in `elab_tests.py`; a GHDL or synthesis rejection needs a run of that tool; a
-  silent bug needs assertions on the behavior (`PY_TO_LOGIC.PARSE_FILE` state for
-  structural contracts, HDL simulation for hardware behavior). Don't copy the nearest
-  test's plumbing without checking what it proves.
+- **Pick the test by the bug's failure mode and the intended behavior:** an elaboration
+  failure can be a plain design in `elab_tests.py`; a GHDL or synthesis rejection needs
+  a run of that tool; a silent bug needs assertions on the behavior
+  (`PY_TO_LOGIC.PARSE_FILE` state for structural contracts, HDL simulation for hardware
+  behavior). The test checks the behavior the issue entry states, not only the reported
+  failure: a fix to generated VHDL text or names runs GHDL (`native_vs_vhdl_sim`) even
+  when the report was the compiler's own check failing, since a `--no_synth` build checks
+  only that entity references resolve. Don't copy the nearest test's plumbing without
+  checking what it proves.
 - **Prove the test catches the bug:** revert the fix by hand, see it fail, restore. The
   exact construction often decides whether the buggy path is reached.
 - **Test each new error:** a case that triggers it and checks that the message names
@@ -450,8 +464,10 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   the default run), with `expect_fail=True` when the command fails while the bug is
   present; an XFAIL records that failure, not correct behavior. If exit status can't
   capture the bug, use explicit assertions and document the verdict. Investigate an
-  XPASS; once the fix is verified, promote the reproducer to its normal category, rewrite
-  comments that describe the bug as present, and update the inventory. An unrelated setup
+  XPASS; once the fix is verified, promote the reproducer to the category that checks the
+  entry's intended behavior ([Pick the test](#write-tests)), as a `*_test.py` file
+  (rename a `*_design.py` one), rewrite comments that describe the bug as present, and
+  update the inventory. An unrelated setup
   failure is not a reproduction: read each XFAIL log for the entry's error. A test of
   your own work that a known bug makes fail goes there too, not into the default run.
 
@@ -600,8 +616,9 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   list's order puts it (name order, or the issues inventory's priority), not at the end;
   never renumber entries; don't rewrap or reorder text you don't otherwise change.
 - **Report in the description** what you ran, one command per line with its result;
-  what you couldn't run and why (a tool you don't have); and, by test name, failures
-  you also see on unmodified master ([Report results honestly](#report-results-honestly)).
+  what you couldn't run and why (a tool you don't have); each bug you found and left
+  alone, with a draft issue for it ([Issues](#issues)); and, by test name, failures you
+  also see on unmodified master ([Report results honestly](#report-results-honestly)).
 
 ### Handoffs
 
