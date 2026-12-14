@@ -279,7 +279,11 @@ they differ from the new.
 
 It then runs `make` in that directory, prints stdout only (`pypeline_sim_debug.py`'s cycle
 diff parses the interleaved `Clock: N` and `[SIM DEBUG PRINT: ...]` lines in order), and
-fails the build on a nonzero exit.
+fails the build on a nonzero exit. The order holds only while GHDL passes each
+`write(output, ...)` of the printf entity to the pipe as it runs, since that entity
+never flushes and the testbench's `Clock: N` prints do; where GHDL buffers its output
+(seen on macOS), every print lands after the last cycle
+([#452](issues_inventory.md#issue-452)).
 
 - **cocotb's own pass/fail verdict, not `make`'s exit code.** `std.env.finish` (from
   `sim_finish()`) terminates GHDL out from under cocotb's still-awaiting test coroutine;

@@ -688,6 +688,23 @@ def get_tests() -> list:
             syn_tool="efinity",
         )
     )
+    # A space in the output directory path: the VHDL file list is one string
+    # of paths separated by spaces, so its readers name files that don't exist
+    # ("vhdl_files.txt references a missing file"). One registration per way
+    # the space gets there: --out_dir (built and simulated through GHDL, about
+    # 10 s) and, without --out_dir, a design file name with a space, which
+    # names the default output directory. Issue #451.
+    for form, requires in (("out_dir", ["ghdl"]), ("default_out_dir", [])):
+        tests.append(
+            Test(
+                name=f"space_in_path_{form}_known_issue",
+                category="known_issues",
+                cmd=[INST_DIR / "space_in_path_test.py", "--form", form],
+                needs_out_dir=True,
+                expect_fail=True,
+                requires=requires,
+            )
+        )
     # A called function defined at an indented level (under a module-level
     # if, or inside a factory) stops elaboration with "IndentationError:
     # unexpected indent" when a multi-line string in its body (raw vhdl()

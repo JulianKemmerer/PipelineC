@@ -1721,6 +1721,13 @@ The stale-input and final-VHDL cases fail on the tree before this change. The ol
 log was read, nothing was re-synthesized, and the same-named pipelined entity kept
 its earlier VHDL.
 
+## Output directory coverage
+
+| Test | Category | What it covers |
+|---|---|---|
+| `space_in_path_out_dir_known_issue` | `known_issues` (needs GHDL) | `space_in_path_test.py --form out_dir`: `space_in_path_design.py` built and simulated through cocotb and GHDL with `--out_dir "<dir>/out dir"` stops at the file-list check ([#451](issues_inventory.md#issue-451)) |
+| `space_in_path_default_out_dir_known_issue` | `known_issues` | `--form default_out_dir`: the design copied to `space in path.py` and built with `--comb --no_synth` and no `--out_dir`, whose default output directory is named after the file, stops the same way |
+
 ## Design diagram coverage
 
 The design diagram (`diagram.html`, [DIAGRAM_DESIGN.md](DIAGRAM_DESIGN.md)):

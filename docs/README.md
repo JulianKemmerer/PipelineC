@@ -1076,13 +1076,18 @@ The tool reports the first cycle where the runs differ and the number of mismatc
 prints both runs' tagged lines around it (`--context N`, default 10), and exits non-zero
 on any mismatch. Both runs' output is saved as `native.log` and `vhdl.log` in `--out_dir`
 (by default a new `pypeline_sim_debug_out_<design>_<pid>` directory), and `--wave
-FILE.vcd` records both runs' waveforms there as `native.vcd` and `vhdl.vcd`.
+FILE.vcd` records both runs' waveforms there as `native.vcd` and `vhdl.vcd`. Where GHDL
+holds its output until the simulation ends (seen on macOS), every VHDL print lands in
+the last cycle and the tool reports mismatches that aren't there; compare the two logs
+by hand ([#452](issues_inventory.md#issue-452)).
 
 ### Output directories: `--out_dir`
 
 `--out_dir <path>` names the directory for a build's or simulation's output: VHDL, logs,
 reports, and the results later builds reuse. Without it, a new directory is created
-inside the current one.
+inside the current one. A space in the directory's path stops the build, so keep it
+out of `--out_dir` and, without `--out_dir`, out of the design file's name, which
+names the new directory ([#451](issues_inventory.md#issue-451)).
 
 - **Nothing changed, nothing runs.** The same build command on the same `--out_dir`,
   after a build that met timing, prints `Up to date: ...` and does nothing. That holds

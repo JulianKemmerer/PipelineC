@@ -3608,6 +3608,8 @@ Added:
 - `sim_print_decimal_test_comb` (`native_vs_vhdl_sim`)
 - `sim_print_hex_signed_test_comb` (`native_vs_vhdl_sim`)
 - `sim_statement_call_trim_known_issue` (`known_issues`)
+- `space_in_path_default_out_dir_known_issue` (`known_issues`; #451)
+- `space_in_path_out_dir_known_issue` (`known_issues`; #451)
 - `stateful_operator_known_issue` (`known_issues`)
 - `stateless_caller_sim_state_loose_test` (`native_sim`)
 - `stateless_caller_sim_state_test_comb` (`native_vs_vhdl_sim`)

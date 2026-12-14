@@ -226,8 +226,10 @@ Each returns a `ParsedTimingReport`: `orig_text` (the tool log) and
 
 To write their project files and constraints, backends call back into a small
 part of `SYN.py`: `SYN_OUTPUT_DIRECTORY`, `TOP_LEVEL_MODULE`,
-`GET_OUTPUT_DIRECTORY`, `GET_VHDL_FILES_TCL_TEXT_AND_TOP` (the file list, in
-the tool's syntax), `GET_CLK_TO_MHZ_AND_CONSTRAINTS_PATH` and
+`GET_OUTPUT_DIRECTORY`, `GET_VHDL_FILES_TCL_TEXT_AND_TOP` (the file list: one
+string of paths separated by spaces, which each backend puts in its tool's syntax,
+so a path holding a space breaks it, [#451](issues_inventory.md#issue-451)),
+`GET_CLK_TO_MHZ_AND_CONSTRAINTS_PATH` and
 `WRITE_CLK_CONSTRAINTS_FILE` (§7). A single-instance run wraps its table in an
 `AUTO_PIPELINE.MultiMainTimingParams`, imported inside the function.
 
