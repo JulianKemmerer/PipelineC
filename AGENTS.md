@@ -414,7 +414,12 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
 - **Find the trigger in the code, not the report:** the condition the code branches on
   can be wider than the reported setup. #407 was reported with Vivado, but the skipped
   writer depended on a flag only the no-tool fallback set, so every `--no_synth` build
-  lost its file list. State that condition in the fix's docs and tests.
+  lost its file list. State that condition in the fix's docs and tests. An issue's
+  statement of where the bug can happen is a claim to check the same way: find
+  everywhere the fixed code runs, module-level code at import included, since hardware
+  functions read module constants. (#401 said only sim-only code could build a
+  struct with `_replace()`, but a module-level constant built that way and read by a
+  hardware MAIN made native simulation and GHDL disagree.)
 - **Pick the test by the bug's failure mode and the intended behavior:** an elaboration
   failure can be a plain design in `elab_tests.py`; a GHDL or synthesis rejection needs
   a run of that tool; a silent bug needs assertions on the behavior
@@ -426,6 +431,10 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   checking what it proves.
 - **Prove the test catches the bug:** revert the fix by hand, see it fail, restore. The
   exact construction often decides whether the buggy path is reached.
+- **Assert only intended behavior:** the next contributor reads every value a test
+  asserts as intended. A test that a fast path skips work checks what the path leaves
+  untouched (an unchanged field is the same object), not a value the hardware never
+  holds (a `uint8_t` field holding 300), which a harmless later fix would break.
 - **Test each new error:** a case that triggers it and checks that the message names
   what the user wrote.
 - **Test what must still fail:** a change that makes elaboration accept more (a call
