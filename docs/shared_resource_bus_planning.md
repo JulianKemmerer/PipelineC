@@ -117,7 +117,7 @@ needs only a generic channel; a library device for it waits for a user
   after their hosts (`gpu.ddr_port`, `from_hosts.gpu`), and channels after AXI's.
 - **Tested like other libraries:** native simulation, GHDL for the generated VHDL, and a
   synthesis test for each reusable block and for the composed top
-  ([AGENTS.md](../AGENTS.md#writing-pypeline-designs-and-libraries)).
+  ([AGENTS.md](../include/pypeline/AGENTS.md#writing-pypeline-designs-and-libraries)).
 
 ## How the PipelineC bus works
 
