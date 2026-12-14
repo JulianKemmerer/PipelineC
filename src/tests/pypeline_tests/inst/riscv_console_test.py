@@ -4,8 +4,7 @@
 from pathlib import Path
 
 from cpu.console import add_console, make_console
-from cpu.mem_map import AddressMap, MemoryMap
-from cpu.mem_map_port import mem_map_req_t
+from cpu.mem_map import AddressMap, MemoryMap, mem_map_req_t
 from pypeline import (
     MAIN,
     Reg,

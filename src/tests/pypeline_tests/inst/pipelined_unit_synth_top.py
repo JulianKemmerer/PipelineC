@@ -5,8 +5,7 @@ Registered in synth_tests.py.
 
 from pypeline import *
 
-from riscv.pipelined_unit import make_pipelined_unit
-from riscv.stage_logic import ex_unit
+from riscv.multi_cycle import ex_unit, make_pipelined_unit
 
 # Keep all three register boundaries in the synthesized execute unit.
 unit = make_pipelined_unit(ex_unit, latency=1, input_reg=True, output_reg=True)

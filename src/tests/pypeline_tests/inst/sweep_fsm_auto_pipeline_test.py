@@ -1,6 +1,6 @@
 # pyright: reportInvalidTypeForm=none
 # Planned throughput sweep test (c): stateful (Reg) main containing an
-# AUTO_PIPELINE region (via _auto_pipeline_with_io_regs). The cut subtree is the
+# AUTO_PIPELINE region (via auto_pipeline_with_io_regs). The cut subtree is the
 # AUTO_PIPELINE tagged child; cuts descend through the stateful boundary via
 # the tag override while the FSM's own latency stays 0.
 import sys, os
@@ -13,7 +13,7 @@ sys.path.insert(
 from typing import NamedTuple
 from pypeline import (
     MAIN,
-    _auto_pipeline_with_io_regs,
+    auto_pipeline_with_io_regs,
     hw_func,
     struct,
     Reg,
@@ -49,7 +49,7 @@ def heavy_pipeline(x: stream_t) -> stream_t:
     return rv
 
 
-auto_pipelined_heavy_pipeline = _auto_pipeline_with_io_regs(
+auto_pipelined_heavy_pipeline = auto_pipeline_with_io_regs(
     heavy_pipeline, has_input_reg=True, has_output_reg=True
 )
 heavy_pipeline_ap = auto_pipelined_heavy_pipeline.auto_pipeline

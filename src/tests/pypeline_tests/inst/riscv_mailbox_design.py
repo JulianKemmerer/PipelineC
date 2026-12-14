@@ -5,7 +5,7 @@ See docs/cpu_planning.md#when-an-instruction-finishes.
 
 from pypeline import *
 
-from cpu.mem_map_port import mem_map_req_t
+from cpu.mem_map import mem_map_req_t
 from riscv.tohost import make_tohost_device, tohost_inputs_t
 
 

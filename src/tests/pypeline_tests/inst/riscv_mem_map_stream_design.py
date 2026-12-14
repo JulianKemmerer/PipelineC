@@ -8,11 +8,12 @@ from typing import NamedTuple
 
 from pypeline import *
 
-from cpu.mem_map import AddressMap, MemoryMap
-from cpu.mem_map_port import mem_map_req_t
-from cpu.mem_map_stream import (
+from cpu.mem_map import (
+    AddressMap,
+    MemoryMap,
     make_mem_map_stream,
     mem_map_req_if_t,
+    mem_map_req_t,
     mem_map_resp_if_t,
     mem_map_stream_resp_t,
 )

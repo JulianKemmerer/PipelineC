@@ -22,7 +22,7 @@ very wide accumulators.
 from pypeline import (
     NamedTuple,
     Reg,
-    _auto_pipeline_with_io_regs,
+    auto_pipeline_with_io_regs,
     hw_func,
     struct,
     uint1_t,
@@ -179,7 +179,7 @@ def make_moving_avg(
             rv.valid = x.valid
             return rv
 
-        moving_avg_core_ap = _auto_pipeline_with_io_regs(
+        moving_avg_core_ap = auto_pipeline_with_io_regs(
             moving_avg_core_stream,
             has_input_reg=True,
             has_output_reg=True,

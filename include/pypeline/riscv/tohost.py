@@ -7,8 +7,7 @@ from typing import NamedTuple
 
 from pypeline import *
 
-from cpu.mem_map import MEM_MAP_BASE_ADDR
-from cpu.mem_map_port import mem_map_req_t, mem_map_rsp_t
+from cpu.mem_map import MEM_MAP_BASE_ADDR, mem_map_req_t, mem_map_rsp_t
 
 # Low word of the riscv-tests exit mailbox.
 TOHOST = MEM_MAP_BASE_ADDR

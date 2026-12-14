@@ -330,8 +330,8 @@ def get_tests() -> list:
         )
     )
     # Check each multi-cycle core with the capacity program and full memories on the UP5K.
-    # The recorded packed logic exceeds its capacity and placement fails
-    # (docs/cpu_planning.md#configurations-tried).
+    # Both place and route on the default REGFILE_BRAM; a clock below the 12 MHz pin
+    # clock is reported, not failed (docs/cpu_planning.md#configurations-tried).
     for core in ("fsm", "staged"):
         tests.append(
             _synth_test(

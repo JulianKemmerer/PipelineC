@@ -6,7 +6,7 @@ this fixture with LATE_TAKE=1 to check the result-ready assertion.
 
 from pypeline import *
 
-from riscv.pipelined_unit import make_pipelined_unit
+from riscv.multi_cycle import make_pipelined_unit
 from stream import make_stream_interface
 
 # Drop ready for the first answer of the latency-1 unit without boundary registers.

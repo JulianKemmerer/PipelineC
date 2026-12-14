@@ -9,7 +9,7 @@ cycle HALT_CYCLE a halt with EXIT_CODE that holds. The run report
 every fourth cycle to model waits, and leaves retired clear on waits and on
 every eighth cycle starting at cycle 5 to model trap entries. The report
 signs only resolved PCs and counts only retired instructions.
-cpu.run_report_uart.make_report_uart sends its line at divisor 2, repeated
+cpu.run_report.make_report_uart sends its line at divisor 2, repeated
 REPEAT_CYCLES after each line ends. A UART checker (uart_text_design.py) reads
 two lines back and compares them with the text computed here from the
 report's rule. EXIT_CODE and the halt PC hold all 16 hex digits.
@@ -19,7 +19,6 @@ from pypeline import MAIN, Input, Reg, Wire, make_reset, sim_assert, sim_finish
 from pypeline import uint1_t, uint32_t
 
 import cpu.run_report as run_report
-import cpu.run_report_uart as report_uart
 from uart_text_design import make_text_check
 
 # The UART divisor and the gap between lines, both short for simulation.
@@ -52,8 +51,8 @@ def expected_line():
 
 
 assert HALT_CYCLE % 4 != 3 and HALT_CYCLE % 8 != 5
-assert len(expected_line()) == report_uart.LINE_CHARS
-report_tx = report_uart.make_report_uart(
+assert len(expected_line()) == run_report.LINE_CHARS
+report_tx = run_report.make_report_uart(
     clks_per_bit=CLKS_PER_BIT, repeat_cycles=REPEAT_CYCLES
 )
 check_text = make_text_check(expected_line() * 2, CLKS_PER_BIT)

@@ -7,8 +7,7 @@ expected cycles come from its table.
 from typing import NamedTuple
 
 from pypeline import *
-from cpu.mem_map import AddressMap, MemoryMap
-from cpu.mem_map_port import mem_map_req_t, mem_map_rsp_t
+from cpu.mem_map import AddressMap, MemoryMap, mem_map_req_t, mem_map_rsp_t
 from riscv.configurations import TABLES
 from riscv.cores import CORES, make_rv32i_core
 

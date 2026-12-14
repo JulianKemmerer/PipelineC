@@ -2740,13 +2740,13 @@ is the cycle count minus the trap entry.
 Hardware fixture registered as `native_vs_vhdl_sim:riscv_report_uart_test`. A
 stand-in core calls the board tops' run report with scripted resolved and retired
 flags to model waits and trap entries. A UART checker reads two of
-`cpu/run_report_uart.py`'s repeated lines back and compares all five fields
+`cpu/run_report.py`'s repeated lines back and compares all five fields
 with the text computed from the report's rule.
 
 ### inst/riscv_report_vga_test.py
 
 Python wrapper registered as `native_sim:riscv_report_vga_test`. It calls
-`cpu/run_report_vga.py`'s `report_pixel` with `sim_call` to check every font
+`cpu/run_report.py`'s `report_pixel` with `sim_call` to check every font
 pixel of 40 digits across five rows, the backgrounds and blanking, and writes one
 frame as a PNG.
 It supplies report records directly and runs without firmware or a RISC-V
@@ -3580,10 +3580,10 @@ Added:
 - `riscv_halt_<core>_{regfile_bram,most_bars}` (`native_sim`, `native_vs_vhdl_sim`)
 - `riscv_measure_arty` (`synth_vivado`)
 - `riscv_measure_arty_sim` (`native_sim`)
-- `riscv_measure_pico_ice_fsm` (`synth_open_tools`; recorded packed logic exceeds UP5K capacity and placement fails, see [Configurations tried](../../cpu_planning.md#configurations-tried))
+- `riscv_measure_pico_ice_fsm` (`synth_open_tools`; places and routes on the UP5K at `REGFILE_BRAM`, see [Configurations tried](../../cpu_planning.md#configurations-tried))
 - `riscv_measure_pico_ice_fsm_sim` (`native_sim`)
 - `riscv_measure_pico_ice_sim` (`native_sim`)
-- `riscv_measure_pico_ice_staged` (`synth_open_tools`; recorded packed logic exceeds UP5K capacity and placement fails, see [Configurations tried](../../cpu_planning.md#configurations-tried))
+- `riscv_measure_pico_ice_staged` (`synth_open_tools`; places and routes on the UP5K at `REGFILE_BRAM`, see [Configurations tried](../../cpu_planning.md#configurations-tried))
 - `riscv_measure_pico_ice_staged_sim` (`native_sim`)
 - `riscv_measure_top_params_test` (`native_sim`)
 - `riscv_mem_map_stream_test` (`native_vs_vhdl_sim`)

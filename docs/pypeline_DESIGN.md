@@ -1576,8 +1576,8 @@ harvested per call site and fed back into `.latency`. How the sweep, the coarse 
 and no-sweep builds enforce constraints is in
 [`AUTO_PIPELINE_DESIGN.md`](AUTO_PIPELINE_DESIGN.md#6-constrained-auto_pipeline-regions-latency--start_latency--max_latency).
 
-The internal helper
-`_auto_pipeline_with_io_regs(func, has_input_reg, has_output_reg, *, latency=None, start_latency=None, max_latency=None, name=None)`
+The helper
+`auto_pipeline_with_io_regs(func, has_input_reg, has_output_reg, *, latency=None, start_latency=None, max_latency=None, name=None)`
 wraps `AUTO_PIPELINE(func, latency=, start_latency=, max_latency=, name=)` with optional
 unconditional `Reg[T]` boundary registers. It returns the wrapped callable with
 `.return_t` and `.auto_pipeline` metadata, so library code can read
@@ -1585,7 +1585,8 @@ unconditional `Reg[T]` boundary registers. It returns the wrapped callable with
 cover the core only and never the boundary registers.
 
 `make_stream_auto_pipeline` uses the helper, and so do the DSP factories in valid_only
-mode (`make_fir`, `make_fir_decim`, `make_dc_block`, `make_moving_avg`, `make_magnitude`).
+mode (`make_fir`, `make_fir_decim`, `make_dc_block`, `make_moving_avg`, `make_magnitude`)
+and the RISC-V execute unit (`make_pipelined_unit`).
 Each of these factories takes the same keyword-only arguments, and so does
 `make_fir_interp` through `make_fir`. Each one passes them to its single core
 AUTO_PIPELINE, whose `.latency` also sizes the elastic FIFO.

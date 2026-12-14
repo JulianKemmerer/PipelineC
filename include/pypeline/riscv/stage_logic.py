@@ -1,9 +1,9 @@
 """IF, ID and MEM logic before and after their memories, for any RV32I core.
 
-Neither half depends on when its memory answers. See
-pypeline_riscv_guide.md#the-datapath.
-
-EX also has a one-request unit for cores that pipeline execute.
+Each stage that reads a memory is split in two: a request function before the
+memory and an answer function after it. Neither half depends on when its memory
+answers, so the single-cycle core and both multi-cycle cores call the same
+functions. See pypeline_riscv_guide.md#the-datapath.
 """
 
 from types import SimpleNamespace
@@ -11,7 +11,7 @@ from typing import NamedTuple
 
 from pypeline import *
 
-from cpu.mem_map_port import (
+from cpu.mem_map import (
     address_in_range,
     mem_map_req_t,
     mem_map_rsp_t,
@@ -19,7 +19,6 @@ from cpu.mem_map_port import (
 )
 from riscv import rv32i
 from riscv.rv32i import decode, decoded_t, imm_gen, reg_write_t
-from riscv.rv32i import execute_shared_units
 
 
 @struct
@@ -42,29 +41,6 @@ class id_out_t(NamedTuple):
     imm: int32_t
     read_data1: uint32_t
     read_data2: uint32_t
-
-
-@struct
-class ex_request_t(NamedTuple):
-    pc: uint32_t
-    pc_plus4: uint32_t
-    decoded: decoded_t
-    imm: int32_t
-    read_data1: uint32_t
-    read_data2: uint32_t
-
-
-@hw_func
-def ex_unit(request: ex_request_t) -> uint32_t:
-    """Compute execute's result for one instruction."""
-    return execute_shared_units(
-        request.pc,
-        request.pc_plus4,
-        request.decoded,
-        request.imm,
-        request.read_data1,
-        request.read_data2,
-    )
 
 
 @struct

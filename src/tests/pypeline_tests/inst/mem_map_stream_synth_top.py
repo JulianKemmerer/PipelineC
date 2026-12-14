@@ -7,8 +7,12 @@ from typing import NamedTuple
 
 from pypeline import *
 
-from cpu.mem_map import MemoryMap
-from cpu.mem_map_stream import make_mem_map_stream, mem_map_req_if_t, mem_map_resp_if_t
+from cpu.mem_map import (
+    MemoryMap,
+    make_mem_map_stream,
+    mem_map_req_if_t,
+    mem_map_resp_if_t,
+)
 from riscv.tohost import make_tohost_device
 
 

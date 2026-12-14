@@ -105,11 +105,11 @@ M0 to M5 delivered these parts, which later cores reuse:
 |---|---|---|
 | The single-cycle RV32I core, with one function per textbook stage. Its `decode`, `imm_gen`, `execute_shared_units` and muxes hold no state. IF, ID and MEM use shared request and answer functions | `riscv/single_cycle.py`, `riscv/rv32i.py`, `riscv/stage_logic.py` | [The datapath](../include/pypeline/riscv/pypeline_riscv_guide.md#the-datapath) |
 | Optional machine-mode traps and CSRs, enough for the unmodified riscv-tests `p` environment. The trap unit takes the core's default register write, next PC and halt request through `Feedback` values | `riscv/traps.py` | [Traps and CSRs](../include/pypeline/riscv/pypeline_riscv_guide.md#traps-and-csrs) |
-| The fixed memory port (`mem_map_req_t`, `mem_map_rsp_t`), the memory map with register banks and handshake registers, and `mem_map.h` | `cpu/mem_map_port.py`, `cpu/mem_map.py` | [Core and device port](../include/pypeline/riscv/pypeline_riscv_guide.md#core-and-device-port), [Memory map](../include/pypeline/riscv/pypeline_riscv_guide.md#memory-map), [C header](../include/pypeline/riscv/pypeline_riscv_guide.md#c-header) |
+| The fixed memory port (`mem_map_req_t`, `mem_map_rsp_t`), the memory map with register banks and handshake registers, and `mem_map.h` | `cpu/mem_map.py` | [Core and device port](../include/pypeline/riscv/pypeline_riscv_guide.md#core-and-device-port), [Memory map](../include/pypeline/riscv/pypeline_riscv_guide.md#memory-map), [C header](../include/pypeline/riscv/pypeline_riscv_guide.md#c-header) |
 | The firmware build during import, exported as a Makefile project | `riscv/firmware.py` | [Building firmware](../include/pypeline/riscv/pypeline_riscv_guide.md#building-firmware) |
 | rv32ui and the supported rv32mi tests, in native simulation and GHDL, with traces compared cycle by cycle | `riscv/isa_tests.py`, `riscv/test_env/` | [ISA tests and traces](../include/pypeline/riscv/pypeline_riscv_guide.md#isa-tests-and-traces), [RISC-V CPU coverage](pypeline_TESTS.md#risc-v-cpu-coverage) |
 | The console device, the UART MAC and the firmware console library | `cpu/console.py`, `uart/uart_mac.py` | [Console](../include/pypeline/riscv/pypeline_riscv_guide.md#console) |
-| The run report gives the exit code, cycle count, PC signature, halt PC and retired instruction count. VGA and UART show the values, and an LED shows the run state | `cpu/run_report*.py` | The board READMEs |
+| The run report gives the exit code, cycle count, PC signature, halt PC and retired instruction count. VGA and UART show the values, and an LED shows the run state | `cpu/run_report.py` | The board READMEs |
 | The example SoC, with one directory per device and one pin file per board | `examples/pypeline/riscv/` | [Example README](../examples/pypeline/riscv/README.md) |
 | The Arty and pico-ice board tops, checked on [the bench](#the-bench) | `examples/pypeline/arty/riscv/`, `examples/pypeline/pico_ice/riscv/` | The board READMEs |
 
@@ -876,9 +876,9 @@ configurations, units and stage logic, and both use valid/ready handshakes
   holding the instruction for its own bars. No state register names the step: each
   stage's `valid` bit says whether it holds the instruction.
 
-The first spike runs [`REGFILE_BRAM`](#regfile_bram) in both styles,
-[`fsm_core.py`](../include/pypeline/riscv/fsm_core.py) and
-[`staged_core.py`](../include/pypeline/riscv/staged_core.py).
+The FSM style is [`fsm_core.py`](../include/pypeline/riscv/fsm_core.py) and the staged
+style [`staged_core.py`](../include/pypeline/riscv/staged_core.py). Both take every
+named configuration.
 
 **Shared by both:**
 
@@ -918,8 +918,9 @@ The first spike runs [`REGFILE_BRAM`](#regfile_bram) in both styles,
   takes the answer and sends the next PC. Only the reset's release and an instruction's
   finish give it a new PC.
   - So no `ready` or `valid` loops around the ring combinationally, which Vivado would
-    report as a timing loop ([#318](issues_inventory.md#issue-318)). The first builds
-    check that in GHDL and in the synthesized `ready`, `valid` and address paths.
+    report as a timing loop ([#318](issues_inventory.md#issue-318)). Both styles' GHDL
+    runs and Vivado's loop report check that
+    ([Configurations tried](#configurations-tried)).
   - The shortest loop shows it: a one-cycle IMEM, a combinational register file and
     execute, and no PC register. Cycle 0 sends the reset vector, A. Cycle 1 takes A's
     instruction, finishes A and sends B's PC, and cycle 2 finishes B. A fetch that took a
@@ -1088,9 +1089,9 @@ instruction in and out, and its unit's request and answer:
     `ready` follows its answer `ready`, so a core that waited for the request to be
     accepted before raising the answer's `ready` would deadlock. A unit at zero latency
     answers in the request's cycle, and the two read ports take their requests together.
-- **Execute:** [`make_pipelined_unit`](../include/pypeline/riscv/pipelined_unit.py)
+- **Execute:** [`make_pipelined_unit`](../include/pypeline/riscv/multi_cycle.py)
   puts stream-interface ports on an `AUTO_PIPELINE` call to
-  [`ex_unit`](../include/pypeline/riscv/stage_logic.py), as
+  [`ex_unit`](../include/pypeline/riscv/multi_cycle.py), as
   StreamSoC's `GLOBAL_PIPELINE_INST_W_VALID_ID` puts `_in_valid` and `_out_valid` on its
   execute. The call takes `latency=N` at first, and later perhaps
   [a latency the build picks](#a-latency-the-build-picks).
@@ -1112,7 +1113,7 @@ instruction in and out, and its unit's request and answer:
     register between its stages there.
 - **The core's device port uses StreamSoC's handshake.** When a core is built
   with a map, its wrapper connects that port to
-  [`make_mem_map_stream`](../include/pypeline/cpu/mem_map_stream.py).
+  [`make_mem_map_stream`](../include/pypeline/cpu/mem_map.py).
   The map keeps its single-cycle port, which answers in the request's cycle, and the
   single-cycle core keeps using it. The adapter gives it a request stream interface,
   `make_stream_interface(mem_map_req_t)`, and an answer one, in `make_stream_ram`'s port
@@ -1273,8 +1274,9 @@ See [The single-cycle system](#the-single-cycle-system).
   [`multi_cycle.py`](../include/pypeline/riscv/multi_cycle.py),
   [`configurations.py`](../include/pypeline/riscv/configurations.py) and the common
   [`trace.py`](../include/pypeline/riscv/trace.py) live in `include/pypeline/riscv/`,
-  beside `single_cycle.py` and `pipelined_unit.py`. `configurations.py` holds the
-  configuration parser. The library guide presents the cores as examples of the two styles.
+  beside `single_cycle.py`. `multi_cycle.py` also holds execute's stream ports, and
+  `configurations.py` holds the configuration parser. The library guide presents the
+  cores as examples of the two styles.
 
 ### Measuring and testing
 
@@ -1612,9 +1614,9 @@ simulation takes roughly four times as long on the same machine
 | pico-ice routed, `MOST_BARS_EXE_LATENCY_0`, working tree based on `a0b028ba` | 14.90 MHz, 1.656 million instructions/s, 4,039 logic cells and 18 EBRs | 16.24 MHz, 1.804 million instructions/s, 4,493 logic cells and 18 EBRs |
 
 Python's tokenizer counts lines with code, excluding comments, docstrings and
-blank lines. The shared source has 78 lines in `multi_cycle.py`, 43 in
-`configurations.py`, 37 in `pipelined_unit.py`, 221 in `stage_logic.py`, 35 in
-`trace.py`, 186 in `traps.py` and 50 in `mem_map_stream.py`.
+blank lines. On the working tree based on `e02b624e`, the shared source has 78 lines
+in `multi_cycle.py`, 43 in `configurations.py`, 37 in `pipelined_unit.py`, 221 in
+`stage_logic.py`, 35 in `trace.py`, 186 in `traps.py` and 50 in `mem_map_stream.py`.
 
 ### Phases
 
@@ -1629,23 +1631,13 @@ design text above that no later phase uses.
 
 Every phase below is M6, and M7 starts after the last.
 
-11. **Check phases 1 to 10, and the user reviews the code.**
-    - Before the searches build on them, one session rereads what phases 1 to 10 left:
-      the two cores, the units and stage logic they share, the parser, the fixtures and
-      their registrations, the pico-ice cuts, and the docs. It checks them against this
-      plan's design and AGENTS.md:
-      - the design text above matches the code, and text no later phase uses is gone;
-      - every handshake is a stream interface, every stateful call sits outside the
-        `if`s, no type has a field for a feature that is off, and no RAM's contents are
-        reset;
-      - each test shows something no other test does, and its header and the coverage
-        docs say what it runs.
-    - It fixes what it finds, repeats [the reference comparison](#measuring-and-testing)
-      if the shared logic changed, and runs the tests its fixes touch.
-    - It gives the user a reading guide: the files in reading order, what each holds, and
-      the questions of code quality it couldn't settle.
-    - The user's review comes back as notes. The phase lands when they are applied and
-      the tests they touch pass, in that session or one after it.
+11. **The user reviews phases 1 to 10.**
+    - Before the searches build on them, the user reviews what phases 1 to 10 left: the
+      two cores, the units and stage logic they share, the parser, the fixtures and
+      their registrations, the pico-ice cuts, and the docs.
+    - The review comes back as notes. The phase lands when they are applied and the
+      tests they touch pass, repeating [the reference comparison](#measuring-and-testing)
+      if the shared logic changes.
 12. **Search for goal 1 on both boards** ([Configurations](#configurations)).
     - On each board's measurement top at its pin clock, for each style: the
       configurations in order of their cycles per instruction, all of one count before any

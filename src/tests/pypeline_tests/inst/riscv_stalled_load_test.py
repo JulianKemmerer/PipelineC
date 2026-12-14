@@ -13,11 +13,12 @@ from typing import NamedTuple
 
 from pypeline import *
 
-from cpu.mem_map import AddressMap
-from cpu.mem_map_port import mem_map_req_t, mem_map_rsp_t
-from cpu.mem_map_stream import (
+from cpu.mem_map import (
+    AddressMap,
     mem_map_req_if_t,
+    mem_map_req_t,
     mem_map_resp_if_t,
+    mem_map_rsp_t,
     mem_map_stream_resp_t,
 )
 from riscv import firmware

@@ -23,7 +23,7 @@ in bytes) to the program.
   LED. The LED is blue while the CPU runs, green after a pass (exit code 1) and red
   after any other halt. After the halt, the TX pin sends the report as one text line,
   repeated about once a second
-  ([UART formatter](../../../../include/pypeline/cpu/run_report_uart.py)):
+  ([UART formatter](../../../../include/pypeline/cpu/run_report.py)):
 
   ```
   exit=00000001 cycles=0000001D sig=047C7E0C pc=0000008C retired=0000001D
@@ -179,8 +179,12 @@ Select the open-tools backend for the Yosys and nextpnr fit check:
 
 At these memory sizes the single-cycle core exceeds the UP5K's capacity in the
 intermediate Yosys mapping. Both multi-cycle cores map the memories to EBR
-and place, at `REGFILE_BRAM` and at `MOST_BARS_EXE_LATENCY_0`. See the
-[measurement record](../../../../docs/cpu_planning.md#configurations-tried).
+and place, at `REGFILE_BRAM` and at `MOST_BARS_EXE_LATENCY_0`. Two cuts in the shared
+library make them fit: execute's
+[shared adder, subtractor and shifter](../../../../include/pypeline/riscv/pypeline_riscv_guide.md#two-versions-of-execute)
+and the memory map's
+[one-bit handshake flags](../../../../include/pypeline/riscv/pypeline_riscv_guide.md#memory-map).
+See the [measurement record](../../../../docs/cpu_planning.md#configurations-tried).
 
 ## Checklist
 

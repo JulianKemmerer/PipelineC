@@ -56,7 +56,7 @@ assert isinstance(TEST_PIPELINE_AP.latency, int)
 
 
 # Inline registered-input/registered-output idiom around the AUTO_PIPELINE'd
-# call (what _auto_pipeline_with_io_regs builds for library code).
+# call (what auto_pipeline_with_io_regs builds for library code).
 @hw_func
 def auto_pipelined_test_pipeline(x: stream_t) -> stream_t:
     in_reg: Reg[stream_t]

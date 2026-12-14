@@ -20,8 +20,7 @@ import board.arty.rgb_led0 as rgb_led_pins
 import board.arty.switches as switch_pins
 import board.arty.usb_uart as usb_uart
 import board.arty.vga_pmod_ja_jb as vga_pins
-from cpu.run_report import run_report
-from cpu.run_report_vga import PIXEL_CLK_MHZ, report_vga
+from cpu.run_report import PIXEL_CLK_MHZ, report_vga, run_report
 from uart.uart_mac import uart_clks_per_bit
 
 # This example's modules, from the shared RISC-V example directory.

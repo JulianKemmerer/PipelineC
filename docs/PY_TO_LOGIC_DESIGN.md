@@ -1370,7 +1370,7 @@ name) — not the Python alias — to `_add_submodule_instance`, so all referenc
 canonical name when the callable itself is a factory-produced closure (`.<locals>.` in its
 `__qualname__`). Several factories instead take an *ordinary top-level function* as an
 argument and call it internally through their own closure variable — `make_stream_multi_cycle`,
-`make_stream_auto_pipeline`, and `_auto_pipeline_with_io_regs` all name that variable `func`:
+`make_stream_auto_pipeline`, and `auto_pipeline_with_io_regs` all name that variable `func`:
 
 ```python
 divider_mcp = make_stream_multi_cycle(divider, 16)   # divider: a plain top-level func

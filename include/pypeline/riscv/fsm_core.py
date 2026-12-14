@@ -1,21 +1,31 @@
 """Multi-cycle RV32I core in one function with an explicit state register.
 
-The textbook controller (Harris & Harris, section 7.4) is ported from
-include/risc-v/fsm_riscv_decl.h. See pypeline_riscv_guide.md#the-fsm-core
-and docs/cpu_planning.md#two-coding-styles.
+The textbook multi-cycle controller (Harris & Harris, section 7.4), ported from
+StreamSoC's include/risc-v/fsm_riscv_decl.h. One instruction is in flight at a time.
+The state register names the block the instruction is in (cpu_stage_t). A block that
+calls a unit (the IMEM, register file, execute or data memory) has two halves, as
+StreamSoC's FETCH_START and FETCH_END states do: START sends the unit its request,
+and END waits for the answer. `is_start` says which half the state is in.
+
+The function body runs the blocks in instruction order, each under an `if` on the
+state. The configuration's bars become waits in two ways:
+- A unit's latency: the unit answers in a later cycle, and its END waits for it.
+- A register the core builds itself (mem_front_bar, pc_register): the block sets
+  only `next_state`, so the next block starts at the next clock edge.
+Without a bar, a finishing block also sets `state`, and the next block's `if` runs
+in the same cycle: StreamSoC's "SAME CYCLE STATE TRANSITION".
+
+See pypeline_riscv_guide.md#the-fsm-core and docs/cpu_planning.md#two-coding-styles.
 """
 
 from typing import NamedTuple
 
 from pypeline import *
 
-from cpu.mem_map import AddressMap
-from cpu.mem_map_port import mem_map_rsp_t
-from cpu.mem_map_stream import mem_map_req_if_t, mem_map_resp_if_t
-from riscv.multi_cycle import make_core_units, make_mapped_core
+from cpu.mem_map import AddressMap, mem_map_req_if_t, mem_map_resp_if_t, mem_map_rsp_t
+from riscv.multi_cycle import ex_request_t, make_core_units, make_mapped_core
 from riscv.rv32i import next_pc_mux, reg_write_t, result_mux
 from riscv.stage_logic import (
-    ex_request_t,
     id_out_t,
     id_request_t,
     if_out_t,
@@ -25,6 +35,7 @@ from riscv.stage_logic import (
 from riscv.trace import RISCV_TRACE, trace_instruction, trace_trap
 
 
+# The blocks of an instruction's lines, in order (configurations.py).
 @enum
 class cpu_stage_t:
     FETCH = 0
@@ -39,8 +50,8 @@ class cpu_stage_t:
 
 @struct
 class cpu_state_t(NamedTuple):
-    stage: cpu_stage_t
-    is_start: uint1_t
+    stage: cpu_stage_t  # the block the instruction is in
+    is_start: uint1_t  # 1 before a unit's request is accepted, 0 while waiting
 
 
 @struct
@@ -79,8 +90,8 @@ def make_rv32i_fsm_core(
     def fsm_core(
         mem_map_req_if: mem_map_req_if_t.fb_t, mem_map_resp_if: mem_map_resp_if_t.fwd_t
     ) -> riscv_fsm_out_t:
-        # Hold the instruction's context across waits. Same-cycle blocks read
-        # updates as they are made, while next_state keeps the state for the edge.
+        # The state, the PC, and what each block leaves for the later ones, held
+        # across the cycles the instruction takes.
         state: Reg[cpu_state_t] = cpu_state_t(cpu_stage_t.FETCH, is_start=1)
         pc: Reg[uint32_t] = reset_vector
         fetch_fault: Reg[uint1_t]
@@ -92,17 +103,22 @@ def make_rv32i_fsm_core(
         mem_result: Reg[mem_answer_t]
         device_halt: Reg[uint1_t]
         halted: Reg[uint1_t]
+        # The state at the next clock edge. A block that hands over without a bar
+        # also updates `state`, so the next block's `if` below runs this cycle.
         next_state = state
         rv: riscv_fsm_out_t
         rv.pc = pc
 
-        # Requests that flow back from a later block, carried as plain streams.
+        # The IMEM and the register file's write port are called here, every cycle,
+        # but their requests come from blocks further down: FETCH's START, after
+        # NEXT_PC, sends the next PC, and NEXT_PC writes rd. Feedback carries them up.
         imem_req: Feedback[imem.p0_req_if_t.stream_t]
         rf_write: Feedback[regs.p2_req_if_t.stream_t]
         rom_read = imem(
             imem.p0_req_if_t.fwd_t(imem_req), imem.p0_resp_if_t.fb_t(ready=1)
         )
         rom_answer = rom_read.p0_resp_if.stream
+        # FETCH, END: take the instruction when the IMEM answers.
         fetch_taken = (
             (state.stage == cpu_stage_t.FETCH) & ~state.is_start & rom_answer.valid
         )
@@ -111,11 +127,12 @@ def make_rv32i_fsm_core(
             next_state = cpu_state_t(cpu_stage_t.DECODE, is_start=0)
             state = next_state
 
-        # Decode, then issue the two register reads together.
+        # DECODE: the control signals and the immediate, in the fetch's last cycle.
         if state.stage == cpu_stage_t.DECODE:
             id_request = stages.id_request(fetched.pc, fetched.instr)
             next_state = cpu_state_t(cpu_stage_t.REG_RD, is_start=1)
             state = next_state
+        # REG_RD, START: send rs1 and rs2 to the register file's two read ports.
         reading_regs = (state.stage == cpu_stage_t.REG_RD) & state.is_start
         regs_out = regs(
             regs.p0_req_if_t.fwd_t(
@@ -136,6 +153,8 @@ def make_rv32i_fsm_core(
         if reading_regs & regs_out.p0_req_if.ready & regs_out.p1_req_if.ready:
             next_state = cpu_state_t(cpu_stage_t.REG_RD, is_start=0)
             state = next_state
+        # REG_RD, END: take both values, in the same cycle from a register file in
+        # LUTs or flip-flops, or a cycle later from block RAM.
         rs1 = regs_out.p0_resp_if.stream
         rs2 = regs_out.p1_resp_if.stream
         regs_taken = (
@@ -149,7 +168,8 @@ def make_rv32i_fsm_core(
             next_state = cpu_state_t(cpu_stage_t.EXE, is_start=1)
             state = next_state
 
-        # Execute may answer in the launch cycle or after its pipeline registers.
+        # EXE, START: send the instruction to execute. It answers in the same cycle
+        # when combinational, or after its input, pipeline and output registers.
         executing = (state.stage == cpu_stage_t.EXE) & state.is_start
         decoded = id_out.decoded
         ex_req = ex_request_t(
@@ -169,6 +189,8 @@ def make_rv32i_fsm_core(
         if executing & ex_out.req_if.ready:
             next_state = cpu_state_t(cpu_stage_t.EXE, is_start=0)
             state = next_state
+        # EXE, END: take the result. A load or store goes on to MEM, a cycle later
+        # with a register in front of the data memory; the rest go to WRITE_BACK.
         ex_answer = ex_out.resp_if.stream
         ex_taken = (state.stage == cpu_stage_t.EXE) & ~state.is_start & ex_answer.valid
         if ex_taken:
@@ -183,7 +205,8 @@ def make_rv32i_fsm_core(
                 next_state = cpu_state_t(cpu_stage_t.WRITE_BACK, is_start=0)
                 state = next_state
 
-        # Start a RAM or device access. Faults known here finish without a transfer.
+        # MEM, START: send the load or store to the data RAM or the device port. A
+        # misaligned or unmapped access is a fault known here: it skips the transfer.
         ram_req: dmem.p0_req_if_t.stream_t
         device_req: mem_map_req_if_t.stream_t
         if (state.stage == cpu_stage_t.MEM) & state.is_start:
@@ -222,7 +245,7 @@ def make_rv32i_fsm_core(
             next_state = cpu_state_t(cpu_stage_t.MEM, is_start=0)
             state = next_state
 
-        # Both reads and writes wait for the selected unit's answer.
+        # MEM, END: loads and stores both wait for the selected unit's answer.
         ram_answer = ram_out.p0_resp_if.stream
         device_answer = mem_map_resp_if.stream
         waiting_mem = (state.stage == cpu_stage_t.MEM) & ~state.is_start
@@ -242,7 +265,7 @@ def make_rv32i_fsm_core(
             next_state = cpu_state_t(cpu_stage_t.WRITE_BACK, is_start=0)
             state = next_state
 
-        # Form the candidates, then let the trap unit decide once.
+        # WRITE_BACK: the register write and the next PC, before any trap.
         rd_write: reg_write_t
         next_pc: uint32_t
         if state.stage == cpu_stage_t.WRITE_BACK:
@@ -254,6 +277,8 @@ def make_rv32i_fsm_core(
             next_pc = next_pc_mux(decoded, alu_result, fetched.pc_plus4)
             next_state = cpu_state_t(cpu_stage_t.TRAP, is_start=0)
             state = next_state
+        # TRAP: the trap unit runs every cycle and acts only in this block, once per
+        # instruction, where it can replace the register write and the next PC.
         in_trap = state.stage == cpu_stage_t.TRAP
         if in_trap:
             next_state = cpu_state_t(cpu_stage_t.NEXT_PC, is_start=0)
@@ -272,7 +297,8 @@ def make_rv32i_fsm_core(
                 in_trap,
             )
 
-        # Resolve, commit the final register write, and redirect or halt.
+        # NEXT_PC: resolve the instruction. Write rd, then load the next PC or halt.
+        # With a PC register, the next fetch starts at the next clock edge.
         idle_rf_write: regs.p2_req_if_t.stream_t
         rf_write = idle_rf_write
         if state.stage == cpu_stage_t.NEXT_PC:
@@ -314,7 +340,8 @@ def make_rv32i_fsm_core(
                     state = next_state
         rv.halt = halted
 
-        # With no PC bar, launch the next fetch in the resolving cycle itself.
+        # FETCH, START: send the PC to the IMEM. Without a PC register, this is the
+        # resolving cycle itself.
         idle_imem_req: imem.p0_req_if_t.stream_t
         imem_req = idle_imem_req
         if (state.stage == cpu_stage_t.FETCH) & state.is_start & ~halted:
@@ -326,7 +353,8 @@ def make_rv32i_fsm_core(
             if rom_read.p0_req_if.ready:
                 next_state = cpu_state_t(cpu_stage_t.FETCH, is_start=0)
 
-        # All answer ports are ready. An answer must belong to its waiting END block.
+        # Every answer port is always ready, so an answer must come while its END
+        # block waits for it.
         sim_assert(
             ~rom_answer.valid | fetch_taken, "unexpected instruction memory answer"
         )

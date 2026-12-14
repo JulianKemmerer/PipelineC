@@ -15,8 +15,7 @@ from pypeline import *
 # Pypeline libraries
 import board.pico_ice.rgb_led as led_pins
 import board.pico_ice.uart as uart_pins
-from cpu.run_report import run_report
-from cpu.run_report_uart import make_report_uart
+from cpu.run_report import make_report_uart, run_report
 from uart.uart_mac import uart_clks_per_bit
 
 # This example's modules, from the shared RISC-V example directory.

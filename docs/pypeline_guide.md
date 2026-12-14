@@ -3086,6 +3086,11 @@ around the call count separately. `func` must be a `@hw_func`. In simulation, `M
 runs `func(x)` delayed by `.latency` cycles, so with `.latency` 0 it behaves as an untagged
 call.
 
+`auto_pipeline_with_io_regs(func, has_input_reg, has_output_reg)` builds the tag with an
+optional register before and after the call, and returns a function to call in its
+place. Its `.auto_pipeline` is the tag, whose `.latency` leaves out those two registers.
+It takes the tag's latency arguments and `name=`, described below.
+
 #### Controlling the latency: `latency=`, `start_latency=`, `max_latency=`
 
 By default timing-driven implementation decides how many registers a call site gets,

@@ -32,7 +32,7 @@ from pypeline import (
     MAIN,
     NamedTuple,
     Reg,
-    _auto_pipeline_with_io_regs,
+    auto_pipeline_with_io_regs,
     hw_func,
     sim_assert,
     sim_finish,
@@ -68,7 +68,7 @@ def heavy_stream(x: ap_stream_t) -> ap_stream_t:
     return rv
 
 
-AP_FUNC = _auto_pipeline_with_io_regs(
+AP_FUNC = auto_pipeline_with_io_regs(
     heavy_stream, has_input_reg=True, has_output_reg=True
 )
 AP_CALL = AP_FUNC.auto_pipeline

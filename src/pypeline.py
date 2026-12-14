@@ -4436,7 +4436,7 @@ class AUTO_PIPELINE:
 
     def __repr__(self):
         # AUTO_PIPELINE objects get captured in factory closures (e.g.
-        # _auto_pipeline_with_io_regs), and closure cell reprs can feed the
+        # auto_pipeline_with_io_regs), and closure cell reprs can feed the
         # canonical entity-name hashing in PY_TO_LOGIC. That makes two
         # properties load-bearing here:
         #   - deterministic (no memory address): an address-bearing default
@@ -4477,7 +4477,7 @@ class AUTO_PIPELINE:
         return f"AUTO_PIPELINE({inner}{config})"
 
 
-def _auto_pipeline_with_io_regs(
+def auto_pipeline_with_io_regs(
     func,
     has_input_reg: bool,
     has_output_reg: bool,
@@ -4487,9 +4487,11 @@ def _auto_pipeline_with_io_regs(
     max_latency=None,
     name=None,
 ):
-    """Internal helper: AUTO_PIPELINE(func) plus optional unconditional
-    every-cycle Reg[T] input/output boundary registers around the call
-    (the registered-input/registered-output idiom).
+    """AUTO_PIPELINE(func) plus optional unconditional every-cycle Reg[T]
+    input/output boundary registers around the call (the
+    registered-input/registered-output idiom). Library blocks that offer
+    boundary registers build their cores with it: make_stream_auto_pipeline,
+    the DSP filters and the RISC-V execute unit.
 
     latency= / start_latency= / max_latency= / name= are forwarded unchanged
     to the AUTO_PIPELINE(func, ...) constructed here (see AUTO_PIPELINE), so

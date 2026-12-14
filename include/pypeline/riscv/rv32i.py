@@ -27,6 +27,9 @@ from typing import NamedTuple
 
 from pypeline import *
 
+# A `case` compares with a dotted name such as enc.FUNCT3_SLL. A bare name in a
+# case would capture the value instead, as in Python, so the cases use `enc.`
+# (docs/pypeline_guide.md#match--ifelif-chain).
 from riscv import encoding as enc
 from riscv.encoding import (
     FUNCT3_LB,
@@ -238,8 +241,11 @@ def execute(
     A branch compares rs1 with rs2 here and returns its target if taken and
     PC + 4 if not, so `pc_src` can select the result for every branch.
 
-    Each instruction has an operator of its own here. The cores call
-    `execute_shared_units`, which computes the same results in fewer cells.
+    Each instruction has an operator of its own here, as the ISA manual lists
+    them: separate adders, comparators and shifters for the register and
+    immediate forms, and a comparator for each branch. No core calls it. The
+    cores call `execute_shared_units`, which computes the same results in fewer
+    cells (pypeline_riscv_guide.md#the-datapath).
     """
     result: uint32_t = 0
     # The same register bits read as two's-complement numbers, for SLT,
@@ -359,7 +365,12 @@ def execute_shared_units(
     and one shifter. Their second operand, SrcB, is rs2 for OP and BRANCH and
     the immediate for the rest. The subtractor's sign answers every less-than,
     signed or unsigned, so only BEQ and BNE compare for equality on their own.
+    A left shift is a right shift of the bit-reversed value, so SLL, SRL and SRA
+    share one shifter: the reversal is wiring, and only its muxes cost cells.
+
     `execute` computes the same results with an operator for each instruction.
+    Sharing the units is the larger of the two cuts that let both multi-cycle
+    cores fit the pico-ice (pypeline_riscv_guide.md#the-datapath).
     """
     result: uint32_t = 0
     imm_bits: uint32_t = imm

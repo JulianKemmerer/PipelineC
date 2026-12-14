@@ -9,7 +9,7 @@ the core, its devices and the VGA output all run on it.
 Each program is its own bitstream, because the firmware is in the memories' contents.
 After a program halts, the board shows its
 [run report](../../../../include/pypeline/cpu/run_report.py) on RGB LED 0 and a monitor
-([VGA display](../../../../include/pypeline/cpu/run_report_vga.py)):
+([VGA display](../../../../include/pypeline/cpu/run_report.py)):
 
 - **RGB LED 0** is blue while the CPU runs, green after a pass (exit code 1) and red after
   any other halt.

@@ -6228,7 +6228,7 @@ class FuncElaborator:
         closures) or the function's own module-qualified identity (plain
         top-level functions, via _top_level_func_key) -- never under
         module_level_name, which is just the call-site alias text (e.g. "func"
-        for every make_stream_multi_cycle / make_stream_auto_pipeline / _auto_pipeline_with_io_regs
+        for every make_stream_multi_cycle / make_stream_auto_pipeline / auto_pipeline_with_io_regs
         wrapper) and must not be used as a table key: two different top-level
         functions reached through two differently-wrapped factories would
         otherwise collide on that shared alias.
@@ -10415,7 +10415,7 @@ def _PARSE_FILE_ONCE(py_file, resolved_part=None):
     # Absolute source file -> module_prefix, so _elaborate_live_func can compute
     # the same FuncLogicLookupTable key for a top-level function reached via a
     # closure alias (e.g. the `func` parameter inside make_stream_multi_cycle /
-    # make_stream_auto_pipeline / _auto_pipeline_with_io_regs) as Step 6/7 below use for that
+    # make_stream_auto_pipeline / auto_pipeline_with_io_regs) as Step 6/7 below use for that
     # same function reached directly, and the design diagram's file list
     # (declared in LOGIC.ParserState.__init__).
     parser_state.file_to_module_prefix = {

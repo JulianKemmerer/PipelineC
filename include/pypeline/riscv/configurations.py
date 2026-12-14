@@ -1,16 +1,80 @@
-"""Where a multi-cycle RV32I core's clock edges fall.
+"""Where a multi-cycle RV32I core's clock edges fall: its named configurations.
 
-Both multi-cycle cores read a CoreTable. Write a configuration as instruction
-lines with bars at clock edges; docs/cpu_planning.md#configurations describes the
-checks and the hardware each bar becomes. TABLES holds the parsed tables selected
-by the CORE_CONFIG parameter.
+Build a multi-cycle core with one of the CONFIGURATIONS below, for example
+`-D CORE=fsm -D CORE_CONFIG=MOST_BARS` on the example top. A configuration is written
+as instruction lines: the blocks an instruction passes through, in order, with a bar
+`|` at each clock edge. Every instruction is on the `other` line except loads and
+stores, which also pass through the data memory (MEM). parse_configuration checks the
+lines and turns them into the CoreTable both cores read, and TABLES holds the table of
+each named configuration. pypeline_riscv_guide.md#cores-and-configurations lists the
+cycles each takes and the hardware each bar becomes; docs/cpu_planning.md#configurations
+gives the checks and their reasons.
 """
 
 from dataclasses import dataclass
 
 
+# Instruction lines for each named configuration. Add an entry to make a new name
+# for -D CORE_CONFIG.
+CONFIGURATIONS = {
+    # The register file in LUTs or flip-flops, read in decode's cycle: the fewest bars.
+    "REGFILE_COMB": (
+        "other:       $start FETCH$start | FETCH$end DECODE REG_RD$start REG_RD$end EXE$start EXE$end WRITE_BACK TRAP NEXT_PC $end\n"
+        "load, store: $start FETCH$start | FETCH$end DECODE REG_RD$start REG_RD$end EXE$start EXE$end MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC $end"
+    ),
+    # The register file in block RAM, which reads on a clock edge. The default.
+    "REGFILE_BRAM": (
+        "other:       $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start EXE$end WRITE_BACK TRAP NEXT_PC $end\n"
+        "load, store: $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start EXE$end MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC $end"
+    ),
+    # REGFILE_BRAM with one pipeline register inside execute.
+    "EXE_LATENCY_1": (
+        "other:       $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start | EXE$end WRITE_BACK TRAP NEXT_PC $end\n"
+        "load, store: $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start | EXE$end MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC $end"
+    ),
+    # REGFILE_BRAM with two pipeline registers inside execute.
+    "EXE_LATENCY_2": (
+        "other:       $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start | | EXE$end WRITE_BACK TRAP NEXT_PC $end\n"
+        "load, store: $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start | | EXE$end MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC $end"
+    ),
+    # REGFILE_BRAM with an output register on the IMEM, register file and data memory.
+    "MEM_OUT_REGS": (
+        "other:       $start FETCH$start | | FETCH$end DECODE REG_RD$start | | REG_RD$end EXE$start EXE$end WRITE_BACK TRAP NEXT_PC $end\n"
+        "load, store: $start FETCH$start | | FETCH$end DECODE REG_RD$start | | REG_RD$end EXE$start EXE$end MEM$start | | MEM$end WRITE_BACK TRAP NEXT_PC $end"
+    ),
+    # REGFILE_BRAM with a register in front of the data memory, on loads and stores.
+    "DMEM_FRONT_REG": (
+        "other:       $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start EXE$end WRITE_BACK TRAP NEXT_PC $end\n"
+        "load, store: $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start EXE$end | MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC $end"
+    ),
+    # StreamSoC's core without its execute registers: REGFILE_BRAM and a PC register.
+    "STREAMSOC_COMB_EXE": (
+        "other:       $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start EXE$end WRITE_BACK TRAP NEXT_PC | $end\n"
+        "load, store: $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start EXE$end MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC | $end"
+    ),
+    # StreamSoC's core: registers before and after execute, and a PC register.
+    "STREAMSOC": (
+        "other:       $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end | EXE$start EXE$end | WRITE_BACK TRAP NEXT_PC | $end\n"
+        "load, store: $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end | EXE$start EXE$end | MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC | $end"
+    ),
+    # STREAMSOC with two pipeline registers inside execute and an output register on
+    # each memory: a bar at every place the cores build one.
+    "MOST_BARS": (
+        "other:       $start FETCH$start | | FETCH$end DECODE REG_RD$start | | REG_RD$end | EXE$start | | EXE$end | WRITE_BACK TRAP NEXT_PC | $end\n"
+        "load, store: $start FETCH$start | | FETCH$end DECODE REG_RD$start | | REG_RD$end | EXE$start | | EXE$end | MEM$start | | MEM$end WRITE_BACK TRAP NEXT_PC | $end"
+    ),
+    # MOST_BARS with no bars inside execute, which the pico-ice can build (#446).
+    "MOST_BARS_EXE_LATENCY_0": (
+        "other:       $start FETCH$start | | FETCH$end DECODE REG_RD$start | | REG_RD$end | EXE$start EXE$end | WRITE_BACK TRAP NEXT_PC | $end\n"
+        "load, store: $start FETCH$start | | FETCH$end DECODE REG_RD$start | | REG_RD$end | EXE$start EXE$end | MEM$start | | MEM$end WRITE_BACK TRAP NEXT_PC | $end"
+    ),
+}
+
+
 @dataclass(frozen=True)
 class CoreTable:
+    """What a configuration's bars become: each unit's latency and each register."""
+
     name: str
     imem_out_regs: int  # FETCH always reads on an edge, plus these registers.
     regfile_read_latency: int  # 1 for block RAM, 0 for LUT RAM or flip-flops.
@@ -93,6 +157,7 @@ BARS_HELP = "docs/cpu_planning.md#bars-on-only-some-lines"
 
 def parse_configuration(name, text):
     """Turn instruction lines into the table read by the cores."""
+    # Join each line's continuations, and skip blank and comment lines.
     lines = []
     for raw in text.splitlines():
         raw = raw.strip()
@@ -107,6 +172,7 @@ def parse_configuration(name, text):
                 f"{name}: continuation before a class line: {' '.join(raw.split())!r}"
             )
 
+    # Check each line on its own, and count the bars between each pair of blocks.
     parsed = []
     for raw in lines:
         line = " ".join(raw.split())
@@ -166,6 +232,8 @@ def parse_configuration(name, text):
                 )
         parsed.append((kinds, counts, line))
 
+    # Check the lines against each other: one line per class, with each unit's
+    # latency the same on every line, and bars outside execute's output the same.
     by_class = {}
     for kinds, counts, line in parsed:
         for kind in kinds:
@@ -206,6 +274,8 @@ def parse_configuration(name, text):
         raise ValueError(
             f"{name}: load and store bars differ: {load_line!r}; {store_line!r}"
         )
+    # The table: one bar on the register file is its block RAM read, and the rest
+    # are output registers. Each memory's first bar is its registered read.
     regfile_bars = other[UNIT_PLACES[1]]
     exe_output = bool(other[("EXE$end", "WRITE_BACK")])
     return CoreTable(
@@ -314,60 +384,6 @@ def configuration_log(table):
     add("NEXT_PC", "$end", table.pc_register, "the PC register (pc_register)")
     return "\n".join(rows)
 
-
-# Instruction lines for each named configuration.
-CONFIGURATIONS = {
-    # Combinational register file.
-    "REGFILE_COMB": (
-        "other:       $start FETCH$start | FETCH$end DECODE REG_RD$start REG_RD$end EXE$start EXE$end WRITE_BACK TRAP NEXT_PC $end\n"
-        "load, store: $start FETCH$start | FETCH$end DECODE REG_RD$start REG_RD$end EXE$start EXE$end MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC $end"
-    ),
-    # Block RAM register file.
-    "REGFILE_BRAM": (
-        "other:       $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start EXE$end WRITE_BACK TRAP NEXT_PC $end\n"
-        "load, store: $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start EXE$end MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC $end"
-    ),
-    # One execute pipeline register.
-    "EXE_LATENCY_1": (
-        "other:       $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start | EXE$end WRITE_BACK TRAP NEXT_PC $end\n"
-        "load, store: $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start | EXE$end MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC $end"
-    ),
-    # Two execute pipeline registers.
-    "EXE_LATENCY_2": (
-        "other:       $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start | | EXE$end WRITE_BACK TRAP NEXT_PC $end\n"
-        "load, store: $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start | | EXE$end MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC $end"
-    ),
-    # An output register on each memory.
-    "MEM_OUT_REGS": (
-        "other:       $start FETCH$start | | FETCH$end DECODE REG_RD$start | | REG_RD$end EXE$start EXE$end WRITE_BACK TRAP NEXT_PC $end\n"
-        "load, store: $start FETCH$start | | FETCH$end DECODE REG_RD$start | | REG_RD$end EXE$start EXE$end MEM$start | | MEM$end WRITE_BACK TRAP NEXT_PC $end"
-    ),
-    # A register in front of the data memory.
-    "DMEM_FRONT_REG": (
-        "other:       $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start EXE$end WRITE_BACK TRAP NEXT_PC $end\n"
-        "load, store: $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start EXE$end | MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC $end"
-    ),
-    # StreamSoC with a combinational execute.
-    "STREAMSOC_COMB_EXE": (
-        "other:       $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start EXE$end WRITE_BACK TRAP NEXT_PC | $end\n"
-        "load, store: $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start EXE$end MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC | $end"
-    ),
-    # StreamSoC with N = 0.
-    "STREAMSOC": (
-        "other:       $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end | EXE$start EXE$end | WRITE_BACK TRAP NEXT_PC | $end\n"
-        "load, store: $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end | EXE$start EXE$end | MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC | $end"
-    ),
-    # StreamSoC with two execute cuts and memory output registers.
-    "MOST_BARS": (
-        "other:       $start FETCH$start | | FETCH$end DECODE REG_RD$start | | REG_RD$end | EXE$start | | EXE$end | WRITE_BACK TRAP NEXT_PC | $end\n"
-        "load, store: $start FETCH$start | | FETCH$end DECODE REG_RD$start | | REG_RD$end | EXE$start | | EXE$end | MEM$start | | MEM$end WRITE_BACK TRAP NEXT_PC | $end"
-    ),
-    # MOST_BARS with no bars inside execute, which the pico-ice can build (#446).
-    "MOST_BARS_EXE_LATENCY_0": (
-        "other:       $start FETCH$start | | FETCH$end DECODE REG_RD$start | | REG_RD$end | EXE$start EXE$end | WRITE_BACK TRAP NEXT_PC | $end\n"
-        "load, store: $start FETCH$start | | FETCH$end DECODE REG_RD$start | | REG_RD$end | EXE$start EXE$end | MEM$start | | MEM$end WRITE_BACK TRAP NEXT_PC | $end"
-    ),
-}
 
 # The parsed tables a CORE_CONFIG parameter picks from.
 TABLES = {

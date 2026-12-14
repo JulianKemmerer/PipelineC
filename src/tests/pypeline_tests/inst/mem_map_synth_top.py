@@ -1,8 +1,7 @@
 """Exercise every memory-map register device in synthesis."""
 
 from pypeline import *
-from cpu.mem_map import MemoryMap
-from cpu.mem_map_port import mem_map_req_t
+from cpu.mem_map import MemoryMap, mem_map_req_t
 
 
 @struct

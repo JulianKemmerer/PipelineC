@@ -4,7 +4,9 @@ A RISC-V CPU with instruction and data memories, memory-mapped devices and
 firmware written in C. The default core runs one RV32I instruction per clock cycle.
 Set `-D CORE=fsm` for the [FSM core](../../../include/pypeline/riscv/pypeline_riscv_guide.md#the-fsm-core)
 or `-D CORE=staged` for the [staged core](../../../include/pypeline/riscv/pypeline_riscv_guide.md#the-staged-core).
-Choose its configuration with `-D CORE_CONFIG=NAME` ([configurations](../../../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations)).
+A multi-cycle core takes a configuration, where its clock edges fall, with
+`-D CORE_CONFIG=NAME`. The default is `REGFILE_BRAM`, and the
+[guide lists them all](../../../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations).
 Build
 [`top.py`](top.py) to run this design. It exposes reset, GPIO, UART and a
 `passed` pin for simulation or synthesis. [`hardware/soc.py`](hardware/soc.py)
@@ -50,7 +52,16 @@ Read the design from the outside in:
    contains IF, ID and MEM's request and answer functions.
 4. [`rv32i.py`](../../../include/pypeline/riscv/rv32i.py): the decoder, the immediate generator, the ALU
    and the datapath's two muxes.
-5. A device and the program that uses it, such as the
+5. The multi-cycle cores, which take several clock cycles per instruction.
+   [`configurations.py`](../../../include/pypeline/riscv/configurations.py) writes each
+   named configuration as instruction lines with a bar at each clock edge.
+   [`fsm_core.py`](../../../include/pypeline/riscv/fsm_core.py) is the textbook
+   multi-cycle core, one function with a state register.
+   [`staged_core.py`](../../../include/pypeline/riscv/staged_core.py) is the same core
+   as five stage functions joined by streams.
+   [`multi_cycle.py`](../../../include/pypeline/riscv/multi_cycle.py) builds the
+   memories and execute unit that both use.
+6. A device and the program that uses it, such as the
    [population count](compute/hardware/compute_device.py) and
    [`compute.c`](compute/software/compute.c).
 
@@ -63,6 +74,7 @@ signal names, such as `reg_write`, `result_src` and `pc_src`.
 | Textbook block | Where it is |
 |---|---|
 | Program counter (PC) | `pc_register` in [`single_cycle.py`](../../../include/pypeline/riscv/single_cycle.py) |
+| Multi-cycle control unit (the main FSM) | `fsm_core` and its state register in [`fsm_core.py`](../../../include/pypeline/riscv/fsm_core.py) |
 | Instruction memory, PC + 4 adder | `imem` and `if_stage` in `single_cycle.py`, `if_request` and `if_answer` in `stage_logic.py` |
 | Instruction formats (R, I, S, B, U, J) | the docstring of [`rv32i.py`](../../../include/pypeline/riscv/rv32i.py) |
 | Control unit (main decoder) | `decode` in `rv32i.py`, which sets the control signals of `decoded_t` |
@@ -173,7 +185,7 @@ These commands use the repository copy. Substitute the path to your own
 | Checksum demo in GHDL | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --cocotb --ghdl --run all --out_dir "$OUT/ghdl"` |
 | Checksum demo on a core without traps (ECALL and EBREAK halt) | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D WITH_TRAPS=0 --out_dir "$OUT/no-traps"` |
 | ECALL through a C trap handler | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=software/traps.c --out_dir "$OUT/traps"` |
-| ECALL on the multi-cycle FSM core | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D CORE=fsm -D PROGRAM=software/traps.c --out_dir "$OUT/traps-fsm"`. Use `-D CORE=staged` and a separate output directory for the same demo on the staged core |
+| ECALL on the multi-cycle FSM core | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D CORE=fsm -D PROGRAM=software/traps.c --out_dir "$OUT/traps-fsm"`. Use `-D CORE=staged` and a separate output directory for the same demo on the staged core, and `-D CORE_CONFIG=MOST_BARS` or another [configuration](../../../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations) for other bars |
 | LED blinky in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run 160 -D PROGRAM=gpio/software/blinky.c -D BLINK_CYCLES=32 --out_dir "$OUT/blinky"` |
 | MMIO population count | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=compute/software/compute.c --out_dir "$OUT/compute"` |
 | FIFO loopback | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=fifo_loopback/software/loopback.c --out_dir "$OUT/loopback"` |

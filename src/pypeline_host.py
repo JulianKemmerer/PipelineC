@@ -680,7 +680,8 @@ _C_KEYWORDS = frozenset(
 )
 
 
-def _is_c_identifier(name):
+def is_c_identifier(name):
+    """True when name is a legal C identifier and not a C keyword."""
     return (
         bool(re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", name)) and name not in _C_KEYWORDS
     )
@@ -742,7 +743,7 @@ def c_typedefs(types):
             if _kind(record) != "struct":
                 continue
             name = record.__name__
-            if not _is_c_identifier(name):
+            if not is_c_identifier(name):
                 raise ValueError(f"invalid C struct name {name!r}")
             canonical = _bytes_type_key(record)
             if name in emitted:
@@ -752,7 +753,7 @@ def c_typedefs(types):
             emitted[name] = canonical
             lines.extend(("", "typedef struct {"))
             for field, field_t in record.__annotations__.items():
-                if not _is_c_identifier(field):
+                if not is_c_identifier(field):
                     raise ValueError(f"invalid C field {name}.{field}")
                 lines.append(f"    {_c_declaration(field_t, field)};")
             lines.append(f"}} {name};")

@@ -71,7 +71,9 @@ def test_physical_environment_tests_fit():
 def test_physical_environment_mailbox_has_its_own_segment():
     with tempfile.TemporaryDirectory() as tmp:
         layout = AddressMap(imem_base=0x4000, imem_size=4096, tohost=0x80000040)
-        with mock.patch.object(firmware, "_image", wraps=firmware._image) as image:
+        with mock.patch.object(
+            firmware, "elf_image", wraps=firmware.elf_image
+        ) as image:
             _build(
                 sources=[RISCV_TESTS_DIR / "isa/rv32ui/add.S"],
                 layout=layout,
@@ -318,7 +320,7 @@ def test_linker_symbols_and_dmem_sections():
         nm = subprocess.check_output(
             [str(gcc), "-print-prog-name=nm"], text=True
         ).strip()
-        build_image = firmware._image
+        build_image = firmware.elf_image
         symbols = {}
 
         def inspect(data, windows, symbol):
@@ -339,7 +341,7 @@ def test_linker_symbols_and_dmem_sections():
             mmio_base=0x8000,
             tohost=0x8010,
         )
-        with mock.patch.object(firmware, "_image", inspect):
+        with mock.patch.object(firmware, "elf_image", inspect):
             fw = _build(sources=(source,), layout=layout)
         assert (
             symbols["_bootstrap"] == layout.imem_base

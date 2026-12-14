@@ -1,7 +1,19 @@
 """Multi-cycle RV32I core with five stage functions wired by an interface function.
 
-Each stage holds the instruction for its own bars. The stages' valid bits encode
-the controller state one-hot, with no explicit state register in the source.
+The textbook's five stages as separate hardware functions, joined in a ring by
+valid/ready streams: fetch, decode, execute, memory and write_back, which sends the
+next PC back to fetch. One instruction is in flight, so one stage at a time holds
+it. The stages' valid bits encode the controller state one-hot, with no explicit
+state register in the source (fsm_core.py has one).
+
+make_stage builds the four stages that use a unit: fetch the IMEM, decode the
+register file's two reads, execute the execute unit, and memory the data RAM or the
+device port. Each holds its instruction, sends the unit a request (START) and passes
+the instruction on when the answer comes (END). The configuration's bars become the
+units' latencies, and two waits: with a PC register, fetch waits an edge before it
+sends the next PC; with a register in front of the data memory, memory waits an edge
+before it sends a load or store.
+
 See pypeline_riscv_guide.md#the-staged-core and docs/cpu_planning.md#two-coding-styles.
 """
 
@@ -9,19 +21,18 @@ from typing import NamedTuple
 
 from pypeline import *
 
-from cpu.mem_map import AddressMap
-from cpu.mem_map_port import mem_map_req_t
-from cpu.mem_map_stream import (
+from cpu.mem_map import (
+    AddressMap,
     mem_map_req_if_t,
+    mem_map_req_t,
     mem_map_resp_if_t,
     mem_map_stream_resp_t,
 )
 from interface import interface
 from interface_func import make_hw_func_from_interface_func
-from riscv.multi_cycle import make_core_units, make_mapped_core
+from riscv.multi_cycle import ex_request_t, make_core_units, make_mapped_core
 from riscv.rv32i import next_pc_mux, reg_write_t, result_mux
 from riscv.stage_logic import (
-    ex_request_t,
     id_out_t,
     id_request_t,
     if_out_t,
@@ -31,6 +42,7 @@ from riscv.trace import RISCV_TRACE, trace_instruction, trace_trap
 from stream import make_stream_interface
 
 
+# Each stage's context: what the instruction carries into it from earlier stages.
 @struct
 class decode_ctx_t(NamedTuple):
     fetched: if_out_t
@@ -59,6 +71,7 @@ class wb_ctx_t(NamedTuple):
     device_halt: uint1_t
 
 
+# Decode's request and answer, both of the register file's reads at once.
 @struct
 class reg_read_req_t(NamedTuple):
     rs1: uint5_t
@@ -71,12 +84,14 @@ class reg_read_resp_t(NamedTuple):
     read_data2: uint32_t
 
 
+# Memory's answer, from the data RAM or from the device port.
 @struct
 class mem_unit_resp_t(NamedTuple):
     ram_data: uint32_t
     device: mem_map_stream_resp_t
 
 
+# The core's ports: the device port's request and answer streams, and its status.
 @interface
 class staged_core_if_t(NamedTuple):
     mem_map_req_if: mem_map_req_if_t
@@ -258,8 +273,9 @@ def make_rv32i_staged_core(
     mem_req_if_t = make_stream_interface(mem_unit_req_t)
     mem_resp_if_t = make_stream_interface(mem_unit_resp_t)
 
-    # Fetch keeps the PC through the resolve cycle. A PC bar delays new PCs,
-    # while the reset vector is already held when reset releases.
+    # Fetch: hold the PC, read the IMEM, and pass the instruction to decode. Fetch
+    # keeps the PC through the resolve cycle. A PC bar delays new PCs, while the
+    # reset vector is already held when reset releases.
     @hw_func
     def fetch_req(pc: uint32_t) -> imem.p0_req_if_t.stream_t:
         request = stages.if_request(pc)
@@ -271,7 +287,7 @@ def make_rv32i_staged_core(
         return stages.if_answer(pc, request.fetch_fault, answer.rd_data)
 
     @hw_func
-    def fetch_bar(_pc: uint32_t) -> uint1_t:
+    def fetch_bar(pc: uint32_t) -> uint1_t:
         return 1
 
     # The next PC can arrive as fetch passes its instruction on; IMEM's
@@ -289,7 +305,8 @@ def make_rv32i_staged_core(
         overlap=True,
     )
 
-    # Decode before holding so the registered read's END starts from registers.
+    # Decode: the control signals and the immediate, then the register reads.
+    # Decoding before the hold lets the registered read's END start from registers.
     @hw_func
     def decode_start(fetched: if_out_t) -> decode_ctx_t:
         return decode_ctx_t(fetched, stages.id_request(fetched.pc, fetched.instr))
@@ -314,7 +331,8 @@ def make_rv32i_staged_core(
         start=decode_start,
     )
 
-    # Execute's boundary registers and pipeline delay its answer's valid.
+    # Execute: the execute unit computes the result. Its input, pipeline and output
+    # registers delay the answer's valid.
     @hw_func
     def exe_req(ctx: ex_ctx_t) -> execute_unit.req_if_t.stream_t:
         request = ex_request_t(
@@ -340,7 +358,8 @@ def make_rv32i_staged_core(
         exe_finish,
     )
 
-    # Memory skips the unit for other instructions and faults known at START.
+    # Memory: a load or store reads or writes the data RAM or a device. Other
+    # instructions, and faults known at START, skip the unit.
     @hw_func
     def mem_bar(ctx: mem_ctx_t) -> uint1_t:
         return ctx.id_out.decoded.mem_read | ctx.id_out.decoded.mem_write
@@ -484,6 +503,8 @@ def make_rv32i_staged_core(
         sim_assert(~(ram.valid & device.valid), "RAM and device answered together")
         return rv
 
+    # Write-back: WRITE_BACK, TRAP and NEXT_PC in one cycle. It resolves the
+    # instruction, writes rd and sends the next PC to fetch.
     @struct
     class write_back_out_t(NamedTuple):
         in_if: completed_if_t.fb_t
@@ -572,6 +593,7 @@ def make_rv32i_staged_core(
                     trace_trap(trap_out)
         return rv
 
+    # The register file answers each write. Nothing waits for it, so take it.
     @struct
     class write_answer_sink_out_t(NamedTuple):
         answer_if: regs.p2_resp_if_t.fb_t
@@ -584,6 +606,7 @@ def make_rv32i_staged_core(
         rv.answer_if.ready = 1
         return rv
 
+    # Connect the stages, the units and the adapters: the core's block diagram.
     def staged_core_wiring(mem_map_resp_if: mem_map_resp_if_t) -> staged_core_if_t:
         # Fetch and IMEM. Write-back sends the next PC.
         f = fetch(in_if=wb.next_pc_if, resp_if=rom.p0_resp_if)

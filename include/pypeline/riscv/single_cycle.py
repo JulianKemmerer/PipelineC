@@ -8,7 +8,7 @@ cycle runs one instruction through all of them:
     PC   pc_register  the PC and the halt flag, updated at the clock edge
     IF   if_stage     read the instruction at the PC, and add 4 to the PC
     ID   id_stage     decode (control unit), imm_gen, and read rs1 and rs2
-    EX   ex_stage     execute (ALU and branch compare), and the next-PC mux
+    EX   ex_stage     execute_shared_units (ALU and branch compare), the next-PC mux
     MEM  mem_stage    load or store through the data RAM or a device
     WB   wb_stage     the result mux; rd is written at the clock edge
 
@@ -25,8 +25,7 @@ from typing import NamedTuple
 from pypeline import *
 
 from ram import make_ram
-from cpu.mem_map import AddressMap
-from cpu.mem_map_port import mem_map_req_t, mem_map_rsp_t
+from cpu.mem_map import AddressMap, mem_map_req_t, mem_map_rsp_t
 from riscv.rv32i import (
     decoded_t,
     execute_shared_units,

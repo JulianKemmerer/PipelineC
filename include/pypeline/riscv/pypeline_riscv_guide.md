@@ -34,21 +34,45 @@ function that `make_rv32i_stage_logic` builds for a layout, trap option and memo
 index types. The functions in [`stage_logic.py`](stage_logic.py) work regardless of
 when the memory answers, and `rd_write_enable` holds the register file's write rule.
 
-For a core with a pipelined Execute stage, `ex_request_t` groups
-`execute_shared_units`'s arguments and `ex_unit` computes the result. [`make_pipelined_unit`](pipelined_unit.py)
-gives the unit request and answer stream ports. The request port's `ready` is
-always 1, and the result arrives `input_reg + latency + output_reg` cycles after
-the request. The consumer takes every result in the cycle it appears.
+The multi-cycle cores call execute through [`multi_cycle.py`](multi_cycle.py):
+`ex_request_t` groups `execute_shared_units`'s arguments, `ex_unit` computes the
+result, and `make_pipelined_unit` gives the unit request and answer stream ports. The
+request port's `ready` is always 1, and the result arrives
+`input_reg + latency + output_reg` cycles after the request. The consumer takes every
+result in the cycle it appears.
 [`AUTO_PIPELINE` backpressure is tracked in #122](../../../docs/issues_inventory.md#issue-122).
 
 The book figures decide a branch with the ALU's Zero flag and a separate
-target adder. Here `execute_shared_units` compares the registers itself and returns the
+target adder. Here execute compares the registers itself and returns the
 branch's next PC, target or PC + 4, so `pc_src` is set for every branch and
-jump. As in the books' ALU, the instructions share one adder, one subtractor and one
-shifter: the subtractor's sign answers every less-than, signed or unsigned, and a left
-shift is a right shift of the bit-reversed value. `execute` computes the same results
-with an operator for each instruction, and no core calls it. Loads and stores also
-handle bytes and halfwords, which the book figures leave out.
+jump. Loads and stores also handle bytes and halfwords, which the book figures leave
+out.
+
+### Two versions of execute
+
+[`rv32i.py`](rv32i.py) has two functions for execute, with the same arguments and the
+same result for every instruction:
+
+- **`execute`** gives each instruction an operator of its own, as the ISA manual lists
+  them: separate adders, comparators and shifters for the register and immediate
+  forms, and a comparator for each branch. It is the easier one to check against the
+  specification. No core calls it.
+- **`execute_shared_units`** is the one all three cores call. As in the books' ALU,
+  the instructions share one adder, one subtractor and one shifter, and the second
+  operand, SrcB, is rs2 or the immediate. The subtractor works in 33 bits, with both
+  operands sign-extended for a signed comparison and zero-extended for an unsigned
+  one, so its top bit answers every less-than and its low 32 bits are SUB's result. A
+  left shift is a right shift of the bit-reversed value: SLL, SRL and SRA share one
+  shifter, and the reversal costs only wiring and its muxes. Only BEQ and BNE keep a
+  comparator of their own.
+
+The shared version exists to save logic. With `execute`, neither multi-cycle core fit
+the pico-ice's iCE40 UP5K. Sharing the units is the larger of the two cuts that make
+both fit; the other is the memory map's
+[one-bit handshake flags](#memory-map). Both cuts also shrink the Arty builds. The
+[measurements](../../../docs/cpu_planning.md#regfile_bram) give the logic cells and
+flip-flops each cut saves. To compare the two, call `execute` in `ex_unit` and in the
+single-cycle core's `ex_stage`.
 
 In [the RV32I decoder](rv32i.py), `match rv.opcode` selects an instruction
 family using the [seven-bit opcode encodings](encoding.py). The subject is
@@ -189,6 +213,15 @@ Add `-D WITH_TRAPS=0` to export the view without traps.
 
 ## The FSM core
 
+The textbook multi-cycle core (Harris & Harris, section 7.4) in one function, ported
+from StreamSoC's C core, [`fsm_riscv_decl.h`](../../risc-v/fsm_riscv_decl.h). One
+instruction is in flight at a time, and a state register names the block it is in:
+`FETCH`, `DECODE`, `REG_RD`, `EXE`, `MEM`, `WRITE_BACK`, `TRAP` or `NEXT_PC`. The
+function runs the blocks in that order, each under an `if` on the state. A block that
+calls a unit has a START half, which sends the request, and an END half, which waits
+for the answer, as StreamSoC's `FETCH_START` and `FETCH_END` states do. Where the
+configuration has no bar after a block, the next block runs in the same clock cycle.
+
 [`make_rv32i_fsm_core`](fsm_core.py) takes the initial instruction and data words,
 a [`CoreTable`](configurations.py), and the same layout, trap and map options as the
 single-cycle factory. The example defaults to `REGFILE_BRAM` with registered-read memories
@@ -207,6 +240,12 @@ See [Two coding styles](../../../docs/cpu_planning.md#two-coding-styles).
 
 ## The staged core
 
+The same core as five stage functions joined in a ring by valid/ready streams: fetch,
+decode, execute, memory and write-back, which sends the next PC back to fetch. There
+is no state register in the source: the stage that holds the instruction is the
+state, and the stages' valid bits encode it one-hot. Each stage reads like one column
+of the textbook's pipelined datapath, though only one instruction is in flight.
+
 [`make_rv32i_staged_core`](staged_core.py) takes the same `CoreTable` and options
 as the FSM factory, and builds the same units from [`multi_cycle.py`](multi_cycle.py).
 `make_stage` supplies the hold and request/answer handshakes for fetch, decode,
@@ -221,29 +260,36 @@ An interface function wires the five stages. Decode uses a two-read adapter and
 memory uses a RAM/device adapter. A sink consumes the register file's write
 answers. The device port, map wrapper, mailbox, trace and `pc` have the
 [behavior described for the FSM core](#the-fsm-core).
-See [Two coding styles](../../../docs/cpu_planning.md#two-coding-styles).
+See [Two coding styles](../../../docs/cpu_planning.md#two-coding-styles), and
+[Comparing the styles](../../../docs/cpu_planning.md#comparing-the-styles) for their
+measurements.
 
 ## Cores and configurations
 
-[`make_rv32i_core`](cores.py) selects a core by name from `CORES`. The
-single-cycle core ignores the table; the multi-cycle cores use one from
-[`TABLES`](configurations.py). The counts below assume each unit answers at
+[`make_rv32i_core`](cores.py) builds a core by its name in `CORES`: `single_cycle`,
+`fsm` or `staged`. A multi-cycle core also takes a configuration: where its clock
+edges fall, which sets the cycles each instruction takes and the longest path between
+two registers. The single-cycle core has no configuration and ignores the table. On
+the example top, try `-D CORE=staged -D CORE_CONFIG=MOST_BARS`.
+
+These are the named configurations in [`CONFIGURATIONS`](configurations.py), with the
+cycles an instruction takes. The counts assume each unit answers at
 its fixed latency, including the data memory for load and store. The example map
 answers one cycle after it accepts a device request, independent of the data memory
 output registers. A device can answer sooner or stall longer.
 
-| Name | Configuration | Other | Load, store |
+| Name | Configuration | Cycles, other instructions | Cycles, loads and stores |
 |---|---|---:|---:|
-| `REGFILE_COMB` | Combinational register file | 1 | 2 |
-| `REGFILE_BRAM` | Register file in block RAM | 2 | 3 |
-| `EXE_LATENCY_1` | One execute pipeline register | 3 | 4 |
-| `EXE_LATENCY_2` | Two execute pipeline registers | 4 | 5 |
-| `MEM_OUT_REGS` | Output register on each memory | 4 | 6 |
-| `DMEM_FRONT_REG` | Register before the data memory | 2 | 4 |
-| `STREAMSOC_COMB_EXE` | PC register with combinational execute | 3 | 4 |
-| `STREAMSOC` | PC and execute boundary registers | 5 | 6 |
-| `MOST_BARS` | StreamSoC, two execute cuts and memory output registers | 9 | 11 |
-| `MOST_BARS_EXE_LATENCY_0` | `MOST_BARS` without the execute cuts, for the pico-ice | 7 | 9 |
+| `REGFILE_COMB` | Register file in LUTs or flip-flops, read in decode's cycle | 1 | 2 |
+| `REGFILE_BRAM` | Register file in block RAM. The default | 2 | 3 |
+| `EXE_LATENCY_1` | `REGFILE_BRAM` with one pipeline register inside execute | 3 | 4 |
+| `EXE_LATENCY_2` | `REGFILE_BRAM` with two pipeline registers inside execute | 4 | 5 |
+| `MEM_OUT_REGS` | `REGFILE_BRAM` with an output register on each memory | 4 | 6 |
+| `DMEM_FRONT_REG` | `REGFILE_BRAM` with a register before the data memory | 2 | 4 |
+| `STREAMSOC_COMB_EXE` | StreamSoC's core without its execute registers: `REGFILE_BRAM` and a PC register | 3 | 4 |
+| `STREAMSOC` | StreamSoC's core: registers before and after execute, and a PC register | 5 | 6 |
+| `MOST_BARS` | `STREAMSOC` with two pipeline registers inside execute and an output register on each memory | 9 | 11 |
+| `MOST_BARS_EXE_LATENCY_0` | `MOST_BARS` without the bars inside execute, for the pico-ice | 7 | 9 |
 
 Every top importing the example SoC accepts `-D CORE_CONFIG=NAME`, defaulting
 to `REGFILE_BRAM`. A non-default configuration requires `-D CORE=fsm` or
@@ -353,7 +399,7 @@ constructing a core with its own devices. The core joins the map to MEM's
 request and response port with `Feedback`. For the single-cycle core the map
 answers the current instruction's load and fault check in the same cycle,
 and its halt request reaches the PC without adding a clock cycle. Both
-multi-cycle cores use [`make_mem_map_stream`](../cpu/mem_map_stream.py), which returns the
+multi-cycle cores use [`make_mem_map_stream`](../cpu/mem_map.py), which returns the
 claim, data and halt one cycle after accepting the access.
 
 The core's `mem_map_inputs` argument has type `mem_map.inputs_t`. Its result
@@ -404,11 +450,11 @@ When the caller connects the devices itself, omit `mem_map=`. The single-cycle c
 joins it to a device or map in the same cycle with `Feedback`, as the core
 does with its own map.
 The fixed request and response types are `mem_map_req_t` and `mem_map_rsp_t`
-in `cpu.mem_map_port`. The legacy PipelineC names are
+in `cpu.mem_map`. The legacy PipelineC names are
 `riscv_mem_map_mod_in_t` and `riscv_mem_map_mod_out_t`.
 Each multi-cycle core takes the reverse half of `mem_map_req_if` and the forward
 half of `mem_map_resp_if`. It returns the other halves in its result. Their types come
-from `cpu.mem_map_stream`. A load or store waits for the selected unit's answer.
+from `cpu.mem_map`. A load or store waits for the selected unit's answer.
 
 Separate call sites instantiate independent cores, including when they use
 the same factory result. Each instance has its own CPU and map registers.
@@ -473,9 +519,9 @@ To use the report in your own design, call `cpu.run_report`'s
 that reset and `reset_registers="all"`. Pass the core's `resolved` and `retired` outputs.
 The report counts active cycles and retired instructions, folds each resolved
 instruction's PC into a signature, and holds the result at the first halt.
-Two displays show the record. [`make_report_uart(clks_per_bit, repeat_cycles)`](../cpu/run_report_uart.py)
+Two displays show the record. [`make_report_uart(clks_per_bit, repeat_cycles)`](../cpu/run_report.py)
 builds a function whose return bit drives a UART TX pin, and
-[`report_vga(results)`](../cpu/run_report_vga.py) returns 640x480 VGA pins
+[`report_vga(results)`](../cpu/run_report.py) returns 640x480 VGA pins
 that show it as hex digits, called from a `@MAIN` on the 25 MHz pixel clock.
 The Arty board top always builds this bring-up hardware. The pico-ice top builds
 it for ISA tests only, and `-D RUN_REPORT=0` or `1` overrides that.
@@ -542,7 +588,14 @@ padding the C layout puts around the data and flag reads as 0 and keeps no store
 device's stream data and flow control come from its registers, so they can connect to a
 FIFO with combinational ready.
 
-[`make_mem_map_stream(mem_map)`](../cpu/mem_map_stream.py) wraps a built map
+The registers hold only the data and that one flag bit, not the whole C record. The
+device uses no other bit of the flag word and none of the padding, so storing them
+would only spend flip-flops and the logic that writes them. `handshake_view` presents
+the two registers to the CPU in the C layout. This is one of the two cuts that let
+both multi-cycle cores fit the pico-ice, with
+[execute's shared units](#two-versions-of-execute).
+
+[`make_mem_map_stream(mem_map)`](../cpu/mem_map.py) wraps a built map
 with `req_if` and `resp_if` stream ports and passes through `mem_map_inputs`
 and `mem_map_outputs`. The response carries `rsp` (`addr_is_mapped` and
 `rd_data`) and that access's `halt`. The answer appears one cycle after the
