@@ -21,6 +21,13 @@ from utilities import FIND_REGEX_MATCHES
 # other src import is the C front end, imported locally by the one fallback that needs it.
 
 
+def SRC_FILE_NAME_PART(src_file):
+    """A source file's basename as part of a generated name: each run of
+    characters other than letters and digits becomes one '_', and none is
+    left at either end, so the part is legal anywhere in a VHDL identifier."""
+    return re.sub(r"[^0-9A-Za-z]+", "_", os.path.basename(src_file)).strip("_")
+
+
 @dataclass(eq=False)
 class ASTMeta:
     """Frontend-agnostic source location metadata stored on Logic objects.
@@ -39,7 +46,7 @@ class ASTMeta:
 
     def coord_str(self) -> str:
         """Wire-name-safe location tag, e.g. 'myfile_py_l5_c12_a1b2c3d4'"""
-        base = os.path.basename(self.src_file).replace(".", "_")
+        base = SRC_FILE_NAME_PART(self.src_file)
         end = f"_e{self.end_col}" if self.end_col is not None else ""
         return f"{base}_l{self.line}_c{self.col}{end}{self.hash_suffix}"
 
@@ -3301,9 +3308,7 @@ def TRIM_COLLAPSE_FUNC_DEFS_RECURSIVE(func_logic, parser_state):
                 file_coord_strs = "_" + file_coord_strs
             src_file_str = "internal"
             if last_ast_meta and last_ast_meta.src_file:
-                src_file_str = os.path.basename(last_ast_meta.src_file).replace(
-                    ".", "_"
-                )
+                src_file_str = SRC_FILE_NAME_PART(last_ast_meta.src_file)
             new_sub_inst_name = (
                 sub_func_logic.func_name
                 + "_"

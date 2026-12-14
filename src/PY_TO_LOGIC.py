@@ -1085,7 +1085,7 @@ def _canonical_func_name(
 
 
 def _loc_str(src_file, node):
-    file_base = os.path.basename(src_file).replace(".", "_")
+    file_base = LOGIC.SRC_FILE_NAME_PART(src_file)
     end_lineno = getattr(node, "end_lineno", None)
     # Single-line nodes (the common case) omit "_elN" -- it's always equal to
     # "_lN" and was pure repetition (e.g. "_py_l108_c13_el108_ec44" repeats

@@ -104,14 +104,6 @@ def get_tests() -> list:
             needs_out_dir=True,
             expect_fail=True,
         ),
-        # Issue #440. A hyphen survives in the sim-control entity's generated name.
-        Test(
-            "sim_control_hyphen_known_issue",
-            "known_issues",
-            [PYPELINEC, INST_DIR / "sim-control_design.py", "--comb", "--no_synth"],
-            needs_out_dir=True,
-            expect_fail=True,
-        ),
         # Issue #438. A plain binding of a struct is inferred by the elaborator, but
         # the native AST rewriter only supports field stores on typed locals.
         Test(

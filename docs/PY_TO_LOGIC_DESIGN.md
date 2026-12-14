@@ -2041,8 +2041,9 @@ The generated module's own instantiation function is named directly —
 guarantees global uniqueness; there is exactly one such function per generated module), and the
 synthetic module filename registered in `linecache`/`sys.modules` is
 `ifgen_{orig_module}_{orig_name}_if{tag}.py` rather than the older
-`pypeline_interface_func_gen_{fname}.py`. This filename is embedded verbatim (via
-`PY_TO_LOGIC._loc_str`) into every instance name inside the generated module, so shortening it
+`pypeline_interface_func_gen_{fname}.py`. This filename is embedded (via
+`PY_TO_LOGIC._loc_str`, see [Source Location String](#source-location-string)) into every
+instance name inside the generated module, so shortening it
 directly shortens every hierarchy path under that interface function — e.g.
 `if8040c842_decrypt_dataflow_core_077e07da383ed36e_inst18` (hash-first, a stale `_inst18`
 gensym-counter suffix, `pypeline_interface_func_gen_` boilerplate) becomes
@@ -6543,8 +6544,11 @@ Many logical instance and alias-wire names embed the originating AST location:
 ```
 
 The end-column term is present when the AST supplies it; end-line is included only
-for a multiline span. `file_base` replaces
-filename punctuation with underscores; line numbers are 1-based and columns 0-based.
+for a multiline span. `file_base` is `LOGIC.SRC_FILE_NAME_PART(src_file)`: the source
+file's basename with each run of characters other than letters and digits replaced by one
+`_`, and none left at either end, so it is legal anywhere in a VHDL identifier. The same
+helper builds the basename part of `ASTMeta.coord_str()` and of a merged instance's name
+(`TRIM_COLLAPSE_FUNC_DEFS_RECURSIVE`). Line numbers are 1-based and columns 0-based.
 A call in `my_design.py` at line 42, column 8 starts with `my_design_py_l42_c8`.
 The source index also records the complete location without requiring name parsing.
 
@@ -6619,7 +6623,8 @@ calls' AUTO_PIPELINE key and constraint and AUTO_FSM key are part of what must m
 Two latency groups, or a tagged and an untagged call, are never merged. A collapsed
 instance keeps its group's tags (`Logic.COPY_SUBMODULE_INFO`).
 
-`<loc_str>` (`_loc_str`) is `<file_base>_l<line>_c<col>`, plus `_el<end_line>` only when
+`<loc_str>` (`_loc_str`) is `<file_base>_l<line>_c<col>` (`<file_base>` as in
+[Source Location String](#source-location-string)), plus `_el<end_line>` only when
 the node spans more than one line (omitted for the common single-line case, since it would
 otherwise always equal `l<line>` — pure repetition), plus `_ec<end_col>` unconditionally.
 
