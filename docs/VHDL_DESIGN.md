@@ -75,6 +75,9 @@ signed and one-hot encodings, including wide literals, without calling the
 package body's `<enum>_to_slv` function before it is elaborated. Nested records
 and arrays use the same default helper. `enum_null_test.py` checks these values
 in GHDL with elaboration warnings treated as errors.
+A type's `std_logic_vector` conversion is chosen by its scalar form
+(`VHDL_SCALAR_BASE`: `unsigned(...)`, `signed(...)` or `std_logic_vector(...)`), never by
+a name prefix, so a record named `signed_payload_t` uses its own conversion functions.
 
 `vhdl_files.txt` is deliberately one whitespace-separated line of absolute
 paths with no other formatting: that makes it usable, unmodified, as a GHDL

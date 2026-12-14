@@ -720,9 +720,7 @@ per-path delay bookkeeping. They do not make the arithmetic smaller by themselve
 
 The converters keep their own `rst` input for designs without resets; this
 design resets them with their `@MAIN` and passes `rst=0`. They report
-`.overflow`. A compiler limitation encountered here has a focused reproducer
-in `known_issues_tests.py`: nested record names beginning `signed_` take the wrong
-VHDL scalar conversion path. The NCO uses `amplitudes_t`.
+`.overflow`.
 The existing enum-name workaround is unchanged.
 
 # Host software (AirStack / SoapySDR)

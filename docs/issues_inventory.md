@@ -126,7 +126,6 @@ example to place the entry.
 | [#358](#issue-358) | Python | `@enum` members named like a VHDL reserved word, or like a port of a function that uses them, produce invalid VHDL | Yes, GHDL |
 | [#359](#issue-359) | Python | An array of a different length, or a plain integer, written to an array or struct target is accepted and produces invalid VHDL | Yes, GHDL |
 | [#443](#issue-443) | Python | A shift by a variable amount gives invalid VHDL unless the amount has ceil(log2(width)) bits, and native simulation truncates a wider amount | Yes, GHDL |
-| [#383](#issue-383) | Python | A `@struct` whose name starts with `signed` is converted as a VHDL `signed`, giving invalid VHDL | Yes, GHDL |
 | [#391](#issue-391) | Python | `AUTO_PIPELINE(f, latency=2)` of a function with a variable multiply cannot realize 2 clocks | Yes |
 | [#402](#issue-402) | Python | A module-level struct or array constant used directly in a hardware function does not elaborate | Yes |
 | [#362](#issue-362) | Python | Unsupported constructs crash with internal errors | Yes |
@@ -1057,16 +1056,6 @@ example to place the entry.
 - **Workaround:** give the amount the port's width (`amount: uint6_t = n` for a 33-bit
   value), and clamp a wider amount by hand first.
 
-### Issue #383
-
-**[a `@struct` whose name starts with `signed` is converted as a VHDL `signed`][i383]**
-
-- **Front ends:** Python. C struct names reach the same code, but C was not checked.
-- **What happens:** VHDL emission picks a type's conversion to and from `std_logic_vector` by the start of its VHDL type name. A record type whose name starts with `signed` (Pypeline names it `signed_payload_t_from_<module>_…`) takes the `signed(...)` branch instead of the record's own conversion function. Native simulation is correct; GHDL rejects the generated package with `can't match type conversion with type record type "signed_payload_t_from_…"`. In the reproducer, the conversion comes from a FIFO serializing its record. From the code, names starting with `unsigned` or `std_logic_vector` take the same wrong branches.
-- **Where to look:** `VHDL.VHDL_TYPE_TO_SLV_TOKS` and `VHDL.VHDL_TYPE_FROM_SLV_TOKS` (`vhdl_type.startswith("signed")`), and the same prefix tests in the `modeldumbsim` helper of `VHDL.GET_VHDL_FUNC_DECL`. Matching the scalar forms (`signed(`, `unsigned(`) instead of a bare prefix is the likely fix.
-- **Reproduce:** `python3 src/tests/pypeline_tests/known_issues_tests.py -t struct_signed_prefix_known_issue` (XFAIL while the bug is present; needs GHDL). The design is `src/tests/pypeline_tests/inst/struct_signed_prefix_design.py`.
-- **Workaround:** start struct names with something other than `signed`, `unsigned` or `std_logic_vector`. The NCO's sideband record is named `amplitudes_t` for this reason.
-
 ### Issue #391
 
 **[`AUTO_PIPELINE(f, latency=2)` of a function with a variable multiply cannot realize 2 clocks][i391]**
@@ -1456,7 +1445,6 @@ example to place the entry.
 [i378]: https://github.com/JulianKemmerer/PipelineC/issues/378
 [i379]: https://github.com/JulianKemmerer/PipelineC/issues/379
 [i381]: https://github.com/JulianKemmerer/PipelineC/issues/381
-[i383]: https://github.com/JulianKemmerer/PipelineC/issues/383
 [i385]: https://github.com/JulianKemmerer/PipelineC/issues/385
 [i388]: https://github.com/JulianKemmerer/PipelineC/issues/388
 [i389]: https://github.com/JulianKemmerer/PipelineC/issues/389

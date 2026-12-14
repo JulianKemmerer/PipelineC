@@ -55,6 +55,10 @@ enum arrays. Cases include zero, sparse nonzero, signed negative/positive and a
 coverage of Pypeline enum designs. `native_vs_vhdl_sim:enum_int_compare_test_comb`
 compares an unsigned integer with an enum (`==` and `!=`, a member and a register
 operand, both operand orders) in GHDL, cycle by cycle against native simulation.
+`native_vs_vhdl_sim:struct_signed_prefix_test_comb` passes records named
+`signed_payload_t`, `unsigned_word_t` and `std_logic_vector_word_t` through a FIFO, so
+GHDL rejects the build if any of them is converted as the VHDL scalar its name starts
+like (#383).
 
 ## Naming convention in `inst/`
 
