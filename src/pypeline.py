@@ -1297,6 +1297,8 @@ class SimVal(int):
             # arithmetic can apply the correct unsigned/signed wrapping.
             if preserve_ctype:
                 return _sim_cast(fallback_int, self._ctype)
+        if type(fallback_int) is SimVal:
+            return fallback_int
         return SimVal(fallback_int)
 
     # A CONSTANT shift amount is not a dispatch point. PY_TO_LOGIC._elab_binop
@@ -1582,10 +1584,29 @@ class SimVal(int):
             return int(o) >> int(self)
         return SimVal(int(o) >> int(self))
 
+    # A comparison is uint1_t in hardware, so every comparison returns a
+    # uint1_t SimVal (_SIM_BITS), not int's bool: `~` of a bool is Python's
+    # integer NOT, -1 or -2 (issue #444). Native sim never dispatches == and
+    # != to a registered soft comparator; __hash__ must be restated because
+    # defining __eq__ clears it.
+    def __eq__(self, o):
+        v = int.__eq__(self, o)
+        if SIM_RAW_INTS or v is NotImplemented:
+            return v
+        return _SIM_BITS[v]
+
+    def __ne__(self, o):
+        v = int.__ne__(self, o)
+        if SIM_RAW_INTS or v is NotImplemented:
+            return v
+        return _SIM_BITS[v]
+
+    __hash__ = int.__hash__
+
     # Comparisons, DIV and MOD: no built-in fast path exists for these (unlike
     # +/-/* which always have an inferred lowering) -- when nothing is
-    # registered they simply fall back to plain int comparison/division, same
-    # result as before this dispatch existed. When a soft impl IS registered
+    # registered they fall back to plain int comparison (as a uint1_t SimVal)
+    # and division. When a soft impl IS registered
     # (default-flip library, or a user's own), route through it so sim agrees
     # structurally with the generated hardware. Gated by
     # _registered_binary_op_names so an unregistered design pays one set
@@ -1595,32 +1616,32 @@ class SimVal(int):
         if SIM_RAW_INTS:
             return v
         if self._ctype is not None and "LT" in _registered_binary_op_names:
-            return self._dispatch_binary("LT", o, v)
-        return v
+            return self._dispatch_binary("LT", o, _SIM_BITS[v])
+        return _SIM_BITS[v]
 
     def __le__(self, o):
         v = int(self) <= int(o)
         if SIM_RAW_INTS:
             return v
         if self._ctype is not None and "LTE" in _registered_binary_op_names:
-            return self._dispatch_binary("LTE", o, v)
-        return v
+            return self._dispatch_binary("LTE", o, _SIM_BITS[v])
+        return _SIM_BITS[v]
 
     def __gt__(self, o):
         v = int(self) > int(o)
         if SIM_RAW_INTS:
             return v
         if self._ctype is not None and "GT" in _registered_binary_op_names:
-            return self._dispatch_binary("GT", o, v)
-        return v
+            return self._dispatch_binary("GT", o, _SIM_BITS[v])
+        return _SIM_BITS[v]
 
     def __ge__(self, o):
         v = int(self) >= int(o)
         if SIM_RAW_INTS:
             return v
         if self._ctype is not None and "GTE" in _registered_binary_op_names:
-            return self._dispatch_binary("GTE", o, v)
-        return v
+            return self._dispatch_binary("GTE", o, _SIM_BITS[v])
+        return _SIM_BITS[v]
 
     def __truediv__(self, o):
         ov = int(o)
@@ -1680,6 +1701,10 @@ def _sim_val_make(v, ctype):
     obj = _int_new(SimVal, v)
     _obj_setattr(obj, "_ctype", ctype)
     return obj
+
+
+# A comparison's result, indexed by Python's bool: (0, 1) as uint1_t.
+_SIM_BITS = (_sim_val_make(0, uint1_t), _sim_val_make(1, uint1_t))
 
 
 def NamedTuple(cls=None, **kwargs):

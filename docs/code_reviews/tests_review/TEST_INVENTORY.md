@@ -3580,7 +3580,7 @@ Added:
 - `inferred_cmp_pin_known_issue` (`known_issues`; issue #445)
 - `interface_func_plain_loop_known_issue` (`known_issues`; issue #454)
 - `interface_func_twin_interface_known_issue` (`known_issues`; issue #455)
-- `invert_comparison_known_issue` (`known_issues`; issue #444)
+- `invert_comparison_test_comb` (`native_vs_vhdl_sim`; issue #444)
 - `keyword_call_error_test` (`elab_introspect`)
 - `keyword_call_test_comb` (`native_vs_vhdl_sim`)
 - `library_factory_array_elem_test_comb` (`native_vs_vhdl_sim`)
@@ -3664,6 +3664,7 @@ Fixed and promoted out of `known_issues`:
 - `hw_func_default_arg_known_issue` (its row says where)
 - `indented_func_string_<form>_known_issue` (four registrations, added after the snapshot; #421, forms `if_block`, `factory`, `docstring` and `stateful_native`), now `elab:indented_func_string_<form>` and `native_sim:indented_func_string_stateful_native` (their design was renamed to `inst/indented_func_string_test.py`)
 - `interface_array_wire_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `native_vs_vhdl_sim:interface_array_wire_test_comb` (its design was renamed to `inst/interface_array_wire_test.py`)
+- `invert_comparison_known_issue` (added after the snapshot; #444), now `native_vs_vhdl_sim:invert_comparison_test_comb` (its design was renamed to `inst/invert_comparison_test.py`)
 - `keyword_renamed_param_<form>_known_issue` (two registrations, added after the snapshot; #423, forms `reserved` and `underscore`), now covered by `native_vs_vhdl_sim:keyword_call_test_comb` and `elab_introspect:keyword_call_error_test`
 - `library_factory_array_elem_known_issue` (its row says where; its design was renamed to `inst/library_factory_array_elem_test.py`)
 - `local_one_type_first_read_scalar_known_issue` (added after the snapshot), now `native_vs_vhdl_sim:local_scalar_zero_test_comb`, which runs this form and `fresh_scalar` in one build
