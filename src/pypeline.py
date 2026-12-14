@@ -8080,14 +8080,6 @@ def _exec_generated_func(
     linecache so inspect.getsource()/getsourcelines() -- used both by the
     elaborator and by hw_func's own simulation-body analysis -- can recover it.
 
-    The synthetic filename avoids '<', '>', ':' (unlike the common '<string>'-style
-    convention) because PY_TO_LOGIC._loc_str embeds os.path.basename(src_file)
-    verbatim (aside from '.' -> '_') into generated VHDL identifiers for
-    uniqueness -- those characters are legal in a Python/linecache "filename"
-    but not in a VHDL identifier, and only fail once the output actually reaches
-    a VHDL compiler (e.g. via --sim --ghdl), not under plain --no_synth
-    elaboration, which never compiles the generated text.
-
     `folder` only affects the synthetic path's directory component (cosmetic --
     where SYN.GET_OUTPUT_DIRECTORY places this entity's generated VHDL); the
     original caller (make_type_to_bytes/make_type_from_bytes) keeps its default,

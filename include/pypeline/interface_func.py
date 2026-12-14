@@ -887,8 +887,8 @@ def make_hw_func_from_interface_func(f):
 
     source = "\n".join(L) + "\n"
 
-    # Short, readable synthetic filename -- embedded verbatim (via PY_TO_LOGIC
-    # ._loc_str) into every instance name inside this generated module, so its
+    # Short, readable synthetic filename -- embedded (via PY_TO_LOGIC._loc_str,
+    # LOGIC.SRC_FILE_NAME_PART) into every instance name inside this generated module, so its
     # length directly bloats every hierarchy path under this interface function.
     modname = (
         f"ifgen_{_orig_mod_last}_{orig.__name__}_if{tag}"

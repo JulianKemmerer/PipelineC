@@ -52,6 +52,9 @@ COMB_TEST_FILES = [
     # std_logic_vector_word_t (#383): each converts to std_logic_vector with
     # its own helper, not as the VHDL scalar its name starts like.
     ("struct_signed_prefix_test.py", INST_DIR, []),
+    # A source file named with a leading '_' and a '-' (#440): the sim-control
+    # entities and a merged instance are named after it, and GHDL accepts them.
+    ("_sim-control_test.py", INST_DIR, []),
     # Library factories build n values of an array element type with
     # make_array_t (#378): a shift window, a kept-data bus, a serializer ->
     # deserializer loopback and a zero_pad deserializer. A wrong shape, or a

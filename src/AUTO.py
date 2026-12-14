@@ -3277,9 +3277,7 @@ class _Emitter:
 def _exec_generated(func_name, src, extra_globals):
     """exec generated FSM source into a synthetic module, mirroring
     pypeline._exec_generated_func: a flat top-level def plus a linecache entry
-    so inspect.getsource works during elaboration, under a fake path with no
-    characters illegal in a VHDL identifier (PY_TO_LOGIC._loc_str embeds the
-    file's basename into generated instance names)."""
+    so inspect.getsource works during elaboration, under a fake path."""
     import linecache
 
     fake_file = f"/pypeline_auto_fsm_gen/{func_name}.py"

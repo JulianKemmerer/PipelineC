@@ -132,7 +132,6 @@ example to place the entry.
 | [#412](#issue-412) | Python | A boolean used as a hardware constant breaks VHDL generation | Yes |
 | [#414](#issue-414) | Python | An operator implementation with `Reg` state crashes elaboration, and native simulation gives all its uses one state | Yes |
 | [#445](#issue-445) | Python | `register_inferred_ops(cmp=True)` stops every build that compares integers | Yes |
-| [#440](#issue-440) | Python | A hyphen in the source filename breaks VHDL generation for simulation-control calls | Yes |
 | [#439](#issue-439) | Python | Printing a whole multidimensional character array produces invalid VHDL | Yes, GHDL |
 | [#421](#issue-421) | Python | A called function defined at an indented level fails when a multi-line string in it starts further left | Yes |
 | [#366](#issue-366) | Python | AUTO_FSM deeply opened schedules may fail to elaborate | No, needs a long AUTO_FSM search |
@@ -1172,23 +1171,6 @@ example to place the entry.
   inferred comparator's size on the iCE40. A scoped registration of it is not reliable
   ([#385][i385]).
 
-### Issue #440
-
-**[`sim_finish`, `sim_print` or `sim_assert` in a Python file whose name has a hyphen breaks VHDL generation][i440]**
-
-- **Front end:** Python.
-- **What happens:** on `990ce05a`, a MAIN in `sim-control_design.py` that calls
-  `sim_finish()` fails even under `--comb --no_synth`. The final VHDL file-list
-  check finds a reference truncated at the hyphen and no entity by that name.
-  The same source with an underscore in the filename builds. An equivalent
-  design with `sim_print` and `sim_assert` fails on those entity references too.
-- **Where to look:** `PY_TO_LOGIC._loc_str` replaces dots in the source basename.
-  The simulation-control builders in `FuncElaborator` embed that location in
-  built-in function names. Review the names seen by `SYN.CHECK_VHDL_FILES_CONSISTENCY`
-  against the generated VHDL and use the same legal entity name for both.
-- **Reproduce:** `run_all.py --category known_issues -t sim_control_hyphen_known_issue -j 1`.
-- **Workaround:** give the Python source a basename made of letters, digits and underscores.
-
 ### Issue #439
 
 **[`sim_print` of a whole multidimensional `char_t` array produces invalid VHDL][i439]**
@@ -1475,7 +1457,6 @@ example to place the entry.
 [i436]: https://github.com/JulianKemmerer/PipelineC/issues/436
 [i438]: https://github.com/JulianKemmerer/PipelineC/issues/438
 [i439]: https://github.com/JulianKemmerer/PipelineC/issues/439
-[i440]: https://github.com/JulianKemmerer/PipelineC/issues/440
 [i441]: https://github.com/JulianKemmerer/PipelineC/issues/441
 [i442]: https://github.com/JulianKemmerer/PipelineC/issues/442
 [i443]: https://github.com/JulianKemmerer/PipelineC/issues/443

@@ -1945,6 +1945,14 @@ exercise generated helpers and specialization reuse in real hardware builds.
 - **`double_parse_file_test.py` (elab_introspect):** that design's four type names
   are the same on both parses.
 
+**Source filenames in generated names.**
+- **`_sim-control_test_comb` (native_vs_vhdl_sim):** `_sim-control_test.py`, whose name
+  starts with `_` and has a `-`, calls `sim_print`, `sim_assert` and `sim_finish` and
+  merges two identical additions into one instance; all are named after the file, and
+  GHDL matches native simulation. Before
+  [#440](https://github.com/JulianKemmerer/PipelineC/issues/440) was fixed, the hyphen
+  reached the entity names and the final file-list check stopped the build.
+
 **Known issue: look-alike plain factory arguments in struct names
 ([#442](issues_inventory.md#issue-442)).**
 `struct_plain_value_alias_<form>_known_issue` (`known_issues`; forms `str_int`,

@@ -57,7 +57,7 @@ EXEMPT_FILENAMES = {
 # literal (the (filename, source_dir, ...) list pattern) or as
 # `INST_DIR / "filename.py"` (the appended Test(...) pattern). Either way the
 # filename appears as a double-quoted string somewhere in the module source.
-_QUOTED_PY_FILENAME_RE = re.compile(r'"([A-Za-z0-9_]+\.py)"')
+_QUOTED_PY_FILENAME_RE = re.compile(r'"([A-Za-z0-9_-]+\.py)"')
 
 
 def _registered_filenames() -> set:

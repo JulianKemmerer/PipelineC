@@ -3635,6 +3635,7 @@ Fixed and promoted out of `known_issues`:
 - `native_bit_store_known_issue` (added after the snapshot), now `native_vs_vhdl_sim:bit_store_test_comb` (its design, `inst/native_bit_store_design.py`, is removed)
 - `nested_interface_wire_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `unit:nested_interface_wire_test`
 - `reserved_module_name_<form>_known_issue` (two registrations, added after the snapshot, shared-bus spike reproducers), now `native_vs_vhdl_sim:reserved_module_name_<form>_comb` (their design was renamed to `inst/reserved_module_name_test.py`)
+- `sim_control_hyphen_known_issue` (added after the snapshot; #440), now `native_vs_vhdl_sim:_sim-control_test_comb` (its design was renamed to `inst/_sim-control_test.py`)
 - `sim_finish_debug_print_race_test` (its row says where)
 - `stateless_caller_sim_state_known_issue` (its row says where; its design was renamed to `inst/stateless_caller_sim_state_test.py`)
 - `struct_signed_prefix_known_issue` (its row says where; its design was renamed to `inst/struct_signed_prefix_test.py`)
