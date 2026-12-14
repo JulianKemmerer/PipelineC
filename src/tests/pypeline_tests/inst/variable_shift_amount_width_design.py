@@ -19,8 +19,7 @@ The intended result is Python's, as for any integer operator: the amount's value
 zero-extended when narrower, and a value shifted out entirely when the amount is
 the width or more. The design checks it at count 3 and prints it there. While the
 bug is present, GHDL rejects the VHDL and the native/GHDL comparison fails; once
-fixed, both simulations pass the check. `checked` is typed uint1_t because `~` on
-an untyped comparison is wrong in native simulation (#444).
+fixed, both simulations pass the check.
 """
 
 from pypeline import *

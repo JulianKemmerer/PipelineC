@@ -2681,8 +2681,16 @@ If the op name is not in the set, skip registry lookup entirely and compute the 
 directly (with `_ctype` preserved for shifts/DIV/MOD). What is in those sets is governed by
 `SIM_SOFT_OPS` — see The Native-Sim Dispatch Gate above.
 
-Two built-in paths carry hardware type rules that are easy to get wrong, and were:
+Three built-in paths carry hardware type rules that are easy to get wrong, and were:
 
+- **A comparison is `uint1_t`.** `__eq__`, `__ne__` and the orderings' fallback return
+  `_SIM_BITS[result]`, a `uint1_t` `SimVal` (0 or 1), not `int`'s `bool`, so under
+  `SIM_STRICT_ARITH` `~` of a comparison is a one-bit NOT. `~` of a `bool` is Python's
+  integer NOT, -1 or -2, true in an `if` and in `|` (#444). Defining `__eq__` clears the
+  inherited `__hash__`, so `SimVal` restates `__hash__ = int.__hash__`. An operand that
+  `int` cannot compare against (`NotImplemented`) is left to Python, and raw mode keeps
+  `int`'s `bool`. When the left operand is an `@enum` member or a struct, its own `__eq__`
+  runs first and the result is still a `bool`.
 - **Unary `-` on an integer widens by one bit and becomes signed.** `C_TO_LOGIC`'s
   `GET_UNARY_OP_NEGATE_INT_UINT_C_CODE` is the authority (`result_t = "int" +
   str(in_width + 1) + "_t"`); `PY_TO_LOGIC._elab_unary` applies the same rule, and the
@@ -2705,8 +2713,8 @@ time), and `__truediv__` didn't exist on `SimVal` at all — plain int `/` retur
 **float** via `int.__truediv__`, not an integer sim value, since only `@struct` types had a
 registered `DIV` dunder. Both are now real dispatch points, gated by the same
 `_registered_binary_op_names` fast path as everything else — an unregistered design computes
-the identical result it always did (a bare comparison, or now truncating integer division
-instead of a float), just through an explicit code path instead of an inherited one.
+the comparison as a `uint1_t` bit (above) and truncating integer division instead of a
+float, through an explicit code path instead of an inherited one.
 
 ### Hardware-Accurate Arithmetic (`SIM_STRICT_ARITH=True`)
 
