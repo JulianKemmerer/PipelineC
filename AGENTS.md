@@ -419,7 +419,11 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   everywhere the fixed code runs, module-level code at import included, since hardware
   functions read module constants. (#401 said only sim-only code could build a
   struct with `_replace()`, but a module-level constant built that way and read by a
-  hardware MAIN made native simulation and GHDL disagree.)
+  hardware MAIN made native simulation and GHDL disagree.) Check the fix's reach the
+  other way too: list every code path that produces the behavior the entry states, not
+  only the one you changed, and run each. (A fix for `~` of a comparison changed
+  `SimVal`'s comparison methods, but an `@enum` member on the left of `==`, a struct or
+  an array runs its own Python `==`, and `~` of those still gave -1 or -2.)
 - **Pick the test by the bug's failure mode and the intended behavior:** an elaboration
   failure can be a plain design in `elab_tests.py`; a GHDL or synthesis rejection needs
   a run of that tool; a silent bug needs assertions on the behavior
@@ -619,8 +623,11 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
 - **Start from current master and rebase before review,** and again when the maintainer
   asks: other work lands often and edits the same docs and test registrations.
 - **One issue per pull request.** Write `Fixes #N` only when the change fixes every form
-  the issue lists, since GitHub closes the issue on merge. Otherwise write `Part of #N`
-  and say what remains, extending the issue as [Issues](#issues) describes.
+  the issue's intended behavior covers, forms it doesn't list included
+  ([Find the trigger](#write-tests)), since GitHub closes the issue on merge. Otherwise
+  write `Part of #N` and say what remains, extending the issue as [Issues](#issues)
+  describes. The remaining forms keep the inventory entry and a reproducer: a
+  design-doc note that a form is "not covered" tracks nothing.
 - **Keep diffs small where others edit too:** add an entry to a list or table where the
   list's order puts it (name order, or the issues inventory's priority), not at the end;
   never renumber entries; don't rewrap or reorder text you don't otherwise change.
