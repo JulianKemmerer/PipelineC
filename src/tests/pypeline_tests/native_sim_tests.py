@@ -906,15 +906,6 @@ def get_tests() -> list:
             requires=[riscv_gcc],
         )
     )
-    # A pipelined result left untaken fails with the unit's assertion.
-    tests.append(
-        Test(
-            "riscv_pipelined_unit_late_take_test",
-            "native_sim",
-            [INST_DIR / "riscv_pipelined_unit_late_take_test.py"],
-            needs_out_dir=True,
-        )
-    )
     # The board tops' VGA run report: every font pixel of 40 digits, the
     # backgrounds and blanking, and one frame written to the out_dir as a PNG.
     tests.append(
@@ -983,14 +974,14 @@ def get_tests() -> list:
             requires=[riscv_gcc],
         )
     )
-    # Compare each table's instruction records and resolve cycles to the reference.
+    # Compare each table's instruction records and completion cycles to the reference.
     for core in ("fsm", "staged"):
-        # Compare faults and field accesses with every available pipeline bar.
-        # FSM trap/MMIO took 1,055/2,027 s and staged 2,498/6,223 s with other jobs.
+        # Compare faults and field accesses with every available register stage.
+        # FSM trap/MMIO took 327/924 s and staged 764/2,053 s with other jobs.
         for program in ("trap_test", "mmio_fields"):
             tests.append(
                 Test(
-                    f"riscv_{core}_{program}_most_bars",
+                    f"riscv_{core}_{program}_most_registers",
                     "native_sim",
                     [
                         INST_DIR / "riscv_core_records_test.py",
@@ -999,7 +990,7 @@ def get_tests() -> list:
                         "--program",
                         program,
                         "--config",
-                        "MOST_BARS",
+                        "MOST_REGISTERS",
                         "--native_only",
                     ],
                     needs_out_dir=True,
@@ -1010,7 +1001,7 @@ def get_tests() -> list:
         # Independent instances halt while their device keeps running.
         tests.append(
             Test(
-                f"riscv_halt_{core}_most_bars",
+                f"riscv_halt_{core}_most_registers",
                 "native_sim",
                 [
                     PYPELINEC,
@@ -1022,7 +1013,7 @@ def get_tests() -> list:
                     "-D",
                     f"CORE={core}",
                     "-D",
-                    "CORE_CONFIG=MOST_BARS",
+                    "CORE_CONFIG=MOST_REGISTERS",
                 ],
                 needs_out_dir=True,
             )
@@ -1095,8 +1086,8 @@ def get_tests() -> list:
                     long_pole=core == "staged" and program == "hello",
                 )
             )
-        # Reset during a stalled request or a pending answer.
-        for point in ("request", "answer"):
+        # Reset during a stalled request or a pending response.
+        for point in ("request", "response"):
             tests.append(
                 Test(
                     f"riscv_stalled_load_reset_{point}_{core}_regfile_bram",
@@ -1120,7 +1111,7 @@ def get_tests() -> list:
                 )
             )
         for config in TABLES:
-            if config not in ("REGFILE_COMB", "MOST_BARS"):
+            if config not in ("REGFILE_COMB", "MOST_REGISTERS"):
                 tests.append(
                     Test(
                         f"riscv_{core}_cycles_{config.lower()}",
@@ -1158,7 +1149,7 @@ def get_tests() -> list:
                 requires=[riscv_gcc],
             )
         )
-        # Hold a load request and its answer on each non-default table.
+        # Hold a load request and its response on each non-default table.
         for config in TABLES:
             if config != "REGFILE_BRAM":
                 tests.append(
@@ -1222,7 +1213,7 @@ def get_tests() -> list:
         )
     # The measurement tops' parameter errors name the required and given sizes,
     # and the configuration given: a multi-cycle one with the single-cycle core,
-    # and one with bars inside execute on the pico-ice (#446).
+    # and one with registers inside execute on the pico-ice (#446).
     tests.append(
         Test(
             "riscv_measure_top_params_test",

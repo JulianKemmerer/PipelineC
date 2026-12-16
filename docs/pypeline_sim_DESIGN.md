@@ -89,6 +89,7 @@ For the shared pypeline.py type system and `SimVal` foundations, see
   - [Summary](#summary)
 - [Tests](#tests)
 - [History](#history)
+  - [Feedback convergence passes](#feedback-convergence-passes)
   - [A frame for stateless calls](#a-frame-for-stateless-calls)
   - [Bitwise operator ctype preservation and masking](#bitwise-operator-ctype-preservation-and-masking)
 
@@ -960,7 +961,7 @@ function body and compiles it via `exec`. Returns `(transformed_fn_or_None, has_
 def accum_func(data_in: uint32_t) -> uint32_t:
     __ip__ = _sim_current_inst_path()
     acc = _sim_reg_read(__ip__, "acc", __reg_init_acc__)   # init default injected
-    f = 0                                                   # feedback zero-init
+    (f,) = _sim_fb_settled.get(__ip__) or (__fb_zero_f__,)  # last settled, else zero
     __fb_iters = 0
     try:
         while True:    # only present if Feedback[T] exists
@@ -971,7 +972,7 @@ def accum_func(data_in: uint32_t) -> uint32_t:
             # original body (Reg/Feedback AnnAssign nodes removed):
             acc = acc + data_in
             f = acc & 1
-            if acc == __fb_snap_f: break
+            if f == __fb_snap_f: break  # simplified: see Feedback[T] Simulation
     finally:
         _sim_reg_write(__ip__, "acc", acc)
     return acc
@@ -1371,27 +1372,58 @@ Functions with `Feedback[T]` are wrapped in a convergence loop. Two problems:
 
 ```python
 def feedback_test(a: uint1_t, b: uint1_t) -> uint1_t:
-    f = __fb_zero_f__  # ← zero-initialise feedback var (typed: _make_sim_zero(inner_ctype))
+    __ip__ = _sim_current_inst_path()
+    # last settled values of this instance, else typed zeros (_make_sim_zero(inner_ctype))
+    (f,) = _sim_fb_settled.get(__ip__) or (__fb_zero_f__,)
     __fb_iters = 0
-    while True:
-        __fb_iters += 1
-        if __fb_iters > _SIM_FEEDBACK_MAX_ITER:
-            raise RuntimeError("Feedback[T] sim: convergence failed in 'feedback_test'")
-        __fb_snap_f = f    # snapshot before this pass
-        rv = f | a
-        f = ~b
-        if f == __fb_snap_f:   # all feedback vars must match snapshot
-            break
+    __fb_final_pass = False
+    __fb_entry_converging = _sim_set_converging(True)  # suppress side effects
+    try:
+        while True:
+            __fb_iters += 1
+            if __fb_iters > _SIM_FEEDBACK_MAX_ITER:
+                raise RuntimeError("Feedback[T] sim: convergence failed in 'feedback_test'")
+            __fb_snap_f = f    # snapshot before this pass
+            if __fb_final_pass: _sim_set_converging(__fb_entry_converging)
+            rv = f | a
+            f = ~b
+            if __fb_final_pass: break
+            if f == __fb_snap_f:   # all feedback vars must match snapshot
+                _sim_fb_settled[__ip__] = (f,)
+                if __fb_entry_converging: break  # entered suppressed: no final pass
+                __fb_final_pass = True
+    finally:
+        _sim_set_converging(__fb_entry_converging)
     return rv           # trailing return moved outside the loop
 ```
 
 `_SIM_FEEDBACK_MAX_ITER = 1000` is the safety limit; valid combinatorial feedback converges
 in 1–2 iterations.
 
+- **Side effects run once, with settled values:** until the feedback settles, the loop
+  suppresses `sim_print`, `sim_assert`, `sim_finish`, `sim_wave` and `@sim_output` calls
+  through `_sim_converging`. It then runs the body once more with the caller's flag. A call
+  entered with the flag already set (from a caller's suppressed pass, or a `@MAIN`'s
+  [delta-cycle convergence](#delta-cycle-convergence-queue)) stops at its settled pass: a
+  final pass would repeat it exactly, flag included.
+- **Each call starts from the last settled values:** `_sim_fb_settled[inst_path]` holds an
+  instance's Feedback values from its last settled pass, and `sim_reset()` clears it; an
+  instance's first call starts from typed zeros. Wiring with no loop through a Feedback
+  value has one fixed point, reached from any start, so the start only saves passes: with
+  unchanged inputs a call settles in its first pass. (A loop is a latch, which designs
+  don't use.)
+- **Nesting multiplies passes:** a Feedback function called from another one's body runs
+  in each of the caller's passes. Each generated interface function is a Feedback level
+  of its own, so a core built from stages made that way nests several levels. With unchanged
+  inputs, three nested levels run their bodies 2, 3 and 4 times per call (outermost
+  first): a level entered unsuppressed runs its settled pass and its final pass, one
+  entered suppressed its settled pass only ([History](#feedback-convergence-passes)).
+  `inst/feedback_reeval_test.py` (`test_nested_feedback_passes`) asserts the counts.
+
 `__fb_zero_f__` is precomputed once at decoration time (`feedback_zeros[name] =
 _make_sim_zero(ann_val.inner_ctype)`, mirroring `reg_zeros`) and injected into `new_globals`
 alongside `__reg_zero_<name>__`. This matters for `Feedback[struct_t]`: the bootstrap value on
-the loop's first pass must be a real zeroed struct instance, not a bare `int 0` — a body that
+an instance's first pass must be a real zeroed struct instance, not a bare `int 0` — a body that
 reads a field off the feedback var before its own later assignment (the documented "declare
 before use" idiom) would otherwise hit `AttributeError: 'int' object has no attribute '...'`
 on iteration 1, before convergence ever gets a chance to settle it.
@@ -3341,6 +3373,20 @@ Why things are the way they are. Entries are keyed by **topic, not date** — wh
 changes, revise the entry that owns that topic rather than adding a new one. Keep a fact
 here only if it still changes a decision today: an alternative someone would otherwise
 retry, or a measurement that is still a live regression reference.
+
+### Feedback convergence passes
+
+Every call once started its `Feedback[T]` values from zero, and every level ran a final
+pass, suppressed or not. With unchanged inputs, three nested levels then ran their bodies
+3, 8 and 20 times per call, against 2, 3 and 4. A multi-cycle RISC-V core whose stages
+nest several levels, with soft comparators in each, simulated more than ten times slower
+than with the start values and passes of
+[`Feedback[T]` Simulation](#feedbackt-simulation--combinatorial-convergence).
+
+Not done: skipping the final pass of an unsuppressed call whose settled pass suppressed no
+side effect. It needs every suppressing call (`sim_print`, `sim_assert`, `sim_finish`,
+`sim_wave`, `@sim_output`) to record that it was suppressed, and saves at most one pass of
+the outermost level per call.
 
 ### A frame for stateless calls
 
