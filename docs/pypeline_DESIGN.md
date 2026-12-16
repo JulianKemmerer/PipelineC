@@ -2713,8 +2713,8 @@ Three built-in paths carry hardware type rules that are easy to get wrong, and w
   integer NOT, -1 or -2, true in an `if` and in `|` (#444). Defining `__eq__` clears the
   inherited `__hash__`, so `SimVal` restates `__hash__ = int.__hash__`. An operand that
   `int` cannot compare against (`NotImplemented`) is left to Python, and raw mode keeps
-  `int`'s `bool`. When the left operand is an `@enum` member or a struct, its own `__eq__`
-  runs first and the result is still a `bool`.
+  `int`'s `bool`. When the left operand is an `@enum` member, a struct or an array, that
+  type's own `==` runs and the result is a `bool` ([#444](issues_inventory.md#issue-444)).
 - **Unary `-` on an integer widens by one bit and becomes signed.** `C_TO_LOGIC`'s
   `GET_UNARY_OP_NEGATE_INT_UINT_C_CODE` is the authority (`result_t = "int" +
   str(in_width + 1) + "_t"`); `PY_TO_LOGIC._elab_unary` applies the same rule, and the

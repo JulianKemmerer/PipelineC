@@ -74,7 +74,6 @@ def check_units():
     results: unit_results_t
     responses: byte_stream_t[NUM_UNITS]
     all_done: uint1_t = 1
-    # Typed, so native simulation prints it as GHDL does (#444).
     ready: uint1_t = phase != 0
 
     for i in range(NUM_UNITS):

@@ -3581,6 +3581,7 @@ Added:
 - `interface_func_plain_loop_known_issue` (`known_issues`; issue #454)
 - `interface_func_twin_interface_known_issue` (`known_issues`; issue #455)
 - `invert_comparison_test_comb` (`native_vs_vhdl_sim`; issue #444)
+- `invert_enum_struct_array_comparison_known_issue` (`known_issues`; issue #444)
 - `keyword_call_error_test` (`elab_introspect`)
 - `keyword_call_test_comb` (`native_vs_vhdl_sim`)
 - `library_factory_array_elem_test_comb` (`native_vs_vhdl_sim`)

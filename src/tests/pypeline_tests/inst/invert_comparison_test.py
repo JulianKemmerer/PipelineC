@@ -3,11 +3,12 @@
 """`~` on a comparison is a one-bit NOT, 1 or 0, in native simulation and GHDL
 (issue #444).
 
-Comparisons produce uint1_t in hardware (docs/pypeline_guide.md, "Integer arithmetic
-result types"). Native simulation's SimVal returns a uint1_t SimVal from every
-comparison. Before the fix, `==` and `!=` came from int and the orderings fell back
-to int's result, a Python bool, so `~` gave Python's integer NOT: -1 or -2, both
-true in an `if` and in `|`. Forms, printed and asserted every cycle:
+Comparisons produce uint1_t in hardware
+(docs/pypeline_guide.md#integer-arithmetic-result-types). Native simulation's
+SimVal returns a uint1_t SimVal from its own comparisons. Before the fix, `==`
+and `!=` came from int and the orderings fell back to int's result, a Python
+bool, so `~` gave Python's integer NOT: -1 or -2, both true in an `if` and in
+`|`. Forms, printed and asserted every cycle:
 
   - not_three: `~` on an untyped local holding `==`;
   - not_four: `~` applied to `==` directly;
