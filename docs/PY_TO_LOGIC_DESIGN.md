@@ -1327,7 +1327,13 @@ When a call to `concat_3_4` is first encountered in a hardware function body, `_
 finds it in `module_globals`, sees it is callable but not in `FuncLogicLookupTable`, and
 invokes `_elaborate_live_func`:
 
-1. `inspect.getsource` + `textwrap.dedent` recovers the inner function's source text
+1. `pypeline._parse_func_source` parses the snippet from `inspect.getsource`.
+   For an indented definition it supplies a surrounding suite, then removes
+   the wrapper and shifts line numbers back by one. Python handles indentation
+   without changing any whitespace inside strings, including raw VHDL.
+   Closure naming, generated factory discovery and interface functions use
+   the same parser. The interface generator keeps the original source so
+   each node still selects its own text with `ast.get_source_segment`.
 2. Closure variables are extracted with `pypeline._closure_values` (`_closure_cells_ns`)
    — e.g. `{"LO_SIZE": 3, "HI_SIZE": 4, "OUT_SIZE": 7}`. On Python 3.14+ that includes
    the factory variables the function uses only in local annotations, recorded when it

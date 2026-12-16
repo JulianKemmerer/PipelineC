@@ -97,6 +97,23 @@ def get_tests() -> list:
                 needs_out_dir=True,
             )
         )
+    # A nested function can contain a string continued at column zero.
+    for form in ("if_block", "factory", "docstring"):
+        tests.append(
+            Test(
+                name=f"indented_func_string_{form}",
+                category="elab",
+                cmd=[
+                    PYPELINEC,
+                    INST_DIR / "indented_func_string_design.py",
+                    "--comb",
+                    "--no_synth",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+            )
+        )
     return tests
 
 

@@ -2059,10 +2059,11 @@ Python entry registered; custom entrypoint/manual calls. Registration(s): `nativ
 | [test_multi_field_non_bit_reverse](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L223) | Multi field non bit reverse. |
 | [test_plain_values_pass_through](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L263) | Plain values pass through. |
 | [test_composition_and_memoization](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L294) | Composition and memoization. |
-| [test_rejections](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L313) | Rejections. |
-| [test_all_keyword_matches_positional_twin](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L418) | An all-keyword call site wires identically to the hand-written twin the positional `series` was checked against. |
-| [test_mixed_positional_and_keyword](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L430) | Mixed positional and keyword. |
-| [test_keyword_rejections](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L437) | Keyword rejections. |
+| [test_nested_interface_docstring](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L303) | A nested interface keeps the outdented lines of its docstring in generated source. |
+| [test_rejections](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L325) | Rejections. |
+| [test_all_keyword_matches_positional_twin](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L441) | An all-keyword call site wires identically to the hand-written twin the positional `series` was checked against. |
+| [test_mixed_positional_and_keyword](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L453) | Mixed positional and keyword. |
+| [test_keyword_rejections](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L460) | Keyword rejections. |
 
 ### inst/interface_hw_func_pairing_error_test.py
 
@@ -3541,6 +3542,7 @@ Added:
 - `example_riscv_compute_tb_sim` (`native_sim`; the example's standalone compute device testbench, without a CPU or firmware)
 - `example_riscv_top_blinky_comb` (`native_vs_vhdl_sim`; the example's blinky trace for a fixed 160 cycles)
 - `example_riscv_top_loopback_<core>_sim` (`native_sim`)
+- `func_source_test` (`unit`)
 - `global_wire_access_test` (`elab_introspect`)
 - `global_wire_bit_select_test_comb` (`native_vs_vhdl_sim`)
 - `global_wire_nested_split_test_comb` (`native_vs_vhdl_sim`)
@@ -3549,6 +3551,8 @@ Added:
 - `hw_func_default_arg_error_test` (`elab_introspect`)
 - `ice40_wide_operator_ports_known_issue` (`known_issues`; `open_tools`; issue #446)
 - `if_branch_const_<form>_known_issue` (`known_issues`; forms `if` and `ternary`)
+- `indented_func_string_<form>` (`elab`, forms `docstring`, `factory` and `if_block`, promoted from `known_issues`)
+- `indented_func_string_stateful_native` (`native_sim`, promoted from `known_issues`)
 - `inferred_cmp_pin_known_issue` (`known_issues`; issue #445)
 - `invert_comparison_known_issue` (`known_issues`; issue #444)
 - `keyword_call_error_test` (`elab_introspect`)

@@ -1278,6 +1278,24 @@ def get_tests() -> list:
             needs_out_dir=True,
         )
     )
+    # A nested function can contain a string continued at column zero.
+    tests.append(
+        Test(
+            name="indented_func_string_stateful_native",
+            category="native_sim",
+            cmd=[
+                PYPELINEC,
+                INST_DIR / "indented_func_string_design.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "3",
+                "-D",
+                "FORM=stateful",
+            ],
+            needs_out_dir=True,
+        )
+    )
     return tests
 
 

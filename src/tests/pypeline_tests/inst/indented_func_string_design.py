@@ -1,30 +1,10 @@
 # pyright: reportInvalidTypeForm=none
 # pyright: reportUndefinedVariable=none
-"""Known issue: a called function defined at an indented level cannot be
-elaborated when a multi-line string in its body has lines further left than
-its def.
+"""A nested function can have multi-line strings starting left of its def.
 
-PY_TO_LOGIC._elaborate_live_func re-parses each called function from
-inspect.getsource(), after textwrap.dedent(). dedent removes only the
-whitespace common to every line, and a multi-line string's lines count too:
-one starting at column 0 leaves the def indented, and ast.parse stops with
-"IndentationError: unexpected indent". Raw vhdl() text written from column 0
-is the usual case. One form per -D FORM=..., since the first error ends the
-run:
-
-- if_block (default): a raw vhdl() function under a module-level if, the way
-  a module picks a part's primitive.
-- factory: the same function made inside a factory function.
-- docstring: a plain Python function under a module-level if whose docstring
-  continues at column 0. Not specific to vhdl().
-- stateful: the docstring form with Reg state, for native simulation. Its Reg
-  rewrite (the re-parse in pypeline._build_reg_sim_func) gives up on the
-  SyntaxError and runs the body untransformed, which stops with
-  "UnboundLocalError: cannot access local variable 'last'".
-
-Build the first three --comb --no_synth: while the bug is present elaboration
-stops with the IndentationError; once fixed it writes the VHDL. Run stateful
-with --sim --comb --run 3: native simulation runs the other forms' designs.
+Build the if_block, factory and docstring cases with --comb --no_synth. The
+first two inline raw VHDL and the third has an outdented docstring. Run the
+stateful case with --sim --comb --run 3 to exercise the native Reg rewrite.
 """
 
 from pypeline import *

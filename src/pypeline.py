@@ -1844,6 +1844,18 @@ _annotation_closures = _weakref.WeakKeyDictionary()
 _EMPTY_CELL = object()
 
 
+def _parse_func_source(source, filename="<unknown>"):
+    """Parse an inspect snippet without changing whitespace inside string literals."""
+    if not source.startswith((" ", "\t")):
+        return _ast.parse(source, filename)
+    # A nested def (or its first decorator) needs a surrounding suite. Let
+    # Python handle indentation, including tabs, continuations and strings.
+    # Drop the synthetic suite and restore snippet-relative line numbers.
+    tree = _ast.parse("if True:\n" + source, filename)
+    tree.body = tree.body[0].body
+    return _ast.increment_lineno(tree, -1)
+
+
 def _capture_annotation_closure(fn, frame):
     """Record the enclosing-scope values of the names a nested function uses
     only in local annotations (`r: Reg[elem_t]`, `x: chunks_t = ...`).
@@ -1864,7 +1876,7 @@ def _capture_annotation_closure(fn, frame):
     if frame is None or not frame.f_code.co_flags & _inspect.CO_OPTIMIZED:
         return
     try:
-        tree = _ast.parse(_textwrap.dedent(_inspect.getsource(fn)))
+        tree = _parse_func_source(_inspect.getsource(fn))
     except (OSError, TypeError, SyntaxError):
         return
     func_def = next((n for n in tree.body if isinstance(n, _ast.FunctionDef)), None)
@@ -9094,7 +9106,6 @@ import inspect as _inspect
 import sys as _sys
 import dis as _dis
 import ast as _ast
-import textwrap as _textwrap
 import types as _types
 
 
@@ -11599,11 +11610,10 @@ def _build_reg_sim_func(fn):
     orig_fn = _inspect.unwrap(fn)
     try:
         _src_lines, _first_lineno = _inspect.getsourcelines(orig_fn)
-        src = _textwrap.dedent("".join(_src_lines))
     except (OSError, TypeError):
         return None, False
     try:
-        tree = _ast.parse(src)
+        tree = _parse_func_source("".join(_src_lines))
     except SyntaxError:
         return None, False
     # getsourcelines numbers the snippet from 1, but `src_file` below is the real file
@@ -12156,8 +12166,7 @@ def _raw_vhdl_keeps_state(fn):
     keeps its state when its MAIN resets, so its sim model does too
     (_call_sim_model records it "no_reset")."""
     try:
-        src = _textwrap.dedent(_inspect.getsource(_inspect.unwrap(fn)))
-        tree = _ast.parse(src)
+        tree = _parse_func_source(_inspect.getsource(_inspect.unwrap(fn)))
     except (OSError, TypeError, SyntaxError):
         return False
     func_def = next((n for n in tree.body if isinstance(n, _ast.FunctionDef)), None)

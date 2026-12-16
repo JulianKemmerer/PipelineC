@@ -300,6 +300,18 @@ def test_composition_and_memoization():
     assert int(r.out_port_if.data) == 8 and int(r.s_if.ready) == 1
 
 
+def test_nested_interface_docstring():
+    def nested(s_if: chan_if_t) -> chan_if_t:
+        """A nested interface.
+Continued at column zero.
+        """
+        a = inc2(s_if)
+        return a.stream_out_if
+
+    inst = make_hw_func_from_interface_func(nested)
+    assert nested.__doc__ in inst.generated_source
+
+
 # ── rejections ──
 def _expect(fn, needle):
     try:
@@ -495,6 +507,7 @@ if __name__ == "__main__":
     test_multi_field_non_bit_reverse()
     test_plain_values_pass_through()
     test_composition_and_memoization()
+    test_nested_interface_docstring()
     test_rejections()
     test_all_keyword_matches_positional_twin()
     test_mixed_positional_and_keyword()

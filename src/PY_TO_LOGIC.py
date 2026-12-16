@@ -14,7 +14,6 @@ import os
 import re
 import sys
 import sysconfig
-import textwrap
 import tokenize
 import types as _types
 import weakref
@@ -693,8 +692,7 @@ def _parsed_func_def(func_for_source):
     """Parse func_for_source's own source into its ast.FunctionDef node, or
     None if source isn't available (builtins, C extensions, etc.)."""
     try:
-        source = textwrap.dedent(inspect.getsource(func_for_source))
-        tree = ast.parse(source)
+        tree = _pypeline_mod._parse_func_source(inspect.getsource(func_for_source))
     except (OSError, TypeError, SyntaxError):
         return None
     for node in ast.walk(tree):
@@ -6275,8 +6273,7 @@ class FuncElaborator:
                 "cast takes exactly one positional argument and no keywords."
             )
 
-        source = textwrap.dedent(inspect.getsource(func_for_source))
-        tree = ast.parse(source)
+        tree = _pypeline_mod._parse_func_source(inspect.getsource(func_for_source))
         ast.increment_lineno(tree, true_start_line - 1)
 
         func_nodes = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]
@@ -10180,7 +10177,7 @@ def _elaborate_live_roots(roots):
         if generated:
             # Generated factories keep source in linecache, not on disk.
             # Their globals already contain the reachable type/callable graph.
-            tree = ast.parse(textwrap.dedent(inspect.getsource(source)), filename)
+            tree = _pypeline_mod._parse_func_source(inspect.getsource(source), filename)
         else:
             tree = ast.parse(READ_SOURCE_TEXT(filename), filename)
         _discover_structs_from_module(module, parser_state)

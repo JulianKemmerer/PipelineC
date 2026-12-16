@@ -41,7 +41,6 @@ import hashlib
 import inspect
 import linecache
 import sys
-import textwrap
 import types
 import warnings as _warnings
 
@@ -60,6 +59,7 @@ from pypeline import (
     _closure_values,
     _name_digest,
     _name_identity,
+    _parse_func_source,
     _replace_name_info,
     _value_description,
 )
@@ -323,8 +323,8 @@ def _func_eval_ns(orig):
 
 
 def _parse(orig):
-    src = textwrap.dedent(inspect.getsource(orig))
-    tree = ast.parse(src)
+    src = inspect.getsource(orig)
+    tree = _parse_func_source(src)
     fdef = next((n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)), None)
     if fdef is None:
         raise InterfaceFuncError("could not parse interface function source")
