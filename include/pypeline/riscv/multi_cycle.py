@@ -1,11 +1,11 @@
-"""What both multi-cycle cores share: their units, execute's stream ports and the map wrapper.
+"""What both multi-cycle cores share: their units and the memory-map wrapper.
 
-make_core_units builds the memories, execute and the optional trap unit for a CoreTable.
-make_pipelined_unit puts stream ports on execute, and make_mapped_core joins a core's
-device port to a memory map.
+make_core_units builds the units for a CoreTable, each with valid/ready stream ports:
+the IMEM, the register file (make_register_file), execute (make_pipelined_unit) and the
+data memory (make_data_memory). make_mapped_core joins a core's device port to a
+memory map.
 
-See pypeline_riscv_guide.md#the-fsm-core, pypeline_riscv_guide.md#the-staged-core
-and docs/cpu_planning.md#two-coding-styles.
+See pypeline_riscv_guide.md#the-fsm-core and pypeline_riscv_guide.md#the-staged-core.
 """
 
 from types import SimpleNamespace
@@ -14,7 +14,14 @@ from typing import NamedTuple
 from pypeline import *
 from pypeline import auto_pipeline_with_io_regs
 
-from cpu.mem_map import make_mem_map_stream, mem_map_req_if_t, mem_map_resp_if_t
+from cpu.mem_map import (
+    make_mem_map_stream,
+    mem_map_req_if_t,
+    mem_map_resp_if_t,
+    mem_map_rsp_t,
+    mem_map_stream_resp_t,
+)
+from interface import interface
 from riscv.configurations import configuration_log
 from riscv.rv32i import decoded_t, execute_shared_units
 from riscv.stage_logic import make_rv32i_stage_logic
@@ -48,13 +55,128 @@ def ex_unit(request: ex_request_t) -> uint32_t:
     )
 
 
-def make_pipelined_unit(func, latency, input_reg=False, output_reg=False):
-    """Wrap a one-argument @hw_func for a core with one instruction in flight.
+# The register file's ports: both reads in one request and one response, and a write.
+@struct
+class reg_read_req_t(NamedTuple):
+    rs1: uint5_t
+    rs2: uint5_t
 
-    The request port is always ready, and the stage waits for the answer and
-    takes it in the cycle it appears. An answer comes input_reg + latency +
-    output_reg cycles after its request, in the request's own cycle when all
-    three are zero. The caller's reset_registers="all" resets the registers.
+
+@struct
+class reg_read_resp_t(NamedTuple):
+    read_data1: uint32_t  # the value of register rs1
+    read_data2: uint32_t  # the value of register rs2
+
+
+@struct
+class reg_write_req_t(NamedTuple):
+    rd: uint5_t
+    write_data: uint32_t
+
+
+# The register file's read port is valid/ready.
+reg_read_req_if_t = make_stream_interface(reg_read_req_t)
+reg_read_resp_if_t = make_stream_interface(reg_read_resp_t)
+
+
+# The register file's write port. The register file takes every write, so the port has
+# no ready: an @interface with only a forward half, a plain stream. The staged core's
+# interface function feeds it back from write-back to decode like any port, which it
+# doesn't do for a plain value (#454).
+@interface
+class reg_write_if_t(NamedTuple):
+    stream: make_stream_t(reg_write_req_t)
+
+
+def make_register_file(read_latency, out_regs):
+    """The register file: 32 registers, two reads at once and one write.
+
+    A read request names rs1 and rs2, and its response carries both values,
+    read_latency + out_regs cycles after the request is accepted, or in the same cycle
+    when both are 0. A response the consumer doesn't take holds, and the read behind it
+    waits. A valid write changes rd at the clock edge, and a read in that cycle sees the
+    old value. The write port takes a write every cycle, so it has no ready.
+
+    x0 always reads zero: the RAM starts at zero, and the write port drops writes to x0,
+    as StreamSoC's include/risc-v/reg_file.h does. The read data needs no mux.
+    """
+    regs = make_stream_ram(
+        uint32_t,
+        32,
+        ports=("r", "r", "w"),
+        read_latency=read_latency,
+        out_regs=out_regs,
+    )
+
+    @struct
+    class register_file_out_t(NamedTuple):
+        read_req_if: reg_read_req_if_t.fb_t
+        read_resp_if: reg_read_resp_if_t.fwd_t
+
+    @hw_func
+    def register_file(
+        read_req_if: reg_read_req_if_t.fwd_t,
+        read_resp_if: reg_read_resp_if_t.fb_t,
+        write_if: reg_write_if_t.fwd_t,
+    ) -> register_file_out_t:
+        # The RAM's two read ports get the same valid and ready, so they advance
+        # together: port 0 reads rs1 and port 1 reads rs2.
+        rs1_req: regs.p0_req_if_t.stream_t
+        rs1_req.data.addr = read_req_if.stream.data.rs1
+        rs1_req.valid = read_req_if.stream.valid
+        rs2_req: regs.p1_req_if_t.stream_t
+        rs2_req.data.addr = read_req_if.stream.data.rs2
+        rs2_req.valid = read_req_if.stream.valid
+        # Port 2 writes. Its response only echoes the write, so it is always taken,
+        # and the write is always accepted.
+        write = write_if.stream
+        rd_req: regs.p2_req_if_t.stream_t
+        rd_req.data.addr = write.data.rd
+        rd_req.data.wr_data = write.data.write_data
+        rd_req.data.wr_en = 1
+        rd_req.valid = write.valid & (write.data.rd != 0)
+        ram = regs(
+            regs.p0_req_if_t.fwd_t(rs1_req),
+            regs.p0_resp_if_t.fb_t(read_resp_if.ready),
+            regs.p1_req_if_t.fwd_t(rs2_req),
+            regs.p1_resp_if_t.fb_t(read_resp_if.ready),
+            regs.p2_req_if_t.fwd_t(rd_req),
+            regs.p2_resp_if_t.fb_t(ready=1),
+        )
+        rv: register_file_out_t
+        rv.read_req_if.ready = ram.p0_req_if.ready
+        rv.read_resp_if.stream.data.read_data1 = ram.p0_resp_if.stream.data.rd_data
+        rv.read_resp_if.stream.data.read_data2 = ram.p1_resp_if.stream.data.rd_data
+        rv.read_resp_if.stream.valid = ram.p0_resp_if.stream.valid
+        sim_assert(
+            ram.p0_req_if.ready == ram.p1_req_if.ready,
+            "register read ports must accept together",
+        )
+        sim_assert(
+            ram.p0_resp_if.stream.valid == ram.p1_resp_if.stream.valid,
+            "register read ports must respond together",
+        )
+        sim_assert(
+            ~rd_req.valid | ram.p2_req_if.ready, "register write was not accepted"
+        )
+        return rv
+
+    register_file.read_req_if_t = reg_read_req_if_t
+    register_file.read_resp_if_t = reg_read_resp_if_t
+    register_file.write_if_t = reg_write_if_t
+    return register_file
+
+
+def make_pipelined_unit(func, latency, output_reg=False):
+    """Put valid/ready stream ports on a one-argument @hw_func, one request at a time.
+
+    func runs in an AUTO_PIPELINE of `latency` registers, then an output register with
+    output_reg. A result comes latency + output_reg cycles after its request is
+    accepted, or in the same cycle when both are 0. The request port is ready while no
+    request is in flight. A result the response port doesn't take in its cycle waits in
+    a one-entry buffer, since the AUTO_PIPELINE can't stall (#122). A core that keeps
+    the response port ready builds no buffer: it is constant, and synthesis removes it.
+    The caller's reset_registers="all" resets the registers.
 
     See docs/pypeline_guide.md#boundary-registers-around-an-auto_pipelined-call
     and docs/issues_inventory.md#issue-122.
@@ -72,7 +194,7 @@ def make_pipelined_unit(func, latency, input_reg=False, output_reg=False):
         return out_plain_t(data=func(x.data), valid=x.valid)
 
     pipeline = auto_pipeline_with_io_regs(
-        func_stream, input_reg, output_reg, latency=latency
+        func_stream, False, output_reg, latency=latency
     )
 
     @struct
@@ -84,15 +206,32 @@ def make_pipelined_unit(func, latency, input_reg=False, output_reg=False):
     def pipelined_unit(
         req_if: req_if_t.fwd_t, resp_if: resp_if_t.fb_t
     ) -> pipelined_unit_out_t:
-        answer = pipeline(req_if.stream)
-        # A ready signal cannot stall a result already in the AUTO_PIPELINE (#122).
-        sim_assert(
-            ~answer.valid | resp_if.ready,
-            "pipelined unit result was not taken in the cycle it came",
-        )
+        # A request is in flight from its acceptance until its result is taken: an
+        # in-flight count that counts to 1.
+        busy: Reg[uint1_t]
+        # The one-entry buffer: a result the response port didn't take.
+        held: Reg[out_type]
+        holding: Reg[uint1_t]
         rv: pipelined_unit_out_t
-        rv.req_if.ready = 1
-        rv.resp_if.stream = answer
+        rv.req_if.ready = ~busy
+        accepted = req_if.stream.valid & rv.req_if.ready
+        result = pipeline(in_plain_t(req_if.stream.data, accepted))
+        rv.resp_if.stream.data = result.data
+        if holding:
+            rv.resp_if.stream.data = held
+        rv.resp_if.stream.valid = result.valid | holding
+        taken = rv.resp_if.stream.valid & resp_if.ready
+
+        # Keep an untaken result. Release the buffer and the request when it is taken.
+        if result.valid & ~resp_if.ready:
+            held = result.data
+            holding = 1
+        elif taken:
+            holding = 0
+        if accepted:
+            busy = 1
+        if taken:
+            busy = 0
         return rv
 
     pipelined_unit.req_if_t = req_if_t
@@ -100,9 +239,89 @@ def make_pipelined_unit(func, latency, input_reg=False, output_reg=False):
     return pipelined_unit
 
 
+def make_data_memory(dmem, mem_request_t):
+    """The data memory: the data RAM and the device port behind one valid/ready port.
+
+    dmem is the data RAM, a one-port make_stream_ram. A request is a load or store that
+    route_load_store prepared: the data RAM takes it when its address is in the RAM
+    region, and the device port (a memory map) when its address is in the MMIO region.
+    The response carries the word read and, from the device port, whether a device
+    claimed the address and asked the core to halt. The data RAM claims every address
+    it takes. One access is in flight at a time, so the response comes from where its
+    request went. StreamSoC's riscv_dmem (include/risc-v/mem_decl.h) also holds the
+    memory map.
+    """
+    req_if_t = make_stream_interface(mem_request_t)
+
+    @struct
+    class data_memory_out_t(NamedTuple):
+        req_if: req_if_t.fb_t
+        resp_if: mem_map_resp_if_t.fwd_t
+        mem_map_req_if: mem_map_req_if_t.fwd_t
+        mem_map_resp_if: mem_map_resp_if_t.fb_t
+
+    @hw_func
+    def data_memory(
+        req_if: req_if_t.fwd_t,
+        resp_if: mem_map_resp_if_t.fb_t,
+        mem_map_req_if: mem_map_req_if_t.fb_t,
+        mem_map_resp_if: mem_map_resp_if_t.fwd_t,
+    ) -> data_memory_out_t:
+        # An access is in flight from its acceptance until its response is taken.
+        busy: Reg[uint1_t]
+        rv: data_memory_out_t
+        request = req_if.stream.data
+        to_device = request.access.in_mmio
+        sending = req_if.stream.valid & ~busy
+
+        # The data RAM's request: the word index, the store data in its byte lanes and
+        # the lanes to write.
+        ram_req: dmem.p0_req_if_t.stream_t
+        ram_req.data.addr = request.ram_index
+        ram_req.data.wr_data = request.lane_data
+        ram_req.data.wr_en = uint_to_array_le(request.ram_write, 1)
+        ram_req.valid = sending & ~to_device
+        ram = dmem(
+            dmem.p0_req_if_t.fwd_t(ram_req), dmem.p0_resp_if_t.fb_t(resp_if.ready)
+        )
+        # The device port's request.
+        rv.mem_map_req_if.stream.data = request.mem_map_req
+        rv.mem_map_req_if.stream.valid = sending & to_device
+        rv.req_if.ready = ~busy & (
+            mem_map_req_if.ready if to_device else ram.p0_req_if.ready
+        )
+
+        # The response, from the data RAM or the device port.
+        ram_resp = ram.p0_resp_if.stream
+        rv.resp_if.stream.data = mem_map_resp_if.stream.data
+        if ram_resp.valid:
+            rv.resp_if.stream.data = mem_map_stream_resp_t(
+                mem_map_rsp_t(addr_is_mapped=1, rd_data=ram_resp.data.rd_data), halt=0
+            )
+        rv.resp_if.stream.valid = ram_resp.valid | mem_map_resp_if.stream.valid
+        rv.mem_map_resp_if.ready = resp_if.ready
+        sim_assert(
+            ~(ram_resp.valid & mem_map_resp_if.stream.valid),
+            "data RAM and device port responded together",
+        )
+
+        accepted = req_if.stream.valid & rv.req_if.ready
+        taken = rv.resp_if.stream.valid & resp_if.ready
+        if accepted:
+            busy = 1
+        if taken:
+            busy = 0
+        return rv
+
+    data_memory.req_if_t = req_if_t
+    data_memory.resp_if_t = mem_map_resp_if_t
+    return data_memory
+
+
 def make_core_units(imem_init, dmem_init, table, layout, with_traps):
-    """Print the configuration and build memories, execute, optional trap and pure stage logic."""
-    # Show the bars and their hardware (pypeline_riscv_guide.md#cores-and-configurations).
+    """Print the configuration, then build the units and the shared stage logic."""
+    # Show the register stages and their hardware
+    # (pypeline_riscv_guide.md#cores-and-configurations).
     print(configuration_log(table), flush=True)
     # The IMEM and data memory read on a clock edge (read_latency=1). The register
     # file does too in block RAM; in LUTs or flip-flops it reads with no latency.
@@ -115,13 +334,6 @@ def make_core_units(imem_init, dmem_init, table, layout, with_traps):
         out_regs=table.imem_out_regs,
         init=imem_init,
     )
-    regs = make_stream_ram(
-        uint32_t,
-        32,
-        ports=("r", "r", "w"),
-        read_latency=table.regfile_read_latency,
-        out_regs=table.regfile_out_regs,
-    )
     dmem = make_stream_ram(
         uint32_t,
         layout.dmem_size // 4,
@@ -131,18 +343,18 @@ def make_core_units(imem_init, dmem_init, table, layout, with_traps):
         init=dmem_init,
         byte_write_enables=True,
     )
-    # Execute's AUTO_PIPELINE and its input and output registers.
-    execute = make_pipelined_unit(
-        ex_unit, table.exe_latency, table.exe_input_reg, table.exe_output_reg
-    )
-    trap_unit = make_trap_unit(layout.imem_base) if with_traps else None
-    stages = make_rv32i_stage_logic(layout, with_traps, imem.addr_t, dmem.addr_t)
+    stages = make_rv32i_stage_logic(layout, imem.addr_t, dmem.addr_t)
     return SimpleNamespace(
         imem=imem,
-        regs=regs,
-        dmem=dmem,
-        execute=execute,
-        trap_unit=trap_unit,
+        register_file=make_register_file(
+            table.regfile_read_latency, table.regfile_out_regs
+        ),
+        # Execute's AUTO_PIPELINE and its output register.
+        execute=make_pipelined_unit(
+            ex_unit, table.exe_latency, output_reg=table.exe_output_reg
+        ),
+        data_memory=make_data_memory(dmem, stages.mem_request_t),
+        trap_unit=make_trap_unit(layout.imem_base) if with_traps else None,
         stages=stages,
     )
 
@@ -154,7 +366,7 @@ def make_mapped_core(core, mem_map):
     @struct
     class riscv_mapped_out_t(NamedTuple):
         halt: uint1_t
-        resolved: uint1_t
+        completed: uint1_t
         retired: uint1_t
         pc: uint32_t
         illegal_instruction: uint1_t
@@ -163,18 +375,22 @@ def make_mapped_core(core, mem_map):
 
     @hw_func
     def mapped_core(mem_map_inputs: mem_map.inputs_t) -> riscv_mapped_out_t:
+        # The map's ready and response, from below.
         req_ready: Feedback[uint1_t]
-        answer: Feedback[mem_map_resp_if_t.stream_t]
+        response: Feedback[mem_map_resp_if_t.stream_t]
         cpu = core(
             mem_map_req_if=mem_map_req_if_t.fb_t(ready=req_ready),
-            mem_map_resp_if=mem_map_resp_if_t.fwd_t(stream=answer),
+            mem_map_resp=response,
         )
-        mapped = map_stream(cpu.mem_map_req_if, cpu.mem_map_resp_if, mem_map_inputs)
+        # The core takes every response when it comes.
+        mapped = map_stream(
+            cpu.mem_map_req_if, mem_map_resp_if_t.fb_t(ready=1), mem_map_inputs
+        )
         req_ready = mapped.req_if.ready
-        answer = mapped.resp_if.stream
+        response = mapped.resp_if.stream
         return riscv_mapped_out_t(
             cpu.halt,
-            cpu.resolved,
+            cpu.completed,
             cpu.retired,
             cpu.pc,
             cpu.illegal_instruction,

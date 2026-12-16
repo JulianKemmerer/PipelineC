@@ -1,7 +1,13 @@
-"""Check all 12 pipeline distances with isolated and back-to-back requests.
+"""Check the one-in-flight pipelined unit at each latency, with and without its output
+register.
 
-Registered in native_vs_vhdl_sim_tests.py. The native late-take test runs
-this fixture with LATE_TAKE=1 to check the result-ready assertion.
+Each unit gets REQUESTS requests from a requester that holds each one until the unit
+accepts it, and a consumer that is not ready one cycle in STALL_PERIOD, so some
+responses wait in the unit's one-entry buffer. Every cycle checks each unit: it accepts
+no request while one is in flight, and is ready while none is; its response is valid
+from latency + output_reg cycles after the acceptance until the consumer takes it; and
+the responses carry the right data, in order. Registered in native_vs_vhdl_sim_tests.py,
+which compares the debug lines of native simulation and GHDL cycle by cycle.
 """
 
 from pypeline import *
@@ -9,31 +15,30 @@ from pypeline import *
 from riscv.multi_cycle import make_pipelined_unit
 from stream import make_stream_interface
 
-# Drop ready for the first answer of the latency-1 unit without boundary registers.
-LATE_TAKE = param(
-    "LATE_TAKE", False, help="Leave a pipeline result untaken for a cycle"
-)
-
 
 @hw_func
 def add_three(x: uint8_t) -> uint8_t:
     return x + 3
 
 
-# Latency is the outer dimension, with input then output register selection.
+# Latency is the outer dimension, then the output register.
 CONFIGURATIONS = [
-    (latency, input_reg, output_reg)
-    for latency in range(3)
-    for input_reg in (False, True)
-    for output_reg in (False, True)
+    (latency, output_reg) for latency in range(3) for output_reg in (False, True)
 ]
 UNITS = [
-    make_pipelined_unit(add_three, latency, input_reg=input_reg, output_reg=output_reg)
-    for latency, input_reg, output_reg in CONFIGURATIONS
+    make_pipelined_unit(add_three, latency, output_reg=output_reg)
+    for latency, output_reg in CONFIGURATIONS
 ]
 NUM_UNITS = len(UNITS)
-LAST_ANSWER = 7 + max(sum(configuration) for configuration in CONFIGURATIONS)
-# All units in this fixture request and answer with uint8_t.
+# The cycles from a request's acceptance to its response.
+DISTANCES = [latency + int(output_reg) for latency, output_reg in CONFIGURATIONS]
+# Requests per unit, and the cycle by which every unit must have responded to all.
+REQUESTS = 6
+DEADLINE = 2 + REQUESTS * (max(DISTANCES) + 3)
+# The consumer is not ready one cycle in STALL_PERIOD, a period no unit's request
+# period divides, so each unit has a response wait.
+STALL_PERIOD = 5
+# All units in this fixture take and return uint8_t.
 byte_if_t = make_stream_interface(uint8_t)
 byte_stream_t = byte_if_t.stream_t
 # Each factory declares its own return type. Give it a field with that type (#425).
@@ -50,52 +55,89 @@ rst: Input[uint1_t] = make_reset()
 
 
 @MAIN(reset=rst, reset_registers="all")
-def check_distances():
+def check_units():
     cycle: Reg[uint8_t]
-    sending = (cycle == 2) | (cycle == 3) | (cycle == 7)
-    request_stream = byte_stream_t(cycle, sending)
+    # The consumer is not ready while phase is 0.
+    phase: Reg[uint8_t]
+    # Per unit: the next request to send, the next response expected, whether a
+    # request is in flight and the cycle it was accepted, and how many responses
+    # waited for the consumer.
+    next_request: Reg[uint8_t[NUM_UNITS]]
+    next_response: Reg[uint8_t[NUM_UNITS]]
+    in_flight: Reg[uint1_t[NUM_UNITS]]
+    accept_cycle: Reg[uint8_t[NUM_UNITS]]
+    stalls: Reg[uint8_t[NUM_UNITS]]
     results: unit_results_t
-    answers: byte_stream_t[NUM_UNITS]
+    responses: byte_stream_t[NUM_UNITS]
+    all_done: uint1_t = 1
+    # Typed, so native simulation prints it as GHDL does (#444).
+    ready: uint1_t = phase != 0
 
     for i in range(NUM_UNITS):
-        latency, input_reg, output_reg = CONFIGURATIONS[i]
-        distance = latency + int(input_reg) + int(output_reg)
-        ready: uint1_t = 1
-        if LATE_TAKE:
-            if latency == 1 and not input_reg and not output_reg:
-                ready = cycle != 3
+        DISTANCE = DISTANCES[i]
         field = RESULT_FIELDS[i]
-        results[field] = UNITS[i](
-            byte_if_t.fwd_t(request_stream), byte_if_t.fb_t(ready)
-        )
-        answers[i].valid = results[field].resp_if.stream.valid
-        answers[i].data = results[field].resp_if.stream.data
+        # The requester holds each request until the unit accepts it.
+        sending = ~rst & (next_request[i] < REQUESTS)
+        request = byte_stream_t(next_request[i], sending)
+        results[field] = UNITS[i](byte_if_t.fwd_t(request), byte_if_t.fb_t(ready))
+        response = results[field].resp_if.stream
+        responses[i] = response
+        accepted = request.valid & results[field].req_if.ready
+        taken = response.valid & ready
 
-        request_cycle: uint8_t = cycle - distance
-        expected = (request_cycle == 2) | (request_cycle == 3) | (request_cycle == 7)
-        sim_assert(results[field].req_if.ready, f"unit {i}: request not ready")
-        # The HDL pipeline registers take their reset value on the reset edge.
         if ~rst:
             sim_assert(
-                answers[i].valid == expected,
-                f"unit {i}: wrong valid at distance {distance}, cycle {cycle}",
+                ~(accepted & in_flight[i]),
+                f"unit {i}: second request accepted at cycle {cycle}",
             )
-            if answers[i].valid:
+            sim_assert(
+                ~request.valid | in_flight[i] | results[field].req_if.ready,
+                f"unit {i}: not ready with no request in flight at cycle {cycle}",
+            )
+            # A response is valid from DISTANCE cycles after its acceptance until the
+            # consumer takes it, and in the acceptance cycle for a distance of 0.
+            waited: uint8_t = cycle - accept_cycle[i]
+            expected_valid = in_flight[i] & (waited >= DISTANCE)
+            if DISTANCE == 0:
+                expected_valid = expected_valid | accepted
+            sim_assert(
+                response.valid == expected_valid,
+                f"unit {i}: wrong valid at distance {DISTANCE}, cycle {cycle}",
+            )
+            if response.valid:
                 sim_assert(
-                    answers[i].data == request_cycle + 3,
-                    f"unit {i}: wrong data at distance {distance}, cycle {cycle}",
+                    response.data == next_response[i] + 3,
+                    f"unit {i}: wrong data at distance {DISTANCE}, cycle {cycle}",
                 )
 
+        if accepted:
+            next_request[i] += 1
+            accept_cycle[i] = cycle
+            in_flight[i] = 1
+        if taken:
+            next_response[i] += 1
+            in_flight[i] = 0
+        if response.valid & ~ready:
+            stalls[i] += 1
+        all_done = all_done & (next_response[i] == REQUESTS)
+
     sim_print(
-        f"cycle={cycle} valid/data "
-        f"{answers[0].valid}/{answers[0].data} {answers[1].valid}/{answers[1].data} "
-        f"{answers[2].valid}/{answers[2].data} {answers[3].valid}/{answers[3].data} "
-        f"{answers[4].valid}/{answers[4].data} {answers[5].valid}/{answers[5].data} "
-        f"{answers[6].valid}/{answers[6].data} {answers[7].valid}/{answers[7].data} "
-        f"{answers[8].valid}/{answers[8].data} {answers[9].valid}/{answers[9].data} "
-        f"{answers[10].valid}/{answers[10].data} {answers[11].valid}/{answers[11].data}",
+        f"cycle={cycle} ready={ready} next_request/response valid/data "
+        f"{next_request[0]} {responses[0].valid}/{responses[0].data} "
+        f"{next_request[1]} {responses[1].valid}/{responses[1].data} "
+        f"{next_request[2]} {responses[2].valid}/{responses[2].data} "
+        f"{next_request[3]} {responses[3].valid}/{responses[3].data} "
+        f"{next_request[4]} {responses[4].valid}/{responses[4].data} "
+        f"{next_request[5]} {responses[5].valid}/{responses[5].data}",
         debug=True,
     )
-    if cycle > LAST_ANSWER:
+    sim_assert(cycle < DEADLINE, f"units not done by cycle {cycle}")
+    if all_done:
+        for i in range(NUM_UNITS):
+            sim_assert(stalls[i] > 0, f"unit {i}: no response waited for the consumer")
         sim_finish()
     cycle += 1
+    if phase == STALL_PERIOD - 1:
+        phase = 0
+    else:
+        phase += 1

@@ -1,4 +1,4 @@
-// The sample in docs/cpu_planning.md#measuring-and-testing covers dependencies,
+// A sample of every instruction kind: dependencies,
 // control flow, every load/store width and trapping instructions.
     .text
     .globl _start

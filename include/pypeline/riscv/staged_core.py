@@ -1,20 +1,22 @@
-"""Multi-cycle RV32I core with five stage functions wired by an interface function.
+"""Multi-cycle RV32I core: five stages in a ring, joined by valid/ready streams.
 
-The textbook's five stages as separate hardware functions, joined in a ring by
-valid/ready streams: fetch, decode, execute, memory and write_back, which sends the
-next PC back to fetch. One instruction is in flight, so one stage at a time holds
-it. The stages' valid bits encode the controller state one-hot, with no explicit
-state register in the source (fsm_core.py has one).
+The textbook's stages as separate hardware functions, each with its unit: fetch_stage
+reads the IMEM, decode_stage decodes the instruction and reads the register file,
+execute_stage runs the execute unit, memory_stage loads or stores through the data
+memory, and write_back_stage completes the instruction: it sends the register write
+back to the register file and the next PC back to fetch. One instruction is in flight,
+so one stage at a time holds it. The stages' valid bits encode the controller's state
+one-hot, with no state register in the source (fsm_core.py has one).
 
-make_stage builds the four stages that use a unit: fetch the IMEM, decode the
-register file's two reads, execute the execute unit, and memory the data RAM or the
-device port. Each holds its instruction, sends the unit a request (START) and passes
-the instruction on when the answer comes (END). The configuration's bars become the
-units' latencies, and two waits: with a PC register, fetch waits an edge before it
-sends the next PC; with a register in front of the data memory, memory waits an edge
-before it sends a load or store.
+make_stage builds each stage's control: the register that holds its instruction, and
+its valid/ready handshakes with the previous stage, its unit and the next stage. A stage
+sends its unit a request (START) and passes the instruction on when the response comes
+(END). The configuration's register stages become the units' latencies, and two waits
+in a stage's own register: with `PC |`, fetch holds the next PC for a clock edge before
+it sends it to the IMEM, and with `EXE | MEM$start`, memory holds a load or store for a
+clock edge before it sends it to the data memory.
 
-See pypeline_riscv_guide.md#the-staged-core and docs/cpu_planning.md#two-coding-styles.
+See pypeline_riscv_guide.md#the-staged-core.
 """
 
 from typing import NamedTuple
@@ -24,218 +26,274 @@ from pypeline import *
 from cpu.mem_map import (
     AddressMap,
     mem_map_req_if_t,
-    mem_map_req_t,
     mem_map_resp_if_t,
     mem_map_stream_resp_t,
 )
 from interface import interface
 from interface_func import make_hw_func_from_interface_func
-from riscv.multi_cycle import ex_request_t, make_core_units, make_mapped_core
-from riscv.rv32i import next_pc_mux, reg_write_t, result_mux
-from riscv.stage_logic import (
-    id_out_t,
-    id_request_t,
-    if_out_t,
-    mem_answer_t,
+from riscv.multi_cycle import (
+    ex_request_t,
+    make_core_units,
+    make_mapped_core,
+    reg_read_req_t,
+    reg_read_resp_t,
+    reg_write_if_t,
+    reg_write_req_t,
 )
+from riscv.rv32i import decode, decoded_t, imm_gen, next_pc_mux, reg_write_t, result_mux
+from riscv.stage_logic import fetch_out_t, mem_access_t
 from riscv.trace import RISCV_TRACE, trace_instruction, trace_trap
 from stream import make_stream_interface
 
 
-# Each stage's context: what the instruction carries into it from earlier stages.
+# What the instruction carries from stage to stage, like the pipeline registers of the
+# textbook's pipelined datapath (IF/ID, ID/EX, EX/MEM and MEM/WB). Fetch passes on
+# fetch_out_t.
 @struct
-class decode_ctx_t(NamedTuple):
-    fetched: if_out_t
-    id_request: id_request_t
-
-
-@struct
-class ex_ctx_t(NamedTuple):
-    fetched: if_out_t
-    id_out: id_out_t
+class decode_to_execute_t(NamedTuple):
+    fetched: fetch_out_t
+    decoded: decoded_t
+    imm: int32_t
+    read_data: reg_read_resp_t  # the values of rs1 and rs2
 
 
 @struct
-class mem_ctx_t(NamedTuple):
-    fetched: if_out_t
-    id_out: id_out_t
+class execute_to_memory_t(NamedTuple):
+    fetched: fetch_out_t
+    decoded: decoded_t
+    read_data: reg_read_resp_t
+    alu_result: uint32_t  # execute's result: for a load or store, the address
+
+
+@struct
+class memory_to_write_back_t(NamedTuple):
+    fetched: fetch_out_t
+    decoded: decoded_t
+    read_data: reg_read_resp_t
     alu_result: uint32_t
+    access: mem_access_t
+    mem_resp: mem_map_stream_resp_t  # halt is 0 when the data memory didn't respond
 
 
+# What decode holds while the register file reads: the instruction, decoded.
 @struct
-class wb_ctx_t(NamedTuple):
-    fetched: if_out_t
-    id_out: id_out_t
-    alu_result: uint32_t
-    mem_result: mem_answer_t
-    device_halt: uint1_t
+class decode_held_t(NamedTuple):
+    fetched: fetch_out_t
+    decoded: decoded_t
+    imm: int32_t
 
 
-# Decode's request and answer, both of the register file's reads at once.
-@struct
-class reg_read_req_t(NamedTuple):
-    rs1: uint5_t
-    rs2: uint5_t
+# The ring's valid/ready streams, named by their path.
+write_back_to_fetch_if_t = make_stream_interface(uint32_t)  # the next PC
+fetch_to_decode_if_t = make_stream_interface(fetch_out_t)
+decode_to_execute_if_t = make_stream_interface(decode_to_execute_t)
+execute_to_memory_if_t = make_stream_interface(execute_to_memory_t)
+memory_to_write_back_if_t = make_stream_interface(memory_to_write_back_t)
 
 
-@struct
-class reg_read_resp_t(NamedTuple):
-    read_data1: uint32_t
-    read_data2: uint32_t
-
-
-# Memory's answer, from the data RAM or from the device port.
-@struct
-class mem_unit_resp_t(NamedTuple):
-    ram_data: uint32_t
-    device: mem_map_stream_resp_t
-
-
-# The core's ports: the device port's request and answer streams, and its status.
+# Each stage's output ports: the instruction to the next stage, and any port of its
+# unit that leaves the stage.
 @interface
-class staged_core_if_t(NamedTuple):
+class fetch_stage_out_if_t(NamedTuple):
+    out_if: fetch_to_decode_if_t
+    pc: uint32_t  # the PC fetch holds: the instruction in flight's, through completion
+
+
+@interface
+class decode_stage_out_if_t(NamedTuple):
+    out_if: decode_to_execute_if_t
+
+
+@interface
+class execute_stage_out_if_t(NamedTuple):
+    out_if: execute_to_memory_if_t
+
+
+@interface
+class memory_stage_out_if_t(NamedTuple):
+    out_if: memory_to_write_back_if_t
+    mem_map_req_if: mem_map_req_if_t
+
+
+# The core's output ports: the device port's request stream, and the core's status.
+@interface
+class staged_core_out_if_t(NamedTuple):
     mem_map_req_if: mem_map_req_if_t
     halt: uint1_t  # halted, or halting at the end of this cycle
-    resolved: uint1_t  # an instruction finished this cycle, with or without a trap
+    completed: uint1_t  # an instruction finished this cycle, with or without a trap
     retired: uint1_t  # an instruction finished this cycle without entering a trap
-    pc: uint32_t  # the PC of the instruction in flight, including the resolve cycle
-    illegal_instruction: uint1_t  # set in the resolve cycle
-    mem_out_of_range: uint1_t  # set in the resolve cycle
+    pc: uint32_t  # the PC of the instruction in flight, including the completion cycle
+    illegal_instruction: uint1_t  # set in the completion cycle
+    mem_out_of_range: uint1_t  # set in the completion cycle
 
 
 def make_stage(
-    in_if_t,
-    out_if_t,
-    req_if_t,
-    resp_if_t,
-    unit_request,
-    finish,
-    start=None,
-    bar=None,
-    reset_ctx=None,
+    inst_in_if_t,
+    inst_out_if_t,
+    unit_req_if_t,
+    unit_resp_if_t,
+    request_logic,
+    response_logic,
+    arrival_logic=None,
+    delay_request=None,
+    reset_held=None,
     registered_response=False,
-    overlap=False,
+    accept_on_leave=False,
 ):
-    """Build a stage for a core with one instruction in flight.
+    """Build a stage's control: the register that holds its instruction, and its handshakes.
 
-    in_if_t and out_if_t carry the instruction. req_if_t and resp_if_t carry
-    the unit's request and answer. unit_request(ctx) returns a plain request
-    stream with valid 0 to skip the unit. finish(ctx, answer) produces the
-    outgoing instruction, using a zero answer when the unit was skipped.
-    start(x) forms the context before the hold, or the stage uses x directly
-    when start is None. bar(ctx) marks contexts that wait an edge before START.
-    With no bar hook, START runs on arrival. reset_ctx is the context held at
-    reset. With None, the stage starts empty.
+    The stage takes an instruction from the previous stage, sends its unit a request,
+    and passes the instruction on to the next stage when the unit responds. Each arrow
+    is a valid/ready stream:
 
-    Use registered_response when every instruction uses the unit and every
-    answer comes after the acceptance cycle. END then uses the held context.
-    overlap allows a new input when the held instruction leaves. Use it only
-    when the answer valid comes from a register, to avoid a request-ready loop.
+        in_if: the instruction, from the previous stage
+          |
+        arrival_logic
+          |
+        held register ----> request_logic ----> req_if ----> unit
+          |                                                   |
+        response_logic <-------------------------- resp_if <--+
+          |
+        out_if: the instruction, to the next stage
+
+    inst_in_if_t carries the instruction in, with what the earlier stages found, and
+    inst_out_if_t carries it on with this stage's results added. The hooks are
+    combinational hardware functions:
+    - arrival_logic(instruction in) returns what the stage holds, or None to hold the
+      instruction as it comes.
+    - request_logic(held) returns the unit's request stream. A valid of 0 skips the
+      unit: the instruction leaves in the cycle it starts.
+    - response_logic(held, response) returns the instruction out. `response` is the
+      unit's response stream, whose valid is 0 when the instruction skipped the unit.
+
+    The stage takes an instruction while it holds none. In that cycle the hooks read
+    the arriving instruction, so an instruction that needs no wait goes from in_if to
+    out_if in the same cycle; the held register keeps it across the clock edges it
+    waits: until the unit accepts the request (START), and until the response comes
+    (END), like fsm_core.py's START and END halves. With one instruction in flight, the
+    stage is always ready for its unit's response, and the next stage is always ready
+    for the instruction, which a sim_assert checks.
+
+    Options:
+    - delay_request: hold an arriving instruction for a clock edge before its request,
+      a register stage in front of the unit: True for every instruction, or a
+      hook(instruction in) -> uint1_t that picks them.
+    - reset_held: the instruction held at reset (fetch holds the reset vector), or None
+      to start empty.
+    - registered_response: every instruction uses the unit, and every response comes
+      after the cycle the unit accepts the request, so response_logic reads the held
+      register, with no combinational path from in_if.
+    - accept_on_leave: take a new instruction in the cycle the held one leaves. Use it
+      only with registered_response, whose response valid comes from a register, so
+      in_if's ready doesn't depend on the request it enables.
     """
-    (ctx_t,) = hw_arg_types(unit_request)
-    _, answer_t = hw_arg_types(finish)
-    out_t = hw_return_type(finish)
-    reset_value = sim_zero(ctx_t) if reset_ctx is None else reset_ctx
-    holds_at_reset = int(reset_ctx is not None)
+    if accept_on_leave and not registered_response:
+        raise ValueError("accept_on_leave needs registered_response")
+    (held_t,) = hw_arg_types(request_logic)
+    # The register's value at reset, and whether it holds an instruction then.
+    RESET_HELD = sim_zero(held_t) if reset_held is None else reset_held
+    HOLDS_AT_RESET = int(reset_held is not None)
+    # Every arriving instruction waits a clock edge, or delay_hook picks them.
+    DELAY_EVERY = delay_request is True
+    delay_hook = delay_request if callable(delay_request) else None
 
     @struct
     class stage_out_t(NamedTuple):
-        in_if: in_if_t.fb_t
-        req_if: req_if_t.fwd_t
-        resp_if: resp_if_t.fb_t
-        out_if: out_if_t.fwd_t
-        held: ctx_t
+        in_if: inst_in_if_t.fb_t
+        req_if: unit_req_if_t.fwd_t
+        resp_if: unit_resp_if_t.fb_t
+        out_if: inst_out_if_t.fwd_t
+        held: held_t
 
     @hw_func
     def stage(
-        in_if: in_if_t.fwd_t,
-        req_if: req_if_t.fb_t,
-        resp_if: resp_if_t.fwd_t,
-        out_if: out_if_t.fb_t,
+        in_if: inst_in_if_t.fwd_t,
+        req_if: unit_req_if_t.fb_t,
+        resp_if: unit_resp_if_t.fwd_t,
+        out_if: inst_out_if_t.fb_t,
     ) -> stage_out_t:
-        # The hold tracks arrival and acceptance separately. The unit can
-        # stall before accepting and take more cycles to return its answer.
-        # See docs/cpu_planning.md#two-coding-styles and #handshakes.
-        held: Reg[ctx_t] = reset_value
-        holding: Reg[uint1_t] = holds_at_reset
-        issued: Reg[uint1_t]
+        # The instruction register, whether it holds an instruction, and whether the
+        # unit has accepted that instruction's request.
+        held: Reg[held_t] = RESET_HELD
+        holding: Reg[uint1_t] = HOLDS_AT_RESET
+        sent: Reg[uint1_t]
         rv: stage_out_t
         rv.held = held
+        response = resp_if.stream
+
+        # With accept_on_leave, the held instruction leaves when its response comes,
+        # and the stage can take the next instruction in the same cycle.
         leaving: uint1_t = 0
-        if overlap:
-            leaving = holding & issued & resp_if.stream.valid
-        remaining = holding & ~leaving
-        pending = issued & ~leaving
+        if accept_on_leave:
+            leaving = holding & sent & response.valid
+        still_holding = holding & ~leaving
+        still_sent = sent & ~leaving
+
+        # in_if: take an instruction while the stage holds none. The hooks read it
+        # directly in the cycle it arrives, and from the held register after.
         rv.in_if.ready = ~holding | leaving
         arriving = in_if.stream.valid & rv.in_if.ready
-        ctx = held
-        wait_bar: uint1_t = 0
+        # (A compile-time choice: `arrived` has one type, held_t.)
+        if arrival_logic is not None:
+            arrived = arrival_logic(in_if.stream.data)
+        else:
+            arrived = in_if.stream.data
+        inst = held
         if arriving:
-            if start is None:
-                ctx = in_if.stream.data
-            else:
-                ctx = start(in_if.stream.data)
-            if bar is not None:
-                wait_bar = bar(ctx)
-        active = remaining | (arriving & ~wait_bar)
+            inst = arrived
+        # delay_request: the arriving instruction waits for the next clock edge.
+        delaying: uint1_t = 0
+        if DELAY_EVERY:
+            delaying = arriving
+        elif delay_hook is not None:
+            delaying = arriving & delay_hook(arrived)
+        active = still_holding | (arriving & ~delaying)
 
-        # START presents the request until the unit accepts it.
-        request: req_if_t.stream_t
-        if active:
-            request = unit_request(ctx)
-        valid = request.valid & ~pending
-        rv.req_if.stream = req_if_t.stream_t(request.data, valid)
-        accepted = valid & req_if.ready
+        # req_if, START: the unit's request, valid until the unit accepts it.
+        request = request_logic(inst)
+        requesting = active & request.valid
+        rv.req_if.stream.data = request.data
+        rv.req_if.stream.valid = requesting & ~still_sent
+        accepted = rv.req_if.stream.valid & req_if.ready
 
-        # END is always ready, including for a unit answering in START's cycle.
-        # For fetch, the registered IMEM answer and held PC cut the path from
-        # the arriving next PC to the instruction leaving fetch.
+        # resp_if, END: the stage is always ready for its unit's response.
         rv.resp_if.ready = 1
-        answer: answer_t
-        finish_ctx: ctx_t
-        answered: uint1_t
-        done: uint1_t
+        if registered_response:
+            # Every instruction uses the unit, and the response comes in a later
+            # cycle, for the held instruction.
+            responded = holding & sent & response.valid
+            finishing = responded
+            staying = arriving | (holding & ~finishing)
+            result = response_logic(held, response)
+        else:
+            # The response can come in the cycle the unit accepts the request. An
+            # instruction that skips the unit finishes in the cycle it starts.
+            responded = requesting & (still_sent | accepted) & response.valid
+            finishing = active & (~requesting | responded)
+            staying = (arriving | holding) & ~finishing
+            result = response_logic(inst, response)
+
+        # out_if: the instruction leaves with response_logic's result.
+        rv.out_if.stream.data = result
+        rv.out_if.stream.valid = finishing
+
+        # The registers: the stage empties when its instruction leaves, and keeps an
+        # instruction that arrives or still waits.
+        if finishing:
+            holding = 0
+            sent = 0
+        if staying:
+            held = inst
+            holding = 1
+            sent = still_sent | accepted
+
         if registered_response:
             sim_assert(~active | request.valid, "registered stage must use its unit")
-            answered = remaining & pending & resp_if.stream.valid
-            done = answered
-            finish_ctx = held
-            answer = resp_if.stream.data
-        else:
-            answered = (
-                request.valid & (pending | accepted) & resp_if.stream.valid & ~leaving
-            )
-            done = active & (~request.valid | answered)
-            finish_ctx = ctx
-            if request.valid:
-                answer = resp_if.stream.data
+        sim_assert(~response.valid | responded, "unexpected stage unit response")
         sim_assert(
-            ~resp_if.stream.valid | answered | leaving, "unexpected stage unit answer"
+            ~rv.out_if.stream.valid | out_if.ready,
+            "next stage did not take the instruction",
         )
-
-        # The next stage has room whenever this instruction finishes.
-        result: out_t
-        if leaving:
-            result = finish(held, resp_if.stream.data)
-        elif done:
-            result = finish(finish_ctx, answer)
-        sim_assert(~(leaving & done), "two instructions leave the stage")
-        rv.out_if.stream = out_if_t.stream_t(result, done | leaving)
-        sim_assert(
-            ~(done | leaving) | out_if.ready, "next stage did not take the instruction"
-        )
-
-        # Keep the context at an explicit bar or while the unit is pending.
-        if done:
-            holding = 0
-            issued = 0
-        elif active | wait_bar:
-            held = ctx
-            holding = 1
-            issued = pending | accepted
-        elif leaving:
-            holding = 0
-            issued = 0
         return rv
 
     return stage
@@ -244,401 +302,362 @@ def make_stage(
 def make_rv32i_staged_core(
     imem_init, dmem_init, table, layout=AddressMap(), with_traps=False, mem_map=None
 ):
-    """Return a five-stage core with stream device ports, optionally joined to a map."""
+    """Return a five-stage core with stream device ports, optionally joined to a map.
+
+    The table sets the units' latencies and the registers between blocks.
+    multi_cycle.py supplies the units and the optional memory-map wrapper.
+    """
     units = make_core_units(imem_init, dmem_init, table, layout, with_traps)
     imem = units.imem
-    regs = units.regs
-    dmem = units.dmem
+    register_file = units.register_file
     execute_unit = units.execute
+    data_memory = units.data_memory
     trap_unit = units.trap_unit
     stages = units.stages
-    pc_register = table.pc_register
-    mem_front_bar = table.mem_front_bar
+    # Short names for the units' port types.
+    imem_req_if_t = imem.p0_req_if_t
+    imem_resp_if_t = imem.p0_resp_if_t
+    rf_read_req_if_t = register_file.read_req_if_t
+    rf_read_resp_if_t = register_file.read_resp_if_t
+    ex_req_if_t = execute_unit.req_if_t
+    ex_resp_if_t = execute_unit.resp_if_t
+    dmem_req_if_t = data_memory.req_if_t
+    dmem_resp_if_t = data_memory.resp_if_t
 
-    # Instruction streams around the ring and the adapters' unit ports.
-    next_pc_if_t = make_stream_interface(uint32_t)
-    fetched_if_t = make_stream_interface(if_out_t)
-    decoded_if_t = make_stream_interface(ex_ctx_t)
-    executed_if_t = make_stream_interface(mem_ctx_t)
-    completed_if_t = make_stream_interface(wb_ctx_t)
-    reg_req_if_t = make_stream_interface(reg_read_req_t)
-    reg_resp_if_t = make_stream_interface(reg_read_resp_t)
-
-    @struct
-    class mem_unit_req_t(NamedTuple):
-        to_device: uint1_t
-        ram: dmem.p0_req_t
-        device: mem_map_req_t
-
-    mem_req_if_t = make_stream_interface(mem_unit_req_t)
-    mem_resp_if_t = make_stream_interface(mem_unit_resp_t)
-
-    # Fetch: hold the PC, read the IMEM, and pass the instruction to decode. Fetch
-    # keeps the PC through the resolve cycle. A PC bar delays new PCs, while the
-    # reset vector is already held when reset releases.
+    # Fetch: hold the PC, and read the instruction at it from the IMEM. Fetch keeps the
+    # PC through the completion cycle, and holds the reset vector when reset releases.
     @hw_func
-    def fetch_req(pc: uint32_t) -> imem.p0_req_if_t.stream_t:
-        request = stages.if_request(pc)
-        return imem.p0_req_if_t.stream_t(imem.p0_req_t(request.index), valid=1)
+    def fetch_request_logic(pc: uint32_t) -> imem_req_if_t.stream_t:
+        """The IMEM's request: the word the PC selects."""
+        fetch_address = stages.check_fetch_address(pc)
+        req: imem_req_if_t.stream_t
+        req.data.addr = fetch_address.imem_index
+        req.valid = 1
+        return req
 
     @hw_func
-    def fetch_finish(pc: uint32_t, answer: imem.p0_resp_t) -> if_out_t:
-        request = stages.if_request(pc)
-        return stages.if_answer(pc, request.fetch_fault, answer.rd_data)
+    def fetch_response_logic(
+        pc: uint32_t, response: imem_resp_if_t.stream_t
+    ) -> fetch_out_t:
+        """The instruction, with its PC, PC + 4 and whether fetching from the PC faulted."""
+        pc_plus4: uint32_t = pc + 4
+        fetch_address = stages.check_fetch_address(pc)
+        return fetch_out_t(pc, response.data.rd_data, pc_plus4, fetch_address.fault)
 
-    @hw_func
-    def fetch_bar(pc: uint32_t) -> uint1_t:
-        return 1
-
-    # The next PC can arrive as fetch passes its instruction on; IMEM's
-    # registered answer makes this overlap safe (docs/cpu_planning.md#two-coding-styles).
-    fetch = make_stage(
-        next_pc_if_t,
-        fetched_if_t,
-        imem.p0_req_if_t,
-        imem.p0_resp_if_t,
-        fetch_req,
-        fetch_finish,
-        bar=fetch_bar if pc_register else None,
-        reset_ctx=layout.imem_base,
+    fetch_control = make_stage(
+        write_back_to_fetch_if_t,
+        fetch_to_decode_if_t,
+        imem_req_if_t,
+        imem_resp_if_t,
+        fetch_request_logic,
+        fetch_response_logic,
+        # `PC |`: the next PC waits in fetch's register, the PC register, for a clock
+        # edge before the IMEM reads it.
+        delay_request=table.imem_addr_from_pc_reg,
+        reset_held=layout.imem_base,
+        # The IMEM reads on a clock edge, so the next PC can arrive as fetch passes its
+        # instruction on.
         registered_response=imem.latency > 0,
-        overlap=True,
+        accept_on_leave=True,
     )
 
-    # Decode: the control signals and the immediate, then the register reads.
-    # Decoding before the hold lets the registered read's END start from registers.
+    def fetch_stage(in_if: write_back_to_fetch_if_t) -> fetch_stage_out_if_t:
+        control = fetch_control(in_if, rom.p0_resp_if)
+        rom = imem(control.req_if)
+        return fetch_stage_out_if_t(out_if=control.out_if, pc=control.held)
+
+    # Decode: the control signals and the immediate, then the register reads. Decoding
+    # before the held register lets the registered read's END start from registers.
     @hw_func
-    def decode_start(fetched: if_out_t) -> decode_ctx_t:
-        return decode_ctx_t(fetched, stages.id_request(fetched.pc, fetched.instr))
+    def decode_arrival_logic(fetched: fetch_out_t) -> decode_held_t:
+        """The instruction with its control signals and its immediate."""
+        return decode_held_t(fetched, decode(fetched.instr), imm_gen(fetched.instr))
 
     @hw_func
-    def decode_req(ctx: decode_ctx_t) -> reg_req_if_t.stream_t:
-        decoded = ctx.id_request.decoded
-        return reg_req_if_t.stream_t(reg_read_req_t(decoded.rs1, decoded.rs2), valid=1)
+    def decode_request_logic(inst: decode_held_t) -> rf_read_req_if_t.stream_t:
+        """The register file's request: read rs1 and rs2."""
+        req: rf_read_req_if_t.stream_t
+        req.data = reg_read_req_t(inst.decoded.rs1, inst.decoded.rs2)
+        req.valid = 1
+        return req
 
     @hw_func
-    def decode_finish(ctx: decode_ctx_t, answer: reg_read_resp_t) -> ex_ctx_t:
-        id_out = stages.id_answer(ctx.id_request, answer.read_data1, answer.read_data2)
-        return ex_ctx_t(ctx.fetched, id_out)
+    def decode_response_logic(
+        inst: decode_held_t, response: rf_read_resp_if_t.stream_t
+    ) -> decode_to_execute_t:
+        """The instruction, with its register values."""
+        return decode_to_execute_t(inst.fetched, inst.decoded, inst.imm, response.data)
 
-    decode = make_stage(
-        fetched_if_t,
-        decoded_if_t,
-        reg_req_if_t,
-        reg_resp_if_t,
-        decode_req,
-        decode_finish,
-        start=decode_start,
+    decode_control = make_stage(
+        fetch_to_decode_if_t,
+        decode_to_execute_if_t,
+        rf_read_req_if_t,
+        rf_read_resp_if_t,
+        decode_request_logic,
+        decode_response_logic,
+        arrival_logic=decode_arrival_logic,
     )
 
-    # Execute: the execute unit computes the result. Its input, pipeline and output
-    # registers delay the answer's valid.
+    def decode_stage(
+        in_if: fetch_to_decode_if_t, reg_write_if: reg_write_if_t
+    ) -> decode_stage_out_if_t:
+        control = decode_control(in_if, rf.read_resp_if)
+        rf = register_file(control.req_if, reg_write_if)
+        return decode_stage_out_if_t(out_if=control.out_if)
+
+    # Execute: the execute unit computes the result. Its pipeline and output registers
+    # delay the response's valid.
     @hw_func
-    def exe_req(ctx: ex_ctx_t) -> execute_unit.req_if_t.stream_t:
-        request = ex_request_t(
-            ctx.fetched.pc,
-            ctx.fetched.pc_plus4,
-            ctx.id_out.decoded,
-            ctx.id_out.imm,
-            ctx.id_out.read_data1,
-            ctx.id_out.read_data2,
+    def execute_request_logic(inst: decode_to_execute_t) -> ex_req_if_t.stream_t:
+        """Execute's request: the instruction, its PC and its register values."""
+        req: ex_req_if_t.stream_t
+        req.data = ex_request_t(
+            inst.fetched.pc,
+            inst.fetched.pc_plus4,
+            inst.decoded,
+            inst.imm,
+            inst.read_data.read_data1,
+            inst.read_data.read_data2,
         )
-        return execute_unit.req_if_t.stream_t(request, valid=1)
+        req.valid = 1
+        return req
 
     @hw_func
-    def exe_finish(ctx: ex_ctx_t, alu_result: uint32_t) -> mem_ctx_t:
-        return mem_ctx_t(ctx.fetched, ctx.id_out, alu_result)
+    def execute_response_logic(
+        inst: decode_to_execute_t, response: ex_resp_if_t.stream_t
+    ) -> execute_to_memory_t:
+        """The instruction, with execute's result."""
+        return execute_to_memory_t(
+            inst.fetched, inst.decoded, inst.read_data, response.data
+        )
 
-    execute = make_stage(
-        decoded_if_t,
-        executed_if_t,
-        execute_unit.req_if_t,
-        execute_unit.resp_if_t,
-        exe_req,
-        exe_finish,
+    execute_control = make_stage(
+        decode_to_execute_if_t,
+        execute_to_memory_if_t,
+        ex_req_if_t,
+        ex_resp_if_t,
+        execute_request_logic,
+        execute_response_logic,
     )
 
-    # Memory: a load or store reads or writes the data RAM or a device. Other
-    # instructions, and faults known at START, skip the unit.
+    def execute_stage(in_if: decode_to_execute_if_t) -> execute_stage_out_if_t:
+        control = execute_control(in_if, ex.resp_if)
+        ex = execute_unit(control.req_if)
+        return execute_stage_out_if_t(out_if=control.out_if)
+
+    # Memory: a load or store reads or writes the data RAM or a device, through the
+    # data memory. Other instructions, and faults known before the request, skip it.
     @hw_func
-    def mem_bar(ctx: mem_ctx_t) -> uint1_t:
-        return ctx.id_out.decoded.mem_read | ctx.id_out.decoded.mem_write
+    def memory_delay_request(inst: execute_to_memory_t) -> uint1_t:
+        """`EXE | MEM$start`: a load or store waits a clock edge in memory's register."""
+        return inst.decoded.mem_read | inst.decoded.mem_write
 
     @hw_func
-    def mem_req(ctx: mem_ctx_t) -> mem_req_if_t.stream_t:
-        decoded = ctx.id_out.decoded
-        running = ~ctx.fetched.fetch_fault
-        request = stages.mem_request(
-            ctx.alu_result, ctx.id_out.read_data2, decoded, running
+    def memory_request_logic(inst: execute_to_memory_t) -> dmem_req_if_t.stream_t:
+        """The data memory's request: an aligned load or store to the RAM or a device.
+
+        An instruction whose fetch faulted reaches no memory: its word is an aliased
+        IMEM word.
+        """
+        decoded = inst.decoded
+        running = ~inst.fetched.fetch_fault
+        route = stages.route_load_store(
+            inst.alu_result, inst.read_data.read_data2, decoded, running
         )
-        mem_access = request.access
-        valid = (
+        access = route.access
+        req: dmem_req_if_t.stream_t
+        req.data = route
+        req.valid = (
             (decoded.mem_read | decoded.mem_write)
             & running
-            & mem_access.aligned
-            & (mem_access.in_ram | mem_access.in_mmio)
+            & access.aligned
+            & (access.in_ram | access.in_mmio)
         )
-        ram = dmem.p0_req_t(
-            request.ram_index, request.lane_data, uint_to_array_le(request.ram_write, 1)
-        )
-        return mem_req_if_t.stream_t(
-            mem_unit_req_t(mem_access.in_mmio, ram, request.mem_map_req), valid
-        )
+        return req
 
     @hw_func
-    def mem_finish(ctx: mem_ctx_t, answer: mem_unit_resp_t) -> wb_ctx_t:
-        decoded = ctx.id_out.decoded
-        running = (decoded.mem_read | decoded.mem_write) & ~ctx.fetched.fetch_fault
-        request = stages.mem_request(
-            ctx.alu_result, ctx.id_out.read_data2, decoded, running
+    def memory_response_logic(
+        inst: execute_to_memory_t, response: dmem_resp_if_t.stream_t
+    ) -> memory_to_write_back_t:
+        """The instruction, with the data memory's response and the access's checks."""
+        # The request's routing, computed again from the same instruction: write-back
+        # checks the access.
+        route = stages.route_load_store(
+            inst.alu_result,
+            inst.read_data.read_data2,
+            inst.decoded,
+            ~inst.fetched.fetch_fault,
         )
-        result = stages.mem_answer(
-            ctx.fetched.pc,
-            ctx.alu_result,
-            decoded,
-            running,
-            request.access,
-            answer.ram_data,
-            answer.device.rsp,
-        )
-        return wb_ctx_t(
-            ctx.fetched, ctx.id_out, ctx.alu_result, result, answer.device.halt
-        )
+        rv: memory_to_write_back_t
+        rv.fetched = inst.fetched
+        rv.decoded = inst.decoded
+        rv.read_data = inst.read_data
+        rv.alu_result = inst.alu_result
+        rv.access = route.access
+        rv.mem_resp = response.data
+        # Only a response from the data memory can ask the core to halt.
+        rv.mem_resp.halt = response.valid & response.data.halt
+        return rv
 
-    memory = make_stage(
-        executed_if_t,
-        completed_if_t,
-        mem_req_if_t,
-        mem_resp_if_t,
-        mem_req,
-        mem_finish,
-        bar=mem_bar if mem_front_bar else None,
+    memory_control = make_stage(
+        execute_to_memory_if_t,
+        memory_to_write_back_if_t,
+        dmem_req_if_t,
+        dmem_resp_if_t,
+        memory_request_logic,
+        memory_response_logic,
+        delay_request=memory_delay_request if table.mem_input_reg else None,
     )
 
-    # Pair the register file's two reads. They advance in lockstep.
+    def memory_stage(
+        in_if: execute_to_memory_if_t, mem_map_resp: mem_map_resp_if_t.stream_t
+    ) -> memory_stage_out_if_t:
+        control = memory_control(in_if, dm.resp_if)
+        # The core takes every device response, so its port is a plain stream.
+        dm = data_memory(
+            req_if=control.req_if, mem_map_resp_if=mem_map_resp_if_t.fwd_t(mem_map_resp)
+        )
+        return memory_stage_out_if_t(
+            out_if=control.out_if, mem_map_req_if=dm.mem_map_req_if
+        )
+
+    # Write-back: WRITE_BACK, TRAP and NEXT_PC in the cycle the instruction arrives.
+    # It completes the instruction, writes rd and sends the next PC to fetch.
     @struct
-    class reg_read_pair_out_t(NamedTuple):
-        req_if: reg_req_if_t.fb_t
-        resp_if: reg_resp_if_t.fwd_t
-        p0_req_if: regs.p0_req_if_t.fwd_t
-        p0_resp_if: regs.p0_resp_if_t.fb_t
-        p1_req_if: regs.p1_req_if_t.fwd_t
-        p1_resp_if: regs.p1_resp_if_t.fb_t
-
-    @hw_func
-    def reg_read_pair(
-        req_if: reg_req_if_t.fwd_t,
-        resp_if: reg_resp_if_t.fb_t,
-        p0_req_if: regs.p0_req_if_t.fb_t,
-        p0_resp_if: regs.p0_resp_if_t.fwd_t,
-        p1_req_if: regs.p1_req_if_t.fb_t,
-        p1_resp_if: regs.p1_resp_if_t.fwd_t,
-    ) -> reg_read_pair_out_t:
-        req = req_if.stream
-        first = p0_resp_if.stream
-        second = p1_resp_if.stream
-        rv: reg_read_pair_out_t
-        rv.p0_req_if.stream = regs.p0_req_if_t.stream_t(
-            regs.p0_req_t(req.data.rs1), req.valid
-        )
-        rv.p1_req_if.stream = regs.p1_req_if_t.stream_t(
-            regs.p1_req_t(req.data.rs2), req.valid
-        )
-        rv.req_if.ready = p0_req_if.ready & p1_req_if.ready
-        rv.p0_resp_if.ready = resp_if.ready
-        rv.p1_resp_if.ready = resp_if.ready
-        rv.resp_if.stream = reg_resp_if_t.stream_t(
-            reg_read_resp_t(first.data.rd_data, second.data.rd_data),
-            first.valid & second.valid,
-        )
-        sim_assert(
-            p0_req_if.ready == p1_req_if.ready,
-            "register read ports must accept together",
-        )
-        sim_assert(
-            first.valid == second.valid, "register read ports must answer together"
-        )
-        return rv
-
-    # Route each memory request to one port and take that port's answer.
-    @struct
-    class mem_route_out_t(NamedTuple):
-        req_if: mem_req_if_t.fb_t
-        resp_if: mem_resp_if_t.fwd_t
-        dmem_req_if: dmem.p0_req_if_t.fwd_t
-        dmem_resp_if: dmem.p0_resp_if_t.fb_t
-        mem_map_req_if: mem_map_req_if_t.fwd_t
-        device_resp_if: mem_map_resp_if_t.fb_t
-
-    @hw_func
-    def mem_route(
-        req_if: mem_req_if_t.fwd_t,
-        resp_if: mem_resp_if_t.fb_t,
-        dmem_req_if: dmem.p0_req_if_t.fb_t,
-        dmem_resp_if: dmem.p0_resp_if_t.fwd_t,
-        mem_map_req_if: mem_map_req_if_t.fb_t,
-        device_resp_if: mem_map_resp_if_t.fwd_t,
-    ) -> mem_route_out_t:
-        req = req_if.stream
-        to_device = req.data.to_device
-        rv: mem_route_out_t
-        rv.req_if.ready = mem_map_req_if.ready if to_device else dmem_req_if.ready
-        rv.dmem_req_if.stream = dmem.p0_req_if_t.stream_t(
-            req.data.ram, req.valid & ~to_device
-        )
-        rv.mem_map_req_if.stream = mem_map_req_if_t.stream_t(
-            req.data.device, req.valid & to_device
-        )
-        rv.dmem_resp_if.ready = resp_if.ready
-        rv.device_resp_if.ready = resp_if.ready
-
-        ram = dmem_resp_if.stream
-        device = device_resp_if.stream
-        answer: mem_unit_resp_t
-        if ram.valid:
-            answer.ram_data = ram.data.rd_data
-        if device.valid:
-            answer.device = device.data
-        rv.resp_if.stream = mem_resp_if_t.stream_t(answer, ram.valid | device.valid)
-        sim_assert(~(ram.valid & device.valid), "RAM and device answered together")
-        return rv
-
-    # Write-back: WRITE_BACK, TRAP and NEXT_PC in one cycle. It resolves the
-    # instruction, writes rd and sends the next PC to fetch.
-    @struct
-    class write_back_out_t(NamedTuple):
-        in_if: completed_if_t.fb_t
-        rf_write_if: regs.p2_req_if_t.fwd_t
-        next_pc_if: next_pc_if_t.fwd_t
+    class write_back_stage_out_t(NamedTuple):
+        in_if: memory_to_write_back_if_t.fb_t
+        next_pc_if: write_back_to_fetch_if_t.fwd_t
+        reg_write_if: reg_write_if_t.fwd_t
         halt: uint1_t
-        resolved: uint1_t
+        completed: uint1_t
         retired: uint1_t
         illegal_instruction: uint1_t
         mem_out_of_range: uint1_t
 
     @hw_func
-    def write_back(
-        in_if: completed_if_t.fwd_t,
-        rf_write_if: regs.p2_req_if_t.fb_t,
-        next_pc_if: next_pc_if_t.fb_t,
-    ) -> write_back_out_t:
+    def write_back_stage(
+        in_if: memory_to_write_back_if_t.fwd_t,
+        next_pc_if: write_back_to_fetch_if_t.fb_t,
+    ) -> write_back_stage_out_t:
         halted: Reg[uint1_t]
-        rv: write_back_out_t
+        rv: write_back_stage_out_t
+        # Write-back takes each instruction in the cycle it arrives, and completes it.
         rv.in_if.ready = 1
-        running = in_if.stream.valid
-        ctx = in_if.stream.data
-        fetched = ctx.fetched
-        decoded = ctx.id_out.decoded
+        completing = in_if.stream.valid
+        inst = in_if.stream.data
+        fetched = inst.fetched
+        decoded = inst.decoded
 
-        # WRITE_BACK computes the candidates for this instruction.
-        rd_write: reg_write_t
-        next_pc: uint32_t
-        if running:
-            rd_write.rd = decoded.rd
-            rd_write.write_data = result_mux(
-                decoded, ctx.alu_result, ctx.mem_result.read_data, fetched.pc_plus4
-            )
-            rd_write.reg_write = decoded.reg_write
-            next_pc = next_pc_mux(decoded, ctx.alu_result, fetched.pc_plus4)
+        # WRITE_BACK: the register write and the next PC, before any trap. A load writes
+        # the byte, halfword or word it read, extended to 32 bits.
+        load_data = stages.extend_load(
+            inst.alu_result, decoded, inst.mem_resp.rsp.rd_data
+        )
+        rd_write = reg_write_t(
+            decoded.rd,
+            result_mux(decoded, inst.alu_result, load_data, fetched.pc_plus4),
+            decoded.reg_write,
+        )
+        next_pc = next_pc_mux(decoded, inst.alu_result, fetched.pc_plus4)
+        mem_faults = stages.check_mem_access(
+            decoded, ~fetched.fetch_fault, inst.access, inst.mem_resp.rsp.addr_is_mapped
+        )
 
-        # TRAP updates the CSRs only while this instruction resolves.
-        halt_now = ctx.device_halt
-        rv.retired = running
-        rv.illegal_instruction = running & decoded.illegal_instruction
+        # TRAP: the trap unit acts only while an instruction completes, where it can
+        # replace the register write and the next PC.
+        final_write = rd_write
+        final_pc = next_pc
         if with_traps:
             trap_out = trap_unit(
                 fetched.pc,
                 fetched.instr,
                 fetched.fetch_fault,
                 decoded,
-                ctx.id_out.read_data1,
+                inst.read_data.read_data1,
                 next_pc,
-                ctx.mem_result.misaligned,
-                ctx.mem_result.mem_out_of_range,
+                mem_faults.misaligned,
+                mem_faults.mem_out_of_range,
                 rd_write,
-                running,
+                completing,
             )
-            rd_write = trap_out.rd_write
-            next_pc = trap_out.next_pc
-            rv.retired = running & ~trap_out.trap
-            rv.illegal_instruction = running & trap_out.illegal_instruction
-        else:
-            halt_now = halt_now | decoded.is_ecall | decoded.is_ebreak
+            final_write = trap_out.rd_write
+            final_pc = trap_out.next_pc
 
-        # NEXT_PC commits the write, then redirects or halts.
-        write_valid = stages.rd_write_enable(rd_write, running)
-        fetch_valid = running & ~halt_now
-        rv.rf_write_if.stream = regs.p2_req_if_t.stream_t(
-            regs.p2_req_t(rd_write.rd, rd_write.write_data, wr_en=1), write_valid
+        # NEXT_PC: write rd, then send the next PC to fetch, or halt. The device asks for
+        # a halt in its response, and without traps, ECALL and EBREAK halt the core.
+        halt_request: uint1_t = inst.mem_resp.halt
+        if not with_traps:
+            halt_request = inst.mem_resp.halt | decoded.is_ecall | decoded.is_ebreak
+        rv.reg_write_if.stream.data = reg_write_req_t(
+            final_write.rd, final_write.write_data
         )
-        rv.next_pc_if.stream = next_pc_if_t.stream_t(next_pc, fetch_valid)
-        sim_assert(~write_valid | rf_write_if.ready, "register write was not accepted")
-        sim_assert(~fetch_valid | next_pc_if.ready, "next PC was not accepted")
-        if running & halt_now:
+        rv.reg_write_if.stream.valid = completing & final_write.reg_write
+        rv.next_pc_if.stream.data = final_pc
+        rv.next_pc_if.stream.valid = completing & ~halt_request
+        if completing & halt_request:
             halted = 1
         rv.halt = halted
-        rv.resolved = running
-        rv.mem_out_of_range = running & ctx.mem_result.mem_out_of_range
+        rv.completed = completing
+        rv.mem_out_of_range = completing & mem_faults.mem_out_of_range
+        if with_traps:
+            rv.retired = completing & ~trap_out.trap
+            rv.illegal_instruction = completing & trap_out.illegal_instruction
+        else:
+            rv.retired = completing
+            rv.illegal_instruction = completing & decoded.illegal_instruction
+
+        # Simulation only: the checks and traces below build no hardware.
+        # With one instruction in flight, fetch holds none when the next PC comes.
+        sim_assert(
+            ~rv.next_pc_if.stream.valid | next_pc_if.ready, "next PC was not accepted"
+        )
+        if not with_traps:
+            # Without the trap unit, a fault stops the simulation.
+            sim_assert(
+                ~(completing & fetched.fetch_fault),
+                f"invalid fetch pc={hex(fetched.pc)} instr={hex(fetched.instr)}",
+            )
+            sim_assert(
+                ~(completing & decoded.illegal_instruction),
+                f"illegal instruction pc={hex(fetched.pc)} instr={hex(fetched.instr)}",
+            )
+            sim_assert(
+                ~(completing & mem_faults.mem_out_of_range),
+                f"bad data address={hex(inst.alu_result)} pc={hex(fetched.pc)}",
+            )
+        # With -D RISCV_TRACE=1, print a record of each completed instruction: its
+        # register write and store, as every core does, which the tests compare with
+        # the single-cycle core's (pypeline_riscv_guide.md#isa-tests-and-traces).
         if RISCV_TRACE:
-            if running:
+            if completing:
                 trace_instruction(
                     fetched.pc,
                     fetched.instr,
-                    rd_write,
+                    final_write,
                     decoded,
-                    ctx.alu_result,
-                    ctx.id_out.read_data2,
+                    inst.alu_result,
+                    inst.read_data.read_data2,
                 )
                 if with_traps:
                     trace_trap(trap_out)
         return rv
 
-    # The register file answers each write. Nothing waits for it, so take it.
-    @struct
-    class write_answer_sink_out_t(NamedTuple):
-        answer_if: regs.p2_resp_if_t.fb_t
-
-    @hw_func
-    def write_answer_sink(
-        answer_if: regs.p2_resp_if_t.fwd_t,
-    ) -> write_answer_sink_out_t:
-        rv: write_answer_sink_out_t
-        rv.answer_if.ready = 1
-        return rv
-
-    # Connect the stages, the units and the adapters: the core's block diagram.
-    def staged_core_wiring(mem_map_resp_if: mem_map_resp_if_t) -> staged_core_if_t:
-        # Fetch and IMEM. Write-back sends the next PC.
-        f = fetch(in_if=wb.next_pc_if, resp_if=rom.p0_resp_if)
-        rom = imem(p0_req_if=f.req_if)
-        # Decode and the two register reads. Write-back drives the write port.
-        d = decode(in_if=f.out_if, resp_if=reads.resp_if)
-        reads = reg_read_pair(
-            req_if=d.req_if, p0_resp_if=rf.p0_resp_if, p1_resp_if=rf.p1_resp_if
-        )
-        rf = regs(
-            p0_req_if=reads.p0_req_if,
-            p1_req_if=reads.p1_req_if,
-            p2_req_if=wb.rf_write_if,
-        )
-        writes = write_answer_sink(answer_if=rf.p2_resp_if)
-        # Execute and its pipeline.
-        e = execute(in_if=d.out_if, resp_if=ex.resp_if)
-        ex = execute_unit(req_if=e.req_if)
-        # Memory and the DMEM or device port.
-        m = memory(in_if=e.out_if, resp_if=route.resp_if)
-        route = mem_route(
-            req_if=m.req_if, dmem_resp_if=ram.p0_resp_if, device_resp_if=mem_map_resp_if
-        )
-        ram = dmem(p0_req_if=route.dmem_req_if)
-        # Write-back resolves the instruction and closes both loops.
-        wb = write_back(in_if=m.out_if)
-        return staged_core_if_t(
-            mem_map_req_if=route.mem_map_req_if,
+    # The ring: each stage passes the instruction to the next, and write-back sends the
+    # next PC back to fetch and the register write back to decode's register file.
+    def staged_core_wiring(
+        mem_map_resp: mem_map_resp_if_t.stream_t,
+    ) -> staged_core_out_if_t:
+        f = fetch_stage(wb.next_pc_if)
+        d = decode_stage(f.out_if, wb.reg_write_if)
+        e = execute_stage(d.out_if)
+        m = memory_stage(e.out_if, mem_map_resp)
+        wb = write_back_stage(m.out_if)
+        return staged_core_out_if_t(
+            mem_map_req_if=m.mem_map_req_if,
             halt=wb.halt,
-            resolved=wb.resolved,
+            completed=wb.completed,
             retired=wb.retired,
-            pc=f.held,
+            pc=f.pc,
             illegal_instruction=wb.illegal_instruction,
             mem_out_of_range=wb.mem_out_of_range,
         )

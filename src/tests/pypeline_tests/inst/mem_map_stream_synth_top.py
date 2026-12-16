@@ -1,4 +1,4 @@
-"""Synthesize the stream map and resolve-timed mailbox through sky130.
+"""Synthesize the stream map and completion-timed mailbox through sky130.
 
 Registered in synth_tests.py.
 """
@@ -23,7 +23,7 @@ class registers_t(NamedTuple):
 
 # Give synthesis observable design ports for each device kind.
 mm = MemoryMap()
-mm.add("tohost", make_tohost_device(end_at_resolve=True))
+mm.add("tohost", make_tohost_device(end_at_completion=True))
 mm.add("control", ctrl_regs_t=registers_t)
 mm.add("status", status_regs_t=registers_t)
 mm.add("send", handshake_mm_write=uint32_t)

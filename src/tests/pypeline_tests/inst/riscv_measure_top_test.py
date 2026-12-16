@@ -5,7 +5,7 @@ riscv_measure_pico_ice_fsm_sim and riscv_measure_pico_ice_staged_sim check the
 passing exit, retirement count and trace at the memory boundaries.
 riscv_measure_top_params_test checks errors for a different IMEM size, a
 multi-cycle configuration selected with the single-cycle core, and a pico-ice
-configuration with bars inside execute (#446).
+configuration with registers inside execute (#446).
 The cycle bound rounds up to about four times the longer run measured with
 the single-cycle core and --run all, including reset. The multi-cycle bound scales
 that by the configuration's longest instruction line. A hang fails on the
@@ -169,9 +169,9 @@ def check_params_error(out_dir):
         out_dir / "exe_latency_error",
         {**board.defines, "CORE": "fsm", "CORE_CONFIG": "EXE_LATENCY_1"},
     )
-    assert run.returncode != 0, "pico-ice measurement top accepted execute bars"
+    assert run.returncode != 0, "pico-ice measurement top accepted execute registers"
     assert "CORE_CONFIG=EXE_LATENCY_1" in run.stdout, "missing supplied configuration"
-    assert "MOST_BARS_EXE_LATENCY_0" in run.stdout, "missing configuration advice"
+    assert "MOST_REGISTERS_COMB_EXE" in run.stdout, "missing configuration advice"
 
 
 if __name__ == "__main__":

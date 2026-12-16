@@ -74,14 +74,14 @@ def record_access(record, mmio):
 
 
 def check_distances(records, cycles, table, first_fetch, mmio):
-    """Check resolve edges (docs/cpu_planning.md#where-the-clock-edges-fall).
+    """Check the cycles between completions against the configuration's lines.
 
-    Mapped devices answer independently of the data memory's output registers.
-    With a front bar, fetch faults and illegal words whose opcode resembles a
-    load or store are not covered by this check.
+    Mapped devices respond independently of the data memory's output registers.
+    With the memory stage's input register, fetch faults and illegal words whose
+    opcode resembles a load or store are not covered by this check.
     """
     assert len(records) == len(cycles), "records without cycles"
-    previous = first_fetch - table.pc_register
+    previous = first_fetch - table.imem_addr_from_pc_reg
     for index, (record, cycle) in enumerate(zip(records, cycles)):
         distance = line_cycles(table, record_access(record, mmio))
         assert (

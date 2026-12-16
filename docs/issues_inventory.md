@@ -134,6 +134,7 @@ example to place the entry.
 | [#412](#issue-412) | Python | A boolean used as a hardware constant breaks VHDL generation | Yes |
 | [#414](#issue-414) | Python | An operator implementation with `Reg` state crashes elaboration, and native simulation gives all its uses one state | Yes |
 | [#445](#issue-445) | Python | `register_inferred_ops(cmp=True)` stops every build that compares integers | Yes |
+| [#454](#issue-454) | Python | An interface function doesn't feed back a plain value used before the call that produces it: the generated function reads it before it exists, so native simulation raises `UnboundLocalError` and elaboration stops | Yes, native simulation and elaboration |
 | [#439](#issue-439) | Python | Printing a whole multidimensional character array produces invalid VHDL | Yes, GHDL |
 | [#421](#issue-421) | Python | A called function defined at an indented level fails when a multi-line string in it starts further left | Yes |
 | [#366](#issue-366) | Python | AUTO_FSM deeply opened schedules may fail to elaborate | No, needs a long AUTO_FSM search |
@@ -1260,6 +1261,36 @@ example to place the entry.
   inferred comparator's size on the iCE40. A scoped registration of it is not reliable
   ([#385][i385]).
 
+### Issue #454
+
+**[An interface function doesn't feed back a plain value used before the call that produces it][i454]**
+
+- **Front end:** Python.
+- **Intended behavior:** the wiring rule in
+  [the guide](pypeline_guide.md#interface-functions-write-feedforward-get-the-reverse-wired):
+  a value used before the call that produces it goes through a generated `Feedback[T]`
+  of its type, as an interface port does. A hand-wired version with
+  `last: Feedback[byte_stream_t]` gives the running sum 0, 1, 3, 6, 10 in native
+  simulation and GHDL.
+- **What happens:** `make_hw_func_from_interface_func` copies a plain argument's text
+  unchanged. For `total = adder(x, delay.last)` followed by
+  `delay = delay_line(total.out_if)`, the generation succeeds and the generated source
+  reads `delay` before the call that assigns it. Native simulation stops with
+  `UnboundLocalError: cannot access local variable 'delay' where it is not associated
+  with a value`, and elaboration (`--comb --no_synth`) stops with
+  `PY_TO_LOGIC.ElaborationError: Unknown reference base 'delay' in func
+  'running_sum_...'`.
+- **Where to look:** `include/pypeline/interface_func.py`. Plain arguments are emitted as
+  their source text. The Feedback insertion runs only for interface ports (`_Port`),
+  keyed on which call produces each half.
+- **Reproduce:** `run_all.py --category known_issues -t interface_func_plain_loop_known_issue -j 1`
+  (XFAIL while the bug is present). `inst/interface_func_plain_loop_design.py` builds
+  the running sum above and asserts the values that feeding the value back gives.
+- **Workaround:** make the value a port: an `@interface` whose one field is a plain
+  stream (`stream: make_stream_t(T)`). It has no reverse half, and the wiring feeds it
+  back like any port. The RISC-V staged core's register write port (`reg_write_if_t` in
+  `include/pypeline/riscv/multi_cycle.py`) does this.
+
 ### Issue #439
 
 **[`sim_print` of a whole multidimensional `char_t` array produces invalid VHDL][i439]**
@@ -1555,6 +1586,7 @@ example to place the entry.
 [i447]: https://github.com/JulianKemmerer/PipelineC/issues/447
 [i451]: https://github.com/JulianKemmerer/PipelineC/issues/451
 [i452]: https://github.com/JulianKemmerer/PipelineC/issues/452
+[i454]: https://github.com/JulianKemmerer/PipelineC/issues/454
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

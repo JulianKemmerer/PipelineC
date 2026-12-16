@@ -76,12 +76,12 @@ def console_main():
     uart_console()
 
 
-# The run report on RGB LED 0 and the VGA monitor.
+# The SoC, with its run report on RGB LED 0 and the VGA monitor.
 @MAIN(clk, reset_registers="all")
-def report_pins():
-    cpu = soc.cpu_status
+def soc_main():
+    cpu = soc.soc()
     results = run_report(
-        rst, cpu.halt, cpu.pc, cpu.exit_code, cpu.resolved, cpu.retired
+        rst, cpu.halt, cpu.pc, cpu.exit_code, cpu.completed, cpu.retired
     )
     vga_pins.vga_pmod = report_vga(results)
     rgb_led_pins.led_r = results.halted & (results.exit_code != 1)

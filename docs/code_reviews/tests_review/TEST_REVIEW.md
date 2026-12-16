@@ -254,14 +254,14 @@ before the core's memory map, or a top that joins its own device, invokes the
 device. Any additional tagged prints from the top must account for the exit
 cycle. The comparison harness checks both simulator exit codes and compares
 tagged lines within each cycle.
-Both multi-cycle cores print their records in the resolve cycle, after the
-device access. The resolve-timed mailbox prints its exit in that same cycle.
+Both multi-cycle cores print their records in the completion cycle, after the
+device access. The completion-timed mailbox prints its exit in that same cycle.
 For `traps.c` on either core, native prints the instruction first and GHDL prints
 the mailbox first. The cycle comparator sorts the tagged lines before comparing
 them.
 `_riscv_records.py` compares only instruction records across cores, and omits
 device messages, whose cycles can move with the access.
-With `end_at_resolve=True`, cycle-by-cycle agreement alone would also pass if
+With `end_at_completion=True`, cycle-by-cycle agreement alone would also pass if
 both simulators finished too early. `riscv_mem_map_stream_test` checks that the
 exit line and the answer-taken line both appear in the last cycle.
 

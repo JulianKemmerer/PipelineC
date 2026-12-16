@@ -47,6 +47,28 @@ here, `examples/pypeline/`, test designs and downstream designs.
   feature, check that the register count moves, and grep the log for the new block's
   removed or constant-propagated registers.
 
+## Streams and handshakes
+
+The guide's [Common patterns](../../docs/pypeline_guide.md#common-patterns) show each rule.
+
+- **Give a port a ready only if the block honors it.** A block that accepts every input
+  takes a plain stream (`make_stream_t`: data and valid), and one that can't hold an
+  output until it is taken returns a plain stream. A `make_stream_interface` half whose
+  ready the block ignores, or ties to 1, is wrong. A reusable block honors ready; a design
+  that knows its reader always takes (one item in flight) may use a plain-stream version.
+  A controller that keeps one item in flight may also tie a ready it gives to 1, or
+  `sim_assert` a ready it gets instead of waiting on it, with a comment saying why; the
+  reusable blocks it instantiates still honor ready.
+- **Gate only the valid bit.** Drive `.data` every cycle and compute the valid bit as its
+  own named `uint1_t` local (`sending = ...`, then `req.valid = sending`): a reader
+  ignores the data while valid is 0, so an `if` around the data builds a mux on every
+  data bit for nothing.
+- **Write handshake conditions on the ports:** `o.req_if.stream.valid & req_if.ready`, not
+  a local copy of the valid bit, so a reader sees which interface transfers. Comment each
+  state change a handshake causes.
+- **Name a request and its reply `req` and `resp`** (request and response), `_in` and
+  `_out`, or by their path (`decode_to_execute`).
+
 ## Source layout and style
 
 A reader should see from a file's order what is a parameter, what is defined and what is
@@ -65,6 +87,11 @@ instantiated, without knowing Pypeline's HDL features.
   - Global wires that no MAIN in the file owns (a reset, wires only other files drive or
     read), then each `@MAIN` directly after the wires it owns, with nothing between them
     but the two blank lines ruff-format puts before a `def` and the MAIN's own comment.
+- **Capitalize compile-time constants** (`DEPTH = config.depth`), or read them in place
+  (`config.depth`), so a reader tells them from wires.
+- **Name a helper with logic by what it does** (`saturate_sum`), and keep logic in the
+  block it belongs to: a helper named like a type or a constructor (`stage_out()`) hides
+  logic from a reader tracing a path.
 - **Comment by section and line, link for depth:** a short comment over each block of a
   MAIN or function (the inputs it gathers, the instance, the outputs it wires) and on a
   line whose meaning isn't plain. Link to the docs (`guide.md#anchor`) instead of

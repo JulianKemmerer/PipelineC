@@ -1,7 +1,7 @@
 """Arty pin-clock SoC for comparing RISC-V core configurations.
 
-The fixed firmware, memory sizes and pins are in README.md#measurement-top.
-M7 builds the pin-clock bitstreams for the bench.
+The fixed firmware, memory sizes and pins are in README.md#measurement-top. It is for
+simulation and synthesis estimates: it has no bench bitstream flow yet.
 """
 
 import sys
@@ -27,8 +27,7 @@ import console.hardware.console_device as console
 import gpio.hardware.gpio_arty_pins as gpio_arty_pins
 import hardware.soc as soc
 
-# The capacity program at the searches' memory sizes, with traps
-# (docs/cpu_planning.md#memories).
+# The capacity program, with traps, at the memory sizes every Arty measurement uses.
 MEASURED = {
     "PROGRAM": "software/capacity.c",
     "IMEM_SIZE": 65536,
@@ -73,13 +72,13 @@ def console_main():
     uart_console()
 
 
-# RGB LED 0 shows the run state. The counts and signature need the display
-# work in docs/cpu_planning.md#deferred.
+# The SoC. RGB LED 0 shows the run state. This top has no display for the counts and
+# signature.
 @MAIN(clk, reset_registers="all")
-def report_pins():
-    cpu = soc.cpu_status
+def soc_main():
+    cpu = soc.soc()
     results = run_report(
-        rst, cpu.halt, cpu.pc, cpu.exit_code, cpu.resolved, cpu.retired
+        rst, cpu.halt, cpu.pc, cpu.exit_code, cpu.completed, cpu.retired
     )
     rgb_led_pins.led_r = results.halted & (results.exit_code != 1)
     rgb_led_pins.led_g = results.halted & (results.exit_code == 1)

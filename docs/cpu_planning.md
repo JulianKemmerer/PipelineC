@@ -135,7 +135,7 @@ The constraints below hold until a milestone lifts them:
   - The memory map and the example's devices more than double the time. With only the
     tohost mailbox, the core ran the same program in 118 s, against 254 s with the full
     map (both with Python 3.8, run one after the other).
-  - Profiled on the M6 phase 11 cores, whose ungated address checks run soft
+  - Profiled on the two multi-cycle cores, whose ungated address checks run soft
     comparators in every `Feedback` convergence pass of every nested stage: a new type
     per bit select and at least three passes per `Feedback` level, each starting from
     zero, dominated. With one type per width and passes that start from the last
@@ -955,7 +955,7 @@ named configuration.
   ([#192](issues_inventory.md#issue-192)). An interface has one consumer
   ([interface functions](pypeline_guide.md#interface-functions-write-feedforward-get-the-reverse-wired)),
   and an interface function feeds back only ports, not a plain value used before the
-  call that produces it (`known_issues:interface_func_plain_loop_known_issue`). So the
+  call that produces it ([#454](issues_inventory.md#issue-454)). So the
   register file's write port is an interface whose one field is a plain stream, and a
   stage keeps a stream's plain payload in its own registers.
 
@@ -1667,13 +1667,6 @@ design text above that no later phase uses.
 
 Every phase below is M6, and M7 starts after the last.
 
-11. **The user reviews phases 1 to 10.**
-    - Before the searches build on them, the user reviews what phases 1 to 10 left: the
-      two cores, the units and stage logic they share, the parser, the fixtures and
-      their registrations, the pico-ice cuts, and the docs.
-    - The review comes back as notes. The phase lands when they are applied and the
-      tests they touch pass, repeating [the reference comparison](#measuring-and-testing)
-      if the shared logic changes.
 12. **Search for goal 1 on both boards** ([Configurations](#configurations)).
     - On each board's measurement top at its pin clock, for each style: the
       configurations in order of their cycles per instruction, all of one count before any

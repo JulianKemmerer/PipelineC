@@ -65,8 +65,8 @@ through every value, one step every 64 cycles.
 
 ## Measurement top
 
-[`measure_top.py`](measure_top.py) gives the [M6 searches](../../../../docs/cpu_planning.md#configurations-tried)
-one set of conditions for comparing cores. `CLK100MHZ` clocks the SoC directly
+[`measure_top.py`](measure_top.py) builds each core under one set of conditions, for
+comparing cores and configurations. `CLK100MHZ` clocks the SoC directly
 at 100 MHz, and a two-register power-on reset holds it in reset for the first
 two cycles. The top builds `software/capacity.c` with traps, 64 KiB of IMEM and
 32 KiB of DMEM. Other values for the program, traps or sizes stop the build with
@@ -74,11 +74,10 @@ an error. Select a multi-cycle core with `-D CORE=fsm` or `-D CORE=staged`.
 Select its [configuration](../../../../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations)
 with `-D CORE_CONFIG=NAME`.
 
-RGB LED 0 shows the run state. Displaying the counts and signature on VGA at
-this clock is [deferred](../../../../docs/cpu_planning.md#deferred). The console
-uses the same USB-UART pins as the board top. The bench Arty's USB-UART does not
-work. Use this top for simulation and synthesis estimates. Pin-clock bench
-bitstreams come with [M7](../../../../docs/cpu_planning.md#m7-one-command-board-bitstreams).
+RGB LED 0 shows the run state; this top doesn't show the counts and signature on
+VGA. The console uses the same USB-UART pins as the board top. The bench Arty's
+USB-UART does not work. Use this top for simulation and synthesis estimates: it has no
+bench bitstream flow yet.
 
 ```sh
 ./src/pypelinec examples/pypeline/arty/riscv/measure_top.py --sim --comb --run all \

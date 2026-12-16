@@ -2633,7 +2633,7 @@ number formatting. GHDL prints no console text;
 
 Python helpers shared by the core fixtures and records wrapper. The first
 computes line lengths, instruction schedules and the execute-reset cycle; the
-second parses and compares traces and checks resolve distances. Their synthetic
+second parses and compares traces and checks completion distances. Their synthetic
 cases run in `unit:riscv_records_test`.
 
 ### inst/riscv_console_print_test.py
@@ -2650,7 +2650,7 @@ Python wrapper registered in `native_vs_vhdl_sim` as `riscv_fsm_ld_st_records`,
 Each compares the selected core's native and GHDL traces cycle by cycle, then
 compares the finished instructions with a native single-cycle reference. The
 cycle-distance and last-record checks cover early or late fetch and a
-simulation ending before the exit store resolves.
+simulation ending before the exit store completes.
 The cycles and lw_sw registrations also use `riscv_cycles_design.py` and its
 two assembly programs to check named tables and run reports. The shortest and
 most-registered tables run in both simulators; the other tables run natively.
@@ -2659,8 +2659,9 @@ the ordered LED lines over a bounded run. The wrapper selects the core and table
 
 ### inst/riscv_configurations_test.py
 
-Python entry registered as `unit:riscv_configurations_test`. It checks each
-named table's counts and the error for coincident execute and memory bars.
+Python entry registered as `unit:riscv_configurations_test`. It checks the
+parser's diagnostics with their quoted lines, two named tables field by field, every
+named table's counts and round trip, and the build log's text.
 
 ### inst/riscv_cycles_design.py
 
@@ -2676,7 +2677,7 @@ the single-cycle and both multi-cycle implementations.
 
 ### inst/riscv_mailbox_design.py
 
-Shared hardware fixture wiring the mailbox's resolve input to each core.
+Shared hardware fixture wiring the mailbox's completed input to each core.
 
 ### inst/riscv_mmio_fields_test.py
 
@@ -2692,27 +2693,22 @@ Each board run selects a core and checks the successful exit, retirement count a
 to the last IMEM word and the last DMEM word and its half-size alias. The
 parameter check requires the Arty top to report its required and supplied IMEM
 sizes, rejects a non-default configuration on the single-cycle core, and
-rejects a configuration with bars inside execute on the pico-ice top (#446).
+rejects a configuration with registers inside execute on the pico-ice top (#446).
 
 ### inst/riscv_mem_map_stream_test.py
 
 Python wrapper registered as `native_vs_vhdl_sim:riscv_mem_map_stream_test`.
-The CPU-free `riscv_mem_map_stream_design.py` fixture holds answers and checks
+The CPU-free `riscv_mem_map_stream_design.py` fixture holds responses and checks
 request acceptance, a volatile read, a handshake store and an unmapped address.
 The wrapper compares native and GHDL logs and checks that the mailbox exit and
-the exit answer's acceptance share the last debug cycle.
-
-### inst/riscv_pipelined_unit_late_take_test.py
-
-Python wrapper registered as `native_sim:riscv_pipelined_unit_late_take_test`.
-It runs `riscv_pipelined_unit_test.py` with `LATE_TAKE=1` and checks that the
-simulation stops with the unit's result-ready assertion.
+the exit response's acceptance share the last debug cycle.
 
 ### inst/riscv_pipelined_unit_test.py
 
 Hardware fixture registered as `native_vs_vhdl_sim:riscv_pipelined_unit_test`.
-It checks request readiness and answer timing for three latencies and every
-combination of boundary registers. The same fixture supplies the late-take test.
+It checks the one-in-flight unit at latencies 0 to 2, with and without its output
+register, against a consumer that stalls: request readiness, response timing from
+acceptance until the response is taken, and the data in order.
 
 ### inst/riscv_records_test.py
 
@@ -2738,7 +2734,7 @@ is the cycle count minus the trap entry.
 ### inst/riscv_report_uart_test.py
 
 Hardware fixture registered as `native_vs_vhdl_sim:riscv_report_uart_test`. A
-stand-in core calls the board tops' run report with scripted resolved and retired
+stand-in core calls the board tops' run report with scripted completed and retired
 flags to model waits and trap entries. A UART checker reads two of
 `cpu/run_report.py`'s repeated lines back and compares all five fields
 with the text computed from the report's rule.
@@ -2758,9 +2754,10 @@ Hardware fixture registered in `native_vs_vhdl_sim` as `riscv_stalled_load_test`
 for the FSM and `riscv_stalled_load_staged` for the staged core; the other
 named tables run in the `native_sim:riscv_stalled_load_<core>_<table>` registrations.
 `riscv_stalled_load_design.S` reads a device that stalls acceptance and delays
-its answer. The fixture checks the load PC, held request, single acceptance,
-answer-cycle resolve and the exit store's value. Reset registrations interrupt
-a request, answer or execute pipeline and repeat the checks after restart; the
+its response. The fixture checks the load PC, held request, single acceptance,
+completion in the response's cycle and the exit store's value. Reset registrations
+interrupt a request, a response or execute's pipeline and repeat the checks after
+restart; the
 fixture watches the quiet port and running device after halt.
 
 ### inst/riscv_trap_test.py
@@ -3550,6 +3547,7 @@ Added:
 - `ice40_wide_operator_ports_known_issue` (`known_issues`; `open_tools`; issue #446)
 - `if_branch_const_<form>_known_issue` (`known_issues`; forms `if` and `ternary`)
 - `inferred_cmp_pin_known_issue` (`known_issues`; issue #445)
+- `interface_func_plain_loop_known_issue` (`known_issues`; issue #454)
 - `invert_comparison_known_issue` (`known_issues`; issue #444)
 - `keyword_call_error_test` (`elab_introspect`)
 - `keyword_call_test_comb` (`native_vs_vhdl_sim`)
@@ -3574,20 +3572,19 @@ Added:
 - `riscv_<core>_{checksum,compute,blinky}_regfile_bram` (`native_sim`)
 - `riscv_<core>_cycles_<table>` (`native_sim` and `native_vs_vhdl_sim`)
 - `riscv_<core>_lw_sw_report` (`native_sim`)
-- `riscv_<core>_{trap_test,mmio_fields}_{regfile_bram,most_bars}` (`native_sim`, `native_vs_vhdl_sim`)
+- `riscv_<core>_{trap_test,mmio_fields}_{regfile_bram,most_registers}` (`native_sim`, `native_vs_vhdl_sim`)
 - `riscv_fsm_ld_st_records` (`native_vs_vhdl_sim`)
 - `riscv_fsm_traps_records` (`native_vs_vhdl_sim`)
-- `riscv_halt_<core>_{regfile_bram,most_bars}` (`native_sim`, `native_vs_vhdl_sim`)
+- `riscv_halt_<core>_{regfile_bram,most_registers}` (`native_sim`, `native_vs_vhdl_sim`)
 - `riscv_measure_arty` (`synth_vivado`)
 - `riscv_measure_arty_sim` (`native_sim`)
-- `riscv_measure_pico_ice_fsm` (`synth_open_tools`; places and routes on the UP5K at `REGFILE_BRAM`, see [Configurations tried](../../cpu_planning.md#configurations-tried))
+- `riscv_measure_pico_ice_fsm` (`synth_open_tools`; places and routes on the UP5K at `REGFILE_BRAM`)
 - `riscv_measure_pico_ice_fsm_sim` (`native_sim`)
 - `riscv_measure_pico_ice_sim` (`native_sim`)
-- `riscv_measure_pico_ice_staged` (`synth_open_tools`; places and routes on the UP5K at `REGFILE_BRAM`, see [Configurations tried](../../cpu_planning.md#configurations-tried))
+- `riscv_measure_pico_ice_staged` (`synth_open_tools`; places and routes on the UP5K at `REGFILE_BRAM`)
 - `riscv_measure_pico_ice_staged_sim` (`native_sim`)
 - `riscv_measure_top_params_test` (`native_sim`)
 - `riscv_mem_map_stream_test` (`native_vs_vhdl_sim`)
-- `riscv_pipelined_unit_late_take_test` (`native_sim`)
 - `riscv_pipelined_unit_test` (`native_vs_vhdl_sim`)
 - `riscv_records_test` (`unit`)
 - `riscv_reset_<core>_regfile_bram` (`native_vs_vhdl_sim`)

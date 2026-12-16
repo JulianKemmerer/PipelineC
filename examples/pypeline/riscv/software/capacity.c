@@ -1,8 +1,7 @@
 /* Fetch IMEM's last word and check DMEM's last word and its half-size alias.
  * Exercise every load and store width, calls and a checksum loop. This is the
- * measurement tops' firmware and the searches' tie-break program. It builds
- * with or without traps and takes one ECALL when traps are enabled. main
- * returns 0 on success. See ../../../../docs/cpu_planning.md#memories. */
+ * measurement tops' firmware. It builds with or without traps and takes one
+ * ECALL when traps are enabled. main returns 0 on success. */
 
 #include <stdint.h>
 

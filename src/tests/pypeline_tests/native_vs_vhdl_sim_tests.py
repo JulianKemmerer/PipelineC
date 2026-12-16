@@ -728,7 +728,8 @@ def get_tests() -> list:
             requires=["ghdl"],
         )
     )
-    # The map stalls its response and the mailbox exits in the answer's take cycle.
+    # The map stalls its response, and the mailbox exits in the cycle the response
+    # is taken.
     tests.append(
         Test(
             "riscv_mem_map_stream_test",
@@ -738,7 +739,8 @@ def get_tests() -> list:
             requires=["ghdl"],
         )
     )
-    # Compare each fixed pipeline distance with and without the boundary registers.
+    # Compare the one-in-flight pipelined unit at each latency, with and without its
+    # output register.
     tests.append(
         Test(
             "riscv_pipelined_unit_test",
@@ -755,7 +757,8 @@ def get_tests() -> list:
             requires=["ghdl"],
         )
     )
-    # Compare both multi-cycle cores with the reference, including trap records and resolve cycles.
+    # Compare both multi-cycle cores with the reference, including trap records and
+    # completion cycles.
     # ld_st takes about 1,350 s on the FSM and 3,952 s on the staged core when run alone.
     for core in ("fsm", "staged"):
         # Fault and field records agree with the single-cycle reference and both simulators.
@@ -806,11 +809,12 @@ def get_tests() -> list:
                     long_pole=core == "staged" and fixture == "reset",
                 )
             )
-        # Reset the request, answer and execute pipeline with all bars present.
-        for point in ("request", "answer", "execute"):
+        # Reset the request, response and execute pipeline with every register stage
+        # present.
+        for point in ("request", "response", "execute"):
             tests.append(
                 Test(
-                    f"riscv_stalled_load_reset_{point}_{core}_most_bars",
+                    f"riscv_stalled_load_reset_{point}_{core}_most_registers",
                     "native_vs_vhdl_sim",
                     [
                         PYPELINE_SIM_DEBUG,
@@ -824,7 +828,7 @@ def get_tests() -> list:
                         "-D",
                         f"CORE={core}",
                         "-D",
-                        "CORE_CONFIG=MOST_BARS",
+                        "CORE_CONFIG=MOST_REGISTERS",
                         "-D",
                         f"RESET_AT={point}",
                     ],
@@ -851,7 +855,7 @@ def get_tests() -> list:
             )
     # Compare the shortest fetch loop and most registers in native simulation and GHDL.
     for core in ("fsm", "staged"):
-        for config in (TABLES["REGFILE_COMB"], TABLES["MOST_BARS"]):
+        for config in (TABLES["REGFILE_COMB"], TABLES["MOST_REGISTERS"]):
             tests.append(
                 Test(
                     f"riscv_{core}_cycles_{config.name.lower()}",
@@ -869,7 +873,7 @@ def get_tests() -> list:
                     requires=[riscv_gcc, "ghdl"],
                 )
             )
-    # Hold the device request's ready and delay its answer on each multi-cycle core.
+    # Hold the device request's ready and delay its response on each multi-cycle core.
     for name, core_args in (
         ("riscv_stalled_load_test", []),
         ("riscv_stalled_load_staged", ["-D", "CORE=staged"]),

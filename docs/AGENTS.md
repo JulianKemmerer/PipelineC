@@ -20,6 +20,16 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews a
   Implementation details and internal data structures belong in the module's
   `*_DESIGN.md`, test coverage in `docs/pypeline_TESTS.md`, and PipelineC equivalents in
   `docs/pipelinec_to_pypeline.md`.
+- **Only planning docs link to planning docs:** a `docs/*_planning.md` file or gap
+  analysis is a work plan, deleted when its work is done. Guides, READMEs, design docs,
+  the issues inventory and comments in library, example and test code state what they
+  need, or link to a guide or design doc that does.
+- **Say a function use instantiates a module:** an unconditional use of a hardware
+  function builds one instance of it, and a use under an `if` clock-enables that instance
+  for the cycles the condition holds
+  ([Calling Functions](pypeline_guide.md#calling-functions)). Write that in docs and
+  comments, never that code "calls a module" or "calls a unit"; "call" names only the
+  Python syntax (a call site).
 - **Reference, not a logbook:** docs describe the code now, in the present tense, with no
   dated entries, "recently added", "now supports" or session write-ups. A reason worth
   keeping goes in the file's `## History` section, under the entry owning the topic

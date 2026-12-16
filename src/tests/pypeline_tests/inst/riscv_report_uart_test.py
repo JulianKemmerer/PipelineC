@@ -5,10 +5,10 @@ The board tops' native runs end at the halt, before the pico-ice top sends its
 report line, so this test runs the report alone. stand_in_core plays a core's
 status from the reset release: a PC that steps by 4 from BASE_PC, then in
 cycle HALT_CYCLE a halt with EXIT_CODE that holds. The run report
-(cpu.run_report) counts every cycle. The stand-in core leaves resolved clear
+(cpu.run_report) counts every cycle. The stand-in core leaves completed clear
 every fourth cycle to model waits, and leaves retired clear on waits and on
 every eighth cycle starting at cycle 5 to model trap entries. The report
-signs only resolved PCs and counts only retired instructions.
+signs only completed PCs and counts only retired instructions.
 cpu.run_report.make_report_uart sends its line at divisor 2, repeated
 REPEAT_CYCLES after each line ends. A UART checker (uart_text_design.py) reads
 two lines back and compares them with the text computed here from the
@@ -70,14 +70,14 @@ def stand_in_core():
     cycle: Reg[uint32_t]
     pc: uint32_t = BASE_PC + (cycle << 2)
     halt: uint1_t = cycle == HALT_CYCLE
-    resolved: uint1_t = cycle[1:0] != 3
-    retired: uint1_t = resolved & (cycle[2:0] != 5)
+    completed: uint1_t = cycle[1:0] != 3
+    retired: uint1_t = completed & (cycle[2:0] != 5)
     exit_code: uint32_t = 0
     if halt:
         exit_code = EXIT_CODE
     else:
         cycle += 1
-    results = run_report.run_report(rst, halt, pc, exit_code, resolved, retired)
+    results = run_report.run_report(rst, halt, pc, exit_code, completed, retired)
     uart_txd = report_tx(results=results)
 
 

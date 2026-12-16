@@ -90,7 +90,7 @@ def test_core_exposes_both_map_ports():
         "halt",
         "illegal_instruction",
         "mem_out_of_range",
-        "resolved",
+        "completed",
         "retired",
         "mem_map_outputs",
     }

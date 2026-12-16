@@ -80,7 +80,7 @@ def check() -> uint1_t:
     inputs: mem_map.inputs_t
     inputs.status = status
     cpu = mailbox_core(inputs)
-    if cpu.halt & cpu.resolved:
+    if cpu.halt & cpu.completed:
         got = cpu.mem_map_outputs.ctrl
         sim_assert(got.first_byte == status.first_byte, "first_byte")
         sim_assert(got.second_byte == status.second_byte, "second_byte")
