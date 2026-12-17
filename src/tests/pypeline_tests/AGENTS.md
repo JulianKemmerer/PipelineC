@@ -72,6 +72,10 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   without checking what it proves.
 - **Prove the test catches the bug:** revert the fix by hand, see it fail, restore. The
   exact construction often decides whether the buggy path is reached.
+- **Guard source the formatter would rewrite:** when a test's point is its layout (a
+  docstring continued at column 0), wrap that code in `# fmt: off` / `# fmt: on` with a
+  comment saying why. `ruff format` re-indents docstrings, and the test would then pass
+  with the bug present.
 - **Assert only intended behavior:** the next contributor reads every value a test
   asserts as intended. A test that a fast path skips work checks what the path leaves
   untouched (an unchanged field is the same object), not a value the hardware never
@@ -103,9 +107,11 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   reproducers live there, not in category drivers. Register each new file in the right
   runner module with a comment saying what it checks; a new case in an existing file uses
   that file's registration when it exercises the case.
-- **Describe a new registration** in its `docs/pypeline_TESTS.md` row and list its name
-  in the [inventory's History](../../../docs/code_reviews/tests_review/TEST_INVENTORY.md#registry-changes-after-the-snapshot);
-  the inventory's per-file sections are a snapshot, so don't add or extend them.
+- **Describe a new registration** in a row of its feature's `## ... coverage` table in
+  `docs/pypeline_TESTS.md` (add the section if none fits; not prose under Categories),
+  and list its name in the [inventory's History](../../../docs/code_reviews/tests_review/TEST_INVENTORY.md#registry-changes-after-the-snapshot)
+  (a new case in an existing file goes under "Gained cases"). The inventory's per-file
+  sections are a snapshot, so don't add or extend them, line anchors included.
 - **Register a test in the category of what it runs:** `synth_<tool>` and
   `build_report_<tool>` tests run that tool; one that only builds firmware and simulates
   natively is `native_sim`. The runner rejects only a visibly wrong tool, not a test that
@@ -129,7 +135,9 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   reproduction.
 - **A test of your own work that a known bug makes fail** goes here too, not into the
   default run.
-- **Investigate an XPASS.** Once the fix is verified, promote the reproducer to the
-  category that checks the issue's intended behavior ([Write tests](#write-tests)), as a
-  `*_test.py` file (rename a `*_design.py` one), rewrite comments that describe the bug
-  as present, and update the inventory.
+- **Promote the reproducer your fix makes pass,** and investigate any other XPASS. Once
+  the fix is verified, move it to the category that checks the issue's intended behavior
+  ([Write tests](#write-tests)) as a `*_test.py` file (rename a `*_design.py` one).
+  Rewrite only the comments that describe the bug as present: keep what each form
+  catches and why the forms run separately. List it under the inventory History's
+  "Fixed and promoted out of `known_issues`", not "Added".
