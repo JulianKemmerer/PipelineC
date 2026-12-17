@@ -235,8 +235,13 @@ reaches the faulty code, not only the reported one.
 
 ## Pull requests
 
-- **Prepare one only when the human asks.** Start from current master and rebase before
-  review, and again when the maintainer asks: other work lands often.
+- **Prepare one only when the human asks, and leave it mergeable.** Start from current
+  master. The maintainer merges with GitHub's Merge or Squash button, or a plain
+  `git merge`, so the branch must merge into current master with no conflicts and no
+  fixes from them. Before review, and again when the maintainer asks (other work lands
+  often), bring it up to date: rebase and push with `--force-with-lease` (the cleanest
+  history), or, if you may not rewrite a pushed branch, merge master into it, which is
+  also fine. After you push, check that the PR shows no conflicts.
 - **One issue per pull request.** Write `Fixes #N` only when the change fixes every form
   the issue's intended behavior covers ([general case](#bugs-find-the-general-case)),
   since GitHub closes the issue on merge. Otherwise write `Part of #N`, say what remains
