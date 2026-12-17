@@ -820,6 +820,10 @@ several clock cycles).
 Calling a hardware function from another hardware function **instantiates** it as a
 submodule.
 Each call site in the source corresponds to a distinct hardware instance.
+The docs say it this way: a function use instantiates a module, and a use inside an `if`
+clock-enables that instance for the cycles the condition holds
+([Clock enable via `if` around a call](#clock-enable-via-if-around-a-call)). Nothing is
+called at run time: every instance is built once and is always there.
 
 ```python
 def add(a: uint32_t, b: uint32_t) -> uint32_t:
@@ -3925,7 +3929,10 @@ hand-written module          two_series (interface func)
 
 - **Plain values pass through:** non-interface arguments and fields (configuration, keys,
   flags) are ordinary wires and may fan out, and statements that touch no interface are
-  kept as written.
+  kept as written. A plain value used before the call that produces it isn't fed back
+  yet ([#454](issues_inventory.md#issue-454)): the generated function
+  reads it before it exists. Make it a port instead, an `@interface` whose one field is
+  a plain stream, such as `stream: make_stream_t(T)`.
 - **Several output ports:** return an `@interface` bundle whose fields are interfaces
   (plain fields may be mixed in, and every field must be assigned). A bare interface
   return is one port named `out_port`.
@@ -4065,6 +4072,22 @@ Array ports are for outputs; an array input port is an error.
   interface handed to two calls.
 - **Plain stream to port half and back:** `o.axis_out_if.stream = value`,
   `value = axis_in_if.stream`.
+- **A ready only where it is honored:** a module that accepts every input takes a plain
+  [`stream_t`](#streams-stream_t), and one that can't hold an output until it is taken
+  returns one. Give a port a ready only when the module waits on it.
+- **Gate the valid bit, not the data:** drive `.data` every cycle and compute the valid
+  bit as its own local. A reader ignores the data while valid is 0, so an `if` around the
+  data only adds a mux on every data bit:
+
+  ```python
+  sending = (state == SEND) & ~waiting   # the valid bit, computed apart
+  req.data.addr = next_addr              # data every cycle
+  req.valid = sending
+  ```
+
+- **Handshake conditions on the ports:** write a transfer as
+  `o.req_if.stream.valid & req_if.ready`, naming the interface on both sides, rather than
+  through a local copy of the valid bit.
 
 ---
 
@@ -4439,7 +4462,7 @@ Inside a design, pass one struct per port and read the output struct per port:
 ```python
 o = ram(ram.p0_in_t(addr=wa, wr_data=wd, wr_en=we, valid=1),
         ram.p1_in_t(addr=ra, valid=1))
-x = o.p1.rd_data      # answers the request made ram.latency clocks earlier
+x = o.p1.rd_data      # the response to the request made ram.latency clocks earlier
 ```
 
 ### Ports
@@ -4483,7 +4506,7 @@ means for your code:
   RAM's outputs. With `o = ram(...)`, `o.p0.rd_data + x` adds the `x` from `ram.latency`
   clocks ago.
 - **Stateful caller**: you get the RAM's physical outputs in the current clock. `rd_data`
-  answers the request made `ram.latency` clocks earlier, and the piped-through `addr`/`valid`
+  responds to the request made `ram.latency` clocks earlier, and the piped-through `addr`/`valid`
   fields tell you which request that was.
 
 The caller's clock enable gates the whole RAM, writes included: `if en:` around the call
@@ -4565,7 +4588,7 @@ Backpressure uses **ready as a clock enable**, not a skid FIFO:
   `req_ready = resp_ready | ~last_valid`.
 - While a response waits, every stage of that port holds, including the block RAM's own read
   register, so the response's `rd_data` stays stable.
-- With `ready` held high, a port answers one request per cycle, `sram.latency` clocks after
+- With `ready` held high, a port responds to one request per cycle, `sram.latency` clocks after
   it. A bubble in the last stage is filled on the next edge.
 - A write happens exactly once, when its request advances through the RAM stage. A stalled
   request doesn't write until it moves, and a refused request never writes.

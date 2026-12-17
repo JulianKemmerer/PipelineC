@@ -134,6 +134,7 @@ example to place the entry.
 | [#412](#issue-412) | Python | A boolean used as a hardware constant breaks VHDL generation | Yes |
 | [#414](#issue-414) | Python | An operator implementation with `Reg` state crashes elaboration, and native simulation gives all its uses one state | Yes |
 | [#445](#issue-445) | Python | `register_inferred_ops(cmp=True)` stops every build that compares integers | Yes |
+| [#454](#issue-454) | Python | An interface function doesn't feed back a plain value used before the call that produces it: the generated function reads it before it exists, so native simulation raises `UnboundLocalError` and elaboration stops | Yes, native simulation and elaboration |
 | [#439](#issue-439) | Python | Printing a whole multidimensional character array produces invalid VHDL | Yes, GHDL |
 | [#366](#issue-366) | Python | AUTO_FSM deeply opened schedules may fail to elaborate | No, needs a long AUTO_FSM search |
 | [#175](#issue-175) | C | IO registers on functions that touch global wires break the build (Python fixed) | No |
@@ -266,7 +267,7 @@ example to place the entry.
 
 - **Front ends:** Both, with different trigger shapes.
 - **What happens in C:** assigning a FEEDBACK variable only inside an `if`/`else` generates `feedback_vars.reg_wr_data <= feedback_vars.reg_wr_data;`, an undriven self-assignment, and the function returns it. The values from both branches are dropped. Synthesis only warns about a net with no driver.
-- **What happens in Python:** assigning `Feedback[T]` only on one arm of a runtime conditional leaves the other arm undriven in generated VHDL. Native simulation seeds it with a typed zero, so the unassigned cycle passes there. GHDL's zero comparison fails on that cycle.
+- **What happens in Python:** assigning `Feedback[T]` only on one arm of a runtime conditional leaves the other arm undriven in generated VHDL. Native simulation keeps the value it settled at in the previous call, a typed zero in the first, so the reproducer's unassigned cycle, its first, passes there. GHDL's zero comparison fails on that cycle.
 - **Where to look:** the `FEEDBACK` pragma is parsed at `src/C_TO_LOGIC.py:532-538` and applied at `:648`. In Python, inspect the final-value connection in `FuncElaborator` and the branch input that feeds it.
 - **Reproduce:**
 
@@ -386,6 +387,10 @@ example to place the entry.
   - `result = pair_t(...)` then `result = other_t(...)`: elaboration stops at the next
     field read with `'pair_t_lo_uint8_t_hi_uint8_t' has no field 'another'`, which names
     neither `result` nor `other_t`. Native simulation runs it.
+  - The same with `result = make_other(x)`, a call returning `other_t`, and no field read
+    after it: elaboration passes, and VHDL generation exits with `Cant support this
+    assignment in vhdl?`, printing the call's output wire, `DRIVING` and `result`'s
+    wire. Native simulation runs it.
   - `count: uint4_t = ...` then `count: uint8_t = ...`: accepted in both simulators, and
     the hardware uses the new type.
   - `record: pair_t = ...` then `record: other_t = ...`: elaboration passes. In an
@@ -591,8 +596,8 @@ example to place the entry.
   [character-array fixture](../src/tests/pypeline_tests/inst/sim_print_char_array_test.py)
   and run its `element_store` case. A `Feedback[T]` first read inside a
   compile-time `if` after its declaration in that branch raises the same
-  exception, as when `core_main` feeds an FSM core's resolve event back to
-  the exit mailbox. Run `run_all.py --category known_issues -t conditional_feedback_known_issue -j 1`
+  exception, as when the example's `soc()` feeds a multi-cycle core's completed
+  event back to the exit mailbox. Run `run_all.py --category known_issues -t conditional_feedback_known_issue -j 1`
   for that form. `_build_reg_sim_func` collects declarations from the
   function's outer statement list. Declare the register or feedback there,
   with the use still conditional.
@@ -724,17 +729,23 @@ example to place the entry.
   `bool`, so `~(a == b)` is -2 or -1. Both are true in an `if` and in `|`: with an
   unannotated `checked = count == 3`, `sim_assert(~checked | ok, ...)` can never fail
   natively. Inside `&` with a one-bit value the result happens to match the hardware.
+  Printed, an `==` or `!=` result shows `True` or `False` natively and `1` or `0` in
+  GHDL, bound to a local or written in the f-string, so `pypeline_sim_debug.py`
+  reports every line that prints one as a mismatch (an ordering, `count < 2`, printed
+  `1` or `0` in the same design).
   An AST scan of `include/pypeline`, `examples/pypeline` and the test fixtures found
   no other `~` of a comparison or of a local bound to one.
 - **Where to look:** `SimVal` in `src/pypeline.py`: `__eq__` and `__ne__` come from
   `int`, and `__lt__` and the other orderings return a plain `bool` when no soft
   comparator handles them. Returning a `uint1_t` `SimVal` from every comparison fixes
-  `~`; check the cost on the native hot path (`SIM_RAW_INTS`).
+  `~` and the printed value; check the cost on the native hot path (`SIM_RAW_INTS`).
 - **Reproduce:** `run_all.py --category known_issues -t invert_comparison_known_issue -j 1`
   (XFAIL while the bug is present; needs GHDL). `pypeline_sim_debug.py` compares native
-  simulation with GHDL on `inst/invert_comparison_design.py`.
+  simulation with GHDL on `inst/invert_comparison_design.py`. The printed form:
+  `sim_print(f"{count != 0}", debug=True)` in a design run through
+  `pypeline_sim_debug.py --sim --comb --run all`.
 - **Workaround:** annotate the local (`is_three: uint1_t = count == 3`), or compare
-  with `!=` instead of inverting.
+  with `!=` instead of inverting. To print a comparison, print an annotated local.
 
 ## Invalid HDL, crashes and misleading errors
 
@@ -786,7 +797,7 @@ example to place the entry.
 - **Front ends:** both. Reproduced with Python designs; C designs reach the same Vivado backend.
 - **What happens:** `VIVADO.EXTRA_PATHS_TCL` asks Vivado for the worst path into each `@MAIN`'s sequential cells. When no path into them has a timing requirement, Vivado returns one in path group `(none)` with an empty slack and requirement, and `VIVADO.PARSE_EXTRA_PATHS` stops the build with `ValueError: could not convert string to float: ''`. Two forms reach it in `--comb` builds for the Arty A7-100T part (`xc7a100tcsg324-1`, Vivado 2019.2):
   - a `@MAIN` whose only register samples an `ASYNC` wire written on another clock (paths between different clocks are cut);
-  - a `@MAIN` whose only sequential cell is an `MMCME2_BASE` in raw `vhdl()`, the way a design brings its clock generator into Pypeline ([bitstream planning](bitstream_planning.md#clocks-plls-and-resets)): the MMCM's feedback path, `CLKFBOUT` to `CLKFBIN`, has no requirement.
+  - a `@MAIN` whose only sequential cell is an `MMCME2_BASE` in raw `vhdl()`, the way a design brings its clock generator into Pypeline: the MMCM's feedback path, `CLKFBOUT` to `CLKFBIN`, has no requirement.
 
   A `@MAIN` whose only register is fed from an input port stops earlier, at [#288][i288]'s `Bad synthesis log?`.
 - **Where to look:** the per-`@MAIN` queries in `VIVADO.EXTRA_PATHS_TCL` are optional evidence that must never fail a build (its comment). `VIVADO.PARSE_EXTRA_PATHS` already skips a row with no usable requirement (`requirement <= 0`), but only after converting slack, requirement, data path delay and period with `float()`; skipping a row with an empty slack or requirement there treats it the same way.
@@ -855,8 +866,8 @@ example to place the entry.
   `Reg`s, not as an `AUTO_PIPELINE` latency or inside an `AUTO_FSM`. For timing
   estimates, build for a part whose tool keeps the ports off its I/O. The RISC-V
   example's pico-ice measurement top (`examples/pypeline/pico_ice/riscv/measure_top.py`)
-  keeps execute combinational this way, and rejects a configuration with bars inside
-  execute; a fix lifts that check.
+  keeps execute combinational this way, and rejects a configuration with register
+  stages inside execute; a fix lifts that check.
 
 ### Issue #71
 
@@ -1249,6 +1260,36 @@ example to place the entry.
   inferred comparator's size on the iCE40. A scoped registration of it is not reliable
   ([#385][i385]).
 
+### Issue #454
+
+**[An interface function doesn't feed back a plain value used before the call that produces it][i454]**
+
+- **Front end:** Python.
+- **Intended behavior:** the wiring rule in
+  [the guide](pypeline_guide.md#interface-functions-write-feedforward-get-the-reverse-wired):
+  a value used before the call that produces it goes through a generated `Feedback[T]`
+  of its type, as an interface port does. A hand-wired version with
+  `last: Feedback[byte_stream_t]` gives the running sum 0, 1, 3, 6, 10 in native
+  simulation and GHDL.
+- **What happens:** `make_hw_func_from_interface_func` copies a plain argument's text
+  unchanged. For `total = adder(x, delay.last)` followed by
+  `delay = delay_line(total.out_if)`, the generation succeeds and the generated source
+  reads `delay` before the call that assigns it. Native simulation stops with
+  `UnboundLocalError: cannot access local variable 'delay' where it is not associated
+  with a value`, and elaboration (`--comb --no_synth`) stops with
+  `PY_TO_LOGIC.ElaborationError: Unknown reference base 'delay' in func
+  'running_sum_...'`.
+- **Where to look:** `include/pypeline/interface_func.py`. Plain arguments are emitted as
+  their source text. The Feedback insertion runs only for interface ports (`_Port`),
+  keyed on which call produces each half.
+- **Reproduce:** `run_all.py --category known_issues -t interface_func_plain_loop_known_issue -j 1`
+  (XFAIL while the bug is present). `inst/interface_func_plain_loop_design.py` builds
+  the running sum above and asserts the values that feeding the value back gives.
+- **Workaround:** make the value a port: an `@interface` whose one field is a plain
+  stream (`stream: make_stream_t(T)`). It has no reverse half, and the wiring feeds it
+  back like any port. The RISC-V staged core's register write port (`reg_write_if_t` in
+  `include/pypeline/riscv/multi_cycle.py`) does this.
+
 ### Issue #439
 
 **[`sim_print` of a whole multidimensional `char_t` array produces invalid VHDL][i439]**
@@ -1533,6 +1574,7 @@ example to place the entry.
 [i447]: https://github.com/JulianKemmerer/PipelineC/issues/447
 [i451]: https://github.com/JulianKemmerer/PipelineC/issues/451
 [i452]: https://github.com/JulianKemmerer/PipelineC/issues/452
+[i454]: https://github.com/JulianKemmerer/PipelineC/issues/454
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

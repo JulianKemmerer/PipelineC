@@ -937,6 +937,22 @@ for _w in range(1, 65):
     globals()[f"int{_w}_t"] = make_int_t(_w)
 del _w
 
+# The uint<width>_t type of each value native simulation computes (a bit slice,
+# concat ...), by width: the types above, then one make_uint_t per wider width.
+# Shared since each make_uint_t builds a new class and adds an entry to every
+# cache keyed by type object (_ctype_str, _sim_cast_param_cache).
+_SIM_UINT_T = {width: globals()[f"uint{width}_t"] for width in range(1, 65)}
+
+
+def _sim_uint_t(width):
+    """The shared uint<width>_t type of a value native simulation computes, which
+    is read for its name and width only (_SIM_UINT_T)."""
+    t = _SIM_UINT_T.get(width)
+    if t is None:
+        t = _SIM_UINT_T[width] = make_uint_t(width)
+    return t
+
+
 # ── char type (8-bit; distinct C-type-string "char", not "uint8_t") ──────────
 char_t = _make_ctype("char")
 
@@ -1169,10 +1185,10 @@ class SimVal(int):
         hex digits to zero-pad to, matching VHDL's %X rendering of the same slice.
         """
         if isinstance(key, int):
-            return SimVal((int(self) >> key) & 1, make_uint_t(1))
+            return SimVal((int(self) >> key) & 1, _sim_uint_t(1))
         hi, lo = key.start, key.stop  # hardware convention: x[hi:lo]
         width = hi - lo + 1
-        return SimVal((int(self) >> lo) & ((1 << width) - 1), make_uint_t(width))
+        return SimVal((int(self) >> lo) & ((1 << width) - 1), _sim_uint_t(width))
 
     def _dispatch_unary(self, op_name, fallback):
         if self._ctype is not None:
@@ -5265,10 +5281,14 @@ def _as_matcher(x):
     return x if _is_type_matcher(x) else _ExactTypeMatcher(x)
 
 
+@_functools.lru_cache(maxsize=None)
 def _reconstruct_int_ctype(ctype_str: str):
     """Rebuild a ctype OBJECT (make_uint_t/make_int_t) from its canonical
-    string. Only used to hand a generic-registration factory concrete type
-    objects -- exact (non-matcher) registrations never need this."""
+    string, one object per name. Hands a generic-registration factory concrete
+    type objects (exact, non-matcher registrations never need this), gives
+    arith_result_type its effective input types, and types a plain int for
+    cast dispatch (_value_ctype) on every such cast in native simulation, where
+    a new object per call would stay in each cache keyed by type object."""
     is_signed, width = _ctype_info(ctype_str)
     return make_int_t(width) if is_signed else make_uint_t(width)
 
@@ -7748,7 +7768,7 @@ def _bit_manip_result_ctype(v, width):
     """Preserve v's own ctype when typed, else synthesize a plain uint<width>_t."""
     if type(v) is SimVal and v._ctype is not None:
         return v._ctype
-    return make_uint_t(width)
+    return _sim_uint_t(width)
 
 
 def bit_dup(x, n):
@@ -7758,7 +7778,7 @@ def bit_dup(x, n):
     result = 0
     for _ in range(n):
         result = (result << w) | xv
-    return SimVal(result, ctype=make_uint_t(w * n))
+    return SimVal(result, ctype=_sim_uint_t(w * n))
 
 
 def rotl(x, amount):
@@ -7815,7 +7835,7 @@ def array_to_uint_be(arr):
         w = _bit_manip_width(e)
         result = (result << w) | (int(e) & ((1 << w) - 1))
         total_w += w
-    return SimVal(result, ctype=make_uint_t(total_w))
+    return SimVal(result, ctype=_sim_uint_t(total_w))
 
 
 def array_to_uint_le(arr):
@@ -7826,7 +7846,7 @@ def array_to_uint_le(arr):
         w = _bit_manip_width(e)
         result = (result << w) | (int(e) & ((1 << w) - 1))
         total_w += w
-    return SimVal(result, ctype=make_uint_t(total_w))
+    return SimVal(result, ctype=_sim_uint_t(total_w))
 
 
 def uint_to_array_be(x, elem_w):
@@ -7839,7 +7859,7 @@ def uint_to_array_be(x, elem_w):
     n = w // elem_w
     xv = int(x) & ((1 << w) - 1)
     elem_mask = (1 << elem_w) - 1
-    elem_ctype = make_uint_t(elem_w)
+    elem_ctype = _sim_uint_t(elem_w)
     return [
         SimVal((xv >> ((n - 1 - i) * elem_w)) & elem_mask, ctype=elem_ctype)
         for i in range(n)
@@ -7856,7 +7876,7 @@ def uint_to_array_le(x, elem_w):
     n = w // elem_w
     xv = int(x) & ((1 << w) - 1)
     elem_mask = (1 << elem_w) - 1
-    elem_ctype = make_uint_t(elem_w)
+    elem_ctype = _sim_uint_t(elem_w)
     return [
         SimVal((xv >> (i * elem_w)) & elem_mask, ctype=elem_ctype) for i in range(n)
     ]
@@ -7867,7 +7887,7 @@ def concat(*args):
 
     Width of each argument is inferred from its SimVal ctype (via len(ctype)) or,
     for plain Python ints, from max(1, val.bit_length()). The result is a SimVal
-    with ctype = make_uint_t(total_bits).
+    with ctype uint<total_bits>_t (_sim_uint_t).
 
     In hardware (PY_TO_LOGIC elaboration) this function is intercepted and treated
     as variadic tuple concat — see the 'concat' branch in _elab_bit_manip_call.
@@ -7877,7 +7897,7 @@ def concat(*args):
     result = 0
     for a, w in zip(args, widths):
         result = (result << w) | (int(a) & ((1 << w) - 1))
-    return SimVal(result, ctype=make_uint_t(total))
+    return SimVal(result, ctype=_sim_uint_t(total))
 
 
 BIT_MANIP_FUNC_NAMES = frozenset(
@@ -9153,6 +9173,11 @@ _sim_reset_inputs = {}
 # Combinatorial feedback must reach a fixed point in far fewer iterations than this.
 _SIM_FEEDBACK_MAX_ITER = 1000
 
+# Last settled Feedback[T] values of each instance, where its next call's
+# convergence starts: _sim_fb_settled[inst_path] = tuple in declaration order.
+# Written and read by _build_reg_sim_func's generated loop; cleared by sim_reset.
+_sim_fb_settled = {}
+
 # Simulation accuracy mode flags.
 # These are normally set together by pypeline_sim.py --sim-mode before the
 # design is imported (decorators read them at decoration time).
@@ -10081,9 +10106,10 @@ def _sim_apply_delayed_writes(entries) -> None:
 
 
 def sim_reset():
-    """Clear all simulated register and wire state."""
+    """Clear all simulated register, Feedback and wire state."""
     _sim_reg_state.clear()
     _sim_reg_modes.clear()
+    _sim_fb_settled.clear()
     _sim_root_resets.clear()
     _sim_reset_inputs.clear()
     _sim_wire_state.clear()
@@ -11570,13 +11596,14 @@ def _build_reg_sim_func(fn):
     Unified transformation — each section is emitted only when the corresponding
     collection is non-empty:
 
-        # only when reg_names non-empty:
+        # only when reg_names or feedback_names non-empty:
         __ip__ = _sim_current_inst_path()
+        # only when reg_names non-empty:
         <reg> = _sim_reg_read(__ip__, "<reg>")   # per register
         <__reg_init_reg> = <reg>                 # snapshot for convergence reset
 
-        # only when feedback_names non-empty:
-        <fb> = 0                                 # per feedback var, zero-init
+        # only when feedback_names non-empty: last settled values, else zero
+        (<fb>, ...) = _sim_fb_settled.get(__ip__) or (<fb zero>, ...)
         __fb_iters = 0
 
         # try/finally wraps the while when reg_names non-empty; bare while otherwise:
@@ -11590,8 +11617,11 @@ def _build_reg_sim_func(fn):
                 # only when feedback_names non-empty:
                 <__fb_snap_fb> = <fb>            # snapshot per feedback var
                 <original body minus stripped AnnAssigns>
-                # when feedback_names non-empty — convergence check:
-                if <fb> == <__fb_snap_fb> [and ...]: break
+                # when feedback_names non-empty — convergence check (simplified:
+                # the code below adds the unsuppressed final pass):
+                if <fb> == <__fb_snap_fb> [and ...]:
+                    _sim_fb_settled[__ip__] = (<fb>, ...)
+                    break
                 # when feedback_names IS empty — always run body once:
                 break
         [finally:]
@@ -11877,9 +11907,12 @@ def _build_reg_sim_func(fn):
 
     new_stmts = []
 
+    # The instance path keys this instance's registers and settled Feedback values.
+    if reg_names or feedback_names:
+        new_stmts.append(_ast.parse("__ip__ = _sim_current_inst_path()").body[0])
+
     # Register reads and initial-value snapshots (only when reg_names non-empty).
     if reg_names:
-        new_stmts.append(_ast.parse("__ip__ = _sim_current_inst_path()").body[0])
         for name in reg_names:
             new_stmts.append(
                 _ast.parse(
@@ -11888,10 +11921,17 @@ def _build_reg_sim_func(fn):
             )
             new_stmts.append(_ast.parse(f"__reg_init_{name} = {name}").body[0])
 
-    # Feedback zero-init and iteration counter (only when feedback_names non-empty).
+    # Feedback start values and iteration counter (only when feedback_names
+    # non-empty). Each pass starts from this instance's last settled values
+    # (_sim_fb_settled), or zero on its first call.
     if feedback_names:
-        for name in feedback_names:
-            new_stmts.append(_ast.parse(f"{name} = __fb_zero_{name}__").body[0])
+        fb_tuple = "".join(f"{name}, " for name in feedback_names)
+        fb_zeros = "".join(f"__fb_zero_{name}__, " for name in feedback_names)
+        new_stmts.append(
+            _ast.parse(
+                f"({fb_tuple}) = _sim_fb_settled.get(__ip__) or ({fb_zeros})"
+            ).body[0]
+        )
         new_stmts.append(_ast.parse("__fb_iters = 0").body[0])
         new_stmts.append(_ast.parse("__fb_final_pass = False").body[0])
         # Suppress sim_print/sim_assert/sim_finish/@sim_output (via the shared
@@ -11899,8 +11939,8 @@ def _build_reg_sim_func(fn):
         # final, already-settled one -- see _sim_set_converging's docstring.
         # __fb_entry_converging remembers what the flag actually was on entry
         # (may already be True if this call is itself nested inside an outer
-        # suppressed pass), restored below before the real final iteration and
-        # unconditionally on exit.
+        # suppressed pass, which then has no final iteration), restored below
+        # before the real final iteration and unconditionally on exit.
         new_stmts.append(
             _ast.parse("__fb_entry_converging = _sim_set_converging(True)").body[0]
         )
@@ -11951,15 +11991,25 @@ def _build_reg_sim_func(fn):
 
     # Convergence check (feedback present) or unconditional single-pass break.
     if feedback_names:
-        # Two-phase: once the snapshot matches (fixed point reached), don't
-        # break immediately -- loop back for exactly one more, now-unsuppressed
+        # Two-phase: once the snapshot matches (fixed point reached), record
+        # the settled values for the next call's start, and don't break
+        # immediately -- loop back for exactly one more, now-unsuppressed
         # iteration (numerically a no-op, since the feedback vars are already
-        # settled) so side-effecting calls in the body see the real flag.
+        # settled) so side-effecting calls in the body see the real flag. A
+        # call entered suppressed breaks at once: its extra iteration would
+        # repeat the settled one, flag included.
         loop_body.append(_ast.parse("if __fb_final_pass: break").body[0])
         conditions = " and ".join(
             f"{name} == __fb_snap_{name}" for name in feedback_names
         )
-        loop_body.append(_ast.parse(f"if {conditions}: __fb_final_pass = True").body[0])
+        loop_body.append(
+            _ast.parse(
+                f"if {conditions}:\n"
+                f"    _sim_fb_settled[__ip__] = ({fb_tuple})\n"
+                "    if __fb_entry_converging: break\n"
+                "    __fb_final_pass = True"
+            ).body[0]
+        )
     else:
         loop_body.append(_ast.parse("break").body[0])
 
@@ -12038,6 +12088,7 @@ def _build_reg_sim_func(fn):
         _sim_reg_read=_sim_reg_read,
         _sim_reg_write=_sim_reg_write,
         _SIM_FEEDBACK_MAX_ITER=_SIM_FEEDBACK_MAX_ITER,
+        _sim_fb_settled=_sim_fb_settled,
         _sim_wire_read=_sim_wire_read,
         _sim_wire_write=_sim_wire_write,
         _sim_wire_lens_read=_sim_wire_lens_read,

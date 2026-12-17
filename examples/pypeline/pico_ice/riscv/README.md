@@ -32,7 +32,7 @@ in bytes) to the program.
   The fields are the exit code, cycle count, signature, halt PC and retired count,
   eight hex digits each. The retired count includes every finished instruction with
   traps disabled, including the exit store. The cycle count is the number of executed
-  cycles, the halt cycle included. The signature folds in the PC of each resolved
+  cycles, the halt cycle included. The signature folds in the PC of each completed
   instruction:
   `sig = ((sig << 1) ^ (0x04C11DB7 if sig[31] else 0)) ^ pc`, starting from 0.
   C programs and prebuilt ELFs default to GPIO and console. ISA tests enable
@@ -57,8 +57,7 @@ make prog_pico
 ```
 
 `--timing-allow-fail` lets `nextpnr` write the bitstream although its timing estimate
-for the core is below 16 MHz
-([CPU planning](../../../../docs/cpu_planning.md#single-cycle-baselines)). On the bench,
+for the core is below 16 MHz. On the bench,
 the chip ran these three programs correctly at 15.938 MHz with the four-field report
 on the `rv32ui/lui` build. A clock too fast for the core shows as a hang, garbled serial
 text or a report line that differs from the one above.
@@ -90,12 +89,11 @@ red, green and blue. The simulated RX pin stays idle, so the echo receives nothi
 
 `-D CORE=fsm` selects the FSM core and `-D CORE=staged` selects the staged core.
 With `REGFILE_BRAM`, an instruction takes two cycles in either style, or three for a load or store
-when the memory or device answers in one cycle. Yosys maps the FSM core's
+when the memory or device responds in one cycle. Yosys maps the FSM core's
 instruction and data memories and register file to EBR. Use the larger
 memory sizes below for the first bench check of booting firmware from EBR.
-Both styles fit the UP5K in the
-[open-tools fit check](../../../../docs/cpu_planning.md#configurations-tried), and so
-does the FSM board build of the `rv32ui/lui` image below.
+Both styles fit the UP5K in the open-tools fit check of the
+[measurement top](#measurement-top), and so does the FSM board build of the `rv32ui/lui` image below.
 The manual flow for that check runs
 from `examples/pypeline/pico_ice/`, programming each image before moving on to the
 next checklist item.
@@ -135,23 +133,22 @@ exit=00000001 cycles=0000003C sig=047C7E0C pc=0000008C retired=0000001D
 
 ## Measurement top
 
-[`measure_top.py`](measure_top.py) gives the [M6 searches](../../../../docs/cpu_planning.md#configurations-tried)
-one set of conditions for comparing cores. The RP2040 clocks the SoC directly at
+[`measure_top.py`](measure_top.py) builds each core under one set of conditions, for
+comparing cores and configurations. The RP2040 clocks the SoC directly at
 12 MHz on `ICE_35`, and a two-register power-on reset holds it in reset for the
 first two cycles. The top builds `software/capacity.c` without traps, with 4 KiB
 of IMEM and 2 KiB of DMEM. Other values for the program, traps or sizes stop the
 build with an error. Select a multi-cycle core with `-D CORE=fsm` or `-D CORE=staged`.
 Select its [configuration](../../../../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations)
-with `-D CORE_CONFIG=NAME`. A configuration with bars between `EXE$start` and `EXE$end`
-stops the build with an error: timing execute's pipeline needs more pins than the
-SG48 has ([#446](../../../../docs/issues_inventory.md#issue-446)).
-`MOST_BARS_EXE_LATENCY_0` keeps every other bar of `MOST_BARS`.
+with `-D CORE_CONFIG=NAME`. A configuration with registers inside execute, between
+`EXE$start` and `EXE$end`, stops the build with an error: timing execute's pipeline
+needs more pins than the SG48 has ([#446](../../../../docs/issues_inventory.md#issue-446)).
+`MOST_REGISTERS_COMB_EXE` keeps every other register stage of `MOST_REGISTERS`.
 
 The top always builds the run report. The active-low RGB LED shows the run
 state. `ICE_25` carries console TX until halt, then sends the report about once
 a second. `ICE_27` carries console RX. Use this top for simulation and synthesis
-estimates. Pin-clock bench bitstreams come with
-[M7](../../../../docs/cpu_planning.md#m7-one-command-board-bitstreams).
+estimates: it has no bench bitstream flow yet.
 
 ```sh
 ./src/pypelinec examples/pypeline/pico_ice/riscv/measure_top.py --sim --comb --run all \
@@ -179,12 +176,11 @@ Select the open-tools backend for the Yosys and nextpnr fit check:
 
 At these memory sizes the single-cycle core exceeds the UP5K's capacity in the
 intermediate Yosys mapping. Both multi-cycle cores map the memories to EBR
-and place, at `REGFILE_BRAM` and at `MOST_BARS_EXE_LATENCY_0`. Two cuts in the shared
+and place, at `REGFILE_BRAM` and at `MOST_REGISTERS_COMB_EXE`. Two cuts in the shared
 library make them fit: execute's
 [shared adder, subtractor and shifter](../../../../include/pypeline/riscv/pypeline_riscv_guide.md#two-versions-of-execute)
 and the memory map's
 [one-bit handshake flags](../../../../include/pypeline/riscv/pypeline_riscv_guide.md#memory-map).
-See the [measurement record](../../../../docs/cpu_planning.md#configurations-tried).
 
 ## Checklist
 

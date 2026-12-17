@@ -8,8 +8,6 @@ native and GHDL prints; fixture and example registrations also select each core.
 the single-cycle run's cycles times the table's longest line, plus four cycles for
 startup. Blinky compares LED lines over a bounded run; the other programs compare
 instruction records. The printed configuration lines must describe the table.
-Later searches and the qualification of the winners reuse this comparison
-(docs/cpu_planning.md#measuring-and-testing, step 5).
 """
 
 import argparse
@@ -210,7 +208,7 @@ def check_core(core, program, out_dir, config="REGFILE_BRAM", native_only=False)
     assert len(cycles) == len(actual), f"{core} records without cycles"
     assert (
         cycles[-1] == int(timing[1]) - 1
-    ), "exit did not end on the last resolve cycle"
+    ), "exit did not end on the last completion cycle"
     check_distances(
         actual,
         cycles,

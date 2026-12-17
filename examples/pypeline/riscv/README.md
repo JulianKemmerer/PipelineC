@@ -4,7 +4,7 @@ A RISC-V CPU with instruction and data memories, memory-mapped devices and
 firmware written in C. The default core runs one RV32I instruction per clock cycle.
 Set `-D CORE=fsm` for the [FSM core](../../../include/pypeline/riscv/pypeline_riscv_guide.md#the-fsm-core)
 or `-D CORE=staged` for the [staged core](../../../include/pypeline/riscv/pypeline_riscv_guide.md#the-staged-core).
-A multi-cycle core takes a configuration, where its clock edges fall, with
+A multi-cycle core takes a configuration, where its register stages fall, with
 `-D CORE_CONFIG=NAME`. The default is `REGFILE_BRAM`, and the
 [guide lists them all](../../../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations).
 Build
@@ -45,22 +45,22 @@ Read the design from the outside in:
 
 1. [`top.py`](top.py): the simulated board, with its clock, reset and pins.
 2. [`hardware/soc.py`](hardware/soc.py): the address map, the memory map with its
-   devices, the firmware build, and `core_main`, which connects the CPU to the
-   devices.
+   devices, the firmware build, and `soc()`, the hardware function that connects the
+   CPU to the devices, which `top.py` instantiates.
 3. [`single_cycle.py`](../../../include/pypeline/riscv/single_cycle.py): the default CPU, with one function per
    datapath stage. [`stage_logic.py`](../../../include/pypeline/riscv/stage_logic.py)
-   contains IF, ID and MEM's request and answer functions.
+   holds the logic around the instruction and data memories, which every core uses.
 4. [`rv32i.py`](../../../include/pypeline/riscv/rv32i.py): the decoder, the immediate generator, the ALU
    and the datapath's two muxes.
 5. The multi-cycle cores, which take several clock cycles per instruction.
    [`configurations.py`](../../../include/pypeline/riscv/configurations.py) writes each
-   named configuration as instruction lines with a bar at each clock edge.
+   named configuration as instruction lines with a `|` at each register stage.
    [`fsm_core.py`](../../../include/pypeline/riscv/fsm_core.py) is the textbook
    multi-cycle core, one function with a state register.
    [`staged_core.py`](../../../include/pypeline/riscv/staged_core.py) is the same core
    as five stage functions joined by streams.
    [`multi_cycle.py`](../../../include/pypeline/riscv/multi_cycle.py) builds the
-   memories and execute unit that both use.
+   units both use: the memories, the register file and execute.
 6. A device and the program that uses it, such as the
    [population count](compute/hardware/compute_device.py) and
    [`compute.c`](compute/software/compute.c).
@@ -75,16 +75,16 @@ signal names, such as `reg_write`, `result_src` and `pc_src`.
 |---|---|
 | Program counter (PC) | `pc_register` in [`single_cycle.py`](../../../include/pypeline/riscv/single_cycle.py) |
 | Multi-cycle control unit (the main FSM) | `fsm_core` and its state register in [`fsm_core.py`](../../../include/pypeline/riscv/fsm_core.py) |
-| Instruction memory, PC + 4 adder | `imem` and `if_stage` in `single_cycle.py`, `if_request` and `if_answer` in `stage_logic.py` |
+| Instruction memory, PC + 4 adder | `imem` and `fetch_stage` in `single_cycle.py`, `check_fetch_address` in `stage_logic.py` |
 | Instruction formats (R, I, S, B, U, J) | the docstring of [`rv32i.py`](../../../include/pypeline/riscv/rv32i.py) |
 | Control unit (main decoder) | `decode` in `rv32i.py`, which sets the control signals of `decoded_t` |
 | Opcode, funct3 and funct7 values | `opcode_t` and the `FUNCT3_*` and `FUNCT7_*` constants in [`encoding.py`](../../../include/pypeline/riscv/encoding.py) |
 | Immediate generator | `imm_gen` in `rv32i.py` |
-| Register file | `register_file` in `single_cycle.py`, `id_request`, `id_answer` and `rd_write_enable` in `stage_logic.py` |
+| Register file | `register_file` in `single_cycle.py`, and `make_register_file` in `multi_cycle.py` for the multi-cycle cores |
 | ALU and branch comparison | `execute_shared_units` in `rv32i.py` |
 | PCSrc mux (next PC) | `next_pc_mux` in `rv32i.py` |
-| Data memory, with byte and halfword lanes | `dmem` and `mem_stage` in `single_cycle.py`, `mem_request` and `mem_answer` in `stage_logic.py` |
-| ResultSrc mux (write-back) | `result_mux` in `rv32i.py`, called by `wb_stage` |
+| Data memory, with byte and halfword lanes | `dmem` and `memory_stage` in `single_cycle.py`, `route_load_store`, `extend_load` and `check_mem_access` in `stage_logic.py` |
+| ResultSrc mux (write-back) | `result_mux` in `rv32i.py`, instantiated in `write_back_stage` |
 | Memory-mapped I/O: the device address decoder | the function `MemoryMap.build` returns, in [`mem_map.py`](../../../include/pypeline/cpu/mem_map.py) |
 | Exceptions and CSRs | `trap_unit` in [`traps.py`](../../../include/pypeline/riscv/traps.py) |
 | Program exit (`tohost`) | `make_tohost_device` in [`tohost.py`](../../../include/pypeline/riscv/tohost.py) |
@@ -94,7 +94,7 @@ These Pypeline constructs appear throughout; the
 
 | Construct | What it is in hardware |
 |---|---|
-| [`@hw_func`](../../../docs/pypeline_guide.md#hw_func) | A block of logic. Each call builds its own copy |
+| [`@hw_func`](../../../docs/pypeline_guide.md#hw_func) | A block of logic. Each use instantiates its own copy |
 | [`Reg[T]`](../../../docs/pypeline_guide.md#registers-regt) | A register. A read before any assignment gives the value stored at the last clock edge; the last value assigned is stored at the next |
 | [`Feedback[T]`](../../../docs/pypeline_guide.md#feedback-wires-feedbackt) | A value that a later block computes in the same cycle, such as the next PC |
 | [`@MAIN`](../../../docs/pypeline_guide.md#main) | A top-level block that runs every clock cycle |
@@ -111,26 +111,26 @@ pointer to the gpio device's registers at `MM_GPIO_ADDR`, `0x8000000C` with the
 default map. The compiler turns the assignment into a byte store, `sb`, to that
 address, and the single-cycle core runs it in one clock cycle:
 
-1. **ID:** `decode` sets `mem_write` and the byte mask of a byte store.
-2. **EX:** `execute_shared_units` adds the base register and the immediate, giving the
+1. **DECODE:** `decode` sets `mem_write` and the byte mask of a byte store.
+2. **EXE:** `execute_shared_units` adds the base register and the immediate, giving the
    address.
-3. **MEM:** `mem_request` finds the address in the MMIO region and leaves the RAM's
-   write enables clear. `mem_stage` sends the map a `mem_map_req` with the word
+3. **MEM:** `route_load_store` finds the address in the MMIO region and leaves the RAM's
+   write enables clear. `memory_stage` sends the map a `mem_map_req` with the word
    address, the store data moved to its byte lane, and that lane's write enable.
 4. **Memory map:** the map compares the address with each device's range
    (`address_in_range`) and passes the request on only to the gpio device. Its
    control registers write the byte at the clock edge.
 5. **Out to the pins:** the CPU returns the map's control registers as
-   `mem_map_outputs`. `core_main` in soc.py drives `gpio.control` with them,
+   `mem_map_outputs`. `soc()` in soc.py drives `gpio.control` with them,
    `gpio_main` drives the `leds` wire, and the top's pin file,
    [`gpio_pins.py`](gpio/hardware/gpio_pins.py), drives the `leds` port.
 
 A load such as blinky's `mm_clock->cpu_clock` takes the same path to the map. The
-device answers in the same cycle with `mem_map_rsp`, whose read data `mem_answer`
+device responds in the same cycle with `mem_map_rsp`, whose read data `memory_stage`
 uses in place of the RAM's, and `result_mux` writes the value to `rd`. An address in
 the data RAM's region reads or writes the RAM instead. Both multi-cycle cores use the same
 address and lane logic, send a stream request to the RAM or the map, and wait for its
-answer. The CPU guide describes the
+response. The CPU guide describes the
 [register kinds](../../../include/pypeline/riscv/pypeline_riscv_guide.md#memory-map)
 and the [generated header](../../../include/pypeline/riscv/pypeline_riscv_guide.md#c-header).
 
@@ -139,7 +139,7 @@ and the [generated header](../../../include/pypeline/riscv/pypeline_riscv_guide.
 | File in your copy | What to change |
 |---|---|
 | [`top.py`](top.py) | Clock (`-D CLK_MHZ=25.0` by default, port `clk_25p0`), reset, simulation pin imports, UART bit period, the `passed` pin and the simulation deadline. |
-| [`hardware/soc.py`](hardware/soc.py) | Core selection, memory regions, peripheral registration and firmware selection. Its `core_main` wires device status and incoming streams to the CPU, then routes controls and outgoing streams back. Board wrappers read halt, PC and exit code on `cpu_status`. |
+| [`hardware/soc.py`](hardware/soc.py) | Core selection, memory regions, peripheral registration and firmware selection. Its `soc()` wires device status and incoming streams to the CPU, then routes controls and outgoing streams back. Each top instantiates `soc()` and reads halt, PC and exit code from its result. |
 | Device directories | [Cycle counter](clock/), [GPIO](gpio/), [population count](compute/), [FIFO loopback](fifo_loopback/) and [UART console](console/). Shared register types live at each device's root, beside its `hardware/` and any `software/` programs. |
 | [`software/`](software/) | CPU-only programs, including the default checksum, the ECALL test and the [capacity program](software/capacity.c). |
 
@@ -149,7 +149,7 @@ and the [generated header](../../../include/pypeline/riscv/pypeline_riscv_guide.
    at its root, hardware and board-specific `*_pins.py` files in `hardware/`,
    and firmware programs or drivers in `software/`.
 2. In `hardware/soc.py`, import the device's hardware module, call its
-   `add_to_mem_map(mm)` and connect its control and status wires in `core_main`.
+   `add_to_mem_map(mm)` and connect its control and status wires in `soc()`.
    The build generates `mem_map.h` from the same devices. Use `mm.add_constant`
    for integer constants the firmware needs.
 3. In each top that gives the device pins, import the device's pin file for
@@ -157,7 +157,7 @@ and the [generated header](../../../include/pypeline/riscv/pypeline_riscv_guide.
    and so on. A pin file connects the device's wires to the board's pin modules
    in `include/pypeline/board/`. Bare device `@MAIN`s inherit the clock and
    primary reset through the wires they share with the top. The console's top
-   supplies the UART bit period and calls the console from its own `@MAIN`.
+   supplies the UART bit period and instantiates the console in its own `@MAIN`.
 
 For a small peripheral you can follow end to end, compare the
 [population-count hardware](compute/hardware/compute_device.py) with the
@@ -185,7 +185,7 @@ These commands use the repository copy. Substitute the path to your own
 | Checksum demo in GHDL | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --cocotb --ghdl --run all --out_dir "$OUT/ghdl"` |
 | Checksum demo on a core without traps (ECALL and EBREAK halt) | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D WITH_TRAPS=0 --out_dir "$OUT/no-traps"` |
 | ECALL through a C trap handler | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=software/traps.c --out_dir "$OUT/traps"` |
-| ECALL on the multi-cycle FSM core | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D CORE=fsm -D PROGRAM=software/traps.c --out_dir "$OUT/traps-fsm"`. Use `-D CORE=staged` and a separate output directory for the same demo on the staged core, and `-D CORE_CONFIG=MOST_BARS` or another [configuration](../../../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations) for other bars |
+| ECALL on the multi-cycle FSM core | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D CORE=fsm -D PROGRAM=software/traps.c --out_dir "$OUT/traps-fsm"`. Use `-D CORE=staged` and a separate output directory for the same demo on the staged core, and `-D CORE_CONFIG=MOST_REGISTERS` or another [configuration](../../../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations) for other register stages |
 | LED blinky in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run 160 -D PROGRAM=gpio/software/blinky.c -D BLINK_CYCLES=32 --out_dir "$OUT/blinky"` |
 | MMIO population count | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=compute/software/compute.c --out_dir "$OUT/compute"` |
 | FIFO loopback | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=fifo_loopback/software/loopback.c --out_dir "$OUT/loopback"` |

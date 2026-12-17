@@ -1,4 +1,4 @@
-"""Exercise a stalled map response and a resolve-timed mailbox without a CPU.
+"""Exercise a stalled map response and a completion-timed mailbox without a CPU.
 
 The native_vs_vhdl_sim_tests.py registration runs this fixture through
 riscv_mem_map_stream_test.py, which checks the exit cycle in both simulations.
@@ -52,7 +52,7 @@ def load(addr, hold=0):
 # Leave the first word past the mailbox unmapped.
 layout = AddressMap(imem_size=8, dmem_size=4)
 mm = MemoryMap(layout)
-mm.add("tohost", make_tohost_device(layout.tohost, end_at_resolve=True))
+mm.add("tohost", make_tohost_device(layout.tohost, end_at_completion=True))
 mm.add("bank", ctrl_regs_t=control_t, status_regs_t=status_t, base=layout.tohost + 16)
 # Place this after the bank to preserve the hole the allocator would fill.
 mm.add("to_design", handshake_mm_write=uint32_t, base=layout.tohost + 24)
@@ -60,7 +60,7 @@ mem_map = mm.build()
 map_stream = make_mem_map_stream(mem_map)
 word_if_t = make_stream_interface(uint32_t)
 
-# CPU accesses, with the number of extra cycles to hold each answer.
+# CPU accesses, with the number of extra cycles to hold each response.
 BANK = mem_map.devices["bank"].base
 TO_DESIGN = mem_map.devices["to_design"].base
 WORD = 0x12345678
@@ -87,12 +87,12 @@ def stand_in_core():
     taken: Reg[uint3_t]
     held_cycles: Reg[uint2_t]
     accepted_at: Reg[uint32_t]
-    first_answer: Reg[mem_map_stream_resp_t]
+    first_response: Reg[mem_map_stream_resp_t]
     words_received: Reg[uint8_t]
     last_word: Reg[uint32_t]
-    resolved: Feedback[uint1_t]
+    completed: Feedback[uint1_t]
 
-    # Present the next request even while its predecessor's answer is stalled.
+    # Present the next request even while its predecessor's response is stalled.
     table: access_t[NUM_ACCESSES] = ACCESSES
     request: mem_map_req_t
     sending = ~rst & (sent < NUM_ACCESSES)
@@ -106,14 +106,14 @@ def stand_in_core():
 
     inputs: mem_map.inputs_t
     inputs.bank.cycles = cycle
-    inputs.tohost.resolved = resolved
+    inputs.tohost.completed = completed
     inputs.to_design = word_if_t.fb_t(ready=1)
     result = map_stream(
         mem_map_req_if_t.fwd_t(request_stream), mem_map_resp_if_t.fb_t(ready), inputs
     )
-    answer = result.resp_if.stream
+    response = result.resp_if.stream
     accepted = sending & result.req_if.ready
-    resolved = answer.valid & ready
+    completed = response.valid & ready
 
     # Sample the design's always-ready sink separately from CPU acknowledgements.
     word = result.mem_map_outputs.to_design.stream
@@ -122,38 +122,38 @@ def stand_in_core():
         last_word = word.data
 
     sim_print(
-        f"cycle={cycle} ready={result.req_if.ready} valid={answer.valid} "
-        f"mapped={answer.data.rsp.addr_is_mapped} data={answer.data.rsp.rd_data} "
-        f"halt={answer.data.halt} sent={sent} taken={taken} words={words_received}",
+        f"cycle={cycle} ready={result.req_if.ready} valid={response.valid} "
+        f"mapped={response.data.rsp.addr_is_mapped} data={response.data.rsp.rd_data} "
+        f"halt={response.data.halt} sent={sent} taken={taken} words={words_received}",
         debug=True,
     )
     sim_assert(cycle < DEADLINE, f"map stream timed out at cycle {cycle}")
-    sim_assert(answer.valid == waiting, f"wrong response timing at cycle {cycle}")
+    sim_assert(response.valid == waiting, f"wrong response timing at cycle {cycle}")
     if sent != 0:
         sim_assert(result.mem_map_outputs.bank.word == 7, "control word changed")
-    if answer.valid:
-        sim_assert(~accepted, "request accepted while an answer was pending")
-        sim_assert(~result.req_if.ready, "request ready while an answer was pending")
+    if response.valid:
+        sim_assert(~accepted, "request accepted while a response was pending")
+        sim_assert(~result.req_if.ready, "request ready while a response was pending")
         if taken == 1:
             sim_assert(
-                answer.data.rsp.rd_data == accepted_at,
+                response.data.rsp.rd_data == accepted_at,
                 "volatile read lost its sampled cycle",
             )
         if held_cycles == 0:
-            first_answer = answer.data
+            first_response = response.data
         else:
             sim_assert(
-                (answer.data.rsp.addr_is_mapped == first_answer.rsp.addr_is_mapped)
-                & (answer.data.rsp.rd_data == first_answer.rsp.rd_data)
-                & (answer.data.halt == first_answer.halt),
+                (response.data.rsp.addr_is_mapped == first_response.rsp.addr_is_mapped)
+                & (response.data.rsp.rd_data == first_response.rsp.rd_data)
+                & (response.data.halt == first_response.halt),
                 "held response changed",
             )
 
-    if resolved:
+    if completed:
         sim_assert(
-            answer.data.rsp.addr_is_mapped == (taken != 5), "wrong address claim"
+            response.data.rsp.addr_is_mapped == (taken != 5), "wrong address claim"
         )
-        sim_assert(answer.data.halt == (taken == 6), "wrong access halt")
+        sim_assert(response.data.halt == (taken == 6), "wrong access halt")
         if (taken == 3) | (taken == 5):
             sim_assert(
                 words_received == 1,
@@ -161,13 +161,13 @@ def stand_in_core():
             )
             sim_assert(last_word == WORD, f"wrong handshaken word {last_word}")
         if taken == 4:
-            sim_assert(answer.data.rsp.rd_data == 7, "wrong control read")
+            sim_assert(response.data.rsp.rd_data == 7, "wrong control read")
         if taken == 6:
             sim_assert(sent == NUM_ACCESSES, "not all requests were accepted")
-            sim_print("exit answer taken", debug=True)
+            sim_print("exit response taken", debug=True)
         held_cycles = 0
         taken += 1
-    elif answer.valid:
+    elif response.valid:
         held_cycles += 1
 
     if accepted:

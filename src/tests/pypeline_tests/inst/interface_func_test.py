@@ -4,9 +4,10 @@
 Covers a two-stage chain against a hand-written explicit twin (proving the
 generated reverse wiring matches what a person would write by hand), multi-in/
 multi-out bundles, a multi-field non-bit reverse channel, plain (non-interface)
-pass-through and plain intermediate statements, nested bundles, composition +
-memoization, and every rejection. The feedforward-loop / multi-output-callee
-capability lives in interface_func_loop_test.py.
+pass-through and plain intermediate statements, plain streams (an interface's
+.stream_t, which callee_ports once took for a lone port half), nested bundles,
+composition + memoization, and every rejection. The feedforward-loop /
+multi-output-callee capability lives in interface_func_loop_test.py.
 """
 import sys, os
 
@@ -38,6 +39,7 @@ from pypeline import (
     sim_reset,
 )
 from interface import interface
+from stream import make_stream_interface
 from interface_func import (
     InterfaceError,
     callee_ports,
@@ -267,6 +269,86 @@ def test_plain_values_pass_through():
     r = sim_call(top_plain, chan_if_t.fwd_t(data=10, valid=1), 4, chan_if_t.fb_t(ready=1))
     assert int(r.out_port_if.data) == 15  # 10 + (4+1)
     assert int(r.a_if.ready) == 1
+
+
+# ── plain streams: an interface's .stream_t is a plain value, not a port half ──
+# offset_if_t.stream_t names its interface (interface_of) but has no role. As a
+# callee's param, return field or array param, and as a nested interface function's
+# param, it rides through like any plain value.
+offset_if_t = make_stream_interface(uint8_t)
+
+
+@struct
+class add_offset_t(NamedTuple):
+    stream_in_if: chan_if_t.fb_t
+    stream_out_if: chan_if_t.fwd_t
+    offset_used: offset_if_t.stream_t
+
+
+@hw_func
+def add_offset(
+    stream_in_if: chan_if_t.fwd_t,
+    offset: offset_if_t.stream_t,
+    stream_out_if: chan_if_t.fb_t,
+) -> add_offset_t:
+    o: add_offset_t
+    o.stream_out_if.data = stream_in_if.data + offset.data
+    o.stream_out_if.valid = stream_in_if.valid & offset.valid
+    o.stream_in_if.ready = stream_out_if.ready
+    o.offset_used = offset
+    return o
+
+
+@hw_func
+def pick_offset(
+    offsets: offset_if_t.stream_t[2], sel: uint1_t
+) -> offset_if_t.stream_t:
+    return offsets[sel]
+
+
+@interface
+class offset_out_if_t(NamedTuple):
+    out_if: chan_if_t
+    offset_used: offset_if_t.stream_t
+
+
+def with_plain_stream(
+    a_if: chan_if_t, offset: offset_if_t.stream_t
+) -> offset_out_if_t:
+    m = add_offset(a_if, offset)
+    return offset_out_if_t(out_if=m.stream_out_if, offset_used=m.offset_used)
+
+
+def nested_plain_stream(
+    a_if: chan_if_t, offset: offset_if_t.stream_t
+) -> offset_out_if_t:
+    n = with_plain_stream(a_if, offset)
+    return offset_out_if_t(out_if=n.out_if, offset_used=n.offset_used)
+
+
+plain_stream_inst = make_hw_func_from_interface_func(nested_plain_stream)
+
+
+@MAIN
+def top_plain_stream(
+    a_if: chan_if_t.fwd_t, offset: offset_if_t.stream_t, out_if: chan_if_t.fb_t
+) -> plain_stream_inst.return_t:
+    return plain_stream_inst(a_if, offset, out_if)
+
+
+def test_plain_streams_pass_through():
+    assert set(callee_ports(add_offset)[0]) == {"stream_in_if", "stream_out_if"}
+    assert callee_ports(pick_offset)[0] == {}
+    assert "offset" not in plain_stream_inst.return_t._fields
+    sim_reset()
+    r = sim_call(
+        top_plain_stream,
+        chan_if_t.fwd_t(data=10, valid=1),
+        offset_if_t.stream_t(data=3, valid=1),
+        chan_if_t.fb_t(ready=1),
+    )
+    assert int(r.out_if.data) == 13 and int(r.out_if.valid) == 1
+    assert int(r.offset_used.data) == 3 and int(r.a_if.ready) == 1
 
 
 # ── composition: an interface function calling another ──
@@ -506,10 +588,14 @@ if __name__ == "__main__":
     test_multi_in_out_bundle()
     test_multi_field_non_bit_reverse()
     test_plain_values_pass_through()
+    test_plain_streams_pass_through()
     test_composition_and_memoization()
     test_nested_interface_docstring()
     test_rejections()
     test_all_keyword_matches_positional_twin()
     test_mixed_positional_and_keyword()
     test_keyword_rejections()
-    print("OK: interface functions (chain, bundles, plain, compose, keywords, rejections)")
+    print(
+        "OK: interface functions (chain, bundles, plain, plain streams, compose, "
+        "keywords, rejections)"
+    )

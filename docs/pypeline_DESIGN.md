@@ -2659,6 +2659,16 @@ v[hi:lo]  # extract bits hi down to lo inclusive → int
 Python's `int` has no `__getitem__`; `SimVal` adds it to match hardware bit-slice syntax.
 High index first, matching Verilog/VHDL convention.
 
+The result is typed by the `uintN_t` of the slice width, which `hex()` reads to pad to
+the width. `_sim_uint_t` gives one type per width: the module's own `uint1_t` to
+`uint64_t`, so `x[7:0]` is a `uint8_t`, and one shared `make_uint_t` above that. `concat`
+and the other bit-manipulation functions type their results the same way, and a cast of a
+plain int (`uint8_t(5)`) dispatches on one inferred type object per type name
+(`_reconstruct_int_ctype`). A new type per value (`make_uint_t` builds a class) made each
+bit select slow, and stayed in every cache keyed by type object (`_ctype_str`,
+`_sim_cast_param_cache`), so memory grew with every simulated cycle. Soft comparators,
+which select every operand bit, made that a large share of a CPU's native simulation time.
+
 `SimVal` has no `__setitem__`: it is an immutable `int`, so a bit store `v[hi:lo] = x`
 must rebind `v`. Native simulation rewrites the store to `v = _sim_bit_store(v, key, x)`
 ([Rule 7](pypeline_sim_DESIGN.md#_typedannassignrewriter--truncation-at-every-typed-assignment)),
@@ -2799,7 +2809,8 @@ submodule instances. Any `out_t=` keyword argument is silently ignored.
 - `SimVal` with `_ctype` → `len(_ctype)` bits
 - Plain Python `int` → `max(1, val.bit_length())` bits (matches hardware literal inference)
 
-The result is a `SimVal` with `_ctype = make_uint_t(total_bits)`.
+The result is a `SimVal` typed `uint<total_bits>_t`, the shared type of that width
+(`_sim_uint_t`, see [`__getitem__`](#__getitem__--hardware-bit-slicing)).
 
 ### `BIT_MANIP_FUNC_NAMES`
 
@@ -2921,16 +2932,18 @@ shared `Logic.vhdl_module_text` field (also used by the C frontend's `__vhdl__("
 | `_sim_cast(val, ctype)` | Mask/sign-extend a Python int/SimVal to a pypeline scalar ctype's bit width — assignment's own truncation logic, and (via `_CTypeMeta.__call__`) `T(x)` scalar casting's, since the two are defined to be identical (see Casting) |
 | `_sim_val_make(v, ctype)` | Fast `SimVal` allocation bypassing Python `__new__`; checks flyweight cache first |
 | `_SIM_CONST_CACHE` | Flyweight cache: `(int_value, ctype)` → `SimVal` for values 0–15 per ctype |
+| `_sim_uint_t(width)` | The one `uint<width>_t` type of the values simulation computes (bit slices, `concat` and the other bit-manipulation results): the module's own type up to 64 bits, else one kept in `_SIM_UINT_T` ([`__getitem__`](#__getitem__--hardware-bit-slicing)) |
 | `AUTO_FSM(func)` | Tag object: implements a pure single-argument function as a resource-shared FSM; `.latency`, `.in_stream_t`, `.out_stream_t`; see AUTO_FSM_DESIGN.md |
 | `hw_func` | Decorator for inner hardware functions; adds sim-mode type casting and register state management |
 | `hw_arg_types(func)` | Returns a hardware function's parameter types, in declaration order, as a tuple — reads through `__wrapped__`/`__annotations__` so it works on `@hw_func`-wrapped or plain functions alike |
 | `hw_return_type(func)` | Returns a hardware function's declared return type — same unwrapping as `hw_arg_types` |
 | `is_hw_func(func)` | Returns True if `func` is already `@hw_func`/`@MAIN`-decorated (checks the `_is_hw_func` marker `_sim_type_wrap` sets on its wrapper); used by factories (`make_auto_pipeline`, `make_stream_multi_cycle`, `make_stream_auto_pipeline`, `make_stream_auto_fsm`) to validate a caller-supplied `func` before calling it from their own hardware function body |
 | `sim_call(func, *args)` | Call a pypeline function in simulation mode with scoped operators active |
-| `sim_reset()` | Clear all simulated register state and global wire state; restores declared init values |
+| `sim_reset()` | Clear all simulated register state, settled Feedback values and global wire state; restores declared init values |
 | `sim_wire_reset()` | Clear only `_sim_wire_state`; leaves register state intact |
 | `_sim_inst_stack` | Module-level list: current simulation instance path; `pypeline_sim._call_main` pushes a root frame (`_SIM_MAIN_FRAME_PREFIX` + MAIN name) per MAIN, and stateful `@hw_func` wrappers and transformed `for`/`while` iteration bodies push/pop frames below it |
 | `_sim_reg_state` | Module-level dict: `inst_path → {reg_name: value}`; persistent register values across `sim_call` |
+| `_sim_fb_settled` | Module-level dict: `inst_path → tuple` of the instance's last settled `Feedback[T]` values, where its next call's convergence starts ([Feedback convergence](pypeline_sim_DESIGN.md#feedbackt-simulation--combinatorial-convergence)) |
 | `_sim_wire_state` | Module-level dict: `wire_name → int`; current global wire values (keyed by name, not instance) |
 | `_sim_wire_readers` | Module-level dict: `wire_name → set[MAIN fn]`; dependency graph for convergence queue |
 | `_sim_converging` | Module-level bool; `True` during delta-cycle convergence; checked by `@sim_output` wrappers |

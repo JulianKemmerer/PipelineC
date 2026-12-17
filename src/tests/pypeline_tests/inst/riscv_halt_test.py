@@ -21,9 +21,9 @@ CORE_CONFIG = param("CORE_CONFIG", "REGFILE_BRAM", choices=tuple(TABLES))
 table = TABLES[CORE_CONFIG] if CORE_STYLE != "single_cycle" else None
 first_schedule = schedule(table, [None, None], 0)
 third_schedule = schedule(table, [None, None, "device"], 0)
-FIRST_HALT = first_schedule[-1].resolve
-FIRST_RESOLVE = first_schedule[0].resolve
-THIRD_HALT = third_schedule[-1].resolve
+FIRST_HALT = first_schedule[-1].completion
+FIRST_COMPLETION = first_schedule[0].completion
+THIRD_HALT = third_schedule[-1].completion
 STORE_REQUEST = third_schedule[-1].request
 FINISH = max(FIRST_HALT + 2, THIRD_HALT) + 4
 
@@ -108,13 +108,13 @@ def check():
     sim_assert(first.halt == (cycle >= FIRST_HALT))
     sim_assert(second.halt == (cycle >= FIRST_HALT + 2))
     sim_assert(third.halt == (cycle >= THIRD_HALT))
-    if cycle <= FIRST_RESOLVE:
+    if cycle <= FIRST_COMPLETION:
         sim_assert(first.pc == 0)
-    if (cycle > FIRST_RESOLVE) & (cycle < FIRST_HALT):
+    if (cycle > FIRST_COMPLETION) & (cycle < FIRST_HALT):
         sim_assert(first.pc == 4)
-    if cycle <= FIRST_RESOLVE + 2:
+    if cycle <= FIRST_COMPLETION + 2:
         sim_assert(second.pc == 0)
-    if (cycle > FIRST_RESOLVE + 2) & (cycle < FIRST_HALT + 2):
+    if (cycle > FIRST_COMPLETION + 2) & (cycle < FIRST_HALT + 2):
         sim_assert(second.pc == 4)
     if cycle == FIRST_HALT:
         sim_assert(first.pc == 4)

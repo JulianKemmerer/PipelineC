@@ -38,6 +38,11 @@ Adds to the [root AGENTS.md](../AGENTS.md) for changes under `src/`. Before chan
 - **Generated names move with line numbers:** library code is named from its source line
   (`pypeline_py_lNNNN`), so editing `pypeline.py` renames what is defined below. Not a
   regression.
+- **Generated names carry source columns too** (`_loc_str`): a change to how a function's
+  source is read or parsed (dedented, wrapped, offset) renames the instances inside
+  every function it reaches, factory-made library blocks included. Diff a library-heavy
+  design's VHDL before and after, and report the renames: latency memory and the
+  synthesis store miss once for each renamed entity.
 - **A generated name is legal VHDL as a whole:** letters, digits and single underscores,
   starting with a letter and not ending in `_`. Build each part made from user text (a
   Python name, a file name) with the one helper for that kind of text

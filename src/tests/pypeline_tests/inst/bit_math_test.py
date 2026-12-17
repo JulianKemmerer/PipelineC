@@ -11,6 +11,7 @@ Covers:
   each assignment, matching hardware semantics.
 - SIM_STRICT_ARITH: arithmetic on typed SimVals produces hardware-accurate output types.
 - Reg[T] with typed local annotations: truncation happens inside the sim body.
+- The types of bit slices, concat results and plain-int casts: one per type name.
 """
 
 import sys, os
@@ -19,9 +20,12 @@ sys.path.insert(
     0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../")
 )
 
+import pypeline
 from pypeline import (
     MAIN,
     Reg,
+    concat,
+    hex,
     hw_func,
     sim_reset,
     sim_call,
@@ -265,6 +269,41 @@ def test_plain_assign_inferred_truncation():
     )
 
 
+def test_value_types_shared():
+    """A bit select, a bit slice and a concat are typed by the uintN_t of their
+    width, one type per width: the module's own up to 64 bits, one shared type
+    above. A cast of a plain int reads the int's type once per type name too.
+    A new type per value cost a class construction each time, and stayed in
+    every cache keyed by type object, such as _ctype_str's, growing memory with
+    every simulated cycle. hex() still pads to the width."""
+    word = uint32_t(0x12345678)
+    assert word[3]._ctype is uint1_t, "bit select type"
+    assert word[11:4]._ctype is uint8_t, "slice type"
+    assert concat(word[3:0], word[7:4])._ctype is uint8_t, "concat type"
+    wide = concat(word, word, word[0])
+    assert str(wide._ctype) == "uint65_t", f"wide concat type {wide._ctype}"
+    assert concat(word[0], word, word)._ctype is wide._ctype, "wide types shared"
+    assert hex(word[11:4]) == "67", f"slice hex {hex(word[11:4])}"
+    assert hex(word[3]) == "1", f"bit hex {hex(word[3])}"
+    assert hex(word[12:0]) == "1678", f"13-bit slice hex {hex(word[12:0])}"
+
+    def simulated_values():
+        return [
+            word[5] & word[6],
+            word[11:4] | word[19:12],
+            concat(word, word, word[0]) ^ wide,
+            uint8_t(5) + uint8_t(word[7:0]),
+        ]
+
+    simulated_values()
+    cached = pypeline._ctype_str.cache_info().currsize
+    for _ in range(3):
+        simulated_values()
+    grown = pypeline._ctype_str.cache_info().currsize - cached
+    assert grown == 0, f"{grown} new types for repeated values"
+    print("test_value_types_shared PASS")
+
+
 if __name__ == "__main__":
     test_truncate_then_square()
     test_no_truncation_when_in_range()
@@ -272,4 +311,5 @@ if __name__ == "__main__":
     test_counter_wraps_at_256()
     test_cx_cy_hardware_arithmetic()
     test_plain_assign_inferred_truncation()
+    test_value_types_shared()
     print("\nAll bit_math_test tests passed.")

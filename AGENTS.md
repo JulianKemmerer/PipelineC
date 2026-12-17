@@ -108,7 +108,9 @@ python3 src/tests/pypeline_tests/run_all.py --category unit -t doc_links_test -j
   section in their module docstring.
 - **A feature that fits a section of a design doc goes in that doc's module.** A new
   `src/X.py` is only for a genuinely new subsystem, with its own `docs/X_DESIGN.md`. If
-  code lands in another module than its doc text, move the text to that module's doc.
+  code lands in another module than its doc text, move the text to that module's doc. A
+  helper several modules call is described once, in its own module's doc, and the
+  callers' docs link there.
 - **Plain native simulation never imports `PY_TO_LOGIC`** (`pypeline_sim.py` loads it
   only to align stages around a `@pipeline_latency` function,
   [Fixed User Pipelines](docs/pypeline_sim_DESIGN.md#fixed-user-pipelines)), so code
@@ -175,6 +177,9 @@ python3 src/tests/pypeline_tests/run_all.py --category unit -t doc_links_test -j
 - **No unused parameters,** flags or state arguments: wire each into running code, or
   remove it.
 - **Module globals** get a one-line comment, like their neighbors.
+- **A leading underscore means private to its module:** a helper that another module, a
+  library or a test imports gets a public name; rename a private one when it gains such
+  a user.
 - **Retire what you replace:** delete code that can no longer run. Grep `src/` and
   `docs/` for each name you retire and each function whose behavior you change, fix every
   comment and doc citing them, and re-read the comments next to the changed code. When
@@ -207,7 +212,9 @@ reaches the faulty code, not only the reported one.
 - **Find the trigger in the code, not the report:** the condition the code branches on
   can be wider than the reported setup. #407 was reported with Vivado, but the skipped
   writer depended on a flag only the no-tool fallback set, so every `--no_synth` build
-  lost its file list. State that condition in the fix's docs and tests.
+  lost its file list. #421 was filed for strings left of an indented `def`, but the
+  dedent failed on any line there, a comment included. State that condition in the fix's
+  docs and tests.
 - **Try the other forms that reach it,** and the form without the construct you found it
   in: a ternary that introduces a local lowers to an `if`, so every runtime `if` that
   introduces a local fails the same way, and a bug found for locals declared again in an

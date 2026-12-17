@@ -624,7 +624,7 @@ def make_handshake_device(name, data_t, regs_t, base, cpu_writes):
     # Paired interface halves must share a port name when they appear as
     # direct hardware arguments and results. The device's inputs/outputs
     # names are fixed, so carry each half inside an ordinary struct here.
-    # The map wraps and unwraps the halves at the device call.
+    # The map wraps and unwraps the halves at the device's instance.
     inputs_t = struct(NamedTuple("handshake_inputs_t", [("stream_if", input_half)]))
     outputs_t = struct(NamedTuple("handshake_outputs_t", [("stream_if", output_half)]))
     out_t = struct(
@@ -789,7 +789,7 @@ def make_mem_map(devices):
     return mem_map
 
 
-# Stream ports for the multi-cycle cores, which wait for the map's answer.
+# Stream ports for the multi-cycle cores, which wait for the map's response.
 
 
 @struct
@@ -807,14 +807,14 @@ mem_map_resp_if_t = make_stream_interface(mem_map_stream_resp_t)
 def make_mem_map_stream(mem_map):
     """Wrap the function returned by MemoryMap.build() in stream ports.
 
-    An answer appears one cycle after acceptance and holds until taken.
+    A response appears one cycle after acceptance and holds until taken.
     The adapter accepts at most one access every two cycles. An unclaimed
-    access answers with addr_is_mapped 0 and the map writes nothing. A halt
+    access gets a response with addr_is_mapped 0, and the map writes nothing. A halt
     outside an accepted access raises a simulation assertion and reaches no core.
     The caller's reset_registers="all" resets the response registers.
 
     See my_mem_map_module in ../../../examples/stream_soc/cpu/hardware/devices.c
-    for the START state that accepts and the END state that answers.
+    for the START state that accepts and the END state that responds.
     """
     inputs_t = mem_map.inputs_t
     outputs_t = mem_map.outputs_t

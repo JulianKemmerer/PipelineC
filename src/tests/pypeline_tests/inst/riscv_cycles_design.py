@@ -69,13 +69,13 @@ def cycles_main():
     cycle: Reg[uint32_t]
     inputs: mem_map.inputs_t
     cpu = mailbox_core(inputs)
-    # Count through the resolving exit store and enforce the simulation deadline.
+    # Count through the exit store's completion and enforce the simulation deadline.
     run_result = run_report(
         rst,
         cpu.halt,
         cpu.pc,
         cpu.mem_map_outputs.tohost.exit_code,
-        cpu.resolved,
+        cpu.completed,
         cpu.retired,
     )
     sim_assert(cycle < MAX_CYCLES, f"MAX_CYCLES reached at cycle {cycle}")

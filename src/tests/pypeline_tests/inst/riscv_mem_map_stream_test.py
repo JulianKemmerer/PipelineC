@@ -23,14 +23,14 @@ def check_exit_cycle(log):
     taken_cycles = []
     for cycle, lines in cycles.items():
         exit_cycles.extend(cycle for line in lines if "TOHOST code=1 " in line)
-        taken_cycles.extend(cycle for line in lines if "exit answer taken" in line)
+        taken_cycles.extend(cycle for line in lines if "exit response taken" in line)
     last_cycle = max(cycle for cycle, lines in cycles.items() if lines)
     assert exit_cycles == taken_cycles == [last_cycle], (
-        f"{log.name}: exit answer taken in {taken_cycles}, "
+        f"{log.name}: exit response taken in {taken_cycles}, "
         f"TOHOST exit in {exit_cycles}, last debug cycle {last_cycle}"
     )
     print(
-        f"{log.name}: exit line and answer both in the final debug cycle {last_cycle}"
+        f"{log.name}: exit line and response both in the final debug cycle {last_cycle}"
     )
 
 

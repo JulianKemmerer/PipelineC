@@ -15,7 +15,7 @@ TOHOST = MEM_MAP_BASE_ADDR
 
 @struct
 class tohost_inputs_t(NamedTuple):
-    resolved: uint1_t  # the core finished an instruction this cycle
+    completed: uint1_t  # the core finished an instruction this cycle
 
 
 @struct
@@ -30,13 +30,13 @@ class tohost_out_t(NamedTuple):
     outputs: tohost_outputs_t
 
 
-def make_tohost_device(tohost=TOHOST, end_at_resolve=False):
+def make_tohost_device(tohost=TOHOST, end_at_completion=False):
     """Build the exit mailbox at the linker's tohost address.
 
     The store saves the exit code and requests a halt in both modes.
-    With end_at_resolve=True, the exit line, verdict and simulation finish
-    wait for inputs.resolved. Use this for cores whose stores finish at their
-    answer, a cycle or more after the access. The default finishes in the
+    With end_at_completion=True, the exit line, verdict and simulation finish
+    wait for inputs.completed. Use this for cores whose stores finish at their
+    response, a cycle or more after the access. The default finishes in the
     store's cycle. See pypeline_riscv_guide.md#core-and-device-port.
     """
 
@@ -67,17 +67,17 @@ def make_tohost_device(tohost=TOHOST, end_at_resolve=False):
         sim_assert(code == 1, f"TOHOST failure code={code} return_value={return_value}")
         sim_finish()
 
-    if end_at_resolve:
+    if end_at_completion:
 
         @hw_func
-        def tohost_device_at_resolve(
+        def tohost_device_at_completion(
             req: mem_map_req_t, inputs: tohost_inputs_t
         ) -> tohost_out_t:
             exit_code: Reg[uint32_t]
             exit_pending: Reg[uint1_t]
             access_result = decode_access(req)
             # Only a store accepted in an earlier cycle can finish here.
-            if exit_pending & inputs.resolved:
+            if exit_pending & inputs.completed:
                 finish_run(exit_code)
             if access_result.save_code:
                 exit_code = req.wr_data
@@ -86,7 +86,7 @@ def make_tohost_device(tohost=TOHOST, end_at_resolve=False):
                 access_result.rsp, access_result.halt, tohost_outputs_t(exit_code)
             )
 
-        device = tohost_device_at_resolve
+        device = tohost_device_at_completion
     else:
 
         @hw_func

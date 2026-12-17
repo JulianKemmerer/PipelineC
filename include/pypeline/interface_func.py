@@ -158,14 +158,19 @@ def _qn(fn):
 
 def _half_of(ann):
     """`(interface, role, n)` for an annotation that is one half of a port --
-    a derived struct, or an array of one. `(None, None, None)` otherwise."""
+    a derived struct, or an array of one. `(None, None, None)` otherwise.
+
+    The role decides, as in `pypeline._interface_half_of`: an interface's
+    `.stream_t` names its interface too (`interface_of`), but it is a plain
+    {data, valid} type with no role, so a `.stream_t` param or return field is
+    a plain value."""
     iface, role = interface_of(ann), interface_role(ann)
-    if iface is not None:
+    if role is not None:
         return iface, role, None
     elem = _array_elem_ctype(ann)
     if elem is not None:
         iface, role = interface_of(elem), interface_role(elem)
-        if iface is not None:
+        if role is not None:
             return iface, role, _array_len(ann)
     return None, None, None
 

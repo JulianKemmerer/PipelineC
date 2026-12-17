@@ -18,7 +18,10 @@ def make_rv32i_core(
     with_traps=False,
     mem_map=None,
 ):
-    """Build the selected core; the single-cycle core has no bars and ignores table."""
+    """Build the selected core.
+
+    The single-cycle core has no configuration and ignores table.
+    """
     if core == "single_cycle":
         return make_rv32i_single_cycle_core(
             imem_init, dmem_init, layout, with_traps, mem_map

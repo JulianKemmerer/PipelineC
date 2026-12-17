@@ -2,14 +2,14 @@
 """The run report: the halt, exit code, cycle count, signature, PC and retired count,
 and the two displays that show it on a board.
 
-Call from a MAIN with reset_registers="all", passing its active-high reset
-and the core's halt, PC, exit code and resolved and retired instruction events.
+Instantiate run_report in a MAIN with reset_registers="all", passing its active-high
+reset and the core's halt, PC, exit code and completed and retired instruction events.
 
 `cycles` counts every cycle from reset release through the first halt.
 `retired` counts cycles with the retired event set. The exit store and MRET
-retire, and trap entries only resolve. A retired instruction also resolves.
-`signature` starts at 0 and folds in `pc` on each resolved event, when `pc`
-must be the resolved instruction's PC:
+retire, and trap entries only complete. A retired instruction also completes.
+`signature` starts at 0 and folds in `pc` on each completed event, when `pc`
+must be the completed instruction's PC:
 
     sig = ((sig << 1) ^ (0x04C11DB7 if sig[31] else 0)) ^ pc
 
@@ -23,7 +23,7 @@ and in that same cycle prints
 eight uppercase hex digits each, with sim_print. The printed values are the
 ones the report keeps, computed in the halt cycle.
 
-A single-cycle core resolves an instruction in every active cycle, so each
+A single-cycle core completes an instruction in every active cycle, so each
 cycle counted in `cycles` still contributes its PC to `signature`. It retires
 the instruction unless it enters a trap.
 
@@ -52,7 +52,7 @@ CPU runs, green after a pass (exit code 1) and red after any other halt.
 A program that hangs shows the PCs of its loop.
 `report_pixel` is the pure pixel function. `report_vga` runs it on its own
 640x480 timing and returns the 12-bit VGA pins, such as
-board.arty.vga_pmod_ja_jb's `vga_pmod`. Call it from a MAIN on the timing's
+board.arty.vga_pmod_ja_jb's `vga_pmod`. Instantiate it in a MAIN on the timing's
 pixel clock, PIXEL_CLK_MHZ (25 MHz).
 
 The file holds the report, then its UART line, then its VGA display.
@@ -77,7 +77,7 @@ class run_report_t(NamedTuple):
     halted: uint1_t  # the first halt has happened; the values below are kept
     exit_code: uint32_t  # the program's tohost code: 1 is a pass
     cycles: uint32_t  # active cycles, the halt cycle included
-    signature: uint32_t  # the MISR of each resolved instruction's PC
+    signature: uint32_t  # the MISR of each completed instruction's PC
     pc: uint32_t  # the live PC, then the PC of the halt cycle
     retired: uint32_t  # retired instructions, the halt cycle's included
 
@@ -100,7 +100,7 @@ def run_report(
     halt: uint1_t,
     pc: uint32_t,
     exit_code: uint32_t,
-    resolved: uint1_t,
+    completed: uint1_t,
     retired: uint1_t,
 ) -> run_report_t:
     halted: Reg[uint1_t]
@@ -114,7 +114,7 @@ def run_report(
     if ~halted:
         saved_exit_code = exit_code
         cycles += 1
-        if resolved:
+        if completed:
             signature = misr_step(signature, pc)
         if retired:
             retirements += 1
@@ -354,7 +354,7 @@ vga_timing = make_vga_timing(VGA_640_480)
 
 @hw_func
 def report_vga(results: run_report_t) -> vga_12bpp_t:
-    """The VGA pins showing results, one pixel per call."""
+    """The VGA pins showing results, one pixel per cycle."""
     sig = vga_timing()
     pixel = report_pixel(sig.pos, sig.active, results)
     return vga_12bpp_t(r=pixel.r, g=pixel.g, b=pixel.b, hs=sig.hsync, vs=sig.vsync)
