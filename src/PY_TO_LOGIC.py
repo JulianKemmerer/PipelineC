@@ -692,7 +692,7 @@ def _parsed_func_def(func_for_source):
     """Parse func_for_source's own source into its ast.FunctionDef node, or
     None if source isn't available (builtins, C extensions, etc.)."""
     try:
-        tree = _pypeline_mod._parse_func_source(inspect.getsource(func_for_source))
+        tree = _pypeline_mod.parse_func_source(inspect.getsource(func_for_source))
     except (OSError, TypeError, SyntaxError):
         return None
     for node in ast.walk(tree):
@@ -6251,7 +6251,7 @@ class FuncElaborator:
 
         # True defining file/line of the closure itself (not the enclosing
         # elaboration context's self.src_file, and not relative to the
-        # dedented/re-parsed snippet below) -- consumed via Logic.ast_meta by
+        # re-parsed snippet below) -- consumed via Logic.ast_meta by
         # e.g. SYN.GET_OUTPUT_DIRECTORY to place generated VHDL output
         # mirroring the real source layout. Mirrors _top_level_func_key's
         # os.path.abspath(inspect.getsourcefile(...)) pattern.
@@ -6273,7 +6273,7 @@ class FuncElaborator:
                 "cast takes exactly one positional argument and no keywords."
             )
 
-        tree = _pypeline_mod._parse_func_source(inspect.getsource(func_for_source))
+        tree = _pypeline_mod.parse_func_source(inspect.getsource(func_for_source))
         ast.increment_lineno(tree, true_start_line - 1)
 
         func_nodes = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]
@@ -10177,7 +10177,7 @@ def _elaborate_live_roots(roots):
         if generated:
             # Generated factories keep source in linecache, not on disk.
             # Their globals already contain the reachable type/callable graph.
-            tree = _pypeline_mod._parse_func_source(inspect.getsource(source), filename)
+            tree = _pypeline_mod.parse_func_source(inspect.getsource(source), filename)
         else:
             tree = ast.parse(READ_SOURCE_TEXT(filename), filename)
         _discover_structs_from_module(module, parser_state)

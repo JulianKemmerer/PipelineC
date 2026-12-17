@@ -53,13 +53,13 @@ from pypeline import (
     collapse_overflow_name,
     encode_param_value,
     hw_func,
+    parse_func_source,
     struct,
     _describe,
     _EMPTY_CELL,
     _closure_values,
     _name_digest,
     _name_identity,
-    _parse_func_source,
     _replace_name_info,
     _value_description,
 )
@@ -329,7 +329,7 @@ def _func_eval_ns(orig):
 
 def _parse(orig):
     src = inspect.getsource(orig)
-    tree = _parse_func_source(src)
+    tree = parse_func_source(src)
     fdef = next((n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)), None)
     if fdef is None:
         raise InterfaceFuncError("could not parse interface function source")

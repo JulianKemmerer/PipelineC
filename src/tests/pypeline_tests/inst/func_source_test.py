@@ -11,7 +11,7 @@ import pypeline
 
 def check_source(indent, text):
     source = f'{indent}@decorator\n{indent}def f():\n{indent}    return """{text}"""\n'
-    tree = pypeline._parse_func_source(source)
+    tree = pypeline.parse_func_source(source)
     (fn,) = tree.body
     assert isinstance(fn, ast.FunctionDef)
     assert fn.decorator_list[0].lineno == 1

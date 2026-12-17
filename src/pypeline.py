@@ -1860,13 +1860,20 @@ _annotation_closures = _weakref.WeakKeyDictionary()
 _EMPTY_CELL = object()
 
 
-def _parse_func_source(source, filename="<unknown>"):
-    """Parse an inspect snippet without changing whitespace inside string literals."""
+def parse_func_source(source, filename="<unknown>"):
+    """Parse a function's inspect.getsource() snippet without re-indenting it.
+
+    Lines left of an indented def's body (a string's, a comment, a continuation
+    line) parse, every string keeps its text, and columns stay the file's.
+    Line numbers are snippet-relative
+    (pypeline_DESIGN.md#reference-pypelinepy-public-api).
+    """
     if not source.startswith((" ", "\t")):
         return _ast.parse(source, filename)
     # A nested def (or its first decorator) needs a surrounding suite. Let
-    # Python handle indentation, including tabs, continuations and strings.
-    # Drop the synthetic suite and restore snippet-relative line numbers.
+    # Python handle indentation, including tabs, comments, continuations and
+    # strings. Drop the synthetic suite and restore snippet-relative line
+    # numbers.
     tree = _ast.parse("if True:\n" + source, filename)
     tree.body = tree.body[0].body
     return _ast.increment_lineno(tree, -1)
@@ -1892,7 +1899,7 @@ def _capture_annotation_closure(fn, frame):
     if frame is None or not frame.f_code.co_flags & _inspect.CO_OPTIMIZED:
         return
     try:
-        tree = _parse_func_source(_inspect.getsource(fn))
+        tree = parse_func_source(_inspect.getsource(fn))
     except (OSError, TypeError, SyntaxError):
         return
     func_def = next((n for n in tree.body if isinstance(n, _ast.FunctionDef)), None)
@@ -11643,7 +11650,7 @@ def _build_reg_sim_func(fn):
     except (OSError, TypeError):
         return None, False
     try:
-        tree = _parse_func_source("".join(_src_lines))
+        tree = parse_func_source("".join(_src_lines))
     except SyntaxError:
         return None, False
     # getsourcelines numbers the snippet from 1, but `src_file` below is the real file
@@ -12217,7 +12224,7 @@ def _raw_vhdl_keeps_state(fn):
     keeps its state when its MAIN resets, so its sim model does too
     (_call_sim_model records it "no_reset")."""
     try:
-        tree = _parse_func_source(_inspect.getsource(_inspect.unwrap(fn)))
+        tree = parse_func_source(_inspect.getsource(_inspect.unwrap(fn)))
     except (OSError, TypeError, SyntaxError):
         return False
     func_def = next((n for n in tree.body if isinstance(n, _ast.FunctionDef)), None)
