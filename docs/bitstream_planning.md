@@ -178,15 +178,13 @@ def lock_sync():
 | `MMCME2_BASE`, generics declared `string` | The same | Writes `top.bit`. A `string` declaration only suits a black box: Vivado's library has `real` |
 | Arty A7-100T part (`xc7a100tcsg324-1`), `MMCME2_BASE`, Vivado | `pypelinec --comb --syn_tool vivado` | Vivado times the 25 MHz domain, then pypelinec stops on its per-`@MAIN` path report ([#420](issues_inventory.md#issue-420)). With other registered logic beside the MMCM the build passes |
 
-Two more findings:
+One more finding:
 
-- A module-level `if` can select the primitive by part even when the
-  `vhdl()` text starts at column 0.
 - The PLL's `@MAIN` has no timing paths of its own. The open tools build it; Vivado needs
   [#420](issues_inventory.md#issue-420) fixed.
 
-So the proposed structure works with today's compiler on all three toolchains, with two
-bugs to fix and the PLL primitive chosen per family.
+So the proposed structure works with today's compiler on all three toolchains, with one
+bug to fix and the PLL primitive chosen per family.
 
 ## Survey of related projects
 

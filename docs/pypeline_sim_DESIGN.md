@@ -893,11 +893,9 @@ function body and compiles it via `exec`. Returns `(transformed_fn_or_None, has_
 1. **Retrieve source** — `inspect.getsourcelines(inspect.unwrap(fn))` returns
    the original lines and the function's real starting line number in its file.
 
-2. **Parse** — `_parse_func_source` gives an indented definition a temporary
-   enclosing suite, preserving whitespace in strings. It removes the suite
-   and restores snippet-relative line numbers. The register rewrite applies
-   `ast.increment_lineno(tree, first_lineno - 1)` to recover file positions
-   before selecting the top-level `FunctionDef`. See
+2. **Parse** — [`parse_func_source`](pypeline_DESIGN.md#reference-pypelinepy-public-api)
+   parses the lines, and `ast.increment_lineno(tree, first_lineno - 1)` moves them to
+   the file's before the top-level `FunctionDef` is selected. See
    [Traceback Line Numbers](#traceback-line-numbers) below.
 
 3. **Discover global wire names** — scan the defining module's annotations

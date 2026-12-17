@@ -2059,11 +2059,10 @@ Python entry registered; custom entrypoint/manual calls. Registration(s): `nativ
 | [test_multi_field_non_bit_reverse](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L223) | Multi field non bit reverse. |
 | [test_plain_values_pass_through](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L263) | Plain values pass through. |
 | [test_composition_and_memoization](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L294) | Composition and memoization. |
-| [test_nested_interface_docstring](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L303) | A nested interface keeps the outdented lines of its docstring in generated source. |
-| [test_rejections](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L325) | Rejections. |
-| [test_all_keyword_matches_positional_twin](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L441) | An all-keyword call site wires identically to the hand-written twin the positional `series` was checked against. |
-| [test_mixed_positional_and_keyword](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L453) | Mixed positional and keyword. |
-| [test_keyword_rejections](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L460) | Keyword rejections. |
+| [test_rejections](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L313) | Rejections. |
+| [test_all_keyword_matches_positional_twin](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L418) | An all-keyword call site wires identically to the hand-written twin the positional `series` was checked against. |
+| [test_mixed_positional_and_keyword](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L430) | Mixed positional and keyword. |
+| [test_keyword_rejections](../../../src/tests/pypeline_tests/inst/interface_func_test.py#L437) | Keyword rejections. |
 
 ### inst/interface_hw_func_pairing_error_test.py
 
@@ -3548,8 +3547,6 @@ Added:
 - `hw_func_default_arg_error_test` (`elab_introspect`)
 - `ice40_wide_operator_ports_known_issue` (`known_issues`; `open_tools`; issue #446)
 - `if_branch_const_<form>_known_issue` (`known_issues`; forms `if` and `ternary`)
-- `indented_func_string_<form>` (`elab`, forms `docstring`, `factory` and `if_block`, promoted from `known_issues`)
-- `indented_func_string_stateful_native` (`native_sim`, promoted from `known_issues`)
 - `inferred_cmp_pin_known_issue` (`known_issues`; issue #445)
 - `interface_func_plain_loop_known_issue` (`known_issues`; issue #454)
 - `invert_comparison_known_issue` (`known_issues`; issue #444)
@@ -3629,6 +3626,7 @@ Fixed and promoted out of `known_issues`:
 - `global_wire_unshared_readback_known_issue` (its row says where)
 - `hex_negative_known_issue` (added after the snapshot), now `native_vs_vhdl_sim:sim_print_hex_signed_test_comb`
 - `hw_func_default_arg_known_issue` (its row says where)
+- `indented_func_string_<form>_known_issue` (four registrations, added after the snapshot; #421, forms `if_block`, `factory`, `docstring` and `stateful_native`), now `elab:indented_func_string_<form>` and `native_sim:indented_func_string_stateful_native` (their design was renamed to `inst/indented_func_string_test.py`)
 - `interface_array_wire_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `native_vs_vhdl_sim:interface_array_wire_test_comb` (its design was renamed to `inst/interface_array_wire_test.py`)
 - `keyword_renamed_param_<form>_known_issue` (two registrations, added after the snapshot; #423, forms `reserved` and `underscore`), now covered by `native_vs_vhdl_sim:keyword_call_test_comb` and `elab_introspect:keyword_call_error_test`
 - `library_factory_array_elem_known_issue` (its row says where; its design was renamed to `inst/library_factory_array_elem_test.py`)
@@ -3657,6 +3655,7 @@ Gained cases:
 - `double_parse_file_test`: two (a factory that holds a module, and a factory's struct and interface specialized on closures)
 - `factory_closure_naming_test`: two (struct keys for callable and object factory arguments that differ, and for closures that match)
 - `global_wire_errors_test`: two (a module picked by a runtime `if` or ternary, and a write the pre-scan missed)
+- `interface_func_test`: a nested interface function whose docstring continues at column 0
 - `interface_type_error_test`: a global wire of a 2-D array of `.fwd_t`
 - `module_compound_const_known_issue`: its design gained a fifth form (a struct taken from a module-level table by a loop)
 - `reset_sim_timeline_test`: the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset

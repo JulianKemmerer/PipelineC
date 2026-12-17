@@ -28,12 +28,6 @@ category per synthesis tool -- one pair for every backend `pypelinec` can select
 | `multi_clock` | Wrapper scripts that build designs on more than one clock and check the crossing report, the top level, the constraints and timing results, or the design's behavior in GHDL (`multi_clock_tests.py`). Each test names its synthesis tool in `Test.syn_tool` (open_tools, Vivado, or none), since sky130 and PyRTL cannot time several clocks | in-process `assert`s over subprocess output, plus the tool check against `Test.syn_tool` |
 | `known_issues` | Reproducers for known, unfixed compiler bugs. **Excluded from `run_all.py`'s default set** -- run explicitly with `--category known_issues`. Every entry has `expect_fail=True`: a passing run means the bug is still present (XFAIL); a clean run means it got fixed without the test being updated (XPASS, reported as a *failure* -- promote the test out of this category) | inverted exit code (or, where exit code doesn't capture the issue, an explicit log-content assertion -- see that entry's own docstring) |
 
-`elab:indented_func_string_<form>` builds functions under a conditional
-(`if_block`) and inside a factory (`factory`) with raw VHDL at column zero.
-The `docstring` form covers the same indentation in a Python string.
-`native_sim:indented_func_string_stateful_native` exercises the register rewrite.
-`unit:func_source_test` checks literal contents and positions, including tabs.
-
 Every backend gets both categories even when it has nothing tool-specific to
 check, so the [per-SYN_TOOL sweep matrix](#per-syn_tool-sweep-coverage) has
 somewhere to land and a new backend test has an obvious home. Several of those
@@ -1871,11 +1865,19 @@ VHDL generator and one simulation model. Coverage:
 | `keyword_call_test_comb` | `native_vs_vhdl_sim` | Weighted results for all-keyword, reordered and mixed calls, exact Python keywords for renamed ports, an omitted renamed parameter's default and a factory-produced callee. Both simulators check the results. |
 | `keyword_call_error_test` | `elab_introspect` | Rejects misspelled keywords that sanitize to a port name, an emitted port name used as a keyword, a positional and keyword argument for the same parameter, and declarations with two parameters that sanitize to an identical port. |
 
+## Indented function source coverage
+
+| Test | Category | What it covers |
+|---|---|---|
+| `indented_func_string_<form>` | `elab` | A called function defined under a module-level `if` (`if_block`) or in a factory (`factory`) with raw `vhdl()` text at column 0, and one whose docstring continues at column 0 (`docstring`), elaborates ([#421](https://github.com/JulianKemmerer/PipelineC/issues/421)) |
+| `indented_func_string_stateful_native` | `native_sim` | The `docstring` form with `Reg` state: native simulation's `Reg` rewrite parses it, and the register works |
+| `func_source_test` | `unit` | `parse_func_source` keeps a string's text and each node's line and column, with spaces, tabs and decorators, and accepts comments and continuation lines at column 0 |
+
 ## Interface function coverage
 
 | Test | Category | What it covers |
 |---|---|---|
-| `interface_func_test` | `native_sim`, `synth_device_models` | Generated wiring against hand-written twins: a chain, bundles of several ports, a reverse direction with several fields, plain values, and plain streams (an interface's `.stream_t` as a parameter, an array parameter, a return field and a bundle field, in nested interface functions); composition, keyword and mixed call sites; ports found by structure, not by name; the rejected forms |
+| `interface_func_test` | `native_sim`, `synth_device_models` | Generated wiring against hand-written twins: a chain, bundles of several ports, a reverse direction with several fields, plain values, and plain streams (an interface's `.stream_t` as a parameter, an array parameter, a return field and a bundle field, in nested interface functions); composition, keyword and mixed call sites; ports found by structure, not by name; the rejected forms; a nested interface function whose docstring continues at column 0 keeps it in the generated source |
 | `interface_func_loop_test` | `native_sim`, `synth_device_models` | A loop where a later call feeds an earlier one: one generated `Feedback` carries the forward value back, one the reverse, and the result matches a hand-written twin |
 | `interface_func_plain_loop_known_issue` | `known_issues` | Native simulation of a plain value used before the call that produces it, which the generated function reads before it exists (an `UnboundLocalError`). The design asserts the running sum that feeding the value back gives ([#454](issues_inventory.md#issue-454)) |
 
