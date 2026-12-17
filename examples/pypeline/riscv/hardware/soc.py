@@ -174,10 +174,10 @@ def soc() -> cpu_status_t:
     mem_map_inputs.clock = clock.status
     mem_map_inputs.gpio = gpio.status
     mem_map_inputs.compute = compute.status
-    mem_map_inputs.fifo_in = fifo_loopback.stream_if_t.fb_t(fifo_loopback.in_if.ready)
-    mem_map_inputs.fifo_out = fifo_loopback.stream_if_t.fwd_t(fifo_loopback.out_if.stream)
-    mem_map_inputs.uart_tx = console.stream_if_t.fb_t(console.tx_if.ready)
-    mem_map_inputs.uart_rx = console.stream_if_t.fwd_t(console.rx_if.stream)
+    mem_map_inputs.fifo_in_if.ready = fifo_loopback.in_if.ready
+    mem_map_inputs.fifo_out_if.stream = fifo_loopback.out_if.stream
+    mem_map_inputs.uart_tx_if.ready = console.tx_if.ready
+    mem_map_inputs.uart_rx_if.stream = console.rx_if.stream
     # Native simulation discovers Feedback declarations at function scope.
     completed: Feedback[uint1_t]
     if CORE != "single_cycle":
@@ -196,10 +196,10 @@ def soc() -> cpu_status_t:
     mem_map_outputs = cpu.mem_map_outputs
     gpio.control = mem_map_outputs.gpio
     compute.control = mem_map_outputs.compute
-    fifo_loopback.in_if.stream = mem_map_outputs.fifo_in.stream
-    fifo_loopback.out_if.ready = mem_map_outputs.fifo_out.ready
-    console.tx_if.stream = mem_map_outputs.uart_tx.stream
-    console.rx_if.ready = mem_map_outputs.uart_rx.ready
+    fifo_loopback.in_if.stream = mem_map_outputs.fifo_in_if.stream
+    fifo_loopback.out_if.ready = mem_map_outputs.fifo_out_if.ready
+    console.tx_if.stream = mem_map_outputs.uart_tx_if.stream
+    console.rx_if.ready = mem_map_outputs.uart_rx_if.ready
 
     # The CPU's state, for the top.
     return cpu_status_t(

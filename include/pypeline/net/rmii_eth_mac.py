@@ -6,8 +6,9 @@ PipelineC's `include/net/rmii_eth_mac.h`.
 The old PipelineC wiki describes its use on the pico-ice, with I2S audio, in
 https://github.com/JulianKemmerer/PipelineC/wiki/Example:-StreamSoC#pico-ice-audio---ethernet
 
-RMII moves 2 bits per 50 MHz clock cycle, least significant bits first. Both
-MACs run on that clock:
+RMII moves 2 bits per 50 MHz clock cycle, least significant bits first, with
+a valid (CRS_DV on receive, TX_EN on transmit): an `rmii_dibits_t` stream.
+Both MACs run on that clock:
 
   rmii_rx_mac: finds the preamble and start of frame, then outputs the payload
       bytes (tlast marks the last one). The frame check sequence is skipped
@@ -16,9 +17,10 @@ MACs run on that clock:
       takes from its input stream, then the CRC32 frame check sequence. There
       is no inter-packet gap.
 
-The tx MAC takes its next input byte only when `tx_mac_input_ready` is 1, and
-does not wait for a valid input once a frame has started: its input stream
-has to keep `valid` high from the first byte to tlast.
+The tx MAC's input is a stream interface port, `axis_in_if`. It takes its
+next input byte only when its `ready` is 1, and does not wait for a valid
+input once a frame has started: its input stream has to keep `valid` high
+from the first byte to tlast.
 
 The CRC32 nibble table solution is from
 https://www.edaboard.com/threads/crc32-implementation-in-ethernet-exact-way.120700/
@@ -47,7 +49,12 @@ from pypeline import (
     uint32_t,
 )
 
-from net.eth_8 import axis8_t
+from stream import make_stream_t
+
+from net.eth_8 import axis8_if_t, axis8_t
+
+# Two bits per clock and their valid, either way between a MAC and the PHY
+rmii_dibits_t = make_stream_t(uint2_t)
 
 # The data valid signal is deasserted two 4b nibbles (a byte) after the data of
 # the frame (which includes 4 bytes of CRC), per the LAN8720 datasheet figure
@@ -74,9 +81,8 @@ class rmii_rx_mac_t(NamedTuple):
 
 @hw_func
 def rmii_rx_mac(
-    # RX-MAC Inputs
-    data_in: uint2_t,
-    data_in_valid: uint1_t,
+    # RX-MAC Input
+    rmii_rx: rmii_dibits_t,
 ) -> rmii_rx_mac_t:
     last: uint1_t = 0
     valid: uint1_t = 0
@@ -126,7 +132,7 @@ def rmii_rx_mac(
                     # (checking not register delayed version of valid)
                     # then this was last byte this cycle
                     # Note: not checking length or FCS
-                    if ~data_in_valid:
+                    if ~rmii_rx.valid:
                         last = 1
                         bit_counter = 0  # reset for crc
                         state = rmii_rx_mac_state_t.RX_FCS  # Goto FCS
@@ -152,8 +158,8 @@ def rmii_rx_mac(
     for i in range(RMII_ETH_MAC_N_INPUT_REGS - 1, 0, -1):
         data_in_regs[i] = data_in_regs[i - 1]
         data_in_valid_regs[i] = data_in_valid_regs[i - 1]
-    data_in_regs[0] = data_in
-    data_in_valid_regs[0] = data_in_valid
+    data_in_regs[0] = rmii_rx.data
+    data_in_valid_regs[0] = rmii_rx.valid
 
     # AXIS Output
     o.rx_mac_axis_out.data.frag.data[0] = data_out_reg
@@ -178,9 +184,8 @@ class rmii_tx_mac_state_t(PypelineEnum):
 # AXI-S 8bit TX-MAC Outputs
 @struct
 class rmii_tx_mac_t(NamedTuple):
-    tx_mac_output_data: uint2_t
-    tx_mac_output_valid: uint1_t
-    tx_mac_input_ready: uint1_t
+    rmii_tx: rmii_dibits_t
+    axis_in_if: axis8_if_t.fb_t
 
 
 # Bits of the data and CRC are sent 2 at a time
@@ -201,8 +206,8 @@ CRC_TABLE = [
 
 @hw_func
 def rmii_tx_mac(
-    # AXI-S 8bit TX-MAC Inputs
-    axis_in: axis8_t,
+    # AXI-S 8bit TX-MAC Input
+    axis_in_if: axis8_if_t.fwd_t,
 ) -> rmii_tx_mac_t:
     # AXI-S TX-MAC FSM
     # Gen. full Eth Frame
@@ -220,36 +225,36 @@ def rmii_tx_mac(
     fcs_ctr_end: uint1_t = bit_counter == FCS_CTR_END
     last_bits_of_byte: uint1_t = bit_counter == LAST_BITS_OF_BYTE
 
-    o.tx_mac_output_data = 0
-    o.tx_mac_output_valid = 0
-    o.tx_mac_input_ready = 0
+    o.rmii_tx.data = 0
+    o.rmii_tx.valid = 0
+    o.axis_in_if.ready = 0
     reset_crc: uint1_t = 0
     match state:
         case rmii_tx_mac_state_t.TX_IDLE:  # IDLE
             reset_crc = 1
-            if axis_in.valid:
+            if axis_in_if.stream.valid:
                 state = rmii_tx_mac_state_t.TX_PREAMBLE  # Send preamble if ready
         case rmii_tx_mac_state_t.TX_PREAMBLE:  # PREAMBLE
-            o.tx_mac_output_data = 0b01
-            o.tx_mac_output_valid = 1
+            o.rmii_tx.data = 0b01
+            o.rmii_tx.valid = 1
             if preamble_ctr_end:
                 state = rmii_tx_mac_state_t.TX_SFD  # Goto SFD
                 bit_counter = 0
             else:
                 bit_counter += INC
         case rmii_tx_mac_state_t.TX_SFD:  # SFD
-            o.tx_mac_output_valid = 1
-            o.tx_mac_output_data = 0b11
+            o.rmii_tx.valid = 1
+            o.rmii_tx.data = 0b11
             state = rmii_tx_mac_state_t.TX_DATA  # Goto DATA
             # Take input data this cycle to serialize next cycle
-            data_reg = axis_in.data.frag.data[0]
-            last_byte_reg = axis_in.data.eod[0]
-            o.tx_mac_input_ready = 1
+            data_reg = axis_in_if.stream.data.frag.data[0]
+            last_byte_reg = axis_in_if.stream.data.eod[0]
+            o.axis_in_if.ready = 1
             bit_counter = 0
         case rmii_tx_mac_state_t.TX_DATA:  # DATA
             # Output bottom two bits of data reg
-            o.tx_mac_output_data = data_reg[1:0]
-            o.tx_mac_output_valid = 1
+            o.rmii_tx.data = data_reg[1:0]
+            o.rmii_tx.valid = 1
             # Update crc shift reg
             crc_shift_reg = crc
             # Last two bits of data byte?
@@ -261,9 +266,9 @@ def rmii_tx_mac(
                 else:
                     # Next byte coming
                     # Take input data this cycle to serialize next
-                    data_reg = axis_in.data.frag.data[0]
-                    last_byte_reg = axis_in.data.eod[0]
-                    o.tx_mac_input_ready = 1
+                    data_reg = axis_in_if.stream.data.frag.data[0]
+                    last_byte_reg = axis_in_if.stream.data.eod[0]
+                    o.axis_in_if.ready = 1
                     bit_counter = 0
             else:
                 # Next two bits of byte
@@ -271,8 +276,8 @@ def rmii_tx_mac(
                 data_reg = data_reg >> 2
         case rmii_tx_mac_state_t.TX_FCS:  # FCS
             # Output bottom two bits of 32b CRC data
-            o.tx_mac_output_data = crc_shift_reg[1:0]
-            o.tx_mac_output_valid = 1
+            o.rmii_tx.data = crc_shift_reg[1:0]
+            o.rmii_tx.valid = 1
             # Last two bits of CRC bytes?
             if fcs_ctr_end:
                 state = rmii_tx_mac_state_t.TX_IDLE  # Goto IDLE
@@ -298,7 +303,7 @@ def rmii_tx_mac(
         crc = (crc >> 4) ^ crc_table[crc_hi_index]
     if reset_crc:
         crc = 0
-    axis_in_data_reg = axis_in.data.frag.data[0]
-    axis_in_data_reg_valid = axis_in.valid & o.tx_mac_input_ready
+    axis_in_data_reg = axis_in_if.stream.data.frag.data[0]
+    axis_in_data_reg_valid = axis_in_if.stream.valid & o.axis_in_if.ready
 
     return o

@@ -1,6 +1,7 @@
 import os
 import sys
 import tempfile
+import warnings
 
 sys.path.insert(
     0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
@@ -140,6 +141,16 @@ def m():
     _expect_elaboration_error(src, "reg_fwd_t_array_test.py", ["r", "stream_t"])
 
 
+def test_reg_fwd_t_2d_array_errors():
+    # The leaf of a 2-D array (its element is itself an array, fwd_t[3])
+    src = """
+@MAIN
+def m():
+    r: Reg[chan_if_t.fwd_t[2][3]]
+"""
+    _expect_elaboration_error(src, "reg_fwd_t_2d_array_test.py", ["r", "stream_t"])
+
+
 def test_reg_stream_t_is_clean():
     # The correct replacement type must not trip the check.
     src = """
@@ -208,6 +219,37 @@ def m() -> uint1_t:
     _expect_elaboration_error(src, "local_fb_t_test.py", ["bad", "stream_t"])
 
 
+def test_local_fwd_t_2d_array_errors():
+    src = """
+@MAIN
+def m() -> uint1_t:
+    bad: chan_if_t.fwd_t[2][3]
+    return bad[0][0].stream.valid
+"""
+    _expect_elaboration_error(src, "local_fwd_t_2d_array_test.py", ["bad", "stream_t"])
+
+
+def test_local_alias_of_half_errors():
+    # An alias is the same class, so it is banned like .fwd_t/.fb_t written
+    # out: a module-level name, and an attribute as factories stamp them
+    # (make_stream_auto_pipeline's .in_fwd_t).
+    for ann in ("chan_fwd_t", "block.in_fwd_t"):
+        src = f"""
+chan_fwd_t = chan_if_t.fwd_t
+
+class block:
+    in_fwd_t = chan_if_t.fwd_t
+
+@MAIN
+def m() -> uint1_t:
+    bad: {ann}
+    return bad.stream.valid
+"""
+        _expect_elaboration_error(
+            src, "local_alias_of_half_test.py", ["bad", "stream_t"]
+        )
+
+
 def test_local_stream_t_is_clean():
     # The correct replacement type must not trip the check.
     src = """
@@ -229,6 +271,17 @@ def m() -> uint1_t:
     return r.ready
 """
     _expect_elaboration_error(src, "feedback_fb_t_test.py", ["r", "stream_t"])
+
+
+def test_feedback_fb_t_2d_array_errors():
+    src = """
+@MAIN
+def m() -> uint1_t:
+    r: Feedback[chan_if_t.fb_t[2][3]]
+    r[0][0].ready = 1
+    return r[0][0].ready
+"""
+    _expect_elaboration_error(src, "feedback_fb_t_2d_array_test.py", ["r", "stream_t"])
 
 
 def test_feedback_stream_t_is_clean_via_port_crossing():
@@ -261,6 +314,70 @@ def m() -> uint1_t:
     return bad.stream.valid
 """
     _expect_elaboration_error(src, "unannotated_local_fwd_t_assign_test.py", ["bad", "stream_t"])
+
+
+def test_copy_of_port_half_errors():
+    # A bare 'x = <a port half>' copies a hardware value, which no constant
+    # folding sees: an argument of the function itself, a returned half of an
+    # instance, or one element of an unpacking (named as the user wrote it,
+    # not by its temporary). Each makes a local of the half's type.
+    for name, body in (
+        ("argument", "bad = stream_in_if"),
+        ("instance_return", "fb = consumer(stream_in_if)\n    bad = fb.stream_in_if"),
+        ("unpacking", "bad, k = stream_in_if, 1"),
+    ):
+        src = f"""
+@struct
+class pass_t(NamedTuple):
+    stream_in_if: chan_if_t.fb_t
+
+@MAIN
+def m(stream_in_if: chan_if_t.fwd_t) -> pass_t:
+    {body}
+    o: pass_t
+    o.stream_in_if.ready = 1
+    return o
+"""
+        _expect_elaboration_error(
+            src, f"copy_of_port_half_{name}_test.py", ["bad", "stream_t"]
+        )
+
+
+def test_bare_half_call_result_errors():
+    # A call whose whole return is a half, bound to a name, makes a local of
+    # the half's type too: the half goes in a struct field instead.
+    src = """
+@hw_func
+def source(x: uint8_t) -> chan_if_t.fwd_t:
+    return chan_if_t.fwd_t(stream=chan_if_t.stream_t(data=x, valid=1))
+
+@MAIN
+def m(x: uint8_t) -> uint1_t:
+    bad = source(x)
+    return bad.stream.valid
+"""
+    _expect_elaboration_error(src, "bare_half_call_result_test.py", ["bad", "stream_t"])
+
+
+def test_copy_of_port_half_fields_is_clean():
+    # The fields of a half are plain values, and a half can go straight into
+    # the return field of its port.
+    src = """
+@struct
+class pass_t(NamedTuple):
+    stream_in_if: chan_if_t.fb_t
+    stream_out_if: chan_if_t.fwd_t
+
+@MAIN
+def m(stream_in_if: chan_if_t.fwd_t, stream_out_if: chan_if_t.fb_t) -> pass_t:
+    data = stream_in_if.stream
+    ready = stream_out_if.ready
+    o: pass_t
+    o.stream_out_if = stream_in_if
+    o.stream_in_if.ready = ready & data.valid
+    return o
+"""
+    _expect_clean(src, "copy_of_port_half_fields_test.py")
 
 
 def test_inline_ctor_call_argument_is_clean():
@@ -396,6 +513,55 @@ def m():
     bad = chan_if_t.fwd_t(stream=chan_if_t.stream_t(data=0, valid=0))
 """
     _expect_elaboration_error(src, "bare_interface_wire_fwd_t_test.py", ["bad", "stream_t"])
+
+
+def test_global_interface_names_without_if_warn():
+    # A lint, not an error: a global holding a whole interface is named like a
+    # port, as an argument or field holding a half is. A Wire of the
+    # interface, of its .wire_t, an array of either at any depth and an Input
+    # of the .wire_t each warn once, at their own line; a name ending in _if
+    # and a .stream_t wire don't.
+    src = """
+link: Wire[chan_if_t]
+chans: Wire[chan_if_t[2][2]]
+held: Wire[chan_if_t.wire_t]
+pins: Input[chan_if_t.wire_t]
+link_if: Wire[chan_if_t]
+plain: Wire[chan_if_t.stream_t]
+
+@MAIN
+def m(a: uint8_t) -> uint8_t:
+    link.stream.data = a
+    chans[1][0].ready = 1
+    held.stream.valid = 1
+    link_if.ready = 1
+    plain.data = a
+    total: uint8_t = link.stream.data + chans[1][0].stream.data + held.stream.data
+    return total + pins.stream.data + link_if.stream.data + plain.data
+"""
+    name = "global_interface_names_test.py"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("default")
+        _expect_clean(src, name)
+    header = _HEADER.format(
+        repo_root=os.path.abspath(REPO_ROOT), pypeline_dir=os.path.abspath(PYPELINE_DIR)
+    )
+    lines = (header + src).splitlines()
+    flagged = [
+        (os.path.basename(w.filename), w.lineno, str(w.message).split("'")[1])
+        for w in caught
+        if "does not end in '_if'" in str(w.message)
+    ]
+    expected = [
+        (name, lines.index(f"{n}: {t}") + 1, n)
+        for n, t in (
+            ("link", "Wire[chan_if_t]"),
+            ("chans", "Wire[chan_if_t[2][2]]"),
+            ("held", "Wire[chan_if_t.wire_t]"),
+            ("pins", "Input[chan_if_t.wire_t]"),
+        )
+    ]
+    assert flagged == expected, flagged
 
 
 # ── A plain (non-hw_func) function's return value (was

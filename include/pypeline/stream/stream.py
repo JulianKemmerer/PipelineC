@@ -56,9 +56,8 @@ def make_stream_interface(data_t, feedback_t=uint1_t):
     `feedback_t` defaults to `uint1_t` (the usual ready bit); a stream whose
     backpressure is wider (a credit count, a struct of flags) sets it here.
 
-    A module declares its ports off the interface directly -- never re-aliased
-    to a shorter local name, so a reader can always tell a paired port half
-    from a standalone stream type by the name alone:
+    A module declares its ports off the interface, or off an alias of a half
+    (a factory's `.in_fwd_t`), which is the same type:
 
         stream_if_t = make_stream_interface(uint32_t)
         stream_if_t.fwd_t    # {stream: {data, valid}}

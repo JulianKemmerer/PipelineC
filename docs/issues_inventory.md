@@ -98,6 +98,7 @@ example to place the entry.
 | [#425](#issue-425) | Python | A local declared again does not start fresh, and a binding of another type is not rejected | Yes, native and GHDL |
 | [#411](#issue-411) | Python | A local first assigned inside a runtime `if` (or by a ternary) is unknown after the `if`; when the arms assign constants, the hardware holds the last arm's | Yes, GHDL for constants |
 | [#416](#issue-416) | Python | A wire that only a simulation-only `@MAIN` reads gets no port, so synthesis drops the hardware that computes it; one that only such a `@MAIN` drives stops elaboration | Yes |
+| [#456](#issue-456) | Python | Two names of one scope that become one VHDL name are accepted: locals, struct fields or global wires equal once made legal VHDL (`x`, `x_`) merge into one, and struct fields or global wires that differ only in case give invalid VHDL | Yes, GHDL |
 | [#318](#issue-318) | Unknown | Vivado removes logic it treats as a timing loop | No, needs Vivado |
 | [#367](#issue-367) | C | An explicit cast that narrows a signed value gives the wrong result | Yes, GHDL |
 | [#376](#issue-376) | C | A conversion between float formats wraps out-of-range values, and no timing sees its logic | Yes, GHDL |
@@ -135,6 +136,7 @@ example to place the entry.
 | [#414](#issue-414) | Python | An operator implementation with `Reg` state crashes elaboration, and native simulation gives all its uses one state | Yes |
 | [#445](#issue-445) | Python | `register_inferred_ops(cmp=True)` stops every build that compares integers | Yes |
 | [#454](#issue-454) | Python | An interface function doesn't feed back a plain value used before the call that produces it: the generated function reads it before it exists, so native simulation raises `UnboundLocalError` and elaboration stops | Yes, native simulation and elaboration |
+| [#455](#issue-455) | Python | An interface function rejects a module whose port halves come from two `make_stream_interface(T)` calls with one `T`, which `@hw_func` and `Inst[f]` accept | Yes |
 | [#439](#issue-439) | Python | Printing a whole multidimensional character array produces invalid VHDL | Yes, GHDL |
 | [#366](#issue-366) | Python | AUTO_FSM deeply opened schedules may fail to elaborate | No, needs a long AUTO_FSM search |
 | [#175](#issue-175) | C | IO registers on functions that touch global wires break the build (Python fixed) | No |
@@ -500,6 +502,51 @@ example to place the entry.
 - **Workaround:** declare the wire `Output[T]` when hardware writes it and a checker reads
   it, or `Input[T]` when the stimulus drives it. A `@sim_output` body reads an `Output[T]`
   by name, and a `@sim_input` drives an `Input[T]`.
+
+### Issue #456
+
+**[Names that become one VHDL name: struct fields or global wires differing only in case, and names equal once made legal VHDL][i456]**
+
+- **Front end:** Python.
+- **Intended behavior:** one rule for every scope whose names VHDL holds together (the
+  locals and parameters of a function, the fields of one struct, the global wires of one
+  design): two names that become one VHDL name are an elaboration error naming both,
+  before any VHDL is written, as two locals that differ only in case already are
+  (`FuncElaborator._hw_name`, "VHDL identifiers are case-insensitive").
+- **What happens:** VHDL identifiers ignore case, and Pypeline makes a name legal VHDL by
+  normalizing its underscores (`_sanitize_vhdl_name`: `x_` becomes `x`). Two forms pass
+  elaboration:
+  - Names equal once made legal VHDL merge into one VHDL variable, record element or
+    wire, with at most an "auto-mangled" warning: two locals (`x`, `x_`), two fields of
+    one struct (`rx_count`, `rx_count_`) or two global wires. The hardware reads the last
+    value written to either name, where native simulation keeps two:
+    `r = x + x_` with `x = n` and `x_ = n + 1` gives 1, 3, 5 natively and 2, 4, 6
+    through GHDL.
+  - Two fields of one struct (`value`, `VALUE`), or two global wires (`w`, `W`), that
+    differ only in case are written as one record with two elements of one name: the
+    struct's record in `c_structs_pkg.pkg.vhd`, or a function's `*_global_to_module_t`
+    record in `global_wires_pkg.pkg.vhd`. GHDL rejects the package: `identifier "value"
+    already used for a declaration`.
+
+  Every name that becomes a struct field reaches the field forms: `@struct` and
+  `@interface` fields, and a `MemoryMap`'s device names, which `MemoryMap.add` compares
+  exactly, so `add("Uart", ...)` beside `add("uart", ...)` gives the map's records both
+  fields.
+- **Where to look:** `FuncElaborator._hw_name` keeps `_vhdl_names_lower` (lowercased VHDL
+  name to VHDL name), and raises only when the two VHDL names differ, so a second Python
+  name with the same VHDL name passes; keeping the Python name instead would catch both
+  forms. `PY_TO_LOGIC._register_struct_recursive` keys a struct's fields by
+  `_sanitize_vhdl_name(field)`, so the second field replaces the first, and
+  `_discover_global_wires` registers mangled wire names without comparing them. Enum
+  members ([#358][i358]) are another name emitted without the check.
+- **Reproduce:** `run_all.py --category known_issues -k vhdl_name_collision -j 2`, one
+  registration per form (`vhdl_name_collision_case_fields_known_issue`, `_case_wires_`,
+  `_sanitized_locals_`, `_sanitized_fields_`, `_sanitized_wires_`; XFAIL while the bug is
+  present). `inst/vhdl_name_collision_test.py --form <form>` parses one design in process
+  and asserts the error.
+- **Workaround:** choose names that differ by more than case and stay distinct once made
+  legal VHDL ([Source Naming Rules](pypeline_guide.md#source-naming-rules)), `MemoryMap`
+  device names included. Heed an "auto-mangled" warning: rename the name it reports.
 
 ### Issue #318
 
@@ -1272,7 +1319,7 @@ example to place the entry.
   `last: Feedback[byte_stream_t]` gives the running sum 0, 1, 3, 6, 10 in native
   simulation and GHDL.
 - **What happens:** `make_hw_func_from_interface_func` copies a plain argument's text
-  unchanged. For `total = adder(x, delay.last)` followed by
+  unchanged. For `total = adder(in_if, delay.last)` followed by
   `delay = delay_line(total.out_if)`, the generation succeeds and the generated source
   reads `delay` before the call that assigns it. Native simulation stops with
   `UnboundLocalError: cannot access local variable 'delay' where it is not associated
@@ -1289,6 +1336,34 @@ example to place the entry.
   stream (`stream: make_stream_t(T)`). It has no reverse half, and the wiring feeds it
   back like any port. The RISC-V staged core's register write port (`reg_write_if_t` in
   `include/pypeline/riscv/multi_cycle.py`) does this.
+
+### Issue #455
+
+**[An interface function rejects a module whose port halves come from two same-payload stream interfaces][i455]**
+
+- **Front end:** Python.
+- **Intended behavior:** one rule decides whether an argument and a return field of one
+  name pair. Pypeline types compare by name, so the halves of two
+  `make_stream_interface(T)` calls with one `T` pair, as `@hw_func` decoration and
+  `Inst[f]` decide; or, if interface functions keep matching interfaces by identity on
+  purpose, decoration rejects the same port with the same message.
+- **What happens:** `make_stream_interface` builds a new interface on each call. A module
+  whose port `in_if` takes `chan_if_t.fwd_t` as its argument and returns `twin_if_t.fb_t`
+  (both `make_stream_interface(uint8_t)`) is accepted when decorated
+  (`pypeline._check_partial_interface_ports`, through `_is_other_half`), as an `Inst[f]`
+  (`_global_inst_ports`) and in a plain call. An interface function that instantiates it
+  stops with `InterfaceFuncError: port 'in_if' of 'pass_on' mixes two different
+  interfaces`.
+- **Where to look:** `include/pypeline/interface_func.py` `callee_ports`: the
+  `arg_iface is not ret_iface` check, and its own copies of the lone-half and `_if`
+  checks that decoration already ran. The rest of `interface_func` matches a callee's
+  port to the caller's interface by identity too. `src/pypeline.py` `_is_other_half` is
+  the name-based rule.
+- **Reproduce:** `run_all.py --category known_issues -t interface_func_twin_interface_known_issue -j 1`
+  (XFAIL while the bug is present). `inst/interface_func_twin_interface_test.py`
+  declares the module, then builds and simulates an interface function around it.
+- **Workaround:** build each stream interface once and use its two halves
+  (`make_skid_buffer` takes an already-built interface for the same reason).
 
 ### Issue #439
 
@@ -1575,6 +1650,8 @@ example to place the entry.
 [i451]: https://github.com/JulianKemmerer/PipelineC/issues/451
 [i452]: https://github.com/JulianKemmerer/PipelineC/issues/452
 [i454]: https://github.com/JulianKemmerer/PipelineC/issues/454
+[i455]: https://github.com/JulianKemmerer/PipelineC/issues/455
+[i456]: https://github.com/JulianKemmerer/PipelineC/issues/456
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

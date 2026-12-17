@@ -117,7 +117,7 @@ def make_axis_broadcast_interlock(axis_if_t, n):
             out_i.valid = 0
             if all_sinks_ready | ~axis_out_if[i].ready:
                 out_i.valid = axis_in_if.stream.valid
-            o.axis_out_if[i] = axis_if_t.fwd_t(out_i)
+            o.axis_out_if[i].stream = out_i
         o.axis_in_if.ready = all_sinks_ready
         return o
 

@@ -89,7 +89,8 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews a
   already solves, saying so. Open-ended discussions stay open.
 - **When you find a bug to address later,** including a form your own change leaves
   broken, draft a GitHub issue: a title, what happens with a minimal reproducing snippet,
-  the observed effect and any workaround. File the general case, with its intended
+  the observed effect and any workaround. It names files by repo path only, never a
+  scratch or other machine-local path. File the general case, with its intended
   behavior ([general case](../AGENTS.md#bugs-find-the-general-case)). If an issue and
   reproducer already cover the same bug, extend them. Otherwise register a reproducer
   ([Known-issue reproducers](../src/tests/pypeline_tests/AGENTS.md#known-issue-reproducers))

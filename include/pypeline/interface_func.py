@@ -55,6 +55,7 @@ from pypeline import (
     hw_func,
     parse_func_source,
     struct,
+    warn_interface_field_name,
     _describe,
     _EMPTY_CELL,
     _closure_values,
@@ -564,6 +565,10 @@ def make_hw_func_from_interface_func(f):
         t = anns.get(p)
         if is_interface(t):
             in_ports[p] = _Port(p, t, IN)
+            if not p.endswith("_if"):
+                warn_interface_field_name(
+                    f"interface function {_qn(orig)!r}", "parameter", p, 2
+                )
         else:
             plain_params.append(p)
     out_ports, ret_is_bundle = _own_output_ports(anns["return"])
@@ -907,7 +912,14 @@ def make_hw_func_from_interface_func(f):
     mod.__dict__.update(em.ns)
     sys.modules[modname] = mod
     try:
-        exec(compile(source, modfile, "exec"), mod.__dict__)
+        # Its port names are this function's parameters, the fields of its
+        # @interface return and the callees' ports, each linted for '_if'
+        # where the user wrote it: not again under generated names.
+        with _warnings.catch_warnings():
+            _warnings.filterwarnings(
+                "ignore", message=r".*does not end in '_if'", category=UserWarning
+            )
+            exec(compile(source, modfile, "exec"), mod.__dict__)
     except Exception as e:
         raise InterfaceFuncError(
             f"failed to build interface function {_qn(orig)!r}: {e}\n"

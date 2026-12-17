@@ -90,10 +90,10 @@ else:
     )
 
 # One wire per stream, as in the example's console/hardware/console_device.py:
-# the CPU sends on uart_tx and the console on uart_rx; each receiver drives ready.
+# the CPU sends on uart_tx_if and the console on uart_rx_if; each receiver drives ready.
 uart_if = console.stream_if_t
-uart_tx: Wire[uart_if]
-uart_rx: Wire[uart_if]
+uart_tx_if: Wire[uart_if]
+uart_rx_if: Wire[uart_if]
 uart_txd: Wire[uint1_t]
 firmware_exit: Wire[uint32_t]
 
@@ -104,26 +104,25 @@ def console_main():
     if PROGRAM == "echo":
         rx = send_text()
     ports = console(
-        uart_tx_if=uart_if.fwd_t(uart_tx.stream),
-        uart_rx_if=uart_if.fb_t(uart_rx.ready),
+        uart_tx_if=uart_if.fwd_t(uart_tx_if.stream),
+        uart_rx_if=uart_if.fb_t(uart_rx_if.ready),
         rx=rx,
     )
     sim_assert(ports.rx_overflow == 0, "console RX overflow")
-    uart_tx.ready = ports.uart_tx_if.ready
-    uart_rx.stream = ports.uart_rx_if.stream
+    uart_tx_if.ready = ports.uart_tx_if.ready
+    uart_rx_if.stream = ports.uart_rx_if.stream
     uart_txd = ports.tx
 
 
 @MAIN
 def riscv():
-    mem_map_inputs = mem_map.inputs_t(
-        uart_tx=uart_if.fb_t(uart_tx.ready),
-        uart_rx=uart_if.fwd_t(uart_rx.stream),
-    )
-    cpu = core(mem_map_inputs=mem_map_inputs)
+    mem_map_inputs: mem_map.inputs_t
+    mem_map_inputs.uart_tx_if.ready = uart_tx_if.ready
+    mem_map_inputs.uart_rx_if.stream = uart_rx_if.stream
+    cpu = core(mem_map_inputs)
     mem_map_outputs = cpu.mem_map_outputs
-    uart_tx.stream = mem_map_outputs.uart_tx.stream
-    uart_rx.ready = mem_map_outputs.uart_rx.ready
+    uart_tx_if.stream = mem_map_outputs.uart_tx_if.stream
+    uart_rx_if.ready = mem_map_outputs.uart_rx_if.ready
     firmware_exit = mem_map_outputs.tohost.exit_code
 
 

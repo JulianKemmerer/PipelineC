@@ -362,6 +362,28 @@ def get_tests() -> list:
                 requires=["ghdl"],
             )
         )
+    # Two names of one scope that become one VHDL name are accepted. Struct
+    # fields or global wires that differ only in case: GHDL rejects the record
+    # holding both (VHDL names ignore case). Locals, struct fields or global
+    # wires equal once made legal VHDL (x and x_): merged into one, so the
+    # hardware disagrees with native simulation. Each form parses in process
+    # and asserts the elaboration error case-only locals already get. One
+    # registration per form, so fixing one shows up as an XPASS. Issue #456.
+    for form in (
+        "case_fields",
+        "case_wires",
+        "sanitized_locals",
+        "sanitized_fields",
+        "sanitized_wires",
+    ):
+        tests.append(
+            Test(
+                name=f"vhdl_name_collision_{form}_known_issue",
+                category="known_issues",
+                cmd=[INST_DIR / "vhdl_name_collision_test.py", "--form", form],
+                expect_fail=True,
+            )
+        )
     # @pipeline_latency(N >= 1) (C: FUNC_LATENCY) on a wire-only body renders a
     # process sensitivity list ending in a dangling comment: illegal VHDL that
     # GHDL rejects. Issue #371.
@@ -856,6 +878,20 @@ def get_tests() -> list:
                 "all",
             ],
             needs_out_dir=True,
+            expect_fail=True,
+        )
+    )
+    # A module whose port halves come from two make_stream_interface(T) calls
+    # with one T pairs at decoration and in Inst[f] (by type name), but an
+    # interface function instantiating it rejects it ("mixes two different
+    # interfaces"): callee_ports compares the interfaces by identity. The test
+    # asserts one rule: rejected at decoration, or composed and simulated.
+    # Issue #455.
+    tests.append(
+        Test(
+            name="interface_func_twin_interface_known_issue",
+            category="known_issues",
+            cmd=[INST_DIR / "interface_func_twin_interface_test.py"],
             expect_fail=True,
         )
     )

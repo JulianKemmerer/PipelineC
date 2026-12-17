@@ -31,7 +31,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "include/pypeline")]
 
-from operators.auto_fsm_mux import make_operand_mux, mux_sel_t
+from operators.auto_fsm_mux import make_mux_sel_t, make_operand_mux
 from pypeline import (
     AUTO_FSM,
     MAIN,
@@ -72,8 +72,8 @@ choices5_t = MUX5.__annotations__["choices"]
 choices7_t = MUX7.__annotations__["choices"]
 choices_scalar_t = MUX_SCALAR.__annotations__["choices"]
 choices_struct_t = MUX_STRUCT.__annotations__["choices"]
-sel5_t = mux_sel_t(5)
-sel7_t = mux_sel_t(7)
+sel5_t = make_mux_sel_t(5)
+sel7_t = make_mux_sel_t(7)
 
 
 @struct

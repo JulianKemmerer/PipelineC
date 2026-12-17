@@ -324,15 +324,15 @@ def test_interface_wire_type_names_its_feedback_fields():
 def test_nested_interface_wire_is_not_feedback():
     data = _page(INTERFACES)[0]
     rows = {t.get("name", t["c"]): t for t in data["types"]}
-    # nest.chan holds both halves: the list is empty, and present, so the
+    # nest_link_if.chan_if holds both halves: the list is empty, and present, so the
     # viewer looks into chan_if_t.wire_t as path_role does
     assert rows["nest_if_t.wire_t"]["feedback"] == [], rows["nest_if_t.wire_t"]
-    links = [l for l in data["links"] if l["wire"] == "nest"]
+    links = [l for l in data["links"] if l["wire"] == "nest_link_if"]
     roles = sorted((l["name"], l.get("role")) for l in links)
     assert roles == [
-        ("nest.chan.data", None),
-        ("nest.chan.ready", "fb"),
-        ("nest.chan.valid", None),
+        ("nest_link_if.chan_if.data", None),
+        ("nest_link_if.chan_if.ready", "fb"),
+        ("nest_link_if.chan_if.valid", None),
     ], roles
 
 
@@ -373,10 +373,10 @@ def test_generated_function_shows_its_source_function():
 
 
 def test_links_carry_the_role_of_their_data():
-    links = [l for l in _page(INTERFACES)[0]["links"] if l["wire"] == "link"]
+    links = [l for l in _page(INTERFACES)[0]["links"] if l["wire"] == "link_if"]
     roles = sorted((l["name"], l.get("role")) for l in links)
     # The Feedback field of a Wire of the interface itself is feedback data
-    assert roles == [("link.data", None), ("link.ready", "fb")], roles
+    assert roles == [("link_if.data", None), ("link_if.ready", "fb")], roles
 
 
 def test_wire_stubs_take_the_role_of_the_fields_they_touch():
@@ -384,9 +384,9 @@ def test_wire_stubs_take_the_role_of_the_fields_they_touch():
     tx, _ = _graph(data, "link_tx_main")
     rx, _ = _graph(data, "link_rx_main")
     # link_tx_main drives data and valid and reads ready; link_rx_main the reverse
-    assert tx["gw:link"]["driven"] == [["data"], ["valid"]], tx["gw:link"]
-    assert (tx["gr:link"]["role"], tx["gw:link"]["role"]) == ("fb", "plain"), tx
-    assert (rx["gr:link"]["role"], rx["gw:link"]["role"]) == ("plain", "fb"), rx
+    assert tx["gw:link_if"]["driven"] == [["data"], ["valid"]], tx["gw:link_if"]
+    assert (tx["gr:link_if"]["role"], tx["gw:link_if"]["role"]) == ("fb", "plain"), tx
+    assert (rx["gr:link_if"]["role"], rx["gw:link_if"]["role"]) == ("plain", "fb"), rx
 
 
 def test_feedback_edges_carry_their_types():

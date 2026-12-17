@@ -88,17 +88,17 @@ def test_derivation_is_memoized_and_deterministic():
 # ── nesting: interfaces inside interfaces, arrays of interfaces, plain mixed in ──
 @interface
 class outer_if_t(NamedTuple):
-    lanes: bus_if_t[2]
-    side: bus_if_t
+    lanes_if: bus_if_t[2]
+    side_if: bus_if_t
     tag: uint8_t  # plain -> feedforward only, pruned from the feedback half
 
 
 def test_nested_and_mixed_bundle():
     # plain field rides along feedforward and contributes nothing reverse
-    assert outer_if_t.fwd_t._fields == ("lanes", "side", "tag")
-    assert outer_if_t.fb_t._fields == ("lanes", "side")
-    assert outer_if_t.fwd_t.__annotations__["side"] is bus_if_t.fwd_t
-    assert outer_if_t.fb_t.__annotations__["side"] is bus_if_t.fb_t
+    assert outer_if_t.fwd_t._fields == ("lanes_if", "side_if", "tag")
+    assert outer_if_t.fb_t._fields == ("lanes_if", "side_if")
+    assert outer_if_t.fwd_t.__annotations__["side_if"] is bus_if_t.fwd_t
+    assert outer_if_t.fb_t.__annotations__["side_if"] is bus_if_t.fb_t
     assert outer_if_t.fwd_t.__annotations__["tag"] is uint8_t
 
 

@@ -408,39 +408,39 @@ def _expect(fn, needle):
 
 
 def test_rejections():
-    def fan_out(a: chan_if_t) -> pair:
-        p = inc2(a)
+    def fan_out(a_if: chan_if_t) -> pair:
+        p = inc2(a_if)
         q = inc2(p.stream_out_if)
         r = inc5(p.stream_out_if)
         return pair(x=q.stream_out_if, y=r.stream_out_if)
 
-    def dangling(s: chan_if_t) -> chan_if_t:
-        f = fork_mod(s)
+    def dangling(s_if: chan_if_t) -> chan_if_t:
+        f = fork_mod(s_if)
         return f.a_if
 
-    def control_flow(a: chan_if_t) -> chan_if_t:
-        if a.valid:
+    def control_flow(a_if: chan_if_t) -> chan_if_t:
+        if a_if.valid:
             pass
-        p = inc2(a)
+        p = inc2(a_if)
         return p.stream_out_if
 
-    def match_flow(a: chan_if_t) -> chan_if_t:
-        match a.valid:
+    def match_flow(a_if: chan_if_t) -> chan_if_t:
+        match a_if.valid:
             case 1:
                 pass
-        p = inc2(a)
+        p = inc2(a_if)
         return p.stream_out_if
 
-    def ternary(a: chan_if_t) -> chan_if_t:
-        p = inc2(a if a.valid else a)
+    def ternary(a_if: chan_if_t) -> chan_if_t:
+        p = inc2(a_if if a_if.valid else a_if)
         return p.stream_out_if
 
-    def bypass(a: chan_if_t) -> chan_if_t:
-        return a
+    def bypass(a_if: chan_if_t) -> chan_if_t:
+        return a_if
 
-    def iface_in_plain_stmt(a: chan_if_t) -> chan_if_t:
-        z: uint8_t = a.data + 1
-        p = scale(a, z)
+    def iface_in_plain_stmt(a_if: chan_if_t) -> chan_if_t:
+        z: uint8_t = a_if.data + 1
+        p = scale(a_if, z)
         return p.stream_out_if
 
     _expect(
@@ -543,25 +543,26 @@ def test_mixed_positional_and_keyword():
 
 
 def test_keyword_rejections():
-    def unknown_kw(s: chan_if_t) -> chan_if_t:
-        a = inc2(stream_in_if=s, bogus=s)
+    def unknown_kw(s_if: chan_if_t) -> chan_if_t:
+        a = inc2(stream_in_if=s_if, bogus=s_if)
         return a.stream_out_if
 
-    def feedback_kw(s: chan_if_t) -> chan_if_t:
-        a = inc2(stream_in_if=s, stream_out_if=s)  # naming a synthesized reverse half
+    def feedback_kw(s_if: chan_if_t) -> chan_if_t:
+        # naming a synthesized reverse half
+        a = inc2(stream_in_if=s_if, stream_out_if=s_if)
         return a.stream_out_if
 
-    def duplicate_arg(s: chan_if_t) -> chan_if_t:
-        a = inc2(s, stream_in_if=s)  # positional + keyword for the same param
+    def duplicate_arg(s_if: chan_if_t) -> chan_if_t:
+        a = inc2(s_if, stream_in_if=s_if)  # positional + keyword for the same param
         return a.stream_out_if
 
-    def missing_arg(a: chan_if_t, k: uint8_t) -> chan_if_t:
+    def missing_arg(a_if: chan_if_t, k: uint8_t) -> chan_if_t:
         kk: uint8_t = k + 1
         m = scale(k=kk)  # stream_in_if never supplied
         return m.stream_out_if
 
-    def too_many_positional(s: chan_if_t) -> chan_if_t:
-        a = inc2(s, s, s)
+    def too_many_positional(s_if: chan_if_t) -> chan_if_t:
+        a = inc2(s_if, s_if, s_if)
         return a.stream_out_if
 
     _expect(

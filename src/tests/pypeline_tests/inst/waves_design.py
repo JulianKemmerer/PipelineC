@@ -7,7 +7,7 @@ holds every kind of signal, with values the test computes per cycle.
   return port counter_return_output.
 - Global Wires: sample, a struct of an array, an @enum and a signed field
   (recorded with --wave_signals sample), unselected (never recorded) and
-  link, an AXI-Stream interface shown flat by axis_wave as /s_axis_t*.
+  link_if, an AXI-Stream interface shown flat by axis_wave as /s_axis_t*.
 - sim_wave signals: n (named after its source), snap.delta (a scope from the
   source text), /marker (a str at the top scope) and pair (an array).
 - Stream perf probes: the handshake beat and the state probe fsm.
@@ -51,7 +51,7 @@ rst: Input[uint1_t] = make_reset()
 count: Output[uint8_t]
 sample: Wire[sample_t]
 unselected: Wire[uint8_t]
-link: Wire[axis_if_t]
+link_if: Wire[axis_if_t]
 
 
 @MAIN(50.0, reset=rst, reset_registers="all")
@@ -70,9 +70,9 @@ def counter() -> uint8_t:
     s.data.frag.keep[1] = n[0]
     s.data.eod[0] = n == 3
     s.valid = 1
-    link.stream = s
-    link.ready = n[1]
-    axis_wave("/s_axis", link)
+    link_if.stream = s
+    link_if.ready = n[1]
+    axis_wave("/s_axis", link_if)
     sim_wave(n)
     sim_wave(snap.delta)
     sim_wave("/marker", "low" if n < 4 else "high")

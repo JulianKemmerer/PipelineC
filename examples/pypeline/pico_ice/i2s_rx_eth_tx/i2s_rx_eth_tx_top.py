@@ -41,9 +41,9 @@ from stream.skid_buffer import make_skid_buffer
 
 from i2s.i2s_32b import i2s_sample_in_mem_t, i2s_samples_in_mem
 from i2s.i2s_mac import I2S_MCLK_MHZ, i2s_mac, i2s_to_app_t
-from i2s.i2s_samples import i2s_samples_stream_t
-from net.eth_8 import axis8_data_t, axis8_t, eth8_frame_stream_t, eth_8_tx
-from net.rmii_eth_mac import rmii_rx_mac, rmii_tx_mac
+from i2s.i2s_samples import i2s_samples_if_t, i2s_samples_stream_t
+from net.eth_8 import axis8_data_t, axis8_if_t, axis8_t, eth8_frame_if_t, eth_8_tx
+from net.rmii_eth_mac import rmii_dibits_t, rmii_rx_mac, rmii_tx_mac
 
 # I2S PMOD on PMOD1 and the RGB LED
 import board.pico_ice.i2s_pmod1 as i2s_pins
@@ -98,18 +98,16 @@ i2s_rx_to_eth_tx_fifo: Fifo[axis8_data_t] = global_sync_fifo(4)
 # RMII_ETH_MAC_TX_SKID_OUT_FIFO_DEPTH 4.
 # Skid buffer in path from RX MAC OUT -> RX FIFO WR IN
 rmii_eth_mac_rx_fifo: Fifo[axis8_data_t] = global_sync_fifo(4)
-rmii_eth_mac_rx_skid_in = make_skid_buffer(axis8_data_t)
+rmii_eth_mac_rx_skid_in = make_skid_buffer(axis8_if_t)
 # Skid buffer in path from TX FIFO RD OUT -> TX MAC IN
 rmii_eth_mac_tx_fifo: Fifo[axis8_data_t] = global_async_fifo(4)
-rmii_eth_mac_tx_skid_out = make_skid_buffer(axis8_data_t)
+rmii_eth_mac_tx_skid_out = make_skid_buffer(axis8_if_t)
 
 # Globally visible outputs of the RX MAC
 eth_rx_mac_axis_out: Wire[axis8_t]
 eth_rx_mac_error: Wire[uint1_t]
-# Globally visible input of the TX MAC
-eth_tx_mac_axis_in: Wire[axis8_t]
-# and its output
-eth_tx_mac_input_ready: Wire[uint1_t]
+# Globally visible input port of the TX MAC: the stream in, its ready back
+eth_tx_mac_axis_in_if: Wire[axis8_if_t]
 
 
 # I2S MAC Loopback
@@ -126,7 +124,12 @@ def i2s_main():
     mac_rx_samples_ready: Feedback[uint1_t]
     #  TX Ready,Data+Valid handshake
     mac_tx_samples: i2s_samples_stream_t  # NO TX FOR NOW
-    mac = i2s_mac(i2s_reset_n, mac_rx_samples_ready, mac_tx_samples, from_i2s)
+    mac = i2s_mac(
+        i2s_reset_n,
+        i2s_samples_if_t.fb_t(mac_rx_samples_ready),
+        i2s_samples_if_t.fwd_t(mac_tx_samples),
+        from_i2s,
+    )
 
     # Write I2S PMOD outputs
     i2s_pins.i2s_tx_mclk = pll_clk  # i2s_mclk
@@ -138,12 +141,14 @@ def i2s_main():
     i2s_pins.i2s_rx_sclk = mac.to_i2s.rx_sclk
 
     # Convert to 32b aligned data type
-    sample_in_mem: i2s_sample_in_mem_t = i2s_samples_in_mem(mac.rx.samples.data)
+    sample_in_mem: i2s_sample_in_mem_t = i2s_samples_in_mem(
+        mac.rx_samples_if.stream.data
+    )
 
     # Convert to 8b AXIS, connected to FIFO
     in_stream: i2s_to_8b_axis.in_if_t.stream_t
     in_stream.data.frag = sample_in_mem
-    in_stream.valid = mac.rx.samples.valid
+    in_stream.valid = mac.rx_samples_if.stream.valid
     to_axis = i2s_to_8b_axis(
         i2s_to_8b_axis.in_if_t.fwd_t(in_stream),
         i2s_to_8b_axis.axis_fb_t(i2s_rx_to_eth_tx_fifo.wr.ready),
@@ -164,7 +169,7 @@ def i2s_main():
 @MAIN(pll_clk)
 def eth_tx_main():
     # Wire up the ETH frame to send
-    frame: eth8_frame_stream_t
+    frame: eth8_frame_if_t.stream_t
     # Header hard coded
     frame.data.header.dst_mac = FPGA_MAC  # To other FPGA
     frame.data.header.src_mac = 0  # Source not important
@@ -174,17 +179,19 @@ def eth_tx_main():
     frame.valid = i2s_rx_to_eth_tx_fifo.rd.stream.valid
 
     # The tx 'building' module, connected to TX MAC
-    eth_tx = eth_8_tx(frame, eth_tx_mac_input_ready)
-    i2s_rx_to_eth_tx_fifo.rd.ready = eth_tx.frame_ready
-    eth_tx_mac_axis_in = eth_tx.mac_axis
+    eth_tx = eth_8_tx(
+        eth8_frame_if_t.fwd_t(frame), axis8_if_t.fb_t(eth_tx_mac_axis_in_if.ready)
+    )
+    i2s_rx_to_eth_tx_fifo.rd.ready = eth_tx.frame_if.ready
+    eth_tx_mac_axis_in_if.stream = eth_tx.mac_axis_if.stream
 
 
 # Globals to TX FIFO write input. A bare @MAIN, on the clock of eth_tx_main
 # through the wires.
 @MAIN
 def rmii_tx_mac_fifo_connect():
-    rmii_eth_mac_tx_fifo.wr.stream = eth_tx_mac_axis_in
-    eth_tx_mac_input_ready = rmii_eth_mac_tx_fifo.wr.ready
+    rmii_eth_mac_tx_fifo.wr.stream = eth_tx_mac_axis_in_if.stream
+    eth_tx_mac_axis_in_if.ready = rmii_eth_mac_tx_fifo.wr.ready
 
 
 # Instance of rmii_tx_mac connected to the wires
@@ -197,16 +204,16 @@ def rmii_tx_mac_instance():
         rmii_eth_mac_tx_skid_out.fb_t(mac_input_ready),
     )
     rmii_eth_mac_tx_fifo.rd.ready = skid.stream_in_if.ready
-    mac_out = rmii_tx_mac(skid.stream_out_if.stream)
-    mac_input_ready = mac_out.tx_mac_input_ready
-    rmii_pins.rmii_tx = mac_out.tx_mac_output_data
-    rmii_pins.rmii_tx_en = mac_out.tx_mac_output_valid
+    mac_out = rmii_tx_mac(skid.stream_out_if)
+    mac_input_ready = mac_out.axis_in_if.ready
+    rmii_pins.rmii_tx = mac_out.rmii_tx.data
+    rmii_pins.rmii_tx_en = mac_out.rmii_tx.valid
 
 
 # Instance of rmii_rx_mac connected to the wires
 @MAIN(rmii_clk)
 def rmii_rx_mac_instance():
-    mac_out = rmii_rx_mac(rmii_pins.rmii_rx, rmii_pins.rmii_crs_dv)
+    mac_out = rmii_rx_mac(rmii_dibits_t(rmii_pins.rmii_rx, rmii_pins.rmii_crs_dv))
     # MAC output connects, through a skid buffer, into FIFO write
     skid = rmii_eth_mac_rx_skid_in(
         rmii_eth_mac_rx_skid_in.fwd_t(mac_out.rx_mac_axis_out),

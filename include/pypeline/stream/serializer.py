@@ -55,7 +55,7 @@ from stream.serdes_common import (
     check_choice,
     check_padding,
     check_sizes,
-    counter_t,
+    make_counter_t,
 )
 from stream import make_stream_interface
 
@@ -92,7 +92,7 @@ def make_serializer(elem_t, in_n, out_n, align="beat", padding="pad"):
 
     buf_n = buffer_len(in_n, out_n)
     buf_t = make_array_t(elem_t, buf_n)
-    count_t = counter_t(in_n, out_n)
+    count_t = make_counter_t(in_n, out_n)
     per_value_eod = align == "beat"
 
     @struct

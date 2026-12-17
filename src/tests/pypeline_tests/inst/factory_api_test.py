@@ -72,7 +72,7 @@ def test_internal_pipeline_factory_returns_the_callable_and_tag_metadata():
 
     for input_reg in (False, True):
         for output_reg in (False, True):
-            block = py.auto_pipeline_with_io_regs(
+            block = py.make_auto_pipeline_with_io_regs(
                 widen, input_reg, output_reg, latency=2
             )
             assert callable(block)

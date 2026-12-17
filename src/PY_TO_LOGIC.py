@@ -3409,24 +3409,10 @@ class FuncElaborator:
                     # a real port crossing, e.g. as a call argument) but which is
                     # not sanctioned when the whole point is to stash it in a
                     # plain local instead.
-                    elem = _array_elem_ctype(const_val) or const_val
-                    owning_if_t = (
-                        getattr(elem, "_pypeline_interface", None)
-                        if getattr(elem, "_pypeline_interface_role", None) is not None
-                        else None
-                    )
+                    owning_if_t = _interface_half_owner(const_val)
                     if owning_if_t is not None:
-                        raise ElaborationError(
-                            f"'{python_name}': a local variable cannot be declared "
-                            f"with an @interface's .fwd_t/.fb_t port-pairing type -- "
-                            f"that type is reserved for hw_func signature args/return "
-                            f"fields and inline constructor-call expressions at a "
-                            f"real port crossing (e.g. 'f(port=some_if_t.fwd_t(stream=x))'). "
-                            f"Use '{owning_if_t.__name__}.stream_t' instead (or the "
-                            f"plain make_stream_t(...) type your data actually is), "
-                            f"and construct the '.fwd_t'/'.fb_t' value inline only at "
-                            f"the point it meets a real port.",
-                            stmt.value,
+                        raise _interface_half_local_error(
+                            python_name, owning_if_t, stmt.value
                         )
                     # An arm of a runtime `if` (or ternary) binding a module
                     # would leave the name holding the module of whichever arm
@@ -3501,17 +3487,9 @@ class FuncElaborator:
                     and hw_name not in self.env
                     and getattr(callee, "_pypeline_interface_role", None) is not None
                 ):
-                    owning_if_t = getattr(callee, "_pypeline_interface", None)
-                    raise ElaborationError(
-                        f"'{python_name}': a local variable cannot be declared "
-                        f"with an @interface's .fwd_t/.fb_t port-pairing type -- "
-                        f"that type is reserved for hw_func signature args/return "
-                        f"fields and inline constructor-call expressions at a real "
-                        f"port crossing (e.g. 'f(port=some_if_t.fwd_t(stream=x))'). Use "
-                        f"'{owning_if_t.__name__}.stream_t' instead (or the plain "
-                        f"make_stream_t(...) type your data actually is), and "
-                        f"construct the '.fwd_t'/'.fb_t' value inline only at the "
-                        f"point it meets a real port.",
+                    raise _interface_half_local_error(
+                        python_name,
+                        getattr(callee, "_pypeline_interface", None),
                         stmt.value,
                     )
                 if not self._is_cast_call(stmt.value):
@@ -3616,6 +3594,13 @@ class FuncElaborator:
         if wire_key is not None:
             self._check_prescanned_write(base_var, target)
         elif len(ref_toks) == 1 and base_var not in self.env:
+            # `x = stream_in_if` or `x = inst.out_if`: a copy of a port half is
+            # a local of its type, as banned as the annotated form. An unpacking
+            # temporary passes the value on to the target the user wrote.
+            if not getattr(stmt, "pypeline_unpack_temp", False) and (
+                _is_interface_half_ctype(rhs_type, self.parser_state)
+            ):
+                raise _interface_half_local_error(target.id, None, stmt.value)
             base_var = self._hw_name(
                 base_var
             )  # register in _vhdl_names_lower; base_var already sanitized by _parse_ref_toks
@@ -3683,6 +3668,9 @@ class FuncElaborator:
             tmp_assign = ast.Assign(targets=[tmp_target], value=elt)
             ast.copy_location(tmp_assign, elt)
             ast.fix_missing_locations(tmp_assign)
+            # The value reaches its real target next, which _elab_assign checks
+            # as it would `target = value` (a port half into a new local)
+            tmp_assign.pypeline_unpack_temp = True
             self._elab_assign(tmp_assign)
             temps.append(tmp_target.id)
         for leaf_target, tmp_name in zip(target.elts, temps):
@@ -3707,16 +3695,7 @@ class FuncElaborator:
         # hardware local cannot be what `Reg[T]`/`uint8_t[N]` refers to.
         ann_val = self._try_eval_const(stmt.annotation, allow_hw_shadow=True)
         if isinstance(ann_val, _RegType):
-            elem = _array_elem_ctype(ann_val.inner_ctype) or ann_val.inner_ctype
-            # _pypeline_interface_role (set only on .fwd_t/.fb_t, by @interface's
-            # _derive) distinguishes a real port-pairing half from .stream_t, which
-            # also carries a _pypeline_interface back-reference (so interface_of()
-            # answers for it) but is never itself a paired port type.
-            owning_if_t = (
-                getattr(elem, "_pypeline_interface", None)
-                if getattr(elem, "_pypeline_interface_role", None) is not None
-                else None
-            )
+            owning_if_t = _interface_half_owner(ann_val.inner_ctype)
             if owning_if_t is not None:
                 raise ElaborationError(
                     f"'{var_name}': Reg[T] cannot use an @interface's .fwd_t/.fb_t "
@@ -3793,12 +3772,7 @@ class FuncElaborator:
             # scalar/stream value instead (e.g. Feedback[uint1_t] for a ready
             # signal, or Feedback[some_if_t.stream_t] for a stream), and construct
             # '.fwd_t'/'.fb_t' inline only at the point it meets a real port.
-            elem = _array_elem_ctype(ann_val.inner_ctype) or ann_val.inner_ctype
-            owning_if_t = (
-                getattr(elem, "_pypeline_interface", None)
-                if getattr(elem, "_pypeline_interface_role", None) is not None
-                else None
-            )
+            owning_if_t = _interface_half_owner(ann_val.inner_ctype)
             if owning_if_t is not None:
                 raise ElaborationError(
                     f"'{var_name}': Feedback[T] cannot use an @interface's "
@@ -3819,30 +3793,13 @@ class FuncElaborator:
         # either -- same reasoning as the Reg[T] restriction above, generalized: a
         # plain local is not a port, so it never needs (or should imply) pairing.
         # Only hw_func signature args/return-struct fields (parsed elsewhere, not via
-        # this AnnAssign path), Feedback[T] (handled above, itself now similarly
-        # restricted), and an inline
+        # this AnnAssign path) and an inline
         # `some_if_t.fwd_t(...)`/`some_if_t.fb_t(...)` constructor-call expression at a real
         # port crossing (handled by _elab_call's synthetic-var path, never reaching
         # this AnnAssign code at all) may use .fwd_t/.fb_t.
-        elem = _array_elem_ctype(ann_val) or ann_val
-        owning_if_t = (
-            getattr(elem, "_pypeline_interface", None)
-            if getattr(elem, "_pypeline_interface_role", None) is not None
-            else None
-        )
+        owning_if_t = _interface_half_owner(ann_val)
         if owning_if_t is not None:
-            raise ElaborationError(
-                f"'{var_name}': a local variable cannot be declared with an "
-                f"@interface's .fwd_t/.fb_t port-pairing type -- that type is "
-                f"reserved for hw_func signature args/return fields, Feedback[T], "
-                f"and inline constructor-call expressions at a real port crossing "
-                f"(e.g. 'f(port=some_if_t.fwd_t(stream=x))'). Use "
-                f"'{owning_if_t.__name__}.stream_t' instead (or the plain "
-                f"make_stream_t(...) type your data actually is), and construct the "
-                f"'.fwd_t'/'.fb_t' value inline only at the point it meets a real "
-                f"port.",
-                stmt.annotation,
-            )
+            raise _interface_half_local_error(var_name, owning_if_t, stmt.annotation)
         # Normal local variable
         typ = _annotation_to_ctype(
             stmt.annotation, self._make_eval_ns(), self.parser_state
@@ -6226,7 +6183,7 @@ class FuncElaborator:
         closures) or the function's own module-qualified identity (plain
         top-level functions, via _top_level_func_key) -- never under
         module_level_name, which is just the call-site alias text (e.g. "func"
-        for every make_stream_multi_cycle / make_stream_auto_pipeline / auto_pipeline_with_io_regs
+        for every make_stream_multi_cycle / make_stream_auto_pipeline / make_auto_pipeline_with_io_regs
         wrapper) and must not be used as a table key: two different top-level
         functions reached through two differently-wrapped factories would
         otherwise collide on that shared alias.
@@ -7214,6 +7171,50 @@ class FuncElaborator:
         # print(f"  struct: {node.name} -> {fields}")
 
 
+def _interface_half_owner(t):
+    """The @interface whose .fwd_t/.fb_t port half `t` is, or holds as an
+    array at any depth (any alias of the type is the same class); None for
+    any other type, .stream_t included: it has the back-reference to its
+    interface but no role."""
+    shape = _pypeline_mod._nested_interface_half(t)
+    return None if shape is None else getattr(shape[1], "_pypeline_interface", None)
+
+
+def _is_interface_half_ctype(c_type, parser_state):
+    """True when the C type `c_type` is an @interface's .fwd_t/.fb_t port
+    half, or an array of one at any depth, by the kind of the description
+    _register_struct_recursive recorded for it: for a local whose value's
+    Python type isn't known, only its C type."""
+    while _is_array(c_type):
+        c_type = _array_elem_type(c_type)
+    return any(
+        info.kind in ("interface_fwd", "interface_fb")
+        for info in parser_state.pypeline_name_descriptions.get(c_type, ())
+    )
+
+
+def _interface_half_local_error(name, owner, node):
+    """The ElaborationError for local `name` declared with, or given the
+    value of, a port half of @interface `owner` (None when only the value's
+    C type is known): a half belongs to a real port only
+    (pypeline_guide.md#where-fwd_tfb_t-may-appear--and-where-it-may-not)."""
+    use = (
+        f"'{owner.__name__}.stream_t'"
+        if owner is not None
+        else "the half's fields: its '.stream' (a .stream_t) or '.ready'"
+    )
+    return ElaborationError(
+        f"'{name}': a local variable cannot be declared with, or hold, an "
+        f"@interface's .fwd_t/.fb_t port-pairing type, at any array depth -- that "
+        f"type is reserved for hw_func signature args/return fields and inline "
+        f"constructor-call expressions at a real port crossing (e.g. "
+        f"'f(port=some_if_t.fwd_t(stream=x))'). Use {use} instead (or the plain "
+        f"make_stream_t(...) type your data actually is), and construct the "
+        f"'.fwd_t'/'.fb_t' value inline only at the point it meets a real port.",
+        node,
+    )
+
+
 def _register_struct_recursive(obj, parser_state, visited=None):
     """Register a NamedTuple struct class and any struct-typed fields, recursively.
     Uses canonical _pypeline_ctype_name as the dict key.
@@ -7869,12 +7870,7 @@ def _discover_global_wires(tree, module_globals, parser_state, name_prefix=None)
         # a separate ready/valid Wire/Input/Output, and construct
         # '.fwd_t'/'.fb_t' inline only at a real port crossing. An array's leaf
         # element, at any depth.
-        elem = _pypeline_mod._array_dims_and_leaf(ann_val.inner_ctype)[1]
-        owning_if_t = (
-            getattr(elem, "_pypeline_interface", None)
-            if getattr(elem, "_pypeline_interface_role", None) is not None
-            else None
-        )
+        owning_if_t = _interface_half_owner(ann_val.inner_ctype)
         if owning_if_t is not None:
             raise ElaborationError(
                 f"Global {kind} '{node.target.id}' cannot use an @interface's "
@@ -7884,6 +7880,11 @@ def _discover_global_wires(tree, module_globals, parser_state, name_prefix=None)
                 f"instead (plus a separate {kind}[uint1_t] for the ready/valid "
                 f"half you actually need), and construct the '.fwd_t'/'.fb_t' "
                 f"value inline only at the point it meets a real port."
+            )
+        # A global holding a whole interface is named like a port
+        if kind in ("Wire", "Input", "Output"):
+            _pypeline_mod.lint_global_interface_name(
+                kind, node.target.id, ann_val.inner_ctype, module_globals, node.lineno
             )
         bare_name = node.target.id
         safe_name = _sanitize_vhdl_name(bare_name)
@@ -10412,7 +10413,7 @@ def _PARSE_FILE_ONCE(py_file, resolved_part=None):
     # Absolute source file -> module_prefix, so _elaborate_live_func can compute
     # the same FuncLogicLookupTable key for a top-level function reached via a
     # closure alias (e.g. the `func` parameter inside make_stream_multi_cycle /
-    # make_stream_auto_pipeline / auto_pipeline_with_io_regs) as Step 6/7 below use for that
+    # make_stream_auto_pipeline / make_auto_pipeline_with_io_regs) as Step 6/7 below use for that
     # same function reached directly, and the design diagram's file list
     # (declared in LOGIC.ParserState.__init__).
     parser_state.file_to_module_prefix = {

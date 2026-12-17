@@ -1687,7 +1687,7 @@ native clock boundary and uses real FIFO/credit state. Native checks and
 simulation-only VHDL assertions diagnose undefined collisions. See
 [auto-pipelined RAM simulation and streaming](AUTO_PIPELINE_DESIGN.md#ram-compiler-sweep-and-simulation).
 
-`include/pypeline/ram.py`'s `ram_model_class(cfg, handshake, ...)` builds one class-form
+`include/pypeline/ram.py`'s `make_ram_model_class(cfg, handshake, ...)` builds one class-form
 `@sim_model` per RAM configuration. It is attached to `make_ram`'s generated function and to
 `make_stream_ram`'s raw handshake core. Unlike `make_fifo`'s model, it is **cycle-exact**. It
 walks the same per-port stage structure as the generated VHDL (`ram_vhdl_text(cfg, handshake)`),
@@ -3322,7 +3322,7 @@ latency, cycle-diffed against GHDL), and `fifo_sim_model_convergence_test`
 `sim_model_convergence_test`'s pattern to prove the FIFO's deque state doesn't double-push
 per cycle under wire convergence.
 
-The RAM model (`ram.ram_model_class`) has four kinds of coverage:
+The RAM model (`ram.make_ram_model_class`) has four kinds of coverage:
 
 - `inst/ram_test.py`: targeted `sim_call` checks, plus seeded soaks against a reference with
   no stage bookkeeping. The reference encodes only that a request's read sees exactly the

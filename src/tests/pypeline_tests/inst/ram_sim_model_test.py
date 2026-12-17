@@ -4,7 +4,7 @@ the multi-MAIN runner (pypeline_sim.py ram_sim_model_test.py --run N). Not a
 plain-python3 test (no __main__ block) and not built by pypelinec -- mirrors
 fifo_sim_model_test.py's structure and registration.
 
-`ram.ram_model_class` shares one memory list between the committed instance
+`ram.make_ram_model_class` shares one memory list between the committed instance
 and each evaluation's working copy, applying writes lazily when the next
 evaluation deep-copies the committed state. That is only correct if an
 evaluation that gets re-run (or discarded) never touches the shared memory.

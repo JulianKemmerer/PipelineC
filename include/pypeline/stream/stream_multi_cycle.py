@@ -21,7 +21,7 @@ from stream import make_stream_interface
 _MAX_MCP_LATENCY = 254
 
 
-def _mcp_stream_types(func, factory_name):
+def _make_mcp_stream_types(func, factory_name):
     """(in_type, out_type, in_if_t, out_if_t) for a single-argument
     @hw_func wrapped in a multi-cycle-path FSM."""
     if not is_hw_func(func):
@@ -79,7 +79,7 @@ def make_stream_multi_cycle(func, latency: int):
             "be an int >= 1"
         )
     _check_mcp_latency("make_stream_multi_cycle", latency)
-    stream_types = _mcp_stream_types(func, "make_stream_multi_cycle")
+    stream_types = _make_mcp_stream_types(func, "make_stream_multi_cycle")
     in_type = stream_types.in_type
     out_type = stream_types.out_type
     in_if_t = stream_types.in_if_t
@@ -145,7 +145,7 @@ def make_stream_auto_multi_cycle(
     func_mcp.mcp is the AUTO_MULTI_CYCLE tag (read func_mcp.mcp.latency for the count).
     A result is valid mcp.latency + 1 cycles after its input is accepted.
     """
-    stream_types = _mcp_stream_types(func, "make_stream_auto_multi_cycle")
+    stream_types = _make_mcp_stream_types(func, "make_stream_auto_multi_cycle")
     # The tag's key is name= when given, else func's (see AUTO_MULTI_CYCLE):
     # latency hints, the latency memory and sweep reports find it by that key,
     # and calls over one func with the same constraints share one count.

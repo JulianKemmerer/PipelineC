@@ -3549,6 +3549,7 @@ Added:
 - `if_branch_const_<form>_known_issue` (`known_issues`; forms `if` and `ternary`)
 - `inferred_cmp_pin_known_issue` (`known_issues`; issue #445)
 - `interface_func_plain_loop_known_issue` (`known_issues`; issue #454)
+- `interface_func_twin_interface_known_issue` (`known_issues`; issue #455)
 - `invert_comparison_known_issue` (`known_issues`; issue #444)
 - `keyword_call_error_test` (`elab_introspect`)
 - `keyword_call_test_comb` (`native_vs_vhdl_sim`)
@@ -3617,6 +3618,7 @@ Added:
 - `top_level_reader_order_test` (`build_report_device_models`)
 - `variable_shift_amount_width_<form>_known_issue` (`known_issues`; forms `narrow_right`, `wide_right` and `narrow_left`; issue #443)
 - `verilator_run_all_known_issue` (`known_issues`)
+- `vhdl_name_collision_<form>_known_issue` (`known_issues`; issue #456, forms `case_fields`, `case_wires`, `sanitized_locals`, `sanitized_fields` and `sanitized_wires`)
 
 Fixed and promoted out of `known_issues`:
 
@@ -3654,12 +3656,15 @@ Gained cases:
 - `diagram_test`: two cases, the second a wire of an interface nesting an interface, whose forward data is not feedback
 - `double_parse_file_test`: two (a factory that holds a module, and a factory's struct and interface specialized on closures)
 - `factory_closure_naming_test`: two (struct keys for callable and object factory arguments that differ, and for closures that match)
+- `global_inst_api_unit_test`: an interface port whose halves come from two `make_stream_interface` calls with one payload
 - `global_wire_errors_test`: two (a module picked by a runtime `if` or ternary, and a write the pre-scan missed)
 - `interface_func_test`: a nested interface function whose docstring continues at column 0
-- `interface_type_error_test`: a global wire of a 2-D array of `.fwd_t`
+- `interface_hw_func_pairing_error_test`: six (halves of two interfaces, halves of two same-payload interfaces pairing, one half on both sides, array ports of different dimensions, a lone half of a 2-D array port, and the `_if` naming lint on arguments, struct fields, `@interface` fields and interface function parameters)
+- `interface_type_error_test`: a global wire of a 2-D array of `.fwd_t`; a `Reg`, `Feedback` and local of a 2-D array of halves, a local typed by an alias of a half, a copy of a port's half (an argument, an instance's return, an unpacking) and a call returning a bare half bound to a name, next to copies of its fields that elaborate; the `_if` naming lint on global wires holding an interface
 - `module_compound_const_known_issue`: its design gained a fifth form (a struct taken from a module-level table by a loop)
 - `reset_sim_timeline_test`: the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset
 - `reset_sweep_path_test`: one case
+- `riscv_mem_map_test`: a handshake device's fields named like ports, and a field name matching another device's
 - `scoped_operator_registration_known_issue`: a third design, `scoped_operator_memo_design.py` (a scoped comparator flavor shadowed by an earlier unscoped lookup of the same types; #385)
 - `self_check_global_inst_test` (both registrations): an instance whose interface port nests interfaces
 - `sim_print_test` (`native_sim`): one case

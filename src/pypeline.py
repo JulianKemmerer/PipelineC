@@ -2108,6 +2108,16 @@ def _struct(cls, name, frame):
                 "@interface for bundles that contain interfaces, or a derived "
                 "make_interface_type()/make_interface_feedback_type() struct here"
             )
+        # A field holding a port half, as in a hw_func's return struct, is
+        # named like a port. The structs an @interface derives (its halves and
+        # .wire_t, stamped before this runs) take their field names from the
+        # @interface, which lints them where it is declared.
+        if (
+            not field.endswith("_if")
+            and not getattr(cls, "_pypeline_named_by_interface", False)
+            and _nested_interface_half(ann) is not None
+        ):
+            warn_interface_field_name(f"@struct {cls.__name__!r}", "field", field, 3)
         if isinstance(ann, type):
             # Use canonical name for struct-typed fields if already computed
             ann_str = getattr(ann, "_pypeline_ctype_name", ann.__name__)
@@ -4471,7 +4481,7 @@ class AUTO_PIPELINE:
 
     def __repr__(self):
         # AUTO_PIPELINE objects get captured in factory closures (e.g.
-        # auto_pipeline_with_io_regs), and closure cell reprs can feed the
+        # make_auto_pipeline_with_io_regs), and closure cell reprs can feed the
         # canonical entity-name hashing in PY_TO_LOGIC. That makes two
         # properties load-bearing here:
         #   - deterministic (no memory address): an address-bearing default
@@ -4512,7 +4522,7 @@ class AUTO_PIPELINE:
         return f"AUTO_PIPELINE({inner}{config})"
 
 
-def auto_pipeline_with_io_regs(
+def make_auto_pipeline_with_io_regs(
     func,
     has_input_reg: bool,
     has_output_reg: bool,
@@ -6857,11 +6867,7 @@ def _global_inst_ports(fn, fail):
             prior = ports.get(f)
             if prior is None:
                 ports[f] = _InstPort(f, None, ret_anns[f], iface, role == "fb", False)
-            elif (
-                role is None
-                or prior.interface is not iface
-                or role != ("fb" if prior.is_input else "fwd")
-            ):
+            elif not _is_other_half(prior.arg_t, ret_anns[f]):
                 fail(
                     f"return field {f!r} and argument {f!r} share a name but "
                     f"are not the two halves of one interface port"
@@ -12327,32 +12333,109 @@ def _interface_half_of(t):
     return None, None, False
 
 
+def _is_other_half(half, t):
+    """True when type `t` is the other half of the interface port half
+    `half` (False when `half` is no half). Halves compare by type name
+    (_CTypeMeta), so the halves of two make_stream_interface(T) calls with
+    the same T pair."""
+    iface = getattr(half, "_pypeline_interface", None)
+    role = getattr(half, "_pypeline_interface_role", None)
+    if iface is None or role is None:
+        return False
+    other = iface.fb_t if role == "fwd" else iface.fwd_t
+    return other is not None and _ctype_str(other) == _ctype_str(t)
+
+
+def _interface_name_message(owner, kind, name):
+    """The '_if' naming lint's message for `name`, a `kind` of `owner`."""
+    return (
+        f"{owner}: {kind} {name!r} holds an interface or an interface port "
+        "half but does not end in '_if' -- by convention, a name holding one "
+        "should (e.g. 'stream_in_if')"
+    )
+
+
+def warn_interface_field_name(owner, kind, name, stacklevel):
+    """Warn that `name`, an argument, parameter or field of `owner` holding
+    an interface or one of its port halves (or an array of them, at any
+    depth), doesn't end in '_if', the naming convention for a port. Called
+    by _struct, _check_partial_interface_ports and the interface library
+    (@interface fields, interface function parameters); a global wire's
+    name is linted by lint_global_interface_name. `stacklevel` counts from
+    the caller, as if it called warnings.warn itself."""
+    _warnings.warn(
+        _interface_name_message(owner, kind, name), stacklevel=stacklevel + 1
+    )
+
+
+def lint_global_interface_name(kind, name, inner_ctype, module_globals, lineno):
+    """Warn, as warn_interface_field_name does, when `name`, a global `kind`
+    (Wire, Input or Output) declared at line `lineno` of the module whose
+    globals are `module_globals`, holds an interface but doesn't end in
+    '_if': its `inner_ctype` (as _wire_ann_inner_ctype gives it) is an
+    @interface's .wire_t or the @interface itself, or an array of one at any
+    depth. A port half is refused there before this runs. Called by
+    PY_TO_LOGIC._discover_global_wires, which reads the declaration from the
+    module's source, so no frame holds it: the warning names the line itself,
+    through the module's own warning registry as warnings.warn would, so a
+    second scan of one loaded module doesn't repeat it. A design that
+    PARSE_FILE executes again for another pass warns again, as its field
+    lints do."""
+    leaf = _array_dims_and_leaf(inner_ctype)[1]
+    # The halves are the other structs stamped _pypeline_named_by_interface
+    whole = getattr(leaf, "_pypeline_is_interface", False) or (
+        getattr(leaf, "_pypeline_named_by_interface", False)
+        and getattr(leaf, "_pypeline_interface_role", None) is None
+    )
+    if not whole or name.endswith("_if"):
+        return
+    module = module_globals.get("__name__", "?")
+    filename = module_globals.get("__file__") or module
+    _warnings.warn_explicit(
+        _interface_name_message(_os.path.basename(filename), f"global {kind}", name),
+        UserWarning,
+        filename,
+        lineno,
+        module=module,
+        registry=module_globals.setdefault("__warningregistry__", {}),
+        module_globals=module_globals,
+    )
+
+
 def _check_partial_interface_ports(fn, ann, params, ret_t):
-    """Raise `InterfacePortError` for the first interface port that declares
-    only one of its two halves.
+    """Raise `InterfacePortError` for the first interface port whose halves
+    don't pair: an argument and a return field of one name pair when they
+    hold the two halves of one interface, with the same array dimensions.
 
     Presence-based and side-aware: an input port's feedforward half is an
     argument and its reverse half a return field (an output port is the
     reverse), so the missing half's side follows from where the present half
     sits. One-directional interfaces (no reverse fields at all, or no forward
-    fields) are complete with a single half and never error -- checked via the
-    interface's own `_pypeline_iface_derived` memo. A genuinely valid-only
-    stream (e.g. `stream.make_stream_t(...)`) has no reverse half to pair, so
-    it falls into that exemption.
+    fields) are complete with a single half -- checked via the interface's
+    own `_pypeline_iface_derived` memo. A genuinely valid-only stream (e.g.
+    `stream.make_stream_t(...)`) has no reverse half to pair, so it falls into
+    that exemption. When both sides hold a half, they must be the two halves
+    (not one half twice) of one interface, compared by the halves' type
+    names (_is_other_half, as Inst[f] pairs its ports), so two
+    make_stream_interface(T) calls with the same T pair; and an array port
+    has the same dimensions on both sides, at any depth.
 
     A @cast function (fn._pypeline_is_cast, stamped by cast() BEFORE this
     check runs -- see cast()'s docstring for why the ordering matters) is
     exempt entirely: a cast converts between one interface half and its
     payload, not a port crossing, so there is no second half to pair and no
-    '_if' naming convention to enforce either."""
+    '_if' naming convention to enforce either. A return field's name is
+    linted where its struct is declared (_struct), so the '_if' lint here
+    covers an argument with no return field of its name."""
     if getattr(fn, "_pypeline_is_cast", False):
         return
-    ports = {}  # name -> {"fwd": side|None, "fb": side|None, "iface": iface}
+    fn_name = getattr(fn, "__qualname__", fn)
+    ports = {}  # name -> {"arg"/"ret": (dims, half)}, the sides holding a half
 
     def note(name, t, side):
-        iface, role, _ = _interface_half_of(t)
-        if iface is not None:
-            ports.setdefault(name, {"fwd": None, "fb": None, "iface": iface})[role] = side
+        shape = _nested_interface_half(t)
+        if shape is not None:
+            ports.setdefault(name, {})[side] = shape
 
     for p in params:
         note(p, ann.get(p), "arg")
@@ -12360,32 +12443,60 @@ def _check_partial_interface_ports(fn, ann, params, ret_t):
     ret_anns = getattr(ret_t, "__annotations__", {}) if ret_fields else {}
     for f in ret_fields:
         note(f, ret_anns.get(f), "ret")
+    for name, sides in ports.items():
+        if "ret" not in sides and not name.endswith("_if"):
+            warn_interface_field_name(f"hw_func {fn_name!r}", "argument", name, 3)
 
-    for name, e in ports.items():
-        if not name.endswith("_if"):
-            _warnings.warn(
-                f"hw_func {getattr(fn, '__qualname__', fn)!r}: interface port "
-                f"{name!r} does not end in '_if' -- by convention, an "
-                "arg/return-field name that pairs a port's two halves should "
-                "(e.g. 'stream_in_if')",
-                stacklevel=3,
-            )
-        derived = getattr(e["iface"], "_pypeline_iface_derived", {})
+    def role_word(half):
+        return "feedforward" if half._pypeline_interface_role == "fwd" else "reverse"
+
+    def type_text(dims, half):
+        return half.__name__ + "".join(f"[{d}]" for d in dims)
+
+    for name, sides in ports.items():
+        if len(sides) == 2:
+            (arg_dims, arg_half), (ret_dims, ret_half) = sides["arg"], sides["ret"]
+            arg_role = arg_half._pypeline_interface_role
+            if arg_role == ret_half._pypeline_interface_role:
+                raise InterfacePortError(
+                    f"hw_func {fn_name!r}: interface port {name!r} has its "
+                    f"{role_word(arg_half)} half as both its argument and its "
+                    "return field. An input port's argument is the feedforward "
+                    "half and its return field the reverse half; an output port "
+                    "is the other way round. Rename one of them if they are two "
+                    "ports."
+                )
+            if not _is_other_half(arg_half, ret_half):
+                raise InterfacePortError(
+                    f"hw_func {fn_name!r}: interface port {name!r} pairs halves "
+                    f"of two interfaces: argument {type_text(arg_dims, arg_half)} "
+                    f"and return field {type_text(ret_dims, ret_half)}. Both "
+                    "halves of one port come from one interface; rename one of "
+                    "them if they are two ports."
+                )
+            if arg_dims != ret_dims:
+                raise InterfacePortError(
+                    f"hw_func {fn_name!r}: interface port {name!r} is "
+                    f"{type_text(arg_dims, arg_half)} as an argument but "
+                    f"{type_text(ret_dims, ret_half)} as a return field; both "
+                    "halves of an array port have the same dimensions."
+                )
+            continue
+        ((present_side, (_dims, present_half)),) = sides.items()
+        iface = getattr(present_half, "_pypeline_interface", None)
+        derived = getattr(iface, "_pypeline_iface_derived", {})
         if derived.get("fwd") is None or derived.get("fb") is None:
             continue  # one-directional interface: a single half is complete
-        if (e["fwd"] is None) == (e["fb"] is None):
-            continue  # both halves present (or, wrongly, both on one side)
-        present_role = "fwd" if e["fwd"] is not None else "fb"
-        present_side = e[present_role]
         # the missing half travels the opposite way, so it sits on the other side
         where = "return field" if present_side == "arg" else "argument"
-        present_word = "feedforward" if present_role == "fwd" else "reverse"
-        missing_word = "reverse" if present_role == "fwd" else "feedforward"
-        iname = getattr(e["iface"], "__name__", repr(e["iface"]))
+        present_word = role_word(present_half)
+        missing_word = "reverse" if present_word == "feedforward" else "feedforward"
+        iname = getattr(iface, "__name__", repr(iface))
         raise InterfacePortError(
-            f"hw_func {getattr(fn, '__qualname__', fn)!r}: interface port {name!r} "
+            f"hw_func {fn_name!r}: interface port {name!r} "
             f"(interface {iname}) declares only its {present_word} half; add its "
-            f"{missing_word} half as a {where} named {name!r}. If {name!r} is "
+            f"{missing_word} half as {'an' if where == 'argument' else 'a'} "
+            f"{where} named {name!r}. If {name!r} is "
             "meant to be an intentional valid-only / data-only signal, build it "
             "as a genuinely one-directional type instead (e.g. "
             "stream.make_stream_t(...) / axi.make_axis_t(...))."

@@ -79,7 +79,7 @@ def buffer_len(in_n: int, out_n: int) -> int:
     return in_n + out_n - 1
 
 
-def counter_t(in_n: int, out_n: int):
+def make_counter_t(in_n: int, out_n: int):
     """Fill-count type: wide enough to hold buffer_len(in_n, out_n) itself.
 
     Sized from the actual buffer length rather than a fixed width -- the old

@@ -16,9 +16,9 @@ selected from another call's returned struct; pass_main returns another
 call's struct whole; ctor_main passes a struct built inline as an argument;
 sum_main passes two fields of one call's result to another call. link_tx_main and link_rx_main share a Wire of the
 interface itself (its wire_t), ready flowing back; nest_tx_main and
-nest_rx_main share a Wire of an interface whose field nests it (nest.chan),
+nest_rx_main share a Wire of an interface whose field nests it (nest_link_if.chan_if),
 the nested ready flowing back from nest_sink, whose port holds both halves of
-that interface (so the page describes its .fb_t, which holds chan too);
+that interface (so the page describes its .fb_t, which holds chan_if too);
 pair_tx_main and
 pair_rx_main each write one field of a plain struct Wire and read the other.
 pins_main, an I/O @wires MAIN, packs Input pins into one stream wire and
@@ -64,7 +64,7 @@ class chan_if_t(NamedTuple):
 # A field that is itself an interface: its wire_t field holds both halves
 @interface
 class nest_if_t(NamedTuple):
-    chan: chan_if_t
+    chan_if: chan_if_t
 
 
 @struct
@@ -231,30 +231,30 @@ def ctor_main(x: uint8_t) -> uint8_t:
     return first_of(pair_t(x, x + 1))
 
 
-link: Wire[chan_if_t]  # link_tx_main -> link_rx_main, ready back
+link_if: Wire[chan_if_t]  # link_tx_main -> link_rx_main, ready back
 
 
 @MAIN
 def link_tx_main(d: uint16_t) -> uint1_t:
-    link.data = d + 1
-    link.valid = 1
-    return link.ready
+    link_if.data = d + 1
+    link_if.valid = 1
+    return link_if.ready
 
 
 @MAIN
 def link_rx_main() -> uint16_t:
-    link.ready = 1
-    return link.data + 1
+    link_if.ready = 1
+    return link_if.data + 1
 
 
-nest: Wire[nest_if_t]  # nest_tx_main -> nest_rx_main, nest.chan.ready back
+nest_link_if: Wire[nest_if_t]  # nest_tx_main -> nest_rx_main, .chan_if.ready back
 
 
 @MAIN
 def nest_tx_main(d: uint16_t) -> uint1_t:
-    nest.chan.data = d + 1
-    nest.chan.valid = 1
-    return nest.chan.ready
+    nest_link_if.chan_if.data = d + 1
+    nest_link_if.chan_if.valid = 1
+    return nest_link_if.chan_if.ready
 
 
 @struct
@@ -266,13 +266,21 @@ class nest_sink_out_t(NamedTuple):
 @hw_func
 def nest_sink(nest_if: nest_if_t.fwd_t) -> nest_sink_out_t:
     """Takes every word: the nested channel is always ready."""
-    return nest_sink_out_t(nest_if_t.fb_t(chan=chan_if_t.fb_t(ready=1)), nest_if.chan.data)
+    return nest_sink_out_t(
+        nest_if_t.fb_t(chan_if=chan_if_t.fb_t(ready=1)), nest_if.chan_if.data
+    )
 
 
 @MAIN
 def nest_rx_main() -> uint16_t:
-    s = nest_sink(nest_if_t.fwd_t(chan=chan_if_t.fwd_t(nest.chan.data, nest.chan.valid)))
-    nest.chan.ready = s.nest_if.chan.ready
+    s = nest_sink(
+        nest_if_t.fwd_t(
+            chan_if=chan_if_t.fwd_t(
+                nest_link_if.chan_if.data, nest_link_if.chan_if.valid
+            )
+        )
+    )
+    nest_link_if.chan_if.ready = s.nest_if.chan_if.ready
     return s.data + 1
 
 

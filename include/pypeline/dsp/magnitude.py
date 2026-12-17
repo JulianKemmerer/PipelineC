@@ -8,8 +8,8 @@ in a valid/ready stream.
 
 from pypeline import (
     NamedTuple,
-    auto_pipeline_with_io_regs,
     hw_func,
+    make_auto_pipeline_with_io_regs,
     struct,
     uint1_t,
 )
@@ -138,7 +138,7 @@ def make_magnitude(
             rv.valid = x.valid
             return rv
 
-        magnitude_core_ap = auto_pipeline_with_io_regs(
+        magnitude_core_ap = make_auto_pipeline_with_io_regs(
             magnitude_core_stream,
             has_input_reg=True,
             has_output_reg=True,

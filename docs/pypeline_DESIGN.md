@@ -1208,7 +1208,8 @@ FIFO"), `main_suffix` (`_INST` / `_FIFO`), `stem` (the generated MAIN's local na
   `ret_t`, `interface`, `is_input`, `whole_return`), arguments first in signature order,
   then return fields. An argument is an input port. An interface half
   (`_interface_half_of`) pairs with the return field of the same name holding the other
-  half; the port is an input when its argument is the `.fwd_t` half (with no argument,
+  half (`_is_other_half`, by type name, as at decoration); the port is an input when its
+  argument is the `.fwd_t` half (with no argument,
   when its field is `.fb_t`). A return value with at least one interface-half field is a
   port bundle: each field is a port, a plain field an output port of its own. Any other
   return value is the one output port `out`. `fail(why)` is called for an argument
@@ -1235,10 +1236,10 @@ FIFO"), `main_suffix` (`_INST` / `_FIFO`), `stem` (the generated MAIN's local na
   type). A field that is itself an interface half (`_nested_interface_half`) is built by
   its own constructor, `<stem>_<port>_<field path>_arg_t(...)`, and an array of them by
   a list literal of element constructors:
-  `bus_if=inst_bus_if_arg_t(wr_req=inst_bus_if_wr_req_arg_t(stream=W.bus_if.wr_req.stream), chans=[...])`.
+  `bus_if=inst_bus_if_arg_t(wr_req_if=inst_bus_if_wr_req_if_arg_t(stream=W.bus_if.wr_req_if.stream), chans_if=[...])`.
   Then the returned halves drive the wire: an interface port's leaf by leaf
   (`_interface_half_leaves`: each plain field, recursing into nested halves and each
-  element of an array of them, `W.bus_if.chans[0].ready = ...`), so the instance drives
+  element of an array of them, `W.bus_if.chans_if[0].ready = ...`), so the instance drives
   only the leaves that travel its way, and a bundle's plain field and the whole return
   value as wholes. A port that nests no interface reads and drives exactly one field
   level. With no output port the call is a bare statement. It
@@ -1577,7 +1578,7 @@ and no-sweep builds enforce constraints is in
 [`AUTO_PIPELINE_DESIGN.md`](AUTO_PIPELINE_DESIGN.md#6-constrained-auto_pipeline-regions-latency--start_latency--max_latency).
 
 The helper
-`auto_pipeline_with_io_regs(func, has_input_reg, has_output_reg, *, latency=None, start_latency=None, max_latency=None, name=None)`
+`make_auto_pipeline_with_io_regs(func, has_input_reg, has_output_reg, *, latency=None, start_latency=None, max_latency=None, name=None)`
 wraps `AUTO_PIPELINE(func, latency=, start_latency=, max_latency=, name=)` with optional
 unconditional `Reg[T]` boundary registers. It returns the wrapped callable with
 `.return_t` and `.auto_pipeline` metadata, so library code can read

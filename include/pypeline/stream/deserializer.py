@@ -73,7 +73,7 @@ from stream.serdes_common import (
     check_choice,
     check_padding,
     check_sizes,
-    counter_t,
+    make_counter_t,
 )
 from stream import make_stream_interface
 
@@ -139,7 +139,7 @@ def make_deserializer(
 
     buf_n = buffer_len(in_n, out_n)
     buf_t = make_array_t(elem_t, buf_n)
-    count_t = counter_t(in_n, out_n)
+    count_t = make_counter_t(in_n, out_n)
     packed = align == "packed"
     # How far a completed value can leave the buffer filled, in packed mode.
     max_values_held = buf_n // out_n

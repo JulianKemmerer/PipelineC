@@ -693,7 +693,7 @@ arguments:
   `make_moving_avg` and `make_magnitude`.
 
 They pass the arguments unchanged into that core's tag through
-`pypeline.auto_pipeline_with_io_regs`, so the core becomes an ordinary constrained
+`pypeline.make_auto_pipeline_with_io_regs`, so the core becomes an ordinary constrained
 region. Its boundary registers stay outside the count. A stream wrapper exposes no
 `.latency` of its own, since valid/ready is not a fixed latency. It sizes its FIFO from the
 core tag's `.latency`. That is S during a sweep build's bootstrap with

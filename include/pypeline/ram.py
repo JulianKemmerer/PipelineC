@@ -413,7 +413,7 @@ def ram_port_payload_fields(cfg, kind):
     return req, resp
 
 
-def ram_make_struct(name, fields):
+def make_ram_struct(name, fields):
     """An @struct built from a field list (the RAM's field sets depend on the
     port kinds, so they cannot be written as class bodies)."""
     return struct(NamedTuple(name, fields))
@@ -659,7 +659,7 @@ def _bind_args(names, args, kwargs):
 _MISSING = object()
 
 
-def ram_model_class(cfg, handshake, port_out_types, out_t, resp_stream_types=None):
+def make_ram_model_class(cfg, handshake, port_out_types, out_t, resp_stream_types=None):
     """The @sim_model class for one RAM configuration: cycle-exact against
     ram_vhdl_text(cfg, handshake).
 
@@ -883,15 +883,15 @@ def make_ram(
     for kind in cfg.ports:
         req_fields, resp_fields = ram_port_payload_fields(cfg, kind)
         in_ts.append(
-            ram_make_struct(f"ram_{kind}_in_t", req_fields + [("valid", uint1_t)])
+            make_ram_struct(f"ram_{kind}_in_t", req_fields + [("valid", uint1_t)])
         )
         out_fields = [f for f in resp_fields if f[0] != "rd_data"] + [
             ("valid", uint1_t)
         ]
         if kind != "w":
             out_fields.append(("rd_data", cfg.elem_t))
-        out_ts.append(ram_make_struct(f"ram_{kind}_out_t", out_fields))
-    ram_out_t = ram_make_struct(
+        out_ts.append(make_ram_struct(f"ram_{kind}_out_t", out_fields))
+    ram_out_t = make_ram_struct(
         "ram_out_t", [(f"p{i}", t) for i, t in enumerate(out_ts)]
     )
 
@@ -916,7 +916,7 @@ def make_ram(
     # 64K-entry list, or a numpy array whose repr truncates).
     init = cfg.init_desc  # noqa: F841
     ram = _exec_generated_func(func_name, src, ns, folder=RAM_GENERATED_FOLDER)
-    sim_model(ram)(ram_model_class(cfg, False, out_ts, ram_out_t))
+    sim_model(ram)(make_ram_model_class(cfg, False, out_ts, ram_out_t))
 
     ram.elem_t = cfg.elem_t
     ram.size = cfg.size
@@ -1207,9 +1207,9 @@ def _auto_pipeline_ram_vhdl(cfg, plan):
     return "\n".join(decl) + "\nbegin\n" + "\n".join(body) + "\n"
 
 
-def _auto_pipeline_ram_model(cfg, plan, out_ts, out_t):
+def _make_auto_pipeline_ram_model(cfg, plan, out_ts, out_t):
     # Equal-depth bank paths are equivalent to this shared logical memory.
-    base = ram_model_class(cfg, False, out_ts, out_t)
+    base = make_ram_model_class(cfg, False, out_ts, out_t)
 
     class AutoPipelineRamModel(base):
         def __init__(self):
@@ -1334,16 +1334,16 @@ def make_auto_pipeline_ram(
     in_ts, out_ts = [], []
     for kind in cfg.ports:
         req, resp = ram_port_payload_fields(cfg, kind)
-        in_ts.append(ram_make_struct(f"ram_{kind}_in_t", req + [("valid", py.uint1_t)]))
+        in_ts.append(make_ram_struct(f"ram_{kind}_in_t", req + [("valid", py.uint1_t)]))
         out_ts.append(
-            ram_make_struct(
+            make_ram_struct(
                 f"ram_{kind}_out_t",
                 [f for f in resp if f[0] != "rd_data"]
                 + [("valid", py.uint1_t)]
                 + ([("rd_data", elem_t)] if kind != "w" else []),
             )
         )
-    out_t = ram_make_struct("ram_out_t", [(f"p{i}", t) for i, t in enumerate(out_ts)])
+    out_t = make_ram_struct("ram_out_t", [(f"p{i}", t) for i, t in enumerate(out_ts)])
     name = f"auto_pipeline_ram_h{key[:12]}_p{plan.fingerprint}"
     params = ", ".join(f"p{i}: P{i}_IN_T" for i in range(len(in_ts)))
     source = (
@@ -1365,7 +1365,7 @@ def make_auto_pipeline_ram(
         params=(("implementation", plan.fingerprint),) + ram._pypeline_name_info.params,
     )
     ram._pypeline_name_info = py._inspect.unwrap(ram)._pypeline_name_info = info
-    py.sim_model(ram)(_auto_pipeline_ram_model(cfg, plan, out_ts, out_t))
+    py.sim_model(ram)(_make_auto_pipeline_ram_model(cfg, plan, out_ts, out_t))
     ram._auto_pipeline_ram = dict(key=key, plan=plan, options=options)
     for attr in (
         "elem_t",

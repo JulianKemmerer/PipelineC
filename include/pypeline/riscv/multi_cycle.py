@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from typing import NamedTuple
 
 from pypeline import *
-from pypeline import auto_pipeline_with_io_regs
+from pypeline import make_auto_pipeline_with_io_regs
 
 from cpu.mem_map import (
     make_mem_map_stream,
@@ -27,6 +27,7 @@ from riscv.rv32i import decoded_t, execute_shared_units
 from riscv.stage_logic import make_rv32i_stage_logic
 from riscv.traps import make_trap_unit
 from stream import make_stream_interface, make_stream_t
+from stream.skid_buffer import make_skid_buffer
 from stream.stream_ram import make_stream_ram
 
 
@@ -174,8 +175,9 @@ def make_pipelined_unit(func, latency, output_reg=False):
     output_reg. A result comes latency + output_reg cycles after its request is
     accepted, or in the same cycle when both are 0. The request port is ready while no
     request is in flight. A result the response port doesn't take in its cycle waits in
-    a one-entry buffer, since the AUTO_PIPELINE can't stall (#122). A core that keeps
-    the response port ready builds no buffer: it is constant, and synthesis removes it.
+    a one-entry buffer, a reverse-mode skid buffer, since the AUTO_PIPELINE can't stall
+    (#122). A core that keeps the response port ready builds no buffer: it is constant,
+    and synthesis removes it.
     The caller's reset_registers="all" resets the registers.
 
     See docs/pypeline_guide.md#boundary-registers-around-an-auto_pipelined-call
@@ -193,9 +195,11 @@ def make_pipelined_unit(func, latency, output_reg=False):
     def func_stream(x: in_plain_t) -> out_plain_t:
         return out_plain_t(data=func(x.data), valid=x.valid)
 
-    pipeline = auto_pipeline_with_io_regs(
+    pipeline = make_auto_pipeline_with_io_regs(
         func_stream, False, output_reg, latency=latency
     )
+    # The one-entry buffer: a result the response port didn't take.
+    result_buffer = make_skid_buffer(resp_if_t, mode="reverse")
 
     @struct
     class pipelined_unit_out_t(NamedTuple):
@@ -209,25 +213,17 @@ def make_pipelined_unit(func, latency, output_reg=False):
         # A request is in flight from its acceptance until its result is taken: an
         # in-flight count that counts to 1.
         busy: Reg[uint1_t]
-        # The one-entry buffer: a result the response port didn't take.
-        held: Reg[out_type]
-        holding: Reg[uint1_t]
         rv: pipelined_unit_out_t
         rv.req_if.ready = ~busy
         accepted = req_if.stream.valid & rv.req_if.ready
         result = pipeline(in_plain_t(req_if.stream.data, accepted))
-        rv.resp_if.stream.data = result.data
-        if holding:
-            rv.resp_if.stream.data = held
-        rv.resp_if.stream.valid = result.valid | holding
+        # The buffer is empty when a result arrives: the request before was taken
+        # before this one was accepted.
+        buffered = result_buffer(resp_if_t.fwd_t(result), resp_if)
+        rv.resp_if = buffered.stream_out_if
         taken = rv.resp_if.stream.valid & resp_if.ready
 
-        # Keep an untaken result. Release the buffer and the request when it is taken.
-        if result.valid & ~resp_if.ready:
-            held = result.data
-            holding = 1
-        elif taken:
-            holding = 0
+        # Release the request when its result is taken.
         if accepted:
             busy = 1
         if taken:

@@ -178,12 +178,15 @@ def make_skid_buffer(data_t_or_if_t, mode: str = "full"):
                 outw = skid
             o.stream_out_if.stream = outw
 
-            if outw.valid & stream_out_if.ready:
-                skid.valid = 0
-            elif stream_in_if.stream.valid & o.stream_in_if.ready:
-                # Stalled downstream, but ready was already asserted upstream --
-                # catch the beat that was accepted anyway. This is the "skid".
+            # Stalled downstream, but ready was already asserted upstream --
+            # catch the beat that was accepted anyway. This is the "skid". The
+            # condition names the stall itself, so with a consumer that is
+            # always ready it is constant 0 and synthesis removes the slot.
+            if stream_in_if.stream.valid & o.stream_in_if.ready & ~stream_out_if.ready:
                 skid = stream_in_if.stream
+            elif stream_out_if.ready:
+                # The presented beat is taken: the slot's, if it holds one.
+                skid.valid = 0
 
             return o
 

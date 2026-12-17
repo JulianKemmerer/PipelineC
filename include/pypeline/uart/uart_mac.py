@@ -71,7 +71,7 @@ def uart_clks_per_bit(clock_mhz, baud=115200):
     return int(clock_mhz * 1e6 / baud)
 
 
-def _clock_counter_type(clks_per_bit):
+def _make_clock_counter_t(clks_per_bit):
     if type(clks_per_bit) is not int or clks_per_bit < _MIN_CLKS_PER_BIT:
         raise ValueError(f"clks_per_bit must be an integer >= {_MIN_CLKS_PER_BIT}")
     return make_uint_t((clks_per_bit - 1).bit_length())
@@ -79,7 +79,7 @@ def _clock_counter_type(clks_per_bit):
 
 def make_uart_tx_mac(clks_per_bit):
     """Accept one byte when ready and transmit start, eight data bits, and stop."""
-    clk_count_t = _clock_counter_type(clks_per_bit)
+    clk_count_t = _make_clock_counter_t(clks_per_bit)
 
     @hw_func
     def uart_tx_mac(in_stream_if: _stream_if_t.fwd_t) -> uart_tx_mac_t:
@@ -127,7 +127,7 @@ def make_uart_tx_mac(clks_per_bit):
 
 def make_uart_rx_mac(clks_per_bit):
     """Pulse valid once per byte and flag a byte that the consumer cannot accept."""
-    clk_count_t = _clock_counter_type(clks_per_bit)
+    clk_count_t = _make_clock_counter_t(clks_per_bit)
     # Count the first low sample as clock one of the start bit. With divisor
     # two, that sample enters RX_RECEIVE and the first data sample is two
     # clocks later, on the first clock of the data bit.

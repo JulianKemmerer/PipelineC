@@ -138,9 +138,13 @@ def test_feedback_data_is_left_out():
         wires = _drawn(view)["wires"]
         assert not [w for w in wires if "ready" in w], (view, wires)
     # A field nesting an interface is no feedback field: its forward data is drawn
-    assert "nest.chan.data" in _drawn("nest_rx_main")["wires"], _drawn("nest_rx_main")
+    assert "nest_link_if.chan_if.data" in _drawn("nest_rx_main")["wires"], _drawn(
+        "nest_rx_main"
+    )
     # link_rx_main only writes ready: its write stub goes with it
-    assert _drawn("link_rx_main")["blocks"].count("link") == 1, _drawn("link_rx_main")
+    assert _drawn("link_rx_main")["blocks"].count("link_if") == 1, _drawn(
+        "link_rx_main"
+    )
     assert not [w for w in _drawn("design")["wires"] if "ready" in w], _drawn("design")
 
 

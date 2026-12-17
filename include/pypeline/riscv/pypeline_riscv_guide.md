@@ -240,7 +240,8 @@ holds one request at a time:
 - `make_pipelined_unit(func, latency, output_reg)` runs a one-argument hardware function
   in an `AUTO_PIPELINE` of `latency` registers, then an optional output register. Its
   request port is ready while no request is in flight. A result the response port
-  doesn't take waits in a one-entry buffer, since the `AUTO_PIPELINE` can't stall
+  doesn't take waits in a one-entry buffer, a reverse-mode
+  [skid buffer](../stream/skid_buffer.py), since the `AUTO_PIPELINE` can't stall
   ([#122](../../../docs/issues_inventory.md#issue-122)).
 - `make_data_memory` passes a request to the data RAM or to the device port by its
   address, and returns the response from where the request went.
@@ -757,7 +758,7 @@ fw = firmware.build([source], layout, mem_map=mm)
 The map places devices in the next aligned space in MMIO unless you provide
 a `base=` address. A custom device needs a `size=` in bytes, or it can
 provide `base` and `size` attributes as the tohost device does.
-Names are C identifiers, unique ignoring case. Device names used as port
+Names are unique C identifiers. Device names used as port
 fields must also be valid public Python field names. The map checks window
 bounds, alignment and overlap. Inspect a built map with
 `mem_map.devices[name].base`, `.size`, `mem_map.inputs_t`, and
@@ -773,7 +774,9 @@ other devices see the address with no byte enables.
 | `handshake_mm_write=T` | Wait for valid to clear, write the data, then set valid | Drives the stream's `fwd_t`, receives its `fb_t`, and clears valid on acceptance |
 | `handshake_mm_read=T` | Wait for valid to set, read the data, then clear valid | Receives the stream's `fwd_t`, drives its `fb_t`, and captures the data when empty |
 
-A handshake device's `mem_map_outputs` field is the stream half it drives,
+A handshake device's field is named like a port, the device's name plus
+`_if` (`fifo_in_if` for `fifo_in`), and must not match another device's
+field. Its `mem_map_outputs` field is the stream half it drives,
 and its `mem_map_inputs` field takes the half that comes back. For
 `handshake_mm_write`, the output is a `fwd_t` for a FIFO's `in_stream_if`
 argument, and the input is the `fb_t` the FIFO returns as `in_stream_if`.
@@ -781,8 +784,10 @@ For `handshake_mm_read`, the output is an `fb_t` for the FIFO's
 `out_stream_if` argument, and the input is the `fwd_t` it returns. The
 example uses one `Wire[stream_if_t]` per FIFO port in
 [`fifo_loopback_device.py`](../../../examples/pypeline/riscv/fifo_loopback/hardware/fifo_loopback_device.py).
-The sender drives `.stream` and the receiver drives `.ready`. Each MAIN
-casts the value it reads to the corresponding port half.
+The sender drives `.stream` and the receiver drives `.ready`. The SoC copies
+each between a wire and the map's fields
+(`mem_map_inputs.fifo_in_if.ready = fifo_loopback.in_if.ready`), and the
+device's MAIN wraps each into a port half where it meets the FIFO.
 
 Each handshake register holds one transfer. The CPU's addressed byte lanes win when it writes
 the valid flag in the same cycle the device updates it. The flag is one bit in hardware:

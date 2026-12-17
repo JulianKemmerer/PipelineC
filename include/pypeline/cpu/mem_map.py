@@ -207,6 +207,15 @@ class MappedDevice(NamedTuple):
         return self.kind in ("handshake_mm_write", "handshake_mm_read")
 
 
+def design_port_name(name, dev):
+    """The field of the map's inputs and outputs structs for device `name`.
+
+    A handshake device's field holds one half of its stream port, so it is
+    named like a port, `<name>_if`; any other device's field is `name`.
+    """
+    return name + "_if" if dev.stream_device else name
+
+
 class MemoryMap:
     """Place devices inside an AddressMap's MMIO window."""
 
@@ -281,14 +290,13 @@ class MemoryMap:
         """
         if self._frozen:
             raise ValueError(f"cannot add {name!r} to a built memory map")
-        folded = name.lower() if isinstance(name, str) else ""
         if (
-            not folded
+            not isinstance(name, str)
             or not is_c_identifier(name)
-            or folded in ("rsp", "halt", "mem_map_inputs", "mem_map_outputs")
+            or name in ("rsp", "halt", "mem_map_inputs", "mem_map_outputs")
         ):
             raise ValueError(f"invalid memory map device name {name!r}")
-        if folded in (n.lower() for n in self._devices):
+        if name in self._devices:
             raise ValueError(f"duplicate memory map device name {name!r}")
         kinds = {
             "device": device,
@@ -362,7 +370,7 @@ class MemoryMap:
         inputs_t, outputs_t, has_halt = device_ports(name, device)
         if inputs_t is not None or outputs_t is not None:
             check_field_name(name)
-        self._devices[name] = MappedDevice(
+        entry = MappedDevice(
             base=base,
             size=size,
             alignment=alignment,
@@ -373,6 +381,16 @@ class MemoryMap:
             has_halt=has_halt,
             kind=kind,
         )
+        # A handshake device's field is <name>_if, which another device can be
+        # named.
+        port = design_port_name(name, entry)
+        for other, dev in self._devices.items():
+            if design_port_name(other, dev) == port:
+                raise ValueError(
+                    f"{name}: its field {port!r} of the map's inputs and outputs "
+                    f"has the name of device {other!r}'s field"
+                )
+        self._devices[name] = entry
 
     def _next_base(self, size, alignment):
         base = self.layout.mmio_base
@@ -697,19 +715,22 @@ def make_mem_map(devices):
     The function decodes each device's window, passes the request to the
     device it hits and an idle request to the rest, takes the response from
     the hit device and ORs the halt requests. Handshake devices exchange a
-    bare stream half with the design: the map unwraps it from their records.
+    bare stream half with the design, in a field named like a port
+    (design_port_name): the map unwraps it from their records.
     """
 
     def port_type(t, dev):
         return t.__annotations__["stream_if"] if dev.stream_device else t
 
+    # Each device's field of the inputs and outputs structs.
+    port_fields = {name: design_port_name(name, dev) for name, dev in devices}
     input_fields = [
-        (name, port_type(dev.inputs_t, dev))
+        (port_fields[name], port_type(dev.inputs_t, dev))
         for name, dev in devices
         if dev.inputs_t is not None
     ]
     output_fields = [
-        (name, port_type(dev.outputs_t, dev))
+        (port_fields[name], port_type(dev.outputs_t, dev))
         for name, dev in devices
         if dev.outputs_t is not None
     ]
@@ -754,6 +775,7 @@ def make_mem_map(devices):
         results: results_t
         for name, dev in devices:
             result_field = result_fields[name]
+            port = port_fields[name]
             hit: uint1_t = 0
             if active:
                 hit = address_in_range(req.addr, dev.base, last=dev.base + dev.size - 1)
@@ -765,10 +787,10 @@ def make_mem_map(devices):
                 results[result_field] = dev.hardware(request)
             elif dev.stream_device:
                 results[result_field] = dev.hardware(
-                    request, dev.inputs_t(mem_map_inputs[name])
+                    request, dev.inputs_t(mem_map_inputs[port])
                 )
             else:
-                results[result_field] = dev.hardware(request, mem_map_inputs[name])
+                results[result_field] = dev.hardware(request, mem_map_inputs[port])
 
             if hit:
                 rv.rsp.addr_is_mapped = results[result_field].rsp.addr_is_mapped
@@ -778,9 +800,9 @@ def make_mem_map(devices):
                 rv.halt = rv.halt | results[result_field].halt
             if dev.outputs_t is not None:
                 if dev.stream_device:
-                    rv.mem_map_outputs[name] = results[result_field].outputs.stream_if
+                    rv.mem_map_outputs[port] = results[result_field].outputs.stream_if
                 else:
-                    rv.mem_map_outputs[name] = results[result_field].outputs
+                    rv.mem_map_outputs[port] = results[result_field].outputs
         return rv
 
     mem_map.inputs_t = inputs_t
@@ -837,7 +859,8 @@ def make_mem_map_stream(mem_map):
 
         # Read the held response before updating the registers.
         rv.req_if.ready = ~resp_valid
-        rv.resp_if.stream = mem_map_resp_if_t.stream_t(resp, resp_valid)
+        rv.resp_if.stream.data = resp
+        rv.resp_if.stream.valid = resp_valid
         accepted = req_if.stream.valid & rv.req_if.ready
 
         # Keep devices running every cycle and pass byte enables only on acceptance.

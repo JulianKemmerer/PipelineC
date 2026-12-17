@@ -6,7 +6,7 @@ call that produces it.
 The wiring rule (docs/pypeline_guide.md, "Interface functions: write feedforward, get
 the reverse wired") carries every value used before its source through a generated
 Feedback[T]. make_hw_func_from_interface_func does that for interface ports, but it
-copies a plain argument's text unchanged: here `adder(x, delay.last)` comes before
+copies a plain argument's text unchanged: here `adder(in_if, delay.last)` comes before
 `delay = ...`. The build succeeds, and the generated function fails where it is
 first used: native simulation stops with an UnboundLocalError on `delay`, and
 elaboration with "Unknown reference base 'delay'".
@@ -64,8 +64,8 @@ def delay_line(in_if: chan_if_t.fwd_t, out_if: chan_if_t.fb_t) -> delay_line_out
     return rv
 
 
-def running_sum(x: chan_if_t) -> chan_if_t:
-    total = adder(x, delay.last)  # a plain value from the call below
+def running_sum(in_if: chan_if_t) -> chan_if_t:
+    total = adder(in_if, delay.last)  # a plain value from the call below
     delay = delay_line(total.out_if)
     return delay.out_if
 

@@ -124,6 +124,19 @@ def test_interface_ports():
     # A one-directional interface port has no returned half
     (x_if, out) = Inst[take].ports
     assert x_if.is_input and x_if.ret_t is None and out.name == "out"
+    # Halves pair by type name: two make_stream_interface calls with one payload
+    twin_if_t = make_stream_interface(uint8_t)
+
+    @struct
+    class twin_t(NamedTuple):
+        x_if: twin_if_t.fb_t
+
+    @hw_func
+    def twin(x_if: stream_if_t.fwd_t) -> twin_t:
+        o: twin_t
+        return o
+
+    assert _ports(Inst[twin]) == [("x_if", True, True)]
     # Different hardware, different types; the same factory call, the same names
     names = {
         Inst[make_skid_buffer(t)].inner_ctype._pypeline_ctype_name

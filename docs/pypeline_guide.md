@@ -2660,7 +2660,7 @@ the function.
 |---|---|---|
 | argument `a` | `alu0.a` | your functions |
 | the return value | `alu0.out` | the instance |
-| an [interface port](#bidirectional-ports-interface) `x_if`: a `.fwd_t` or `.fb_t` argument plus the return field of the same name | `alu0.x_if`, one field holding both halves (`.stream` and `.ready` for a stream; a field that is itself an interface holds both of its halves too, `alu0.x_if.wr_req.ready`) | an input port: your functions drive the feedforward half and the instance the reverse half (`.ready`), leaf by leaf through nested interfaces; an output port the other way round |
+| an [interface port](#bidirectional-ports-interface) `x_if`: a `.fwd_t` or `.fb_t` argument plus the return field of the same name | `alu0.x_if`, one field holding both halves (`.stream` and `.ready` for a stream; a field that is itself an interface holds both of its halves too, `alu0.x_if.wr_req_if.ready`) | an input port: your functions drive the feedforward half and the instance the reverse half (`.ready`), leaf by leaf through nested interfaces; an output port the other way round |
 | a plain field of a returned port bundle, such as an `idle` flag next to stream ports | `alu0.idle` | the instance |
 
 A stream module is an instance with its stream ports as fields:
@@ -3090,7 +3090,7 @@ around the call count separately. `func` must be a `@hw_func`. In simulation, `M
 runs `func(x)` delayed by `.latency` cycles, so with `.latency` 0 it behaves as an untagged
 call.
 
-`auto_pipeline_with_io_regs(func, has_input_reg, has_output_reg)` builds the tag with an
+`make_auto_pipeline_with_io_regs(func, has_input_reg, has_output_reg)` builds the tag with an
 optional register before and after the call, and returns a function to call in its
 place. Its `.auto_pipeline` is the tag, whose `.latency` leaves out those two registers.
 It takes the tag's latency arguments and `name=`, described below.
@@ -3798,13 +3798,17 @@ bus_if_t.fb_t      # reverse half: {credit, halt}, with the Feedback fields' inn
 bus_if_t.stream_t  # stream-shaped interfaces only: the plain {data, valid} (else None)
 ```
 
-Messages and generated VHDL name the halves `bus_if_fwd_t` and `bus_if_fb_t`. Write
-`bus_if_t.fwd_t` at each use instead of binding it to a shorter name: an alias looks like
-a plain struct, to readers and to the compiler, and loses the pairing.
+Messages and generated VHDL name the halves `bus_if_fwd_t` and `bus_if_fb_t`. An alias
+of a half (`bus_fwd_t = bus_if_t.fwd_t`, or a factory's `.in_fwd_t`) is the same type:
+it pairs as a port, and is
+[refused where a half is](#where-fwd_tfb_t-may-appear--and-where-it-may-not).
 
 **Naming convention.** An interface type ends in `_if_t` (`bus_if_t`), and a port, the
 argument or field holding one of its halves, ends in `_if` (`x_if`, `stream_in_if`). A
-lint warns about a paired port whose name doesn't end in `_if`.
+lint warns about a name holding an interface or one of its halves (in an array of any
+depth too) that doesn't end in `_if`: a `@hw_func` argument, a `@struct` field, an
+`@interface` field, an interface function's parameter and a global `Wire`, `Input` or
+`Output` (when the design is elaborated; native simulation doesn't check globals).
 
 ### Ports: two halves under one name
 
@@ -3830,7 +3834,9 @@ def x_to_y(x_if: bus_if_t.fwd_t, y_if: bus_if_t.fb_t) -> x_to_y_t:
 ```
 
 Declaring only one half of a port is an `InterfacePortError` when the function is
-decorated, since a lone half would be wired wrong without notice. A port with no reverse
+decorated, since a lone half would be wired wrong without notice. So are an argument and a
+return field of one name that aren't the two halves of one interface with the same array
+dimensions. A port with no reverse
 direction at all is a plain [valid-only stream](#streams-stream_t) (`make_stream_t`,
 `make_axis_t`), not the `.fwd_t` of an interface with its `.fb_t` left out.
 
@@ -4002,8 +4008,12 @@ def gate(
 
 So not as a local variable (annotated or not), a `Feedback[T]`, a `Reg[T]`, a global
 `Wire[T]`/`Input[T]`/`Output[T]`, or the return value of a plain Python function: each of
-these is an `ElaborationError`. Carry the value as a `.stream_t` (or a `uint1_t` for a
-lone ready or valid) and wrap it at the port:
+these is an `ElaborationError`, for an array of halves of any depth and for an alias of a
+half (a factory's `.in_fwd_t`) too. A copy of a port's half, `x = stream_in_if` or
+`x = inst.out_if`, is such a local: copy its `.stream` or `.ready` instead. So is a call
+that returns a bare half (`-> some_if_t.fwd_t`) bound to a name: return the half as a field
+of a struct instead, or pass the call straight to a port. Carry the value
+as a `.stream_t` (or a `uint1_t` for a lone ready or valid) and wrap it at the port:
 
 ```python
 # Wrong -- ElaborationError
@@ -4037,12 +4047,12 @@ def drive_ready():
     encrypt_pipeline_in_if.ready = ...    # written by another
 ```
 
-An array of an interface works the same way: `chans: Wire[chan_if_t[2]]` is two such
-wires, `chans[0].stream` and `chans[0].ready` and so on, at any number of dimensions.
+An array of an interface works the same way: `chans_if: Wire[chan_if_t[2]]` is two such
+wires, `chans_if[0].stream` and `chans_if[0].ready` and so on, at any number of dimensions.
 So does an interface whose fields are interfaces: each nested field holds both of its
-halves. With `bus_if_t` holding `wr_req: req_if_t` and `chans: req_if_t[2]`, a
-`bus: Wire[bus_if_t]` has `bus.wr_req.stream`, `bus.wr_req.ready`, `bus.chans[1].ready`
-and so on, and each can have its own writer.
+halves. With `bus_if_t` holding `wr_req_if: req_if_t` and `chans_if: req_if_t[2]`, a
+`bus_if: Wire[bus_if_t]` has `bus_if.wr_req_if.stream`, `bus_if.wr_req_if.ready`,
+`bus_if.chans_if[1].ready` and so on, and each can have its own writer.
 
 ### Array ports: fan-out
 
@@ -4658,9 +4668,10 @@ matched by the interface object itself, not just its shape.
 
 Cutting both directions at full throughput takes two slots: one presents a beat
 downstream while the other catches the beat already accepted when the consumer stalls.
-`"bypass"` lets a design parameterize the slice away without an `if` at each call. The
-returned function has `.n_slots`, `.latency`, `.mode`, `.data_t` and the interface
-(`.stream_if_t`, `.fwd_t`, `.fb_t`).
+`"bypass"` lets a design parameterize the slice away without an `if` at each call. A
+`"reverse"` slice whose consumer's `ready` is tied to 1 never loads its slot, and
+synthesis removes it. The returned function has `.n_slots`, `.latency`, `.mode`,
+`.data_t` and the interface (`.stream_if_t`, `.fwd_t`, `.fb_t`).
 
 A `"full"` slice also makes it safe to force a downstream `ready` (say `ready | drain`, to
 empty a serializer): the OR then feeds the slice's registered ready instead of the
@@ -6024,8 +6035,13 @@ and instances are converted to legal VHDL basic identifiers. Leading/trailing
 underscores are normalized, repeated underscores collapse, and reserved words gain a
 suffix. VHDL identifiers are case-insensitive, so choose source names that remain
 distinct after conversion. Pypeline rejects function parameters that would share a
-VHDL port name. A keyword argument uses the exact Python name from the function
-declaration, including when Pypeline renames the port.
+VHDL port name. Not yet rejected ([known issue #456](issues_inventory.md#issue-456)):
+two fields of one struct (a `MemoryMap`'s device names included), or two global `Wire`s,
+that differ only in case, whose VHDL does not analyze; and two locals, fields or global
+`Wire`s that are equal once converted (`x` and `x_`), which become one signal with only
+an "auto-mangled" warning, so the hardware no longer matches native simulation. A
+keyword argument uses the exact Python name from the function declaration, including
+when Pypeline renames the port.
 
 `Input[T]` and `Output[T]` are different: their bare source names become top-level
 ports exactly, without a module prefix or silent normalization, so they must already be

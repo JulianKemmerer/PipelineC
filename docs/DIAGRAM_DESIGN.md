@@ -179,8 +179,8 @@ temporary. `op` lists the op names dispatched to the callee
   list. `_Types.path_role` gives the role of the data at a field path: `fb`
   inside a listed field, else the role of the first type on the way with a role
   of its own (a half, a copy of one, a stream), else the leaf's, so
-  `nest.chan.ready` of a `Wire` of an interface nesting a stream is `fb` and
-  `nest.chan.data` is not.
+  `nest_link_if.chan_if.ready` of a `Wire` of an interface nesting a stream is
+  `fb` and `nest_link_if.chan_if.data` is not.
 
   A half is recognized by its description (`pypeline_name_descriptions`, kind
   `interface_fwd` / `interface_fb`). A generated interface function types each
@@ -506,7 +506,7 @@ as the code names it:
   MAIN (a pin group's edge by the part of the wire its pins share);
 - in a function view, by the variable and fields of its path's last field select
   (`p.second`, `chacha.key_if`, `bcast.axis_out_if[1]`), else of its last assembly
-  (`o.first`, a global wire's field `link.data`), else by its first variable; with
+  (`o.first`, a global wire's field `link_if.data`), else by its first variable; with
   none, by its ends, `source → destination`: the output it comes from (the call and
   the field of its returned struct, `make_pair.first`, an input or register and the
   part taken) and the input it feeds (the callee's argument, `mac_func.data_in_if`,

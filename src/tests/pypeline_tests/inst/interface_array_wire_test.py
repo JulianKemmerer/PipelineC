@@ -18,19 +18,19 @@ from stream import make_stream_interface
 chan_if_t = make_stream_interface(uint8_t)
 
 # One stream interface per producer; the consumer drives each ready.
-chans: Wire[chan_if_t[2]]
+chans_if: Wire[chan_if_t[2]]
 
 
 @MAIN
 def producer0():
-    chans[0].stream.data = 5
-    chans[0].stream.valid = 1
+    chans_if[0].stream.data = 5
+    chans_if[0].stream.valid = 1
 
 
 @MAIN
 def producer1():
-    chans[1].stream.data = 6
-    chans[1].stream.valid = 1
+    chans_if[1].stream.data = 6
+    chans_if[1].stream.valid = 1
 
 
 @MAIN
@@ -38,9 +38,9 @@ def consumer():
     cycle: Reg[uint8_t]
     cycle += 1
     for i in range(2):
-        chans[i].ready = 1
-    total: uint8_t = chans[0].stream.data + chans[1].stream.data
-    sim_print(f"cycle={cycle} total={total} ready0={chans[0].ready}", debug=True)
+        chans_if[i].ready = 1
+    total: uint8_t = chans_if[0].stream.data + chans_if[1].stream.data
+    sim_print(f"cycle={cycle} total={total} ready0={chans_if[0].ready}", debug=True)
     sim_assert(total == 11, "both producers' data arrive")
     if cycle == 3:
         sim_finish()

@@ -18,7 +18,6 @@ from cpu.mem_map import (
     mem_map_stream_resp_t,
 )
 from riscv.tohost import make_tohost_device
-from stream import make_stream_interface
 
 
 @struct
@@ -58,7 +57,6 @@ mm.add("bank", ctrl_regs_t=control_t, status_regs_t=status_t, base=layout.tohost
 mm.add("to_design", handshake_mm_write=uint32_t, base=layout.tohost + 24)
 mem_map = mm.build()
 map_stream = make_mem_map_stream(mem_map)
-word_if_t = make_stream_interface(uint32_t)
 
 # CPU accesses, with the number of extra cycles to hold each response.
 BANK = mem_map.devices["bank"].base
@@ -107,7 +105,7 @@ def stand_in_core():
     inputs: mem_map.inputs_t
     inputs.bank.cycles = cycle
     inputs.tohost.completed = completed
-    inputs.to_design = word_if_t.fb_t(ready=1)
+    inputs.to_design_if.ready = 1
     result = map_stream(
         mem_map_req_if_t.fwd_t(request_stream), mem_map_resp_if_t.fb_t(ready), inputs
     )
@@ -116,7 +114,7 @@ def stand_in_core():
     completed = response.valid & ready
 
     # Sample the design's always-ready sink separately from CPU acknowledgements.
-    word = result.mem_map_outputs.to_design.stream
+    word = result.mem_map_outputs.to_design_if.stream
     if word.valid:
         words_received += 1
         last_word = word.data

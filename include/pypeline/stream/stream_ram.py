@@ -52,9 +52,9 @@ from ram import (
     RAM_GENERATED_FOLDER,
     RamConfig,
     make_auto_pipeline_ram,
+    make_ram_model_class,
+    make_ram_struct,
     ram_exec_globals,
-    ram_make_struct,
-    ram_model_class,
     ram_port_payload_fields,
     ram_vhdl_text,
 )
@@ -121,8 +121,8 @@ def make_stream_ram(
     for kind in cfg.ports:
         if kind not in by_kind:
             req_fields, resp_fields = ram_port_payload_fields(cfg, kind)
-            req_t = ram_make_struct(f"ram_{kind}_req_t", req_fields)
-            resp_t = ram_make_struct(f"ram_{kind}_resp_t", resp_fields)
+            req_t = make_ram_struct(f"ram_{kind}_req_t", req_fields)
+            resp_t = make_ram_struct(f"ram_{kind}_resp_t", resp_fields)
             by_kind[kind] = (
                 req_t,
                 resp_t,
@@ -140,7 +140,7 @@ def make_stream_ram(
     core_fields = []
     for i in range(n):
         core_fields += [(f"p{i}_resp", resp_stream_ts[i]), (f"p{i}_req_ready", uint1_t)]
-    core_out_t = ram_make_struct("stream_ram_core_out_t", core_fields)
+    core_out_t = make_ram_struct("stream_ram_core_out_t", core_fields)
     core_name = _finalize_hw_name(f"stream_ram_core_{cfg.name_fragment}_h{cfg.digest}")
     core_params = ", ".join(
         f"p{i}_req: P{i}_REQ_STREAM_T, p{i}_resp_ready: uint1_t" for i in range(n)
@@ -164,7 +164,7 @@ def make_stream_ram(
     # after the init contents' digest, never the contents (see make_ram).
     init = cfg.init_desc  # noqa: F841
     core = _exec_generated_func(core_name, core_src, core_ns, folder=RAM_GENERATED_FOLDER)
-    sim_model(core)(ram_model_class(cfg, True, None, core_out_t, resp_stream_ts))
+    sim_model(core)(make_ram_model_class(cfg, True, None, core_out_t, resp_stream_ts))
 
     # The interface face.
     out_fields = []
@@ -173,7 +173,7 @@ def make_stream_ram(
             (f"p{i}_resp_if", resp_if_ts[i].fwd_t),
             (f"p{i}_req_if", req_if_ts[i].fb_t),
         ]
-    stream_ram_t = ram_make_struct("stream_ram_t", out_fields)
+    stream_ram_t = make_ram_struct("stream_ram_t", out_fields)
     wrap_name = _finalize_hw_name(f"stream_ram_{cfg.name_fragment}_h{cfg.digest}")
     wrap_params = ", ".join(
         f"p{i}_req_if: P{i}_REQ_FWD_T, p{i}_resp_if: P{i}_RESP_FB_T" for i in range(n)
@@ -263,8 +263,8 @@ def make_stream_auto_pipeline_ram(
     req_ts, resp_ts, req_if_ts, resp_if_ts, fifos = [], [], [], [], []
     for kind in core.ports:
         req, resp = ram_port_payload_fields(core, kind)
-        req_t = ram_make_struct(f"ram_{kind}_req_t", req)
-        resp_t = ram_make_struct(f"ram_{kind}_resp_t", resp)
+        req_t = make_ram_struct(f"ram_{kind}_req_t", req)
+        resp_t = make_ram_struct(f"ram_{kind}_resp_t", resp)
         req_ts.append(req_t)
         resp_ts.append(resp_t)
         req_if_ts.append(make_stream_interface(req_t))
@@ -276,7 +276,7 @@ def make_stream_auto_pipeline_ram(
             (f"p{i}_resp_if", resp_if_ts[i].fwd_t),
             (f"p{i}_req_if", req_if_ts[i].fb_t),
         ]
-    out_t = ram_make_struct("stream_auto_pipeline_ram_t", fields)
+    out_t = make_ram_struct("stream_auto_pipeline_ram_t", fields)
     name = f"stream_auto_pipeline_ram_h{core._auto_pipeline_ram['key'][:12]}_p{core.plan.fingerprint}"
     params = ", ".join(
         f"p{i}_req_if: P{i}_REQ_FWD_T, p{i}_resp_if: P{i}_RESP_FB_T"

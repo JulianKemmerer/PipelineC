@@ -6,7 +6,7 @@ from pypeline import (
     hw_func,
     Reg,
     make_uint_t,
-    auto_pipeline_with_io_regs,
+    make_auto_pipeline_with_io_regs,
     hw_arg_types,
     hw_return_type,
     is_hw_func,
@@ -100,7 +100,7 @@ def make_stream_auto_pipeline(
         rv.valid = x.valid
         return rv
 
-    auto_pipelined_func = auto_pipeline_with_io_regs(
+    auto_pipelined_func = make_auto_pipeline_with_io_regs(
         func_stream,
         has_input_reg=True,
         has_output_reg=True,

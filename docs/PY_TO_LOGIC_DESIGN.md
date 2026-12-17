@@ -1374,7 +1374,7 @@ name) — not the Python alias — to `_add_submodule_instance`, so all referenc
 canonical name when the callable itself is a factory-produced closure (`.<locals>.` in its
 `__qualname__`). Several factories instead take an *ordinary top-level function* as an
 argument and call it internally through their own closure variable — `make_stream_multi_cycle`,
-`make_stream_auto_pipeline`, and `auto_pipeline_with_io_regs` all name that variable `func`:
+`make_stream_auto_pipeline`, and `make_auto_pipeline_with_io_regs` all name that variable `func`:
 
 ```python
 divider_mcp = make_stream_multi_cycle(divider, 16)   # divider: a plain top-level func
@@ -1843,13 +1843,14 @@ types outright — a **hard error**, checked in `_elab_ann_assign` right where t
 branch is detected, before `_inner_ctype_to_str` is even called. A register is internal
 state, never a port, so it never needs (or should imply) `.fwd_t`/`.fb_t`'s port-pairing
 signal; `.stream_t` (or a bare `make_stream_t(...)`) is always the correct type for register
-state that happens to look like stream data. The check unwraps one array dimension first
-(`_array_elem_ctype`, so `Reg[some_if_t.fwd_t[n]]` is caught too), then looks for
-`_pypeline_interface_role` on the (possibly-unwrapped) type — set only by `@interface`'s
-`_derive` on `.fwd_t`/`.fb_t`, deliberately *not* on `.stream_t` even though `.stream_t` also
-carries a `_pypeline_interface` back-reference (so `interface_of()` answers for it) —
-`_pypeline_interface_role` is what distinguishes "a real paired half" from "the plain type
-that happens to know which interface it came from."
+state that happens to look like stream data. The check (`_interface_half_owner`, shared by
+every site below) takes an array's leaf at any depth (`pypeline._nested_interface_half`, so
+`Reg[some_if_t.fwd_t[n][m]]` is caught too), then looks for `_pypeline_interface_role` on it —
+set only by `@interface`'s `_derive` on `.fwd_t`/`.fb_t`, deliberately *not* on `.stream_t` even
+though `.stream_t` also carries a `_pypeline_interface` back-reference (so `interface_of()`
+answers for it) — `_pypeline_interface_role` is what distinguishes "a real paired half" from
+"the plain type that happens to know which interface it came from." An alias of a half (a
+factory's `.in_fwd_t`) is the same class, so it is caught alike.
 
 **`Feedback[T]` is banned the same way, not exempt.** `Feedback[some_if_t.fwd_t]` might look
 legitimate — a `Feedback` wire stands in for a real, forward-referenced port value rather than
@@ -1857,8 +1858,8 @@ internal state — but exempting it would just relocate the same problem: a `Fee
 not itself a port either (nothing else ever binds to it as a port), so allowing the paired
 type there would let `.fwd_t`/`.fb_t` values sit in a named variable across statements —
 exactly what the rest of this restriction exists to prevent. `_elab_ann_assign`'s
-`_FeedbackType` branch runs the identical `_pypeline_interface_role` check (right after
-computing `inner_ctype`'s array-unwrapped element) and raises the same shape of
+`_FeedbackType` branch runs the identical `_pypeline_interface_role` check (on the leaf of
+`inner_ctype` at any array depth) and raises the same shape of
 `ElaborationError` naming `Feedback[uint1_t]` (for a bare ready/valid signal) or
 `Feedback[some_if_t.stream_t]` (for a stream) as the replacement. A design that would
 otherwise declare `foo_ready: Feedback[some_if_t.fb_t]` instead declares
@@ -1904,7 +1905,15 @@ Python constant via `_try_eval_const` and gets cached into `const_env` (the comm
 directly-constructed `.fwd_t`/`.fb_t` value, since its inner fields are themselves usually
 constants), and again in the struct-constructor-call branch that declares a brand-new hardware
 variable, for the same RHS shape when it does *not* fold to a pure constant (e.g. it closes
-over a live wire). Both raise the same `ElaborationError` as the annotated form.
+over a live wire). A third check covers a copy of a half that is already hardware
+(`x = stream_in_if`, `x = inst.out_if`, or `x = f(...)` for an `f` returning a bare half),
+where a new local is declared from the RHS's wire:
+only its C type is known there, so `_is_interface_half_ctype` looks for an `interface_fwd`/
+`interface_fb` kind among the descriptions `_register_struct_recursive` recorded for it
+(`parser_state.pypeline_name_descriptions`), at any array depth. An unpacking temporary
+(`a, b = x_if, y`, marked `pypeline_unpack_temp` by `_elab_unpack_assign`) is skipped there,
+so the error names the target the user wrote. All of them raise the same `ElaborationError`
+as the annotated form (`_interface_half_local_error`).
 
 **A plain (non-hw_func) Python function may not return a `.fwd_t`/`.fb_t` value either**,
 even though nothing stores it in a local *inside that function*. A helper like
@@ -1989,7 +1998,11 @@ That error fires at *composition* (`callee_ports`, reached only when an interfac
 instantiates the module). A complementary, earlier signal lives in `pypeline.py`'s `@hw_func`
 itself: `_check_partial_interface_ports` raises `InterfacePortError` at decoration time for a
 signature that declares one half of a port without the other, catching it even for a module no
-interface function has composed yet -- also a **hard error**, not a warning. The identical shape
+interface function has composed yet -- also a **hard error**, not a warning. It also rejects an
+argument and a return field of one name that don't pair: one half on both sides, halves of two
+interfaces, or array ports of different dimensions. Halves compare by type name
+(`_is_other_half`), so two `make_stream_interface(T)` calls with the same `T` pair, and arrays of
+halves count at any depth (`_nested_interface_half`). The identical shape
 is legitimate for a valid-only stream, but that case does not overlap with the check at all:
 a valid-only signal is built with `make_stream_t`/`axi.make_axis_t` (`dsp/fir.py`'s
 `handshake="valid_only"`, the dwidth chunk helpers), which is a genuinely one-directional plain
@@ -1998,7 +2011,22 @@ struct with no `@interface` and no reverse half to omit, so the check's own
 -- there is no suppressible-warning escape hatch to reach for. Both checks (`callee_ports` here
 and `_check_partial_interface_ports`) also warn -- non-fatally -- when a paired port name doesn't
 end in `_if`, the codebase-wide naming convention for a port that shares a name between an arg
-and a return field.
+and a return field. `pypeline._struct` warns the same for any struct field holding a half: a
+return field, or a field of a struct that carries ports, such as a memory map's inputs.
+`interface()` warns for an `@interface` field holding an interface or a half (in a
+`Feedback[...]`, an array of any depth, or both), and `make_hw_func_from_interface_func` for an
+interface function's interface parameter. `_discover_global_wires` has
+`pypeline.lint_global_interface_name` warn for a global `Wire`, `Input` or `Output` holding a
+whole interface (its `.wire_t` or the `@interface`, or an array of one; a half is an error
+there): it reads the declaration from source, so the warning names the declaration's line
+itself, through the module's warning registry, and a second scan of one loaded module doesn't
+repeat it (a design `PARSE_FILE` executes again for another pass warns again, as its field
+lints do). Native simulation doesn't scan the declarations' source and doesn't lint globals. Each
+name warns once, where it is written: the
+structs an `@interface` derives (its halves and `.wire_t`, stamped
+`_pypeline_named_by_interface` before `struct()` sees them) take their field names from the
+`@interface`, and the module an interface function generates is built with the lint silenced,
+since its port names are the parameters, `@interface` fields and callee ports linted already.
 
 **Array ports (fan-out).** A port may be `T[n]` where `T` is a derived half, paired with the
 other half's `T'[n]` under the same name. Each element is an independent interface: producers
