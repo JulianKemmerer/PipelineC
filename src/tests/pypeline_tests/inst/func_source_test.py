@@ -1,4 +1,4 @@
-"""parse_func_source keeps literals, columns and source lines, and accepts any
+"""parse_func_source keeps literals, columns and source lines, and parses any
 line left of an indented def's body."""
 
 import ast
