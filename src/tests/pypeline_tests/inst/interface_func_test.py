@@ -382,6 +382,8 @@ def test_composition_and_memoization():
     assert int(r.out_port_if.data) == 8 and int(r.s_if.ready) == 1
 
 
+# ruff format would re-indent the docstring's column-0 line.
+# fmt: off
 def test_nested_interface_docstring():
     def nested(s_if: chan_if_t) -> chan_if_t:
         """A nested interface.
@@ -392,6 +394,7 @@ Continued at column zero.
 
     inst = make_hw_func_from_interface_func(nested)
     assert nested.__doc__ in inst.generated_source
+# fmt: on
 
 
 # ── rejections ──

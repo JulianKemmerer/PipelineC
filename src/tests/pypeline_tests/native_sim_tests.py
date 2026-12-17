@@ -1269,14 +1269,15 @@ def get_tests() -> list:
             needs_out_dir=True,
         )
     )
-    # A nested function can contain a string continued at column zero.
+    # #421's docstring form with Reg state: native simulation's Reg rewrite
+    # parses the function, and the register works.
     tests.append(
         Test(
             name="indented_func_string_stateful_native",
             category="native_sim",
             cmd=[
                 PYPELINEC,
-                INST_DIR / "indented_func_string_design.py",
+                INST_DIR / "indented_func_string_test.py",
                 "--sim",
                 "--comb",
                 "--run",
