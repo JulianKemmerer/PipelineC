@@ -506,7 +506,7 @@ def test_ast_meta_src_file_and_line_point_to_true_definition():
     # closure, Logic.ast_meta.src_file/.line must point at the closure's own
     # true defining file/line (used by SYN.GET_OUTPUT_DIRECTORY to place
     # generated VHDL), not the enclosing elaboration context's file or a
-    # dedent-relative line number.
+    # snippet-relative line number.
     import tempfile
 
     import SYN
@@ -523,7 +523,7 @@ def test_ast_meta_src_file_and_line_point_to_true_definition():
     _, expected_line = inspect.getsourcelines(stream_multi_cycle.make_stream_multi_cycle)
     # func_mcp is defined a few lines into make_stream_multi_cycle's body; just
     # assert the file matches and the line falls within that function's body
-    # (not, e.g., line 1 of a re-parsed/dedented snippet, and not the test
+    # (not, e.g., a snippet-relative line 1, and not the test
     # file that called make_stream_multi_cycle).
     found = False
     for logic in parser_state.FuncLogicLookupTable.values():
@@ -533,6 +533,16 @@ def test_ast_meta_src_file_and_line_point_to_true_definition():
                 logic.ast_meta.line,
                 expected_line,
             )
+            # Its column is the file's too, as are those of the instance
+            # names inside it (_loc_str): not 0 from a dedented snippet.
+            if isinstance(logic.ast_meta.raw, ast.FunctionDef):
+                def_line = (
+                    open(expected_file).read().split("\n")[logic.ast_meta.line - 1]
+                )
+                assert logic.ast_meta.col == len(def_line) - len(def_line.lstrip()), (
+                    logic.ast_meta.col,
+                    def_line,
+                )
             found = True
     assert found, "no func_mcp-derived Logic() found in FuncLogicLookupTable"
     print("test_ast_meta_src_file_and_line_point_to_true_definition PASS")

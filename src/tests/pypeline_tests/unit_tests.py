@@ -15,7 +15,8 @@ from common import INST_DIR, Test, main, riscv_gcc
 
 def get_tests() -> list:
     tests = [
-        # Re-parsing live function source preserves strings and locations.
+        # Re-parsing live function source keeps strings and locations, and
+        # accepts comments and continuation lines left of an indented def.
         Test("func_source_test", "unit", [INST_DIR / "func_source_test.py"]),
         # Synthetic ELF placement and invalid input diagnostics need no toolchain.
         Test("riscv_elf_test", "unit", [INST_DIR / "riscv_elf_test.py"]),

@@ -1,4 +1,5 @@
-"""The live-function parser preserves literals, indentation and source lines."""
+"""parse_func_source keeps literals, columns and source lines, and accepts any
+line left of an indented def's body."""
 
 import ast
 import sys
@@ -26,6 +27,23 @@ def test_func_source():
     for indent in ("", "    ", "\t"):
         check_source(indent, "first\nleft\nlast")
         check_source(indent, f"first\n{indent}  middle\n{indent}last")
+
+
+def test_lines_left_of_def():
+    # Any line left of an indented def's body, not only a string's: a comment
+    # and continuation lines at column 0.
+    source = (
+        "    def f():\n"
+        "        x = (1 +\n"
+        "2)\n"
+        "# a comment at column 0\n"
+        "        y = x + \\\n"
+        "3\n"
+        "        return y\n"
+    )
+    (fn,) = pypeline.parse_func_source(source).body
+    assert fn.col_offset == 4
+    assert [stmt.lineno for stmt in fn.body] == [2, 5, 7]
 
 
 if __name__ == "__main__":
