@@ -890,13 +890,13 @@ function body and compiles it via `exec`. Returns `(transformed_fn_or_None, has_
 
 **8-step pipeline:**
 
-1. **Retrieve source** — `inspect.getsourcelines(inspect.unwrap(fn))` + `textwrap.dedent` to
-   normalize indentation. Unlike plain `getsource`, `getsourcelines` also returns the function's
-   real starting line number in its file; `ast.increment_lineno(tree, first_lineno - 1)` is
-   applied right after parsing (step 2) to shift every node's `lineno` to match — see
-   [Traceback Line Numbers](#traceback-line-numbers) below.
+1. **Retrieve source** — `inspect.getsourcelines(inspect.unwrap(fn))` returns
+   the original lines and the function's real starting line number in its file.
 
-2. **Parse** — `ast.parse` + find the top-level `FunctionDef`.
+2. **Parse** — [`parse_func_source`](pypeline_DESIGN.md#reference-pypelinepy-public-api)
+   parses the lines, and `ast.increment_lineno(tree, first_lineno - 1)` moves them to
+   the file's before the top-level `FunctionDef` is selected. See
+   [Traceback Line Numbers](#traceback-line-numbers) below.
 
 3. **Discover global wire names** — scan the defining module's annotations
    (`_module_annotations(fn.__globals__)`, the declarations executed so far; see

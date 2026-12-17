@@ -136,7 +136,6 @@ example to place the entry.
 | [#445](#issue-445) | Python | `register_inferred_ops(cmp=True)` stops every build that compares integers | Yes |
 | [#454](#issue-454) | Python | An interface function doesn't feed back a plain value used before the call that produces it: the generated function reads it before it exists, so native simulation raises `UnboundLocalError` and elaboration stops | Yes, native simulation and elaboration |
 | [#439](#issue-439) | Python | Printing a whole multidimensional character array produces invalid VHDL | Yes, GHDL |
-| [#421](#issue-421) | Python | A called function defined at an indented level fails when a multi-line string in it starts further left | Yes |
 | [#366](#issue-366) | Python | AUTO_FSM deeply opened schedules may fail to elaborate | No, needs a long AUTO_FSM search |
 | [#175](#issue-175) | C | IO registers on functions that touch global wires break the build (Python fixed) | No |
 | [#388](#issue-388) | C | Any C float `+` or `*` stops the build at `GET_RAW_HDL_WIRES_DECL_TEXT` | Yes |
@@ -1307,16 +1306,6 @@ example to place the entry.
   comparison reports XFAIL while GHDL rejects the module.
 - **Workaround:** interpolate one row, for example `sim_print(f"row=<{grid[0]}>")`.
 
-### Issue #421
-
-**[a called function defined at an indented level fails when a multi-line string in it starts further left][i421]**
-
-- **Front end:** Python.
-- **What happens:** elaborating a call re-parses the callee from `inspect.getsource()` after `textwrap.dedent()`, which removes only the whitespace common to every line, the lines of multi-line strings included. When the callee is defined at an indented level (under a module-level `if`, or inside a factory function) and a multi-line string in its body has lines further left than its `def`, the `def` stays indented and elaboration stops with `IndentationError: unexpected indent`. Raw `vhdl()` text written from column 0 is the usual case, for example in a module that picks a part's PLL primitive under an `if`; a docstring continued at column 0 fails the same way. Native simulation re-parses a function with `Reg` state the same way, gives up on the `SyntaxError`, and runs the untransformed body, which stops with a misleading `UnboundLocalError` on the first register read.
-- **Where to look:** `FuncElaborator._elaborate_live_func` (`src/PY_TO_LOGIC.py`) for the elaboration error, and `pypeline._build_reg_sim_func` for native simulation. Other `textwrap.dedent(inspect.getsource(...))` sites skip such a function silently: `PY_TO_LOGIC._parsed_func_def`, `pypeline._raw_vhdl_keeps_state` and `pypeline._capture_annotation_closure`; `include/pypeline/interface_func.py`'s `_parse` raises. Taking the `FunctionDef` from a parse of the whole source file at the function's first line (`inspect.getsourcelines`) would avoid re-indenting.
-- **Reproduce:** `run_all.py --category known_issues -t indented_func_string_if_block_known_issue -j 1`; the `factory` and `docstring` forms have registrations of the same pattern, and `indented_func_string_stateful_native_known_issue` runs native simulation.
-- **Workaround:** indent every line of the string at least as far as the `def` (VHDL ignores the extra whitespace), or define the function at module level.
-
 ### Issue #366
 
 **[AUTO_FSM deeply opened schedules may fail to elaborate][i366]**
@@ -1571,7 +1560,6 @@ example to place the entry.
 [i415]: https://github.com/JulianKemmerer/PipelineC/issues/415
 [i416]: https://github.com/JulianKemmerer/PipelineC/issues/416
 [i420]: https://github.com/JulianKemmerer/PipelineC/issues/420
-[i421]: https://github.com/JulianKemmerer/PipelineC/issues/421
 [i422]: https://github.com/JulianKemmerer/PipelineC/issues/422
 [i425]: https://github.com/JulianKemmerer/PipelineC/issues/425
 [i436]: https://github.com/JulianKemmerer/PipelineC/issues/436

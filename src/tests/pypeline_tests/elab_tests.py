@@ -97,6 +97,25 @@ def get_tests() -> list:
                 needs_out_dir=True,
             )
         )
+    # #421: a called function defined at an indented level, with a multi-line
+    # string whose lines start left of its def, elaborates. One registration
+    # per form, since the first error ends the run.
+    for form in ("if_block", "factory", "docstring"):
+        tests.append(
+            Test(
+                name=f"indented_func_string_{form}",
+                category="elab",
+                cmd=[
+                    PYPELINEC,
+                    INST_DIR / "indented_func_string_test.py",
+                    "--comb",
+                    "--no_synth",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+            )
+        )
     return tests
 
 

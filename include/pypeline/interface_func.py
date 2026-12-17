@@ -41,7 +41,6 @@ import hashlib
 import inspect
 import linecache
 import sys
-import textwrap
 import types
 import warnings as _warnings
 
@@ -54,6 +53,7 @@ from pypeline import (
     collapse_overflow_name,
     encode_param_value,
     hw_func,
+    parse_func_source,
     struct,
     _describe,
     _EMPTY_CELL,
@@ -328,8 +328,8 @@ def _func_eval_ns(orig):
 
 
 def _parse(orig):
-    src = textwrap.dedent(inspect.getsource(orig))
-    tree = ast.parse(src)
+    src = inspect.getsource(orig)
+    tree = parse_func_source(src)
     fdef = next((n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)), None)
     if fdef is None:
         raise InterfaceFuncError("could not parse interface function source")

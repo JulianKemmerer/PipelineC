@@ -1327,7 +1327,11 @@ When a call to `concat_3_4` is first encountered in a hardware function body, `_
 finds it in `module_globals`, sees it is callable but not in `FuncLogicLookupTable`, and
 invokes `_elaborate_live_func`:
 
-1. `inspect.getsource` + `textwrap.dedent` recovers the inner function's source text
+1. [`pypeline.parse_func_source`](pypeline_DESIGN.md#reference-pypelinepy-public-api)
+   parses the source from `inspect.getsource`, and `ast.increment_lineno` moves its
+   snippet-relative lines to the file's. Its columns are the file's, so the names inside
+   an indented function ([Source Location String](#source-location-string)) carry the
+   column the user sees.
 2. Closure variables are extracted with `pypeline._closure_values` (`_closure_cells_ns`)
    — e.g. `{"LO_SIZE": 3, "HI_SIZE": 4, "OUT_SIZE": 7}`. On Python 3.14+ that includes
    the factory variables the function uses only in local annotations, recorded when it
