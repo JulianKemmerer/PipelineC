@@ -55,6 +55,7 @@ Delete this file when its milestones are done.
   - [Configurations tried](#configurations-tried)
   - [Phases](#phases)
 - [M7: One-command board bitstreams](#m7-one-command-board-bitstreams)
+- [M8: Final review and what was put off](#m8-final-review-and-what-was-put-off)
 - [Deferred](#deferred)
 - [Open questions](#open-questions)
 
@@ -281,6 +282,7 @@ rewiring them. The user runs the checks.
 |---|---|---|---|
 | [M6](#m6-multi-cycle-cores-at-the-boards-pin-clocks) | Two multi-cycle RV32I cores, examples of two coding styles, whose clock edges fall where a configuration puts them. A configuration can also leave execute's latency to the build, or give any block a latency. M6 searches the configurations for the most instructions per second at each bench board's pin clock, 100 MHz on Arty and 12 MHz on pico-ice, and then, in a second, larger search, on each FPGA at its own clock estimate | M5 is done | For each board, both styles meet its pin clock, each with the configuration of the most instructions per second that does (goal 1), and the second search has found the configuration with the highest ratio at its own estimate (goal 2). Both searches include configurations with a latency the build picks and with a latency for any block. The configurations chosen pass the ISA tests in both styles, in native simulation and GHDL, and a test device that responds late. The configurations tried are recorded here with their estimates, cycles per instruction and instructions per second |
 | [M7](#m7-one-command-board-bitstreams) | RISC-V board tops on an M6 core and the boards' pin clocks, built to bitstreams by one command with the pin-clock phases of [bitstream planning](bitstream_planning.md#phases) | M6 done, and bitstream planning's pin-clock phases for iCE40 and Vivado | One command per board builds the bitstream for the same firmware on Arty and on pico-ice, with no hand-written wrapper or constraint file |
+| [M8](#m8-final-review-and-what-was-put-off) | The user's final review of the whole CPU, then a decision on each item put off for later | M7 done | The review's notes are acted on, and every item put off is pursued, kept deferred or dropped |
 
 ## M6: Multi-cycle cores at the boards' pin clocks
 
@@ -1786,7 +1788,64 @@ M7 is done when:
 - each RISC-V board top has a registered synthesis test;
 - the board READMEs give the one command beside the manual steps.
 
+## M8: Final review and what was put off
+
+**Before it starts:** M7 is done.
+
+M8 is the last milestone, and builds nothing of its own. It has two parts, in this order.
+
+**1. The review.** The user reads the CPU as a whole, as someone new to it would:
+- the library, `include/pypeline/riscv/` and `include/pypeline/cpu/`;
+- the example SoC and the two board tops;
+- the firmware and the tests;
+- the docs that describe them.
+
+The notes go to Claude in one file. Each note is acted on, tested and documented before
+the decisions start, since a note can change what was put off.
+
+**2. The decisions.** Claude first lists every item put off, with what the user needs to
+decide each one:
+- **Where the items are:**
+  - the [Deferred](#deferred) list;
+  - the guide's
+    [future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work);
+  - the [StreamSoC gaps](pypeline_stream_soc_gaps.md);
+  - the [known issues on the CPU's path](#known-issues-on-the-cpus-path) still open;
+  - the M6 steps taken only if a measured configuration calls for them, such as
+    [a register stage on only some lines](#register-stages-on-only-some-lines) and a
+    register read that overlaps a decode with a latency, whichever M6 didn't build;
+  - notes in the READMEs and the code that name work for later: a search for
+    `future work`, `deferred` and `not yet`.
+- **For each item:**
+  - what it would give;
+  - the designs that need it now, or that none does
+    ([count the users](../AGENTS.md#scope-the-design));
+  - what it would touch, and how many sessions it takes;
+  - the measurements that bear on it, which stay in this file;
+  - a recommendation, to pursue or to drop, with the reason.
+
+The user then decides each item:
+- **Pursue it:** it becomes a milestone in this file, with its own "Before it starts" and
+  "Done when". Work outside the CPU goes into the plan for its own subject, such as the
+  StreamSoC gaps.
+- **Keep it deferred:** it stays in [Deferred](#deferred) with its reason and what would
+  bring it back.
+- **Drop it:** it leaves [Deferred](#deferred), the guide's future work, the other plans
+  and every README and comment that lists it as coming.
+
+M8 is done when:
+- the review's notes are acted on, and the tests, `doc_links_test` included, pass;
+- every item on the list has a decision, and [Deferred](#deferred) holds only the items
+  the user chose to keep;
+- no dropped item is left in any doc, README or comment;
+- each item pursued has its milestone.
+
+This file then holds only the milestones still to do. If none is left, delete it, after
+moving what users need to the guide and READMEs.
+
 ## Deferred
+
+[M8](#m8-final-review-and-what-was-put-off) decides which of these to pursue.
 
 - **Cores and devices:**
   - pipelined cores;
