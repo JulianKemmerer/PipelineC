@@ -47,6 +47,7 @@ def schedule(table, accesses, first_fetch):
                     fetch
                     + table.other_cycles
                     - table.imem_addr_from_pc_reg
+                    - table.write_back_reg
                     + table.mem_input_reg
                 )
             completion = fetch + duration - table.imem_addr_from_pc_reg

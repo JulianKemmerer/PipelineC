@@ -14,7 +14,7 @@ from pypeline import *
 
 from cpu.mem_map import address_in_range, mem_map_req_t, region_offset
 from riscv import rv32i
-from riscv.rv32i import decoded_t
+from riscv.rv32i import decoded_t, reg_write_t
 
 
 @struct
@@ -36,6 +36,13 @@ class mem_access_t(NamedTuple):
 class mem_faults_t(NamedTuple):
     mem_out_of_range: uint1_t  # misaligned, or no RAM or device takes the address
     misaligned: uint1_t
+
+
+@struct
+class write_back_result_t(NamedTuple):
+    rd_write: reg_write_t
+    next_pc: uint32_t
+    faults: mem_faults_t
 
 
 def make_rv32i_stage_logic(layout, imem_addr_t, dmem_addr_t):

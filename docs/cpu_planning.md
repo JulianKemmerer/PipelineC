@@ -550,6 +550,7 @@ each:
 | Execute's pipeline registers, [`AUTO_PIPELINE(latency=N)`](pypeline_guide.md#auto_pipeline) | N between `EXE$start` and `EXE$end` | Every instruction, a cycle per register | The ALU and the branch compare |
 | Execute's output register, as StreamSoC's execute has | Right after `EXE$end`, or `EXE`, on every line | Every instruction | The paths out of execute: to write-back, the next PC and the data memory's address |
 | The memory stage's input register | Right after `EXE$end`, or `EXE`, on the load and store lines only | Loads and stores | The address add, from the path into the data memory's and the memory map's address decode |
+| The write-back register | After `WRITE_BACK` on every line | Every instruction | The default register write, next PC and memory faults, from the path through trap selection to the register-file write or PC register |
 
 - **Any block can become a unit** in a later phase, when the critical paths run through
   it ([A latency for any block](#a-latency-for-any-block)). Its register stages then go
@@ -636,8 +637,7 @@ them consistent by hand.
   - each memory's own latency, one register stage, lies between its `$start` and `$end`
     on every line that uses it, a store's included; the register file's is one or none;
   - register stages go only where a register in the table above goes: at most one right
-    after `PC` and right after execute, and none after `DECODE`, `WRITE_BACK`, `TRAP`
-    or `NEXT_PC`;
+    after `PC`, execute and `WRITE_BACK`, and none after `DECODE`, `TRAP` or `NEXT_PC`;
   - a unit's latency is the same on every line that uses it;
   - every line has the same register stages after each block but execute, where the
     load and store lines may add the memory stage's input register; when the `other`
@@ -1755,6 +1755,70 @@ sequence. The maximum-stage Arty paths remain core-only; their registered module
 paths stay below 10 ns. This confirms that no further CPU configuration search is
 needed for the non-core timing work; phase 12 owns the remaining Arty core miss.
 
+#### Phase 12 core path cuts
+
+The first experiment on `c7807975` uses the existing register boundaries and keeps the
+`MOST_REGISTERS` lines and cycle counts. With `PC |`, the staged core drives the IMEM
+request from the held PC. The FSM core feeds execute from the registered operand
+response and previously saved fetch and decode outputs. Each `cycles` sample matches
+64 records in 596 cycles, including reset and the mailbox finish delay.
+
+| Arty core | Vivado out-of-context estimate | Limiting path |
+|---|---:|---|
+| FSM | 91.283 MHz, WNS −0.955 ns | FSM state through memory completion and trap selection to the register-file RAM write, 10.630 ns data delay |
+| Staged | 92.421 MHz, WNS −0.820 ns | Register-file read through stage control and write-back to the register-file RAM write, 10.495 ns data delay |
+
+These paths support a cut at `WRITE_BACK | TRAP`. In
+`MOST_REGISTERS_WB_REG`, the pre-trap write, next PC and memory faults cross
+that register. Trap selection, CSR changes, register-file write, next PC and
+retirement still occur together. The RAM instruction lines take 10 cycles for
+other instructions and 12 for loads or stores. A memory request's position within
+the instruction stays the same. The already-registered SoC memory map needs no
+extra stage for these paths.
+
+Full-chip Vivado 2019.2 synthesis and routing use the fixed capacity ELF, the Arty
+board pin assignments and a 10 ns clock on `CLK100MHZ[0]` (E3). The generated
+out-of-context checkpoints omit I/O buffers, so the route uses the same generated VHDL
+sources in a full-chip Vivado run.
+
+| Core and configuration | Routed setup slack at 100 MHz | Limiting path |
+|---|---:|---|
+| FSM baseline `MOST_REGISTERS` | −0.890 ns | State to the first internal execute register |
+| Staged baseline `MOST_REGISTERS` | −1.117 ns | Register-file read to the IMEM address |
+| FSM `MOST_REGISTERS`, direct execute operands | −0.174 ns | State through trap selection to the register-file RAM write data |
+| Staged `MOST_REGISTERS`, registered PC request | −0.528 ns | Register-file read through execute's carry chains to the first internal execute register |
+| FSM `MOST_REGISTERS_WB_REG` | +0.415 ns | State to the write-back register |
+| Staged `MOST_REGISTERS_WB_REG` | −0.603 ns | Staged control through execute's carry chains to the first internal execute register |
+| Staged `MOST_REGISTERS_WB_REG_EXE3` | +0.458 ns | Register-file read through execute's carry chains to the first internal execute register |
+
+The FSM write-back configuration also meets hold timing (+0.053 ns). It uses
+2,007 LUTs, 1,594 registers and 24.5 block RAM tiles in the routed design. The capacity
+firmware simulates to 192 retirements in 2,022 active cycles, with signature
+`BD7D9385`. At 100 MHz that is about 9.50 million instructions per second for this ELF.
+
+The staged write-back cut with two internal execute registers reaches 97.333 MHz in
+out-of-context synthesis. `MOST_REGISTERS_WB_REG_EXE3` adds a third internal
+execute register and reaches 103.391 MHz in out-of-context synthesis. The full
+build under the permanent configuration name reproduces the trial's setup and
+hold slack (+0.458 and +0.093 ns). The routed design uses
+2,267 LUTs, 2,231 registers and 24.5 block RAM tiles after routing. The configuration
+adds one cycle to both lines of `MOST_REGISTERS_WB_REG`, to 11 and 13 cycles.
+Native simulation and GHDL match 64 records over 724 cycles. The staged capacity
+run retires 192 instructions in 2,215 active cycles with signature `BD7D9385`,
+about 8.67 million instructions per second at 100 MHz.
+
+With the committed pico-ice PCF and seed 1, the archived
+`MOST_REGISTERS_COMB_EXE` netlists route at 15.57 MHz for FSM and 16.37 MHz for
+staged. All six ports are constrained. The two routes use 3,766 and 4,019 logic
+cells respectively and each uses 18 EBRs. With the staged PC cut, the shorter
+`STREAMSOC` configuration routes at 16.25 MHz with 3,982 logic cells and 18 EBRs.
+It takes five cycles for other instructions and six for RAM loads or stores,
+compared with seven and nine for `MOST_REGISTERS_COMB_EXE`. The routed path goes
+from fetch control through the core to the execute output register. The native and
+GHDL `cycles` runs compare all 64 records over 332 cycles. The pico-ice staged
+capacity run retires 155 instructions in 809 active cycles with signature
+`95D1723E`, about 2.30 million instructions per second at 12 MHz.
+
 ### Phases
 
 Each phase below is one session of work, taken in this order, and starts when the one
@@ -1796,10 +1860,10 @@ Every phase below is M6, and M7 starts after the last.
       define the current legal placements. Include the register-file implementation
       (`REGFILE_COMB` or `REGFILE_BRAM`) and the IMEM, register-file, execute and memory
       output/input register placements in the candidate description. `MOST_REGISTERS`
-      already uses every stage currently accepted by the configuration parser, so do not
-      append stages past `AFTER_LIMITS`; test alternate legal placements or add core stage
-      support only where the path report shows a useful cut. Run the `--program cycles`
-      sample required above before each candidate; retain its exact cycle count and output.
+      exercises the original register placements. `MOST_REGISTERS_WB_REG` adds the
+      registered write-back boundary where the register-file write path needs it. Run
+      the `--program cycles` sample required above before each candidate and retain its
+      exact cycle count and output.
     - For every candidate, classify the complete mapped-cell sequence. Core-to-core
       start and end registers alone do not prove the path is core-only: include any
       combinational cells from intervening modules. Names such as `*map_devices*` and
@@ -1809,10 +1873,14 @@ Every phase below is M6, and M7 starts after the last.
       sequences are recorded in the cross-check above. Change core-side address-check,
       control or pipeline logic when its cells are on the measured path. Change the
       external SoC memory map only if the traced cells show it contributes.
-    - The Pico-ice `MOST_REGISTERS_COMB_EXE` measurements are passing controls; continue
-      its cycle-count search only as required to select the fewest cycles that meet
-      12 MHz. The Arty miss requires testing alternate stage placements or a
-      path-directed CPU design change before goal 1 can pass.
+    - The [core path cuts](#phase-12-core-path-cuts) find routed 100 MHz candidates on
+      Arty with `MOST_REGISTERS_WB_REG` for FSM and `MOST_REGISTERS_WB_REG_EXE3`
+      for staged. The shorter FSM test without the write-back register and the
+      staged test with only two execute pipeline registers miss. The pico-ice
+      `STREAMSOC` staged candidate meets 12 MHz at six RAM cycles, and
+      `MOST_REGISTERS_COMB_EXE` remains a passing nine-cycle FSM control from the
+      non-core checkpoint. Continue the cycle-count search from these measured
+      configurations. The least cycle count and the pico-ice trap fit remain open.
     - The two boards' builds run side by side, each in an output directory of its own.
     - The winners' routed timing: the pico-ice's are rebuilt in nextpnr with their pins
       constrained, at 12 MHz. The Arty's are routed at 100 MHz in a Vivado run of their

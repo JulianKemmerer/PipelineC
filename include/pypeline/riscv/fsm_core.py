@@ -18,8 +18,8 @@ is in.
 
 The configuration's register stages become waits in two ways:
 - A unit's latency: the unit responds in a later cycle, and its END waits for it.
-- A register the core builds itself (`PC |`, and `EXE | MEM$start`): the block sets
-  only `next_state`, so the next block starts at the next clock edge.
+- A register the core builds itself (`PC |`, `EXE | MEM$start`, or `WRITE_BACK |`):
+  the block sets only `next_state`, so the next block starts at the next clock edge.
 Without a register stage, a finishing block also sets `state`, and the next block's
 `if` runs in the same cycle: StreamSoC's "SAME CYCLE STATE TRANSITION".
 
@@ -51,7 +51,7 @@ from riscv.multi_cycle import (
     reg_write_req_t,
 )
 from riscv.rv32i import decode, decoded_t, imm_gen, next_pc_mux, reg_write_t, result_mux
-from riscv.stage_logic import fetch_out_t
+from riscv.stage_logic import fetch_out_t, write_back_result_t
 from riscv.trace import RISCV_TRACE, trace_instruction, trace_trap
 from stream import make_stream_t
 
@@ -133,6 +133,7 @@ def make_rv32i_fsm_core(
         # for a halt stops the core when its own instruction completes.
         mem_resp: Reg[mem_map_stream_resp_t]
         halted: Reg[uint1_t]
+        saved_write_back: Reg[write_back_result_t]
         # The state at the next clock edge. A block that hands over without a register
         # stage also updates `state`, so the next block's `if` below runs this cycle.
         next_state = state
@@ -142,6 +143,15 @@ def make_rv32i_fsm_core(
         pc_load: Feedback[pc_stream_t]
         rf_write: Feedback[reg_write_if_t.stream_t]
         rv: riscv_fsm_out_t
+
+        # Once a registered operand read responds, the matching fetch and decode
+        # results are already in registers. Use those values to feed execute.
+        saved_fetch = fetched
+        saved_decode = decoded
+        saved_imm = imm
+        saved_read_data = read_data
+        saved_mem_halt = mem_resp.halt
+        starting_in_trap = state.stage == cpu_stage_t.TRAP
 
         # PC: the PC register holds the address of the instruction in flight. NEXT_PC
         # loads it with the next instruction's address.
@@ -223,14 +233,27 @@ def make_rv32i_fsm_core(
         # EXE, START: send the instruction to execute.
         executing = (state.stage == cpu_stage_t.EXE) & state.is_start
         ex_req: ex_req_if_t.stream_t
-        ex_req.data = ex_request_t(
-            fetched.pc,
-            fetched.pc_plus4,
-            decoded,
-            imm,
-            read_data.read_data1,
-            read_data.read_data2,
-        )
+        if table.regfile_read_latency or table.regfile_out_regs:
+            # The register file's response starts execute. Its data does not need
+            # the state-controlled mux that saves it for memory and write-back.
+            operands = rf.read_resp_if.stream.data
+            ex_req.data = ex_request_t(
+                saved_fetch.pc,
+                saved_fetch.pc_plus4,
+                saved_decode,
+                saved_imm,
+                operands.read_data1,
+                operands.read_data2,
+            )
+        else:
+            ex_req.data = ex_request_t(
+                fetched.pc,
+                fetched.pc_plus4,
+                decoded,
+                imm,
+                read_data.read_data1,
+                read_data.read_data2,
+            )
         ex_req.valid = executing
         ex = execute_unit(ex_req_if_t.fwd_t(ex_req), ex_resp_if_t.fb_t(ready=1))
         # Execute accepts it: wait in END for the result, which comes in the same cycle
@@ -307,26 +330,44 @@ def make_rv32i_fsm_core(
         mem_faults = stages.check_mem_access(
             decoded, mem_running, access, mem_resp.rsp.addr_is_mapped
         )
+        computed = write_back_result_t(rd_write, next_pc, mem_faults)
+        pretrap = computed
+        trap_fetch = fetched
+        trap_decoded = decoded
+        trap_operands = read_data
+        halt_request: uint1_t = mem_resp.halt
+        if table.write_back_reg:
+            # The instruction and memory response are already held in this cycle.
+            pretrap = saved_write_back
+            trap_fetch = saved_fetch
+            trap_decoded = saved_decode
+            trap_operands = saved_read_data
+            halt_request = saved_mem_halt
         if state.stage == cpu_stage_t.WRITE_BACK:
             next_state = cpu_state_t(cpu_stage_t.TRAP, is_start=0)
-            state = next_state
+            if table.write_back_reg:
+                saved_write_back = computed
+            else:
+                state = next_state
 
         # TRAP: the trap unit's instance runs every cycle and acts only in this block,
         # once per instruction, where it can replace the register write and the next PC.
         in_trap = state.stage == cpu_stage_t.TRAP
-        final_write = rd_write
-        final_pc = next_pc
+        if table.write_back_reg:
+            in_trap = starting_in_trap
+        final_write = pretrap.rd_write
+        final_pc = pretrap.next_pc
         if with_traps:
             trap_out = trap_unit(
-                fetched.pc,
-                fetched.instr,
-                fetched.fetch_fault,
-                decoded,
-                read_data.read_data1,
-                next_pc,
-                mem_faults.misaligned,
-                mem_faults.mem_out_of_range,
-                rd_write,
+                trap_fetch.pc,
+                trap_fetch.instr,
+                trap_fetch.fetch_fault,
+                trap_decoded,
+                trap_operands.read_data1,
+                pretrap.next_pc,
+                pretrap.faults.misaligned,
+                pretrap.faults.mem_out_of_range,
+                pretrap.rd_write,
                 in_trap,
             )
             final_write = trap_out.rd_write
@@ -339,9 +380,10 @@ def make_rv32i_fsm_core(
         # register, or halt. The device asks for a halt in its response, and without
         # traps, ECALL and EBREAK halt the core.
         completing = state.stage == cpu_stage_t.NEXT_PC
-        halt_request: uint1_t = mem_resp.halt
+        if table.write_back_reg:
+            completing = in_trap
         if not with_traps:
-            halt_request = mem_resp.halt | decoded.is_ecall | decoded.is_ebreak
+            halt_request = halt_request | trap_decoded.is_ecall | trap_decoded.is_ebreak
         rf_write = reg_write_if_t.stream_t(
             reg_write_req_t(final_write.rd, final_write.write_data),
             completing & final_write.reg_write,
@@ -357,13 +399,13 @@ def make_rv32i_fsm_core(
             next_state = cpu_state_t(cpu_stage_t.FETCH, is_start=1)
         rv.halt = halted
         rv.completed = completing
-        rv.mem_out_of_range = completing & mem_faults.mem_out_of_range
+        rv.mem_out_of_range = completing & pretrap.faults.mem_out_of_range
         if with_traps:
             rv.retired = completing & ~trap_out.trap
             rv.illegal_instruction = completing & trap_out.illegal_instruction
         else:
             rv.retired = completing
-            rv.illegal_instruction = completing & decoded.illegal_instruction
+            rv.illegal_instruction = completing & trap_decoded.illegal_instruction
 
         # FETCH, START, continued: the IMEM accepts the PC, so wait in END for the
         # instruction. This comes last because without a PC register stage, NEXT_PC
@@ -373,6 +415,13 @@ def make_rv32i_fsm_core(
         state = next_state
 
         # Simulation only: the checks and traces below build no hardware.
+        if table.regfile_read_latency or table.regfile_out_regs:
+            # There is one instruction in flight, so the unit is free when
+            # the operands arrive and never needs them in a subsequent cycle.
+            sim_assert(
+                ~ex_req.valid | (regs_taken & ex.req_if.ready),
+                "execute must accept the registered operands as they arrive",
+            )
         # Every response port is tied ready, so a response must come while its END
         # waits for it.
         sim_assert(
@@ -398,7 +447,7 @@ def make_rv32i_fsm_core(
                 f"illegal instruction pc={hex(fetched.pc)} instr={hex(fetched.instr)}",
             )
             sim_assert(
-                ~(completing & mem_faults.mem_out_of_range),
+                ~(completing & pretrap.faults.mem_out_of_range),
                 f"bad data address={hex(alu_result)} pc={hex(fetched.pc)}",
             )
         # With -D RISCV_TRACE=1, print a record of each completed instruction: its

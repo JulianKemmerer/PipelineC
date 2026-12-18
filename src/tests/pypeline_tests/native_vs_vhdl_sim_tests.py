@@ -872,9 +872,13 @@ def get_tests() -> list:
                     long_pole=program == "ld_st",
                 )
             )
-    # Compare the shortest fetch loop and most registers in native simulation and GHDL.
+    # Compare the shortest fetch loop and both maximum-register candidates in GHDL.
     for core in ("fsm", "staged"):
-        for config in (TABLES["REGFILE_COMB"], TABLES["MOST_REGISTERS"]):
+        for config in (
+            TABLES["REGFILE_COMB"],
+            TABLES["MOST_REGISTERS"],
+            TABLES["MOST_REGISTERS_WB_REG"],
+        ):
             tests.append(
                 Test(
                     f"riscv_{core}_cycles_{config.name.lower()}",

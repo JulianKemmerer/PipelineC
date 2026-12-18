@@ -271,9 +271,25 @@ block and `is_start`. This is the EXE block:
 # EXE, START: send the instruction to execute.
 executing = (state.stage == cpu_stage_t.EXE) & state.is_start
 ex_req: ex_req_if_t.stream_t
-ex_req.data = ex_request_t(
-    fetched.pc, fetched.pc_plus4, decoded, imm, read_data.read_data1, read_data.read_data2
-)
+if table.regfile_read_latency or table.regfile_out_regs:
+    operands = rf.read_resp_if.stream.data
+    ex_req.data = ex_request_t(
+        saved_fetch.pc,
+        saved_fetch.pc_plus4,
+        saved_decode,
+        saved_imm,
+        operands.read_data1,
+        operands.read_data2,
+    )
+else:
+    ex_req.data = ex_request_t(
+        fetched.pc,
+        fetched.pc_plus4,
+        decoded,
+        imm,
+        read_data.read_data1,
+        read_data.read_data2,
+    )
 ex_req.valid = executing
 ex = execute_unit(ex_req_if_t.fwd_t(ex_req), ex_resp_if_t.fb_t(ready=1))
 # Execute accepts it: wait in END for the result.
@@ -295,14 +311,17 @@ stages become waits in two ways:
 - **A unit's latency:** END waits for the response. With a latency of 0, as in the
   example's combinational execute, the response comes in the START cycle, and END loads
   it in that cycle.
-- **A register the core builds itself,** `PC |` and `EXE | MEM$start`: the block sets
+- **A register the core builds itself,** `PC |`, `EXE | MEM$start` or `WRITE_BACK |`: the block sets
   only `next_state`, so the next block starts at the next clock edge.
 
 The registers between the blocks are the textbook's: the PC register, `fetched` (the
 instruction register, with the instruction's PC, PC + 4 and whether its fetch faulted),
 `read_data` (the two register values), `alu_result` (execute's result) and `mem_resp`
 (the data memory's response, with the word read). `decoded` and `imm` hold the
-decoder's outputs.
+decoder's outputs. When the register file read has latency, the instruction and decode
+are already held by the time the operands arrive. Execute reads those held values and
+the register file response directly on that cycle. The FSM still saves the operands
+for memory and write-back.
 
 [`make_rv32i_fsm_core`](fsm_core.py) takes the initial instruction and data words,
 a [`CoreTable`](configurations.py), and the same layout, trap and map options as the
@@ -353,7 +372,9 @@ a register in front of the unit, and set fetch up:
 
 - `delay_request` holds an arriving instruction for a clock edge before its request:
   fetch's held register is the PC register with `PC |`, and memory's is the register in
-  front of the data memory with `EXE | MEM$start`.
+  front of the data memory with `EXE | MEM$start`. When every instruction waits, the
+  unit's request reads only the held register. A delay that applies to only some
+  instructions keeps the bypass for the others.
 - `reset_held` is the instruction held at reset: fetch holds the reset vector.
 - `registered_response` and `accept_on_leave` let fetch take the next PC in the cycle the
   IMEM's registered response passes the held instruction on.
@@ -370,8 +391,9 @@ def execute_stage(in_if: decode_to_execute_if_t) -> execute_stage_out_if_t:
 ```
 
 Write-back is a hand-written hardware function. It takes each instruction in the cycle
-it arrives, instantiates the trap unit, completes the instruction, and sends the
-register write back to decode's register file and the next PC back to fetch. The core
+it arrives. With `WRITE_BACK |`, a register holds the default result and the
+instruction for one cycle. The trap unit decides the final write and PC in the
+completion cycle, and write-back sends them to decode's register file and fetch. The core
 wires the ring with one line per stage:
 
 ```python
@@ -418,6 +440,8 @@ default map adapter. A device can respond sooner or stall longer.
 | `STREAMSOC` | StreamSoC's core: registers before and after execute, with the IMEM reading the PC register | 5 | 6 |
 | `MOST_REGISTERS` | `STREAMSOC` with two pipeline registers inside execute and an output register on each memory | 9 | 11 |
 | `MOST_REGISTERS_COMB_EXE` | `MOST_REGISTERS` with a combinational execute, for the pico-ice | 7 | 9 |
+| `MOST_REGISTERS_WB_REG` | `MOST_REGISTERS` with a write-back register before trap selection | 10 | 12 |
+| `MOST_REGISTERS_WB_REG_EXE3` | `MOST_REGISTERS_WB_REG` with three pipeline registers inside execute | 11 | 13 |
 
 Every top importing the example SoC accepts `-D CORE_CONFIG=NAME`, defaulting
 to `REGFILE_BRAM`. A non-default configuration requires `-D CORE=fsm` or
@@ -460,9 +484,10 @@ output registers. Each place becomes this hardware:
 | `EXE \| MEM$start`, on the load and store lines only | The memory stage's input register |
 | `MEM$start \| MEM$end` | The data memory's registered read |
 | `MEM$end \| ...` | Data memory output registers |
+| `WRITE_BACK \|` | Register the default write-back, next PC and memory faults before trap selection. All instruction classes wait one cycle |
 
-The cores build at most one register after the PC and after execute, and none after
-decode, write-back, trap or next PC. Every line has the same register stages, except
+The cores build at most one register after the PC, execute and write-back. They build
+no registers after decode, trap or next PC. Every line has the same register stages, except
 that the load and store lines may add the memory stage's input register.
 `parse_configuration` rejects any other line, with an error that names the
 configuration and quotes the line.

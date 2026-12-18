@@ -61,7 +61,7 @@ CONFIGURATIONS = {
         "load, store: PC | FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end | EXE | MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC"
     ),
     # STREAMSOC with two pipeline registers inside execute and an output register on
-    # each memory: a register stage at every place the cores build one.
+    # each memory. The original configuration before the write-back register option.
     "MOST_REGISTERS": (
         "other:       PC | FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | EXE$end | WRITE_BACK TRAP NEXT_PC\n"
         "load, store: PC | FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | EXE$end | MEM$start | MEM$end | WRITE_BACK TRAP NEXT_PC"
@@ -70,6 +70,16 @@ CONFIGURATIONS = {
     "MOST_REGISTERS_COMB_EXE": (
         "other:       PC | FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE | WRITE_BACK TRAP NEXT_PC\n"
         "load, store: PC | FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE | MEM$start | MEM$end | WRITE_BACK TRAP NEXT_PC"
+    ),
+    # MOST_REGISTERS with a register between write-back and trap selection.
+    "MOST_REGISTERS_WB_REG": (
+        "other:       PC | FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | EXE$end | WRITE_BACK | TRAP NEXT_PC\n"
+        "load, store: PC | FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | EXE$end | MEM$start | MEM$end | WRITE_BACK | TRAP NEXT_PC"
+    ),
+    # One more pipeline register inside execute for the staged Arty core.
+    "MOST_REGISTERS_WB_REG_EXE3": (
+        "other:       PC | FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | | EXE$end | WRITE_BACK | TRAP NEXT_PC\n"
+        "load, store: PC | FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | | EXE$end | MEM$start | MEM$end | WRITE_BACK | TRAP NEXT_PC"
     ),
 }
 
@@ -87,6 +97,7 @@ class CoreTable:
     exe_output_reg: bool  # EXE$end |: execute's output register, on every line.
     mem_input_reg: bool  # EXE | MEM$start on the load and store lines only.
     dmem_out_regs: int  # MEM$end | ...: registers after the data memory's read.
+    write_back_reg: bool = False  # WRITE_BACK |: save the result before trap selection.
 
     @property
     def other_cycles(self):
@@ -99,6 +110,7 @@ class CoreTable:
             + self.regfile_out_regs
             + self.exe_latency
             + self.exe_output_reg
+            + self.write_back_reg
         )
 
     @property
@@ -149,7 +161,7 @@ AFTER_LIMITS = {
     "REG_RD": None,  # register file output registers
     "EXE": 1,  # execute's output register, or the memory stage's input register
     "MEM": None,  # data memory output registers
-    "WRITE_BACK": 0,
+    "WRITE_BACK": 1,  # register the default write-back and next PC before TRAP
     "TRAP": 0,
     "NEXT_PC": 0,
 }
@@ -280,6 +292,7 @@ def parse_configuration(name, text):
         exe_output_reg=exe_output,
         mem_input_reg=bool(load["EXE"]) and not exe_output,
         dmem_out_regs=load["MEM"],
+        write_back_reg=bool(other["WRITE_BACK"]),
     )
 
 
@@ -340,7 +353,7 @@ def configuration_lines(table):
         else:
             words += ["|"] * (table.exe_output_reg or table.mem_input_reg)
             words += [*unit("MEM", 1), *["|"] * table.dmem_out_regs]
-        words += ["WRITE_BACK", "TRAP", "NEXT_PC"]
+        words += ["WRITE_BACK", *["|"] * table.write_back_reg, "TRAP", "NEXT_PC"]
         return " ".join(words)
 
     return ("other:       " + render("other"), "load, store: " + render("load"))
@@ -405,6 +418,11 @@ def configuration_log(table):
         "MEM$end |",
         table.dmem_out_regs,
         f"{registers(table.dmem_out_regs, 'data memory')} (dmem_out_regs={table.dmem_out_regs})",
+    )
+    add(
+        "WRITE_BACK |",
+        table.write_back_reg,
+        "register the default write-back, next PC and memory faults before TRAP (write_back_reg)",
     )
     return "\n".join(rows)
 

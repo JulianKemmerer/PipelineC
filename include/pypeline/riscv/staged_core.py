@@ -41,7 +41,7 @@ from riscv.multi_cycle import (
     reg_write_req_t,
 )
 from riscv.rv32i import decode, decoded_t, imm_gen, next_pc_mux, reg_write_t, result_mux
-from riscv.stage_logic import fetch_out_t, mem_access_t
+from riscv.stage_logic import fetch_out_t, mem_access_t, write_back_result_t
 from riscv.trace import RISCV_TRACE, trace_instruction, trace_trap
 from stream import make_stream_interface
 
@@ -239,15 +239,17 @@ def make_stage(
         else:
             arrived = in_if.stream.data
         inst = held
-        if arriving:
-            inst = arrived
-        # delay_request: the arriving instruction waits for the next clock edge.
-        delaying: uint1_t = 0
         if DELAY_EVERY:
-            delaying = arriving
-        elif delay_hook is not None:
-            delaying = arriving & delay_hook(arrived)
-        active = still_holding | (arriving & ~delaying)
+            # Neither request nor response logic needs the arriving data here.
+            # Selecting it while valid is low would still wire it to the unit.
+            active = still_holding
+        else:
+            if arriving:
+                inst = arrived
+            delaying: uint1_t = 0
+            if delay_hook is not None:
+                delaying = arriving & delay_hook(arrived)
+            active = still_holding | (arriving & ~delaying)
 
         # req_if, START: the unit's request, valid until the unit accepts it.
         request = request_logic(inst)
@@ -277,13 +279,14 @@ def make_stage(
         rv.out_if.stream.data = result
         rv.out_if.stream.valid = finishing
 
-        # The registers: the stage empties when its instruction leaves, and keeps an
-        # instruction that arrives or still waits.
+        # The stage empties when its instruction leaves. A new instruction that
+        # stays is captured even if the old one leaves on the same edge.
         if finishing:
             holding = 0
             sent = 0
         if staying:
-            held = inst
+            if arriving:
+                held = arrived
             holding = 1
             sent = still_sent | accepted
 
@@ -521,8 +524,8 @@ def make_rv32i_staged_core(
             out_if=control.out_if, mem_map_req_if=dm.mem_map_req_if
         )
 
-    # Write-back: WRITE_BACK, TRAP and NEXT_PC in the cycle the instruction arrives.
-    # It completes the instruction, writes rd and sends the next PC to fetch.
+    # Write-back computes the default result and next PC. Trap selection completes
+    # the instruction, writes rd and sends the next PC to fetch.
     @struct
     class write_back_stage_out_t(NamedTuple):
         in_if: memory_to_write_back_if_t.fb_t
@@ -540,8 +543,11 @@ def make_rv32i_staged_core(
         next_pc_if: write_back_to_fetch_if_t.fb_t,
     ) -> write_back_stage_out_t:
         halted: Reg[uint1_t]
+        saved_instruction: Reg[memory_to_write_back_t]
+        saved_write_back: Reg[write_back_result_t]
+        saved_valid: Reg[uint1_t]
         rv: write_back_stage_out_t
-        # Write-back takes each instruction in the cycle it arrives, and completes it.
+        # Write-back takes each instruction in the cycle it arrives.
         rv.in_if.ready = 1
         completing = in_if.stream.valid
         inst = in_if.stream.data
@@ -562,11 +568,23 @@ def make_rv32i_staged_core(
         mem_faults = stages.check_mem_access(
             decoded, ~fetched.fetch_fault, inst.access, inst.mem_resp.rsp.addr_is_mapped
         )
+        computed = write_back_result_t(rd_write, next_pc, mem_faults)
+        pretrap = computed
+        if table.write_back_reg:
+            # Trap sees only registered results and the corresponding instruction.
+            completing = saved_valid
+            inst = saved_instruction
+            pretrap = saved_write_back
+            saved_valid = in_if.stream.valid
+            saved_instruction = in_if.stream.data
+            saved_write_back = computed
+        fetched = inst.fetched
+        decoded = inst.decoded
 
         # TRAP: the trap unit acts only while an instruction completes, where it can
         # replace the register write and the next PC.
-        final_write = rd_write
-        final_pc = next_pc
+        final_write = pretrap.rd_write
+        final_pc = pretrap.next_pc
         if with_traps:
             trap_out = trap_unit(
                 fetched.pc,
@@ -574,10 +592,10 @@ def make_rv32i_staged_core(
                 fetched.fetch_fault,
                 decoded,
                 inst.read_data.read_data1,
-                next_pc,
-                mem_faults.misaligned,
-                mem_faults.mem_out_of_range,
-                rd_write,
+                pretrap.next_pc,
+                pretrap.faults.misaligned,
+                pretrap.faults.mem_out_of_range,
+                pretrap.rd_write,
                 completing,
             )
             final_write = trap_out.rd_write
@@ -598,7 +616,7 @@ def make_rv32i_staged_core(
             halted = 1
         rv.halt = halted
         rv.completed = completing
-        rv.mem_out_of_range = completing & mem_faults.mem_out_of_range
+        rv.mem_out_of_range = completing & pretrap.faults.mem_out_of_range
         if with_traps:
             rv.retired = completing & ~trap_out.trap
             rv.illegal_instruction = completing & trap_out.illegal_instruction
@@ -622,7 +640,7 @@ def make_rv32i_staged_core(
                 f"illegal instruction pc={hex(fetched.pc)} instr={hex(fetched.instr)}",
             )
             sim_assert(
-                ~(completing & mem_faults.mem_out_of_range),
+                ~(completing & pretrap.faults.mem_out_of_range),
                 f"bad data address={hex(inst.alu_result)} pc={hex(fetched.pc)}",
             )
         # With -D RISCV_TRACE=1, print a record of each completed instruction: its

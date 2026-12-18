@@ -28,6 +28,8 @@ def test_tables():
         "STREAMSOC": (5, 6),
         "MOST_REGISTERS": (9, 11),
         "MOST_REGISTERS_COMB_EXE": (7, 9),
+        "MOST_REGISTERS_WB_REG": (10, 12),
+        "MOST_REGISTERS_WB_REG_EXE3": (11, 13),
     }
     assert set(TABLES) == set(expected)
     for name, table in TABLES.items():
@@ -169,6 +171,7 @@ def test_checks():
     for before, after, reason in (
         ("DECODE REG_RD$start", "DECODE | REG_RD$start", "no register"),
         ("EXE WRITE_BACK", "EXE | | WRITE_BACK", "at most 1"),
+        ("WRITE_BACK TRAP", "WRITE_BACK | | TRAP", "at most 1"),
         ("PC FETCH$start", "PC | | FETCH$start", "at most 1"),
         ("NEXT_PC", "NEXT_PC |", "start the line with PC |"),
     ):

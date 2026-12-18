@@ -146,6 +146,9 @@ needs more pins than the SG48 has ([#446](../../../../docs/issues_inventory.md#i
 `MOST_REGISTERS_COMB_EXE` keeps every other register stage of `MOST_REGISTERS`.
 The multi-cycle SoC registers map requests, adding one cycle to an MMIO access.
 
+The staged `STREAMSOC` configuration meets the 12 MHz pin-clock constraint
+with the board PCF. RAM loads and stores take six cycles.
+
 The top always builds the run report. The active-low RGB LED shows the run
 state. `ICE_25` carries console TX until halt, then sends the report about once
 a second. `ICE_27` carries console RX. Use this top for simulation and synthesis

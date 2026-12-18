@@ -3587,6 +3587,7 @@ Added:
 - `riscv_measure_pico_ice_staged` (`synth_open_tools`; places and routes on the UP5K at `REGFILE_BRAM`)
 - `riscv_measure_pico_ice_staged_sim` (`native_sim`)
 - `riscv_measure_top_params_test` (`native_sim`)
+- `riscv_<core>_cycles_most_registers_wb_reg` (`native_vs_vhdl_sim`)
 - `riscv_mem_map_stream_test` (`native_vs_vhdl_sim`)
 - `riscv_pipelined_unit_test` (`native_vs_vhdl_sim`)
 - `riscv_records_test` (`unit`)
@@ -3667,6 +3668,7 @@ Gained cases:
 - `module_compound_const_known_issue`: its design gained a fifth form (a struct taken from a module-level table by a loop)
 - `reset_sim_timeline_test`: the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset
 - `reset_sweep_path_test`: one case
+- `riscv_configurations_test`: write-back register cycle count, round trip and stage limit
 - `riscv_mem_map_stream_test`: both adapter modes preserve handshake-cycle status reads, live custom-device events, autonomous progress, held responses and the two-cycle finish delay
 - `riscv_mem_map_test`: registered-adapter custom input modes and diagnostics; a handshake device's fields named like ports, and a field name matching another device's
 - `riscv_records_test`: the extra device cycle in the SoC's registered map
