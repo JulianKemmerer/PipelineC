@@ -59,8 +59,9 @@ Use one `OperatorRegistry` with operator-kind data, explicit precedence and a sc
 
 Introduce a `DesignSession` owning registries and immutable build selections, plus a separate `SimulationSession`. Capture source/AST once in a function descriptor and prepare simulation lazily. A typed operator specification should supply promotion, truncation and evaluation rules to both elaboration and simulation. These are structural changes; merely splitting this file by topic would not remove duplicated semantics.
 
-**Wire writes are cast to the wire's type; a struct built by `_replace()` is not** (finding made on the tree after commit
-`0b710cca`, while adding waveforms; revalidated on `3d0b54af` plus the change that added `_GlobalWireRewriter._cast_to_wire_type`).
+**Wire writes are cast to the wire's type, and a struct built by `_replace()` is typed when built** (finding made on the tree after commit
+`0b710cca`, while adding waveforms; revalidated on `3d0b54af` plus the change that added `_GlobalWireRewriter._cast_to_wire_type`;
+the `_replace()` part revised on the tree based on `b7980ac8`).
 `_sim_wire_write` and `_sim_wire_lens_write` used to store the value as given, so what a reader saw depended on how the
 writer spelled it: a comparison stayed a Python `bool` (`~q` was `-2`,
 [#392](https://github.com/JulianKemmerer/PipelineC/issues/392)), a list literal stayed plain ints that `array_to_uint_le`
@@ -69,13 +70,13 @@ stayed an untyped int. Field and index writes were already cast; whole-wire writ
 `wire += x`, unpacked leaves) were not. The rewriter now wraps every one in `_sim_cast_deep(value, <ctype>)`
 (`_cast_to_wire_type`), `axis_wave` and WireGuard's `port_waves` no longer cast, and
 `native_sim:native_invert_compare_wire_test` asserts the hardware's answers for each shape.
-One gap stays open. A struct-typed write is not wrapped (`_sim_cast_deep` returns structs as given), because
-`@struct`'s typed constructor `_typed_new` types the fields when the struct is built; `NamedTuple._replace` and `_make`
-bypass it, so a wire, typed local or `Reg` written with `s._replace(a=300)` keeps 300 in a `uint8_t` field
-(`known_issues:native_struct_replace_cast_known_issue`,
-[#401](https://github.com/JulianKemmerer/PipelineC/issues/401)). A `_make` that goes through `_typed_new` would close it, but
-`_sim_lens_set` builds every struct field write with `_replace`, so it would re-type every field on every field write, a
-cost not yet measured. The change also exposed a coupling: the synthetic ctype names the rewriter injects into the exec
+A struct-typed write is not wrapped (`_sim_cast_deep` returns structs as given), because `@struct`'s typed constructor
+`_typed_new` types the fields when the struct is built. `NamedTuple._replace` and `_make` would bypass it (`_replace`
+builds with `_make`, which calls `tuple.__new__`), so `@struct` also installs a `_make` that calls `_typed_new`, and
+`native_sim:native_struct_replace_cast_test` asserts a wire, typed local and `Reg` written with `s._replace(a=300)` hold 44
+in a `uint8_t` field. `_sim_lens_set` copies a struct on every field write, so it calls `_untyped_replace`
+(`NamedTuple._replace` built with `tuple.__new__`), not `obj._replace`, which would re-cast every field on each write.
+The `_cast_to_wire_type` change also exposed a coupling: the synthetic ctype names the rewriter injects into the exec
 namespace were keyed by source position, and `_lower_unpack` gives every leaf of one unpacking statement the statement's
 position, so in `s.wide, s.narrow = ...` every leaf was cast to the type registered last (`wide=44` for 300 on the tree
 before the change). The names are a per-rewriter serial. Cost: the six WireGuard native runs (encrypt,

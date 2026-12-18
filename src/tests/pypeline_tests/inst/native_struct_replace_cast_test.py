@@ -1,18 +1,20 @@
-"""Known issue: in native simulation a struct value built with
-NamedTuple._replace() or _make() keeps the Python values it was given, where
-the same value built with the struct's constructor has its fields typed.
+"""In native simulation a struct value built with NamedTuple._replace() or
+_make() has its fields typed, as the same value built with the struct's
+constructor does.
 
 The struct below has a uint8_t field and a uint8_t[2] field, so the hardware
 holds 300 as 44 (300 mod 256) and packs the lanes [1, 2] to 0x0201 = 513.
-Built as pair_t(a=300, lanes=[1, 2]) native simulation agrees; built with
-_replace or _make it keeps 300 and packs [1, 2] at the elements' own bit
-lengths, 5. Each test asserts the hardware's answer for one place such a
-value can land: a whole-wire write, a typed local and a Reg.
+@struct gives the class a _make that goes through the typed constructor, and
+_replace builds its result with _make, so pair_t(a=300, lanes=[1, 2]),
+base._replace(a=300, lanes=[1, 2]) and pair_t._make([300, [1, 2]]) all hold
+44 and 513. The design tests assert the hardware's answer for each place such
+a value can land: a whole-wire write, a typed local and a Reg. The in-process
+tests check what the typed _make keeps from NamedTuple's: its errors, and a
+field write (_sim_lens_set) that stores the value as given.
 
 Elaboration rejects `_replace` inside a hardware function, so this reaches
 only code that runs in native simulation alone (sim-only MAINs, @sim_input
-functions, testbench helpers). Registered in known_issues_tests.py with
-expect_fail=True: the module exits nonzero while the bug is present (XFAIL).
+functions, testbench helpers).
 """
 
 import functools
@@ -97,6 +99,73 @@ def test_replace_scalar_field_in_a_typed_local_holds_the_field_width():
 
 def test_replace_scalar_field_in_a_reg_holds_the_field_width():
     assert _printed("reg_a=") == ["reg_a=44"] * 2, _printed("reg_a=")
+
+
+def _pair_t():
+    """pair_t of DESIGN, built in this process."""
+    if SRC not in sys.path:
+        sys.path.insert(0, SRC)
+    from typing import NamedTuple
+
+    from pypeline import struct, uint8_t
+
+    @struct
+    class pair_t(NamedTuple):
+        a: uint8_t
+        lanes: uint8_t[2]
+
+    return pair_t
+
+
+def _raised(call):
+    """The exception call raises, as (type, message)."""
+    try:
+        call()
+    except Exception as error:
+        return type(error), str(error)
+    raise AssertionError("no exception raised")
+
+
+def _plain_pair():
+    """A plain namedtuple with pair_t's fields, for NamedTuple's own errors."""
+    from collections import namedtuple
+
+    return namedtuple("plain_pair", ["a", "lanes"])
+
+
+def test_make_with_the_wrong_number_of_values_raises_like_namedtuple():
+    pair_t, plain = _pair_t(), _plain_pair()
+    for values in ([300], [300, [1, 2], 7]):
+        got = _raised(lambda: pair_t._make(values))
+        assert got == _raised(lambda: plain._make(values)), got
+
+
+def test_replace_with_an_unknown_field_raises_like_namedtuple():
+    pair_t, plain = _pair_t(), _plain_pair()
+    got = _raised(lambda: pair_t(a=1, lanes=[0, 0])._replace(b=2))
+    assert got == _raised(lambda: plain(1, [0, 0])._replace(b=2)), got
+
+
+def test_make_and_replace_keep_the_struct_type_and_untouched_fields():
+    pair_t = _pair_t()
+    made = pair_t._make([300, [1, 2]])
+    replaced = made._replace(a=7)
+    assert type(made) is pair_t and type(replaced) is pair_t
+    assert (made.a, list(made.lanes)) == (44, [1, 2]), made
+    assert (replaced.a, list(replaced.lanes)) == (7, [1, 2]), replaced
+
+
+def test_field_write_stores_the_value_as_given():
+    import pypeline
+
+    pair_t = _pair_t()
+    base = pair_t(a=1, lanes=[0, 0])
+    written = pypeline._sim_lens_set(base, ["a"], 300)
+    assert type(written) is pair_t and written.a == 300, written
+    assert written.lanes is base.lanes
+    # A name that is not a field (count is a tuple method) raises as before.
+    got = _raised(lambda: pypeline._sim_lens_set(base, ["count"], 1))
+    assert got == _raised(lambda: _plain_pair()(1, [0, 0])._replace(count=1)), got
 
 
 if __name__ == "__main__":

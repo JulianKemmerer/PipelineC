@@ -113,6 +113,9 @@ PLAIN_PYTHON_TEST_FILES = [
     # comparison, a list of ints packed at the element width, wrap on a wider
     # value or `+=`, unpacking into leaves of different types.
     "native_invert_compare_wire_test.py",
+    # A struct built with _replace() or _make() has its fields typed like one
+    # built with the constructor, on a wire, in a typed local and in a Reg.
+    "native_struct_replace_cast_test.py",
 ]
 # fmt: on
 
