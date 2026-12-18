@@ -8,8 +8,8 @@ multi-cycle configuration selected with the single-cycle core, and a pico-ice
 configuration with registers inside execute (#446).
 The cycle bound rounds up to about four times the longer run measured with
 the single-cycle core and --run all, including reset. The multi-cycle bound scales
-that by the configuration's longest instruction line. A hang fails on the
-missing report.
+that by the longest instruction, including the registered MMIO request. A hang
+fails on the missing report.
 """
 
 import argparse
@@ -24,10 +24,12 @@ from _riscv_records import read_records, record_cycles
 # Use the repo's driver and board examples.
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "include/pypeline"))
+from cpu.mem_map import REGISTERED_MEM_MAP_RESPONSE_CYCLES
 from riscv.configurations import TABLES
+from riscv.tohost import FINISH_DELAY_CYCLES
 
 # Allow about four times the longer --run all simulation, including reset.
-MAX_CYCLES = 800
+MAX_CYCLES = 800 + FINISH_DELAY_CYCLES
 # Both pin-clock tops hold reset for cycles 0 and 1.
 RESET_CYCLES = 2
 
@@ -91,8 +93,13 @@ def run_top(board, cycles, out_dir, defines):
 
 def check_capacity(board_name, core, out_dir):
     board = BOARDS[board_name]
+    table = TABLES["REGFILE_BRAM"]
     longest_line = (
-        1 if core == "single_cycle" else TABLES["REGFILE_BRAM"].cycles_per_instruction
+        1 if core == "single_cycle"
+        else max(
+            table.cycles_per_instruction,
+            table.other_cycles + table.mem_input_reg + REGISTERED_MEM_MAP_RESPONSE_CYCLES,
+        )
     )
     run = run_top(
         board,

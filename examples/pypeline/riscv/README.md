@@ -62,7 +62,7 @@ Read the design from the outside in:
    [`multi_cycle.py`](../../../include/pypeline/riscv/multi_cycle.py) builds the
    units both use: the memories, the register file and execute.
 6. A device and the program that uses it, such as the
-   [population count](compute/hardware/compute_device.py) and
+   [byte swap](compute/hardware/compute_device.py) and
    [`compute.c`](compute/software/compute.c).
 
 The [CPU guide](../../../include/pypeline/riscv/pypeline_riscv_guide.md#the-datapath) draws the datapath
@@ -130,7 +130,8 @@ device responds in the same cycle with `mem_map_rsp`, whose read data `memory_st
 uses in place of the RAM's, and `result_mux` writes the value to `rd`. An address in
 the data RAM's region reads or writes the RAM instead. Both multi-cycle cores use the same
 address and lane logic, send a stream request to the RAM or the map, and wait for its
-response. The CPU guide describes the
+response. The example's registered map request adds one cycle to a multi-cycle MMIO
+access. The CPU guide describes the
 [register kinds](../../../include/pypeline/riscv/pypeline_riscv_guide.md#memory-map)
 and the [generated header](../../../include/pypeline/riscv/pypeline_riscv_guide.md#c-header).
 
@@ -140,7 +141,7 @@ and the [generated header](../../../include/pypeline/riscv/pypeline_riscv_guide.
 |---|---|
 | [`top.py`](top.py) | Clock (`-D CLK_MHZ=25.0` by default, port `clk_25p0`), reset, simulation pin imports, UART bit period, the `passed` pin and the simulation deadline. |
 | [`hardware/soc.py`](hardware/soc.py) | Core selection, memory regions, peripheral registration and firmware selection. Its `soc()` wires device status and incoming streams to the CPU, then routes controls and outgoing streams back. Each top instantiates `soc()` and reads halt, PC and exit code from its result. |
-| Device directories | [Cycle counter](clock/), [GPIO](gpio/), [population count](compute/), [FIFO loopback](fifo_loopback/) and [UART console](console/). Shared register types live at each device's root, beside its `hardware/` and any `software/` programs. |
+| Device directories | [Cycle counter](clock/), [GPIO](gpio/), [byte swap](compute/), [FIFO loopback](fifo_loopback/) and [UART console](console/). Shared register types live at each device's root, beside its `hardware/` and any `software/` programs. |
 | [`software/`](software/) | CPU-only programs, including the default checksum, the ECALL test and the [capacity program](software/capacity.c). |
 
 ## Adding a device
@@ -160,7 +161,7 @@ and the [generated header](../../../include/pypeline/riscv/pypeline_riscv_guide.
    supplies the UART bit period and instantiates the console in its own `@MAIN`.
 
 For a small peripheral you can follow end to end, compare the
-[population-count hardware](compute/hardware/compute_device.py) with the
+[byte-swap hardware](compute/hardware/compute_device.py) with the
 [firmware that writes an operand and checks the result](compute/software/compute.c).
 The [standalone compute testbench](compute/compute_tb.py) drives those wires
 directly and needs no RISC-V GCC:
@@ -187,7 +188,7 @@ These commands use the repository copy. Substitute the path to your own
 | ECALL through a C trap handler | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=software/traps.c --out_dir "$OUT/traps"` |
 | ECALL on the multi-cycle FSM core | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D CORE=fsm -D PROGRAM=software/traps.c --out_dir "$OUT/traps-fsm"`. Use `-D CORE=staged` and a separate output directory for the same demo on the staged core, and `-D CORE_CONFIG=MOST_REGISTERS` or another [configuration](../../../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations) for other register stages |
 | LED blinky in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run 160 -D PROGRAM=gpio/software/blinky.c -D BLINK_CYCLES=32 --out_dir "$OUT/blinky"` |
-| MMIO population count | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=compute/software/compute.c --out_dir "$OUT/compute"` |
+| MMIO byte swap | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=compute/software/compute.c --out_dir "$OUT/compute"` |
 | FIFO loopback | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=fifo_loopback/software/loopback.c --out_dir "$OUT/loopback"` |
 | UART hello in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=console/software/hello.c --out_dir "$OUT/hello"` |
 | Build the UART echo design | `./src/pypelinec examples/pypeline/riscv/top.py --comb --no_synth -D PROGRAM=console/software/echo.c --out_dir "$OUT/echo"` |
@@ -218,7 +219,7 @@ cycles: in simulation the gpio device prints each change of the LEDs, LED 3
 first, as in `LEDs 1111`. The gpio status registers also expose the four
 `buttons` and `switches` inputs, which `switches.c` shows on the LEDs as
 `switches ^ buttons`, forever. Compute stores to `mm_compute->ctrl.operand`
-and reads `mm_compute->status.popcount` on the next instruction. Loopback
+and reads `mm_compute->status.swapped` on the next instruction. Loopback
 fills the FIFO and its two handshake registers, checks that an extra write
 fails, and verifies the read order and the empty read. Compute and loopback
 report success through `TOHOST`.

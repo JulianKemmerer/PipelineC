@@ -11,7 +11,7 @@ from unittest import TestCase
 ROOT = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "include/pypeline")]
 
-from cpu.mem_map import AddressMap, MemoryMap
+from cpu.mem_map import AddressMap, MemoryMap, make_mem_map_stream
 from pypeline import (
     NamedTuple,
     hw_arg_types,
@@ -74,6 +74,31 @@ def test_build_requires_both_map_port_directions():
     mm.add("status", status_regs_t=word_t)
     with TestCase().assertRaisesRegex(ValueError, "design outputs"):
         mm.build()
+
+
+def test_registered_stream_requires_explicit_custom_input_modes():
+    mm = MemoryMap()
+    mm.add("tohost", make_tohost_device(end_at_completion=True))
+    mm.add("ctrl", ctrl_regs_t=word_t)
+    mem_map = mm.build()
+    assert make_mem_map_stream(mem_map).latency == 1
+    with TestCase().assertRaisesRegex(ValueError, "missing=.*tohost"):
+        make_mem_map_stream(mem_map, register_request=True)
+    with TestCase().assertRaisesRegex(ValueError, "invalid=.*wrong"):
+        make_mem_map_stream(
+            mem_map, register_request=True, custom_input_modes={"tohost": "wrong"}
+        )
+    with TestCase().assertRaisesRegex(ValueError, "extra=.*missing"):
+        make_mem_map_stream(
+            mem_map, register_request=True,
+            custom_input_modes={"tohost": "live", "missing": "sample"},
+        )
+    with TestCase().assertRaisesRegex(ValueError, "requires register_request"):
+        make_mem_map_stream(mem_map, custom_input_modes={"tohost": "live"})
+    assert make_mem_map_stream(
+        mem_map, register_request=True, custom_input_modes={"tohost": "live"}
+    ).latency == 2
+    make_mem_map_stream(mem_map, register_request=True, custom_input_modes={"tohost": "sample"})
 
 
 def test_core_exposes_both_map_ports():

@@ -29,7 +29,12 @@ mm.add("status", status_regs_t=registers_t)
 mm.add("send", handshake_mm_write=uint32_t)
 mm.add("recv", handshake_mm_read=uint32_t)
 mem_map = mm.build()
-map_stream = make_mem_map_stream(mem_map)
+REGISTER_REQUEST = param("REGISTER_REQUEST", False)
+map_stream = make_mem_map_stream(
+    mem_map,
+    register_request=REGISTER_REQUEST,
+    custom_input_modes={"tohost": "live"} if REGISTER_REQUEST else None,
+)
 
 # Reset all registers under this top.
 rst: Input[uint1_t] = make_reset()

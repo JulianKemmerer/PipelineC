@@ -51,7 +51,7 @@ program, as on the simulation top:
 | Loads and stores in every byte lane | `-D ISA_TEST=rv32ui/ld_st` |
 
 Replace `--comb --no_synth` with `--sim --comb --run all` to run the same build in native
-simulation. A program with an exit code prints its run report at the halt, which the
+simulation. A program with an exit code prints its run report one cycle after the halt, which the
 board must show. For the checksum demo:
 
 ```
@@ -72,7 +72,8 @@ two cycles. The top builds `software/capacity.c` with traps, 64 KiB of IMEM and
 32 KiB of DMEM. Other values for the program, traps or sizes stop the build with
 an error. Select a multi-cycle core with `-D CORE=fsm` or `-D CORE=staged`.
 Select its [configuration](../../../../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations)
-with `-D CORE_CONFIG=NAME`.
+with `-D CORE_CONFIG=NAME`. The multi-cycle SoC registers map requests, adding one
+cycle to an MMIO access.
 
 RGB LED 0 shows the run state; this top doesn't show the counts and signature on
 VGA. The console uses the same USB-UART pins as the board top. The bench Arty's

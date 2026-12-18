@@ -97,7 +97,7 @@ def soc_main():
             rst, cpu.halt, cpu.pc, cpu.exit_code, cpu.completed, cpu.retired
         )
         line_tx = report_tx(results)
-        # TX carries the console until the halt, then the report's line.
+        # TX carries the console until the report registers the halt, then its line.
         uart_pins.tx = console.uart_txd
         if results.halted:
             uart_pins.tx = line_tx

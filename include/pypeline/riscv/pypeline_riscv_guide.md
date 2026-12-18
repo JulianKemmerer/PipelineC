@@ -401,9 +401,10 @@ ignores the table. On the example top, try
 
 These are the named configurations in [`CONFIGURATIONS`](configurations.py), with the
 cycles an instruction takes. The counts assume each unit responds at
-its fixed latency, including the data memory for load and store. The example map
-responds one cycle after it accepts a device request, independent of the data memory
-output registers. A device can respond sooner or stall longer.
+its fixed latency, including the data memory for load and store. The example SoC's
+multi-cycle map responds two cycles after it accepts a device request, independent of
+the data memory output registers. An MMIO access takes one cycle longer than with the
+default map adapter. A device can respond sooner or stall longer.
 
 | Name | Configuration | Cycles, other instructions | Cycles, loads and stores |
 |---|---|---:|---:|
@@ -552,7 +553,8 @@ request and response port with `Feedback`. For the single-cycle core the map
 responds to the current instruction's load and fault check in the same cycle,
 and its halt request reaches the PC without adding a clock cycle. Both
 multi-cycle cores join it through [`make_mem_map_stream`](../cpu/mem_map.py), which
-responds with the claim, data and halt one cycle after accepting the access.
+by default responds with the claim, data and halt one cycle after accepting the access.
+The example SoC registers the request and responds two cycles after acceptance.
 
 The core's `mem_map_inputs` argument has type `mem_map.inputs_t`. Its result
 field `mem_map_outputs` has type `mem_map.outputs_t`. Each type contains
@@ -689,16 +691,15 @@ store and holds the raw exit code from a full-word write until reset. The
 example drives its `passed` pin when that code equals 1. The upper word at
 `TOHOST + 4` accepts stores and both words read zero.
 
-By default, in simulation the device also prints the code at the exit store, fails the run
-for any code other than 1 or a partial store, and otherwise ends it there.
-These statements build no hardware. Without them a passing simulation would
-run on to its cycle limit. The example's board tops can print the
-[run report](#the-run-report) in the exit cycle: the board's `@MAIN` still runs in
-that cycle when the mailbox ends the simulation with
-[`sim_finish`](../../../docs/pypeline_guide.md#sim_assert--sim_finish--simulation-control).
+By default, in simulation the device also prints the code at the exit store and fails
+the run for any code other than 1 or a partial store. A passing run ends two cycles
+after the verdict, giving the registered [run report](#the-run-report) time to print
+and expose its result. Without the simulation checks a passing run would continue to
+its cycle limit. [`sim_finish`](../../../docs/pypeline_guide.md#sim_assert--sim_finish--simulation-control)
+ends the cycle in which it is requested.
 
 A multi-cycle core completes the exit store when the map's response arrives, a cycle
-or more after the mailbox takes the store. To end the simulation in the cycle the core
+or more after the mailbox takes the store. To give the verdict in the cycle the core
 completes the store, build the mailbox with `end_at_completion=True` and drive its
 `completed` input with the core's `completed` output, through a `Feedback`, as the
 [example SoC](../../../examples/pypeline/riscv/hardware/soc.py) does:
@@ -713,8 +714,8 @@ completed = cpu.completed
 ```
 
 The mailbox still saves the exit code, checks for a partial store and requests a
-halt at the store. It prints the saved code, checks the verdict and finishes the
-simulation in the cycle the core completes the store.
+halt at the store. It prints the saved code and checks the verdict in the cycle the
+core completes the store, then ends simulation two cycles later.
 
 ### The run report
 
@@ -722,8 +723,9 @@ To use the report in your own design, instantiate `cpu.run_report`'s
 `run_report(rst, halt, pc, exit_code, completed, retired)` in a `@MAIN` with
 that reset and `reset_registers="all"`. Pass the core's `completed` and `retired` outputs.
 The report counts active cycles and retired instructions, folds each completed
-instruction's PC into a signature, and holds the result at the first halt.
-Two displays show the record. [`make_report_uart(clks_per_bit, repeat_cycles)`](../cpu/run_report.py)
+instruction's PC into a signature, and holds the result at the first halt. It samples
+all inputs together, prints the halt-cycle values one cycle after the halt, and exposes
+the held result two cycles after the halt. Two displays show the record. [`make_report_uart(clks_per_bit, repeat_cycles)`](../cpu/run_report.py)
 builds a function whose return bit drives a UART TX pin, and
 [`report_vga(results)`](../cpu/run_report.py) returns 640x480 VGA pins
 that show it as hex digits, instantiated in a `@MAIN` on the 25 MHz pixel clock.
@@ -762,9 +764,12 @@ Names are unique C identifiers. Device names used as port
 fields must also be valid public Python field names. The map checks window
 bounds, alignment and overlap. Inspect a built map with
 `mem_map.devices[name].base`, `.size`, `mem_map.inputs_t`, and
-`mem_map.outputs_t`. The map gives the CPU's request only to the device
-whose window the access hits, and takes the response from that device. The
-other devices see the address with no byte enables.
+`mem_map.outputs_t`. The map takes the response from the device whose window the
+access hits. Other devices normally see the address with no byte enables. A custom
+device may set `decodes_own_address = True` on its hardware function only if requests
+outside its window cannot affect its response, halt or state; independent activity may
+continue. The map then passes the request directly, avoiding a redundant address gate;
+the tohost device makes this guarantee.
 
 | Device | CPU access | Design port |
 |---|---|---|
@@ -806,10 +811,19 @@ both multi-cycle cores fit the pico-ice, with
 [`make_mem_map_stream(mem_map)`](../cpu/mem_map.py) wraps a built map
 with `req_if` and `resp_if` stream ports and passes through `mem_map_inputs`
 and `mem_map_outputs`. The response carries `rsp` (`addr_is_mapped` and
-`rd_data`) and that access's `halt`. The response appears one cycle after the
-request is accepted. The adapter holds the response until it is taken and
-accepts no requests in the meantime. The single-cycle core uses the plain
-map port.
+`rd_data`) and that access's `halt`. By default the response appears one cycle after the request is accepted. With
+`register_request=True`, the adapter samples the request and status inputs on that
+handshake and returns its response two cycles after acceptance. It holds the response
+and its valid bit together until taken and accepts no requests in the meantime.
+The single-cycle core uses the plain map port.
+
+With a registered request, supply `custom_input_modes` for every custom device with
+inputs. `"sample"` supplies its input from the acceptance cycle while the request is
+processed; the device must not need that input for a separate live event in that cycle.
+`"live"` keeps its input live and requires its response not to depend on that input.
+Handshake devices keep their live stream inputs. These modes keep independent device
+transfers running while preserving the request's sampled status. The example's tohost
+completion input uses `"live"`, because it is an independent simulation event.
 
 Before building the map, a device can register firmware sources with
 `mm.add_c_sources(sources, includes=())`. The map stores absolute paths and
@@ -866,7 +880,7 @@ The header gives the IMEM, DMEM and MMIO layout, `MM_<NAME>_ADDR` and
 `MM_<NAME>_END_ADDR` device boundaries, and `volatile` pointers such as
 `mm_clock`. The end address is exclusive. A device with both register banks
 has one pointer whose `ctrl` and `status` members are the two banks, as in
-`mm_compute->ctrl.operand` and `mm_compute->status.popcount`.
+`mm_compute->ctrl.operand` and `mm_compute->status.swapped`.
 
 The C typedefs use natural RV32 ILP32 alignment, not packed structs
 (`-fpack-struct=1`, as the PipelineC StreamSoC firmware uses). Packing changes how GCC

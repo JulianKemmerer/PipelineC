@@ -135,6 +135,10 @@ def test_device_and_access_fault_distances():
     check_distances(read_records(device_store), [10], TABLES["MOST_REGISTERS"], 1, mmio)
     check_distances(read_records(store), [11], TABLES["MOST_REGISTERS"], 1, mmio)
     check_distances(
+        read_records(device_store), [11], TABLES["MOST_REGISTERS"], 1, mmio,
+        extra_device_cycles=1,
+    )
+    check_distances(
         read_records(f"{device_store}\n{access_fault}"),
         [10],
         TABLES["MOST_REGISTERS"],

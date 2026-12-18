@@ -16,12 +16,14 @@ must be the completed instruction's PC:
 a CRC-32 Galois multiple-input signature register (MISR), the LFSR signature
 of built-in self-test. `pc` is the live PC while the CPU runs, then the PC of
 the halt cycle. At the first halt the report keeps every value until reset,
-and in that same cycle prints
+and one cycle later prints
 
     exit=XXXXXXXX cycles=XXXXXXXX sig=XXXXXXXX pc=XXXXXXXX retired=XXXXXXXX
 
 eight uppercase hex digits each, with sim_print. The printed values are the
-ones the report keeps, computed in the halt cycle.
+ones the report keeps, computed from the halt-cycle inputs. The report registers
+all inputs together, then exposes its current output registers. Its outputs show
+the halt two cycles after the core signals it.
 
 A single-cycle core completes an instruction in every active cycle, so each
 cycle counted in `cycles` still contributes its PC to `signature`. It retires
@@ -40,7 +42,9 @@ report's sim_print line above with CR LF, then sends it again every
 it. Before the halt it sends nothing, and the line idles high.
 `report_char` is the formatter: a character index walks a fixed template
 (LINE_CODES), whose entries are constant characters or hex digits of the
-report's values, the most significant digit first.
+report's values, the most significant digit first. Registers hold the template code and formatted character ahead of the UART MAC,
+cutting the formatter-to-shifter path. The byte stays valid and unchanged while
+the MAC is not ready.
 
 The report as hex digits on a 640x480 VGA monitor, as used by the Arty board
 top: five rows of eight hex digits follow the order of the report's UART line.
@@ -92,8 +96,7 @@ def misr_step(signature: uint32_t, pc: uint32_t) -> uint32_t:
     return (shifted ^ feedback) ^ pc
 
 
-# A register that is read after its assignment gives the assigned value, so
-# rv carries this cycle's values and the halt cycle already shows the result.
+# Input registers cut paths from core events; outputs read current register values.
 @hw_func
 def run_report(
     rst: uint1_t,
@@ -109,29 +112,41 @@ def run_report(
     signature: Reg[uint32_t]
     saved_pc: Reg[uint32_t]
     retirements: Reg[uint32_t]
+    input_rst: Reg[uint1_t] = 1
+    input_halt: Reg[uint1_t]
+    input_pc: Reg[uint32_t]
+    input_exit_code: Reg[uint32_t]
+    input_completed: Reg[uint1_t]
+    input_retired: Reg[uint1_t]
     rv: run_report_t
-    rv.running = ~halted & ~rst
-    if ~halted:
-        saved_exit_code = exit_code
-        cycles += 1
-        if completed:
-            signature = misr_step(signature, pc)
-        if retired:
-            retirements += 1
-        saved_pc = pc
-        if halt:
-            halted = 1
-            sim_print(
-                f"exit={hex(saved_exit_code)} cycles={hex(cycles)} "
-                f"sig={hex(signature)} pc={hex(saved_pc)} retired={hex(retirements)}",
-                debug=True,
-            )
+    rv.running = ~halted & ~input_rst
     rv.halted = halted
     rv.exit_code = saved_exit_code
     rv.cycles = cycles
     rv.signature = signature
     rv.pc = saved_pc
     rv.retired = retirements
+    if ~halted & ~input_rst:
+        saved_exit_code = input_exit_code
+        cycles += 1
+        if input_completed:
+            signature = misr_step(signature, input_pc)
+        if input_retired:
+            retirements += 1
+        saved_pc = input_pc
+        if input_halt:
+            halted = 1
+            sim_print(
+                f"exit={hex(saved_exit_code)} cycles={hex(cycles)} "
+                f"sig={hex(signature)} pc={hex(saved_pc)} retired={hex(retirements)}",
+                debug=True,
+            )
+    input_rst = rst
+    input_halt = halt
+    input_pc = pc
+    input_exit_code = exit_code
+    input_completed = completed
+    input_retired = retired
     return rv
 
 
@@ -170,10 +185,15 @@ byte_stream_if_t = make_stream_interface(uint8_t)
 
 
 @hw_func
-def report_char(index: index_t, results: run_report_t) -> uint8_t:
-    """The character at `index` of the report's line."""
+def report_code(index: index_t) -> uint8_t:
+    """The template code at `index` of the report's line."""
     codes: uint8_t[LINE_CHARS] = LINE_CODES
-    code = codes[index]
+    return codes[index]
+
+
+@hw_func
+def report_code_char(code: uint8_t, results: run_report_t) -> uint8_t:
+    """Format a template code using the held report values."""
     field: uint3_t = code[5:3]
     value: uint32_t = results.retired
     if field == 0:
@@ -196,6 +216,13 @@ def report_char(index: index_t, results: run_report_t) -> uint8_t:
     return char
 
 
+@hw_func
+def report_char(index: index_t, results: run_report_t) -> uint8_t:
+    """The character at `index` of the report's line."""
+    code = report_code(index)
+    return report_code_char(code, results)
+
+
 def make_report_uart(clks_per_bit, repeat_cycles):
     """The report's line on a UART at `clks_per_bit` clocks per bit, sent at
     the first halt and then every `repeat_cycles` cycles after a line ends."""
@@ -209,17 +236,29 @@ def make_report_uart(clks_per_bit, repeat_cycles):
         sending: Reg[uint1_t]
         index: Reg[index_t]
         countdown: Reg[countdown_t]
-        char = report_char(index, results)
-        stream = byte_stream_if_t.stream_t(data=char, valid=sending)
+        # 0: fetch code; 1: format; 2: offer the registered byte.
+        format_stage: Reg[uint2_t]
+        # The integration test checks stalls; Vivado retains assertion-only state (#457).
+        code: Reg[uint8_t]
+        char: Reg[uint8_t]
+        valid = sending & (format_stage == 2)
+        stream = byte_stream_if_t.stream_t(data=char, valid=valid)
         sender = tx_mac(byte_stream_if_t.fwd_t(stream))
         if sending:
-            if sender.in_stream_if.ready:
+            if format_stage == 0:
+                code = report_code(index)
+                format_stage = 1
+            elif format_stage == 1:
+                char = report_code_char(code, results)
+                format_stage = 2
+            elif stream.valid & sender.in_stream_if.ready:
                 if index == LINE_CHARS - 1:
                     index = 0
                     sending = 0
                     countdown = repeat_cycles - 1
                 else:
                     index += 1
+                format_stage = 0
         elif results.halted:
             if countdown == 0:
                 sending = 1

@@ -5,7 +5,7 @@ See include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations.
 
 from typing import NamedTuple
 
-# The memory-map adapter responds one cycle after it accepts a request.
+# The default memory-map adapter responds one cycle after it accepts a request.
 MAP_RESPONSE_CYCLES = 1
 
 

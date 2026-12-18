@@ -74,7 +74,7 @@ same build runs in native simulation:
 ./src/pypelinec examples/pypeline/pico_ice/riscv/riscv_top.py --sim --comb --run all --out_dir "$OUT/pico_lui" -D PLL_CLK_MHZ=16.0 -D ISA_TEST=rv32ui/lui -D WITH_TRAPS=0 -D IMEM_SIZE=256 -D DMEM_SIZE=16
 ```
 
-A report build prints its run report at the halt, which the board must send:
+A report build prints its run report one cycle after the halt, which the board must send:
 
 ```
 exit=00000001 cycles=0000001D sig=047C7E0C pc=0000008C retired=0000001D
@@ -144,6 +144,7 @@ with `-D CORE_CONFIG=NAME`. A configuration with registers inside execute, betwe
 `EXE$start` and `EXE$end`, stops the build with an error: timing execute's pipeline
 needs more pins than the SG48 has ([#446](../../../../docs/issues_inventory.md#issue-446)).
 `MOST_REGISTERS_COMB_EXE` keeps every other register stage of `MOST_REGISTERS`.
+The multi-cycle SoC registers map requests, adding one cycle to an MMIO access.
 
 The top always builds the run report. The active-low RGB LED shows the run
 state. `ICE_25` carries console TX until halt, then sends the report about once
@@ -163,7 +164,7 @@ exit=00000001 cycles=0000009B sig=95D1723E pc=00000038 retired=0000009B
 With `-D CORE=fsm` or `-D CORE=staged`, the same capacity program prints this report.
 
 ```
-exit=00000001 cycles=00000158 sig=95D1723E pc=00000038 retired=0000009B
+exit=00000001 cycles=00000159 sig=95D1723E pc=00000038 retired=0000009B
 ```
 
 Select the open-tools backend for the Yosys and nextpnr fit check:

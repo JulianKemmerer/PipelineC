@@ -311,6 +311,14 @@ def get_tests() -> list:
             requires=[riscv_gcc],
         )
     )
+    # The stream map's handshake-registered request and completion-timed mailbox.
+    tests.append(
+        _synth_test(
+            "mem_map_registered_stream_synth_top",
+            [INST_DIR / "mem_map_stream_synth_top.py", "--comb", "-D", "REGISTER_REQUEST=1"],
+            DM,
+        )
+    )
     # The Arty measurement top on the A7-100T's committed cache.
     tests.append(
         _synth_test(

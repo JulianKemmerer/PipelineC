@@ -1,9 +1,10 @@
 # pyright: reportInvalidTypeForm=none
 """The run report's UART line, with a scripted core status in place of a CPU.
 
-The board tops' native runs end at the halt, before the pico-ice top sends its
-report line, so this test runs the report alone. stand_in_core plays a core's
-status from the reset release: a PC that steps by 4 from BASE_PC, then in
+The board tops' native runs end before the pico-ice top sends its report line,
+so this test runs the report alone. It also checks when the registered halt
+and its values become visible. stand_in_core plays a core's status from the
+reset release: a PC that steps by 4 from BASE_PC, then in
 cycle HALT_CYCLE a halt with EXIT_CODE that holds. The run report
 (cpu.run_report) counts every cycle. The stand-in core leaves completed clear
 every fourth cycle to model waits, and leaves retired clear on waits and on
@@ -15,7 +16,7 @@ two lines back and compares them with the text computed here from the
 report's rule. EXIT_CODE and the halt PC hold all 16 hex digits.
 """
 
-from pypeline import MAIN, Input, Reg, Wire, make_reset, sim_assert, sim_finish
+from pypeline import MAIN, Input, Reg, Wire, make_reset, param, sim_assert, sim_finish
 from pypeline import uint1_t, uint32_t
 
 import cpu.run_report as run_report
@@ -23,7 +24,7 @@ from uart_text_design import make_text_check
 
 # The UART divisor and the gap between lines, both short for simulation.
 CLKS_PER_BIT = 2
-REPEAT_CYCLES = 40
+REPEAT_CYCLES = param("REPEAT_CYCLES", 40)
 # The stand-in core halts in this cycle after the reset release.
 HALT_CYCLE = 40
 EXIT_CODE = 0x01234567
@@ -52,6 +53,9 @@ def expected_line():
 
 assert HALT_CYCLE % 4 != 3 and HALT_CYCLE % 8 != 5
 assert len(expected_line()) == run_report.LINE_CHARS
+# Expected held values are also checked when halted first becomes visible.
+EXPECTED_SIGNATURE = int(expected_line().split()[2].split("=")[1], 16)
+EXPECTED_RETIRED = int(expected_line().split()[4].split("=")[1], 16)
 report_tx = run_report.make_report_uart(
     clks_per_bit=CLKS_PER_BIT, repeat_cycles=REPEAT_CYCLES
 )
@@ -68,6 +72,7 @@ uart_txd: Wire[uint1_t]
 @MAIN(reset=rst, reset_registers="all")
 def stand_in_core():
     cycle: Reg[uint32_t]
+    elapsed: Reg[uint32_t]
     pc: uint32_t = BASE_PC + (cycle << 2)
     halt: uint1_t = cycle == HALT_CYCLE
     completed: uint1_t = cycle[1:0] != 3
@@ -78,6 +83,14 @@ def stand_in_core():
     else:
         cycle += 1
     results = run_report.run_report(rst, halt, pc, exit_code, completed, retired)
+    sim_assert(results.halted == (elapsed >= HALT_CYCLE + 2), "report halt delay")
+    if results.halted:
+        sim_assert(results.exit_code == EXIT_CODE, "report exit code")
+        sim_assert(results.cycles == HALT_CYCLE + 1, "report cycle count")
+        sim_assert(results.signature == EXPECTED_SIGNATURE, "report signature")
+        sim_assert(results.pc == HALT_PC, "report halt PC")
+        sim_assert(results.retired == EXPECTED_RETIRED, "report retirement count")
+    elapsed += 1
     uart_txd = report_tx(results=results)
 
 

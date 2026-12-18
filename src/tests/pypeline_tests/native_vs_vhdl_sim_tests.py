@@ -728,6 +728,25 @@ def get_tests() -> list:
             requires=["ghdl"],
         )
     )
+    # The minimum repeat interval exercises formatter readiness between lines.
+    tests.append(
+        Test(
+            "riscv_report_uart_min_repeat_test",
+            "native_vs_vhdl_sim",
+            [
+                PYPELINE_SIM_DEBUG,
+                INST_DIR / "riscv_report_uart_test.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+                "-D",
+                "REPEAT_CYCLES=1",
+            ],
+            needs_out_dir=True,
+            requires=["ghdl"],
+        )
+    )
     # The map stalls its response, and the mailbox exits in the cycle the response
     # is taken.
     tests.append(

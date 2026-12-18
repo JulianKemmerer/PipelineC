@@ -237,6 +237,7 @@ The constraints below hold until a milestone lifts them:
 | [#402](issues_inventory.md#issue-402) | A struct constant from a module-level table does not elaborate | Fix it before the table decoder in the [guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work). Until then, a typed local works: `k: ctrl_t = ctrl` |
 | [#406](issues_inventory.md#issue-406) | `--verilator --run all` crashes. The Verilator and CXXRTL conversion drops `sim_print` and `sim_finish()` ([Other HDL simulators](README.md#other-hdl-simulators)) | CPU tests run only in native simulation and cocotb + GHDL |
 | [#318](issues_inventory.md#issue-318) | Vivado can remove logic that it treats as a timing loop | Check each Vivado log for `TIMING LOOPS!`. The Arty board top reports none |
+| [#457](issues_inventory.md#issue-457) | Vivado can keep registers whose only use is simulation control | Keep observer state out of synthesized hardware and verify the matching simulation model or testbench ([workaround](issues_inventory.md#issue-457)) |
 | [#192](issues_inventory.md#issue-192) | A `Feedback` assigned on only one arm of a runtime `if` is undriven on the other in the VHDL. Native simulation keeps the value it had the cycle before there, so only GHDL fails | Give each handwritten `Feedback` its idle-cycle value before the `if`s that override it |
 | [#146](issues_inventory.md#issue-146) | A `Feedback` declaration inside a compile-time `if` is missed by native simulation | Declare it in the function body before the `if`, as `soc()` does for the mailbox's completion event |
 | [#122](issues_inventory.md#issue-122) | In an `AUTO_PIPELINE`d function, a clock enable or a `ready` is sampled in the first stage and delayed with the data, so it can't stall a result already in the pipeline | `make_pipelined_unit` holds one request at a time and buffers a result its consumer doesn't take. The cores check that they take each result in its cycle ([Handshakes](#handshakes)) |
@@ -479,7 +480,9 @@ instruction does, and a configuration is a set of such lines
     is the memory stage's input register. Every other place has the same register stages
     on every line, as in StreamSoC
     ([Register stages on only some lines](#register-stages-on-only-some-lines)).
-  - An instruction takes as many cycles as its line has register stages.
+  - An instruction takes as many cycles as its line has register stages when its
+    units respond at the listed fixed latencies. The example SoC's registered map
+    request adds one cycle to an MMIO access, independently of the RAM's registers.
 - **A line leaves out the units its instructions don't use, and they skip them.** An `add`
   sends the data memory no request and doesn't wait for it, as StreamSoC's `add` goes
   from `EXE_END` straight to `WRITE_BACK_NEXT_PC`. Both coding styles skip that way: the
@@ -1155,9 +1158,11 @@ control, which `make_stage` builds:
   the response as a plain stream, and `make_mapped_core` ties the map's response `ready`
   to 1. The data memory puts the data RAM and the map behind one port, so the two look
   the same to the memory stage.
-  - The map then has a cycle between a request and its response, as StreamSoC's has. Its
-    address decode, which the wiki names as StreamSoC's critical path, can sit on either
-    side of that edge, and the device's access moves with it.
+  - The default adapter has one cycle between request acceptance and response, as
+    StreamSoC's has. The example SoC registers the request before address decode and
+    responds two cycles after acceptance, adding one cycle to each MMIO access. It
+    samples request-associated status at the input handshake; independent device
+    streams retain their own handshakes.
   - With one access in flight, the data memory takes the response from where its
     request went, the data RAM or the map, and the core keeps what the response needs
     from its request: the address's low bits, the access's width and signedness.
@@ -1225,14 +1230,15 @@ redirect.
 
 **The exit store:**
 
-- **Today, the mailbox ends the simulation in the store's cycle.**
-  The default [`make_tohost_device`](../include/pypeline/riscv/tohost.py) asserts `halt`,
-  prints the exit line, checks it and calls `sim_finish()` in that cycle, and both simulators
-  [finish the cycle](pypeline_guide.md#sim_assert--sim_finish--simulation-control).
-  The single-cycle core finishes the store in that cycle too.
+- **The default mailbox gives its verdict in the store's cycle.**
+  [`make_tohost_device`](../include/pypeline/riscv/tohost.py) asserts `halt`, prints
+  the exit line and checks it in that cycle. The single-cycle core finishes the store
+  in that cycle too. Two cycles later it calls `sim_finish()`, and both simulators
+  [finish that cycle](pypeline_guide.md#sim_assert--sim_finish--simulation-control).
 - **An M6 core finishes it at the response.** Build the mailbox with
   `end_at_completion=True` and drive its `completed` input with the core's completed
-  event so the last trace record and run report appear.
+  event so the last trace record appears with the verdict and the registered run report
+  can follow it.
 - **What a run ends with:** one exit line, one last instruction record at the store's PC,
   and no next fetch. A test whose mailbox doesn't end the simulation also checks several
   halted cycles. The [stalled-load fixture](../src/tests/pypeline_tests/inst/riscv_stalled_load_test.py)
@@ -1416,7 +1422,7 @@ retire. No new counter CSR is needed.
 
 | Event | What it updates |
 |---|---|
-| An active cycle | The cycle count, from the reset's release through the first halt, wait cycles included. The report freezes after it |
+| An active cycle | The cycle count, from the reset's release through the first halt, wait cycles included. The report processes registered inputs and freezes on the delayed halt |
 | An instruction completed | One trace record, with any trap, CSR or MRET detail. The signature folds in its PC once, a fault's included. A program whose control flow doesn't depend on timing then gets M5's signature in every configuration |
 | An instruction retired | The retirement count: finished instructions, the exit store and MRET included, trap entries not. With traps off, an ECALL or EBREAK that stops the core counts, as the exit store does |
 
@@ -1656,6 +1662,99 @@ blank lines. On the working tree based on `e02b624e`, the shared source has 78 l
 in `multi_cycle.py`, 43 in `configurations.py`, 37 in `pipelined_unit.py`, 221 in
 `stage_logic.py`, 35 in `trace.py`, 186 in `traps.py` and 50 in `mem_map_stream.py`.
 
+#### Full-top estimates with registered device boundaries
+
+These full-top measurements use the working tree based on `d2003a61`, the capacity
+ELFs and hashes listed above, unconstrained pins, and the existing `--comb` measurement
+tops. Vivado 2019.2 (build 2708876) estimates the Arty A7-100T at 100 MHz; Yosys
+0.48+51 and nextpnr-ice40 0.7-142 route the pico-ice UP5K at 12 MHz with placement
+seed 1. They are tool estimates, not board measurements. `MOST_REGISTERS` enables a
+register at every configuration place the Arty cores support. The pico-ice uses
+`MOST_REGISTERS_COMB_EXE` because issue #446 blocks the two internal execute stages.
+
+| Board and core configuration | Estimate | Resources | Critical path |
+|---|---:|---|---|
+| Arty FSM `MOST_REGISTERS` | 90.752 MHz (11.019 ns; misses 100 MHz) | 2,275 LUTs, 1,652 registers, 24.5 BRAM tiles | Core state register to execute stage register: 11.011 ns, 28 logic levels |
+| Arty staged `MOST_REGISTERS` | 90.637 MHz (11.033 ns; misses 100 MHz) | 2,402 LUTs, 1,948 registers, 24.5 BRAM tiles | Core register-file read to IMEM address: 10.383 ns, 10 logic levels |
+| Arty FSM `REGFILE_BRAM` | 52.375 MHz (19.093 ns) | 2,261 LUTs, 1,210 registers, 24.5 BRAM tiles | IMEM RAM output to its next address: 18.443 ns, 27 logic levels |
+| Arty staged `REGFILE_BRAM` | 59.531 MHz (16.798 ns) | 2,272 LUTs, 1,270 registers, 24.5 BRAM tiles | IMEM RAM output to its next address: 16.148 ns, 25 logic levels |
+| pico-ice FSM `MOST_REGISTERS_COMB_EXE` | 15.080 MHz (66.313 ns; meets 12 MHz) | 3,770 logic cells, 18 EBRs | Routed path stays inside the FSM core |
+| pico-ice staged `MOST_REGISTERS_COMB_EXE` | 16.380 MHz (61.050 ns; meets 12 MHz) | 4,060 logic cells, 18 EBRs | Routed path stays inside the staged core |
+
+The Arty timing paths were checked through their synthesized cell sequences, not
+classified from their endpoints or instance names. The failing `MOST_REGISTERS` paths
+stay in core logic. A `*map_devices*` query also selected a path from the FSM state
+register to the core register-file RAM write port, but every cell on that path belongs to
+the core; flattened net aliases made the name filter misleading. On pico-ice,
+`address_in_range` appears under the `mem_map.py` source name when the core's stage logic
+instantiates it; it is not a path through the SoC's external memory map. The longest
+checked paths into registered module inputs in the two fully staged builds are 8.984 ns
+to `input_retired_reg` in the run report and 8.262 ns to `saved_request_reg` in the map
+for the FSM, and 7.817 ns to the report and 7.999 ns to the map for the staged core.
+Each is below the 10 ns budget for these registered boundaries. The standalone run
+report measures 4.641 ns; the registered map with its request held until acceptance
+measures 7.756 ns. The unregistered compute example measures 1.116 ns and tohost
+measures 4.096 ns, both below the 5 ns budget.
+
+Holding the map request only on its valid/ready acceptance edge increases its standalone
+estimate from 6.939 ns to 7.756 ns. In the routed pico-ice comparison with the preceding
+unconditional-sampling tree, the FSM changes from 15.920 MHz and 3,728 cells to
+15.080 MHz and 3,770 cells; staged changes from 15.610 MHz and 4,010 cells to
+16.380 MHz and 4,060 cells. This keeps request data aligned with the transfer and both
+pico-ice configurations still meet their clock goal.
+
+The staged Arty `REGFILE_BRAM` build uses 24.5 BRAM tiles here, versus 8 in the
+baseline measurement above. Its Vivado ROM report lists the 16,384 by 31-bit IMEM as
+block RAM; the baseline's final RAM table lists only DMEM. The capacity ELF hash is
+unchanged. This mapping and utilization change is recorded separately from timing; its
+cause has not been isolated.
+
+The isolated Arty harness resource counts include the harness's registered inputs and
+outputs (and the report block's UART and LED logic), so the before/after totals use the
+same harness and are not raw module-only counts:
+
+| Block | Baseline LUTs / registers | Redesigned LUTs / registers |
+|---|---:|---:|
+| Run report, UART and LEDs | 384 / 364 | 238 / 448 |
+| Memory map | 563 / 970 | 603 / 1,129 |
+| tohost | 25 / 247 | 23 / 245 |
+| Byte-swap compute | — | 0 / 64 |
+| Console UART (unchanged) | — | 102 / 136 |
+| Clock device (unchanged) | — | 1 / 64 |
+
+The report change adds 84 registers in the harness while reducing its LUT count by 146;
+the registered request hold adds 159 registers and 40 LUTs to the map harness. The
+tohost behavior is simulation-only, with no increase in synthesized cells. The
+byte-swap is wiring; its 64 registers are the harness boundary registers.
+
+With every supported core register stage enabled, both Arty builds still miss
+100 MHz, while their failing paths are inside the core. The non-core boundary checks
+meet the registered 10 ns target, so further timing work belongs to phase 12's core
+configuration search. No additional CPU configurations were explored here.
+
+#### Current-tree maximum-stage cross-check
+
+The gate configurations were also rebuilt from the current tree based on
+`18da8a76` after porting the registered map interface. These checks use the same
+capacity firmware and board/tool settings as the table above. The Arty results match
+the earlier tree; the Pico-ice results below are from this current-tree build.
+
+| Board and core configuration | Estimate | Resources | Critical path |
+|---|---:|---|---|
+| Arty FSM `MOST_REGISTERS` | 90.752 MHz (11.019 ns; misses 100 MHz) | 2,275 LUTs, 1,652 registers, 24.5 BRAM tiles | Core state register to execute stage register: 11.011 ns, 28 logic levels |
+| Arty staged `MOST_REGISTERS` | 90.637 MHz (11.033 ns; misses 100 MHz) | 2,402 LUTs, 1,948 registers, 24.5 BRAM tiles | Core register-file read to IMEM address: 10.383 ns, 10 logic levels |
+| pico-ice FSM `MOST_REGISTERS_COMB_EXE` | 14.770 MHz (67.705 ns; meets 12 MHz) | 3,766 logic cells, 18 EBRs | Core FSM state to `check_fetch_address`: 67.71 ns (17.42 ns logic, 50.29 ns routing) |
+| pico-ice staged `MOST_REGISTERS_COMB_EXE` | 16.000 MHz (62.500 ns; meets 12 MHz) | 4,019 logic cells, 18 EBRs | Core memory-control stage to `check_fetch_address`: 62.51 ns (17.34 ns logic, 45.17 ns routing) |
+
+The complete routed Pico-ice paths stay in the core's mapped cells. Their
+`soft_cmp_prefix_mem_map` name comes from the `address_in_range` helper used by the
+core's stage logic; it does not identify traversal through the SoC memory-map module.
+Likewise, the Vivado map-name filter can match core-to-core paths through flattened
+net aliases, so the Arty classification above follows each timing report's cell
+sequence. The maximum-stage Arty paths remain core-only; their registered module input
+paths stay below 10 ns. This confirms that no further CPU configuration search is
+needed for the non-core timing work; phase 12 owns the remaining Arty core miss.
+
 ### Phases
 
 Each phase below is one session of work, taken in this order, and starts when the one
@@ -1678,6 +1777,42 @@ Every phase below is M6, and M7 starts after the last.
       ([Measuring and testing](#measuring-and-testing), step 4). Ties go to the larger
       routed margin, then to fewer cycles on the
       [capacity program](#configurations-tried).
+    - **Continuation point after the non-core timing work:** the
+      [current-tree maximum-stage cross-check](#current-tree-maximum-stage-cross-check)
+      is the new-tree level-0 result for this search. Arty FSM `MOST_REGISTERS` reaches
+      90.752 MHz (11.019 ns, WNS -1.019 ns) and staged `MOST_REGISTERS` reaches
+      90.637 MHz (11.033 ns, WNS -1.033 ns), both below 100 MHz. Their worst paths are
+      core-only: FSM state to execute stage register (11.011 ns, 28 logic levels), and
+      staged register-file read to the IMEM address (10.383 ns, 10 levels). Registered
+      report/map inputs are below the 10 ns boundary
+      target. Pico-ice `MOST_REGISTERS_COMB_EXE` passes its 12 MHz goal in both styles.
+      That work did not search more CPU configurations.
+    - Continue goal 1 on the Arty from these results; a core-only path is the start of
+      this CPU search, not a reason to close it. Compare every candidate with the
+      measurements under [Configurations tried](#configurations-tried), then try
+      unmeasured legal line configurations and new variants that move a supported
+      register stage to a different cut. `CONFIGURATIONS`, `UNIT_LATENCIES` and
+      `AFTER_LIMITS` in [`configurations.py`](../include/pypeline/riscv/configurations.py)
+      define the current legal placements. Include the register-file implementation
+      (`REGFILE_COMB` or `REGFILE_BRAM`) and the IMEM, register-file, execute and memory
+      output/input register placements in the candidate description. `MOST_REGISTERS`
+      already uses every stage currently accepted by the configuration parser, so do not
+      append stages past `AFTER_LIMITS`; test alternate legal placements or add core stage
+      support only where the path report shows a useful cut. Run the `--program cycles`
+      sample required above before each candidate; retain its exact cycle count and output.
+    - For every candidate, classify the complete mapped-cell sequence. Core-to-core
+      start and end registers alone do not prove the path is core-only: include any
+      combinational cells from intervening modules. Names such as `*map_devices*` and
+      `soft_cmp_prefix_mem_map` are not sufficient evidence either. The current Pico
+      `soft_cmp_prefix_mem_map` paths use the core's address-check helper, and the Arty
+      map-name filter matched flattened core-to-core paths; the current detailed cell
+      sequences are recorded in the cross-check above. Change core-side address-check,
+      control or pipeline logic when its cells are on the measured path. Change the
+      external SoC memory map only if the traced cells show it contributes.
+    - The Pico-ice `MOST_REGISTERS_COMB_EXE` measurements are passing controls; continue
+      its cycle-count search only as required to select the fewest cycles that meet
+      12 MHz. The Arty miss requires testing alternate stage placements or a
+      path-directed CPU design change before goal 1 can pass.
     - The two boards' builds run side by side, each in an output directory of its own.
     - The winners' routed timing: the pico-ice's are rebuilt in nextpnr with their pins
       constrained, at 12 MHz. The Arty's are routed at 100 MHz in a Vivado run of their

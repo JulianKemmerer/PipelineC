@@ -3557,6 +3557,7 @@ Added:
 - `local_one_type_<form>_known_issue` (`known_issues`; forms `fresh_struct` and `wider_value`)
 - `local_one_type_errors_known_issue` (`known_issues`)
 - `local_scalar_zero_test_comb` (`native_vs_vhdl_sim`)
+- `mem_map_registered_stream_synth_top` (`synth_device_models`)
 - `mem_map_stream_synth_top` (`synth_device_models`)
 - `module_prefix_build_test` (`build_report_device_models`)
 - `module_prefix_unit_test` (`unit`)
@@ -3591,6 +3592,7 @@ Added:
 - `riscv_records_test` (`unit`)
 - `riscv_reset_<core>_regfile_bram` (`native_vs_vhdl_sim`)
 - `riscv_report_retired_test` (`native_sim`)
+- `riscv_report_uart_min_repeat_test` (`native_vs_vhdl_sim`)
 - `riscv_report_uart_test` (`native_vs_vhdl_sim`)
 - `riscv_report_vga_test` (`native_sim`)
 - `riscv_staged_ld_st_records` (`native_vs_vhdl_sim`)
@@ -3655,6 +3657,7 @@ Gained cases:
 - `diagram_render_test`: its feedback-data case draws the wire `diagram_test`'s second new case adds
 - `diagram_test`: two cases, the second a wire of an interface nesting an interface, whose forward data is not feedback
 - `double_parse_file_test`: two (a factory that holds a module, and a factory's struct and interface specialized on closures)
+- `example_riscv_compute_tb_sim`: the byte-swap device and firmware operand values
 - `factory_closure_naming_test`: two (struct keys for callable and object factory arguments that differ, and for closures that match)
 - `global_inst_api_unit_test`: an interface port whose halves come from two `make_stream_interface` calls with one payload
 - `global_wire_errors_test`: two (a module picked by a runtime `if` or ternary, and a write the pre-scan missed)
@@ -3664,7 +3667,10 @@ Gained cases:
 - `module_compound_const_known_issue`: its design gained a fifth form (a struct taken from a module-level table by a loop)
 - `reset_sim_timeline_test`: the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset
 - `reset_sweep_path_test`: one case
-- `riscv_mem_map_test`: a handshake device's fields named like ports, and a field name matching another device's
+- `riscv_mem_map_stream_test`: both adapter modes preserve handshake-cycle status reads, live custom-device events, autonomous progress, held responses and the two-cycle finish delay
+- `riscv_mem_map_test`: registered-adapter custom input modes and diagnostics; a handshake device's fields named like ports, and a field name matching another device's
+- `riscv_records_test`: the extra device cycle in the SoC's registered map
+- `riscv_report_uart_test`: the report's held values appear two cycles after halt
 - `scoped_operator_registration_known_issue`: a third design, `scoped_operator_memo_design.py` (a scoped comparator flavor shadowed by an earlier unscoped lookup of the same types; #385)
 - `self_check_global_inst_test` (both registrations): an instance whose interface port nests interfaces
 - `sim_print_test` (`native_sim`): one case

@@ -355,9 +355,10 @@ def make_core_units(imem_init, dmem_init, table, layout, with_traps):
     )
 
 
-def make_mapped_core(core, mem_map):
-    """Connect a core's stream device port to a memory map."""
-    map_stream = make_mem_map_stream(mem_map)
+def make_mapped_core(core, mem_map, map_stream=None):
+    """Connect a core's stream device port to a memory map and its adapter."""
+    if map_stream is None:
+        map_stream = make_mem_map_stream(mem_map)
 
     @struct
     class riscv_mapped_out_t(NamedTuple):

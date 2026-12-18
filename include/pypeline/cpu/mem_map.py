@@ -206,6 +206,11 @@ class MappedDevice(NamedTuple):
         # Handshake devices carry one stream half in an inputs/outputs record.
         return self.kind in ("handshake_mm_write", "handshake_mm_read")
 
+    @property
+    def decodes_own_address(self):
+        # An opted-in device ignores requests outside its own window.
+        return getattr(self.hardware, "decodes_own_address", False)
+
 
 def design_port_name(name, dev):
     """The field of the map's inputs and outputs structs for device `name`.
@@ -714,8 +719,9 @@ def make_mem_map(devices):
 
     The function decodes each device's window, passes the request to the
     device it hits and an idle request to the rest, takes the response from
-    the hit device and ORs the halt requests. Handshake devices exchange a
-    bare stream half with the design, in a field named like a port
+    the hit device and ORs the halt requests. A device that declares its own
+    address decoding receives the request directly. Handshake devices exchange
+    a bare stream half with the design, in a field named like a port
     (design_port_name): the map unwraps it from their records.
     """
 
@@ -780,7 +786,9 @@ def make_mem_map(devices):
             if active:
                 hit = address_in_range(req.addr, dev.base, last=dev.base + dev.size - 1)
             request = idle
-            if hit:
+            if dev.decodes_own_address:
+                request = req
+            elif hit:
                 request = req
 
             if dev.inputs_t is None:
@@ -824,22 +832,53 @@ class mem_map_stream_resp_t(NamedTuple):
 mem_map_req_if_t = make_stream_interface(mem_map_req_t)
 # The response carries the claim, read data and halt together.
 mem_map_resp_if_t = make_stream_interface(mem_map_stream_resp_t)
+# Cycles from an accepted request to its response for each stream adapter mode.
+MEM_MAP_RESPONSE_CYCLES = 1
+REGISTERED_MEM_MAP_RESPONSE_CYCLES = 2
 
 
-def make_mem_map_stream(mem_map):
-    """Wrap the function returned by MemoryMap.build() in stream ports.
+def make_mem_map_stream(mem_map, register_request=False, custom_input_modes=None):
+    """Wrap a built map in stream ports, holding each response until taken.
 
-    A response appears one cycle after acceptance and holds until taken.
-    The adapter accepts at most one access every two cycles. An unclaimed
-    access gets a response with addr_is_mapped 0, and the map writes nothing. A halt
-    outside an accepted access raises a simulation assertion and reaches no core.
-    The caller's reset_registers="all" resets the response registers.
+    The default responds one cycle after acceptance. With register_request=True,
+    it captures the request and its status inputs on the request handshake and
+    responds two cycles after acceptance. Independently handshaken devices keep
+    their live stream inputs; custom devices with inputs must declare a mode in
+    custom_input_modes: "sample" uses the handshake-cycle input when processing
+    the request, and requires the device not to use that input for an independent
+    event in that cycle. "live" keeps it live and requires request responses not
+    to depend on it. Other cycles always use live inputs.
 
-    See my_mem_map_module in ../../../examples/stream_soc/cpu/hardware/devices.c
-    for the START state that accepts and the END state that responds.
+    The adapter accepts at most one access every two cycles by default, or every
+    three with a registered request. An unclaimed access responds with
+    addr_is_mapped 0 and writes nothing. A halt outside an accepted request raises a
+    simulation assertion and reaches no core. The caller's reset_registers="all"
+    resets the adapter's registers. See my_mem_map_module in
+    ../../../examples/stream_soc/cpu/hardware/devices.c for its START and END states.
     """
     inputs_t = mem_map.inputs_t
     outputs_t = mem_map.outputs_t
+    devices = tuple(mem_map.devices.items())
+    modes = dict(custom_input_modes or {})
+    custom_names = {
+        name for name, dev in devices if dev.kind == "device" and dev.inputs_t is not None
+    }
+    if register_request:
+        missing = sorted(custom_names - set(modes))
+        extra = sorted(set(modes) - custom_names)
+        invalid = {name: mode for name, mode in modes.items() if mode not in ("sample", "live")}
+        if missing or extra or invalid:
+            raise ValueError(
+                "register_request needs sample or live input modes for custom devices: "
+                f"missing={missing}, extra={extra}, invalid={invalid}"
+            )
+    elif modes:
+        raise ValueError("custom_input_modes requires register_request=True")
+    status_names = tuple(
+        name for name, dev in devices
+        if dev.kind in ("status_regs_t", "ctrl_and_status_regs_t")
+    )
+    custom_sample_names = tuple(name for name, mode in modes.items() if mode == "sample")
 
     @struct
     class mem_map_stream_out_t(NamedTuple):
@@ -855,34 +894,76 @@ def make_mem_map_stream(mem_map):
     ) -> mem_map_stream_out_t:
         resp: Reg[mem_map_stream_resp_t]
         resp_valid: Reg[uint1_t]
+        # Native simulation requires register declarations at function scope (#146).
+        pending: Reg[uint1_t]
+        saved_request: Reg[mem_map_req_t]
+        sampled_inputs: Reg[inputs_t]
         rv: mem_map_stream_out_t
-
-        # Read the held response before updating the registers.
         rv.req_if.ready = ~resp_valid
+        if register_request:
+            rv.req_if.ready = ~(resp_valid | pending)
         rv.resp_if.stream.data = resp
         rv.resp_if.stream.valid = resp_valid
         accepted = req_if.stream.valid & rv.req_if.ready
 
-        # Keep devices running every cycle and pass byte enables only on acceptance.
+        # Devices continue running on idle cycles; only a transfer enables the bus.
         zero_ens: uint1_t[4]
         incoming = req_if.stream.data
+        processing = accepted
         request = mem_map_req_t(
             incoming.addr, incoming.wr_data, wr_byte_ens=zero_ens, rd_byte_ens=zero_ens
         )
-        if accepted:
+        if register_request:
+            # The saved byte enables already include acceptance, so pending does
+            # not pass through the map's address decoder and response muxes.
+            request = saved_request
+            processing = pending
+        elif accepted:
             request = incoming
-        mapped = mem_map(request, mem_map_inputs)
+        # The annotation keeps native struct field stores working (#438).
+        device_inputs: inputs_t = mem_map_inputs
+        if register_request:
+            for name in status_names:
+                device_inputs[name] = sampled_inputs[name]
+            if pending:
+                for name in custom_sample_names:
+                    device_inputs[name] = sampled_inputs[name]
+        mapped = mem_map(request, device_inputs)
         rv.mem_map_outputs = mapped.mem_map_outputs
         sim_assert(
-            accepted | ~mapped.halt,
+            processing | ~mapped.halt,
             "device requested a halt outside an accepted access",
         )
 
         if resp_valid & resp_if.ready:
             resp_valid = 0
-        if accepted:
+        if processing:
             resp = mem_map_stream_resp_t(mapped.rsp, mapped.halt)
             resp_valid = 1
+        if register_request:
+            if pending:
+                pending = 0
+            if accepted:
+                pending = 1
+            # The accepting edge samples data and status together. Each byte
+            # enable is gated by the transfer before entering its register.
+            write_ens: uint1_t[4]
+            read_ens: uint1_t[4]
+            for lane in range(4):
+                write_ens[lane] = req_if.stream.data.wr_byte_ens[lane] & accepted
+                read_ens[lane] = req_if.stream.data.rd_byte_ens[lane] & accepted
+            # Address and data change only on a transfer; idle cycles clear enables.
+            if accepted:
+                saved_request = mem_map_req_t(
+                    req_if.stream.data.addr, req_if.stream.data.wr_data, write_ens, read_ens
+                )
+            else:
+                saved_request.wr_byte_ens = zero_ens
+                saved_request.rd_byte_ens = zero_ens
+            sampled_inputs = mem_map_inputs
         return rv
 
+    mem_map_stream.latency = (
+        REGISTERED_MEM_MAP_RESPONSE_CYCLES if register_request else MEM_MAP_RESPONSE_CYCLES
+    )
     return mem_map_stream

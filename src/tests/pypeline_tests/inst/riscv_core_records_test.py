@@ -5,9 +5,10 @@ lw_sw use a lean fixture; trap_test and mmio_fields run their directed fixtures.
 The riscv_{fsm,staged}_{ld_st,traps}_records and cycles registrations compare
 native and GHDL prints; fixture and example registrations also select each core.
 --native_only runs native alone and --config selects the table. The deadline uses
-the single-cycle run's cycles times the table's longest line, plus four cycles for
-startup. Blinky compares LED lines over a bounded run; the other programs compare
-instruction records. The printed configuration lines must describe the table.
+the single-cycle run's cycles times the longest RAM or MMIO instruction, plus four
+cycles for startup and the mailbox finish delay. Blinky compares LED lines over a
+bounded run; the other programs compare instruction records. The printed configuration
+lines must describe the table.
 """
 
 import argparse
@@ -17,13 +18,19 @@ import subprocess
 import sys
 from typing import NamedTuple
 
+from _riscv_cycles import line_cycles
 from _riscv_records import check_distances, compare_records, read_records, record_cycles
 
 # Import the same cycle table as the example SoC.
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "include/pypeline"))
+from cpu.mem_map import (
+    AddressMap,
+    MEM_MAP_RESPONSE_CYCLES,
+    REGISTERED_MEM_MAP_RESPONSE_CYCLES,
+)
 from riscv.configurations import TABLES, parse_configuration
-from cpu.mem_map import AddressMap
+from riscv.tohost import FINISH_DELAY_CYCLES
 
 # top.py pulses reset in cycle 0. Both cores launch their first fetch in cycle 1.
 RESET_CYCLES = 1
@@ -126,9 +133,16 @@ def check_core(core, program, out_dir, config="REGFILE_BRAM", native_only=False)
         ), "single-cycle run did not exit successfully"
     timing = TIMING.search(reference.stdout)
     assert timing, "single-cycle run has no native timing line"
-    bound = int(timing[1]) * table.cycles_per_instruction + 4
+    extra_device_cycles = 0
+    if spec.top == ROOT / "examples/pypeline/riscv/top.py":
+        extra_device_cycles = REGISTERED_MEM_MAP_RESPONSE_CYCLES - MEM_MAP_RESPONSE_CYCLES
+    longest_line = max(
+        table.cycles_per_instruction,
+        line_cycles(table, "device") + extra_device_cycles,
+    )
+    bound = int(timing[1]) * longest_line + 4 + FINISH_DELAY_CYCLES
     if spec.lines is not None:
-        bound = spec.run * table.cycles_per_instruction
+        bound = spec.run * longest_line
         args[6] = str(bound)
     # The single-cycle core also traces the reset cycle, whose write is cancelled.
     reference_cycles = record_cycles(reference.stdout)
@@ -207,14 +221,15 @@ def check_core(core, program, out_dir, config="REGFILE_BRAM", native_only=False)
     cycles = record_cycles(native)
     assert len(cycles) == len(actual), f"{core} records without cycles"
     assert (
-        cycles[-1] == int(timing[1]) - 1
-    ), "exit did not end on the last completion cycle"
+        cycles[-1] == int(timing[1]) - 1 - FINISH_DELAY_CYCLES
+    ), "simulation did not finish at the expected delay after exit completion"
     check_distances(
         actual,
         cycles,
         table,
         RESET_CYCLES,
         range(spec.layout.mmio_base, spec.layout.mmio_last + 1),
+        extra_device_cycles=extra_device_cycles,
     )
     if spec.report:
         reports = [m for line in native.splitlines() if (m := REPORT.search(line))]

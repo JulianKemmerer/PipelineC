@@ -23,6 +23,7 @@ from riscv import firmware
 from riscv.isa_tests import P_INCLUDES
 from riscv.configurations import TABLES
 from riscv.cores import CORES, make_rv32i_core
+from riscv.tohost import FINISH_DELAY_CYCLES
 from riscv_mailbox_design import make_fixture_mailbox, make_mailbox_core
 
 # A global CORE shadows the stream RAM's generated callable during elaboration
@@ -34,7 +35,7 @@ table = TABLES[CORE_CONFIG]
 cycles_per_instruction = (
     1 if CORE_STYLE == "single_cycle" else table.cycles_per_instruction
 )
-MAX_CYCLES = param("MAX_CYCLES", 1024 * cycles_per_instruction)
+MAX_CYCLES = param("MAX_CYCLES", 1024 * cycles_per_instruction + FINISH_DELAY_CYCLES)
 
 # Use the default address map so DMEM word zero and the IMEM/DMEM gap are known.
 layout = AddressMap()

@@ -9,7 +9,7 @@ as the heading to give it a stable `#issue-<number>` anchor.
 Feature ideas and design questions live in [Discussions][discussions]. Requests for new C front end features (language constructs, platforms) are not listed: the C front end only gets bug fixes, and Pypeline is where new features go. Before starting on code, read [`CONTRIBUTING.md`](../CONTRIBUTING.md): changes usually start with a discussion.
 
 - **Baseline:** commit `5d2a9ca62616932aa401c8a3b07973afbb357ce5`. Every `file:line` reference points into that commit, except references into `src/C_TO_LOGIC.py`, `src/LOGIC.py` and `src/RAW_VHDL.py`, which point into commit `5f81adf4` (`LOGIC.py` was split out of `C_TO_LOGIC.py` before it). An entry that cites code newer than the baseline names functions instead of lines.
-- **Verified** means reproduced on that commit, in some cases by simulating the generated VHDL in GHDL. Unverified entries come from reading the code or from the issue thread.
+- **Verified** means reproduced on the commit named by the entry, or on the baseline if it names none; some reproductions use GHDL. Unverified entries come from reading the code or from the issue thread.
 
 ## Before you start
 
@@ -150,6 +150,7 @@ example to place the entry.
 | [#447](#issue-447) | Both | Synthesis retiming moves timing tops' registers, so measured delays leave out logic (Efinity's timing runs retime today) | Python yes, Efinity and Yosys; C from the code |
 | [#396](#issue-396) | Both | AUTO_PIPELINE does not know DSP48 boundaries, so its registers land in the fabric (feature request) | No, from the issue |
 | [#393](#issue-393) | Both | sky130 area estimates leave out primitives whose delay is modeled from measured widths | Yes |
+| [#457](#issue-457) | Python | Vivado can retain state used only by simulation-control operations as hardware registers | Yes, Vivado 2019.2 |
 | [#372](#issue-372) | Python | `AUTO_PIPELINE(latency=N)` adds N cuts when `@pipeline_latency` calls already supply N cycles | Yes |
 | [#389](#issue-389) | Python | A path inside an imported helper is blamed on the function around it | Yes, in process |
 | [#403](#issue-403) | C | The top level's `#pragma INST_ARRAY` connections come out in a hash-dependent order, so `top.vhd` changes between builds | Yes |
@@ -1551,6 +1552,31 @@ example to place the entry.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t area_estimate_build_report_test -j 1` (XFAIL while the bug is present; needs yosys and GHDL; mode 1 builds `inst/leaf_1ll_cap_design.py`) fails with "mode-1 build left leaf areas uncached after its own forced remeasure pass", on commit `deac5d21` too. The test stops there, so its modes 2 and 3 do not run while the bug is present. It is registered in `known_issues`; once fixed, it moves back to `build_report_device_models`.
 - **Workaround:** none known. The estimate reports how many leaf areas it is missing.
 
+### Issue #457
+
+**[Vivado can retain state used only by simulation-control operations][i457]**
+
+- **Front end:** Python. The observed designs use Pypeline's simulation-control functions.
+- **What happens:** Vivado 2019.2 can preserve state whose only observable fanout is a
+  `sim_finish()` or assertion-only simulation observer after synthesis removes the
+  simulation-control logic. In the RISC-V design, the mailbox's two finish-delay
+  registers and one completion bit remained. A standalone report UART also retained
+  seven character bits and one valid bit used only by its stalled-output assertion.
+  This is extra hardware and can affect timing; it does not show a functional mismatch
+  by itself.
+- **Where to look:** inspect the synthesized cell path and generated VHDL around state
+  that feeds simulation-control calls. The RISC-V workaround is in
+  `include/pypeline/riscv/tohost.py`; the UART test checks its valid/data behavior under
+  backpressure outside the synthesized UART.
+- **Reproduced:** on the M6 working tree based on
+  `d2003a61e50763988874e9c11ddf734426d84752`, using Vivado 2019.2 on the Arty A7-100T
+  (`xc7a100tcsg324-1`) out-of-context synthesis. The issue contains the reproducer.
+- **Workaround:** put simulation-only state and its sequential process inside raw VHDL
+  `-- synthesis translate_off` directives and attach an equivalent `@sim_model` for
+  native simulation. For assertion-only monitors, remove the in-design state and
+  verify the protocol in a testbench. Check native simulation, GHDL and the synthesized
+  netlist: raw VHDL needs a model, and Vivado may otherwise retain observer registers.
+
 ### Issue #372
 
 **[`AUTO_PIPELINE(func, latency=N)` adds cuts its `@pipeline_latency` calls make unnecessary][i372]**
@@ -1652,6 +1678,7 @@ example to place the entry.
 [i454]: https://github.com/JulianKemmerer/PipelineC/issues/454
 [i455]: https://github.com/JulianKemmerer/PipelineC/issues/455
 [i456]: https://github.com/JulianKemmerer/PipelineC/issues/456
+[i457]: https://github.com/JulianKemmerer/PipelineC/issues/457
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

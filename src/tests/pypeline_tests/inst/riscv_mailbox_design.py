@@ -1,7 +1,8 @@
 """Mailbox wiring for the fixtures' exit store.
 
 A multi-cycle core completes the exit store when its response arrives, so the mailbox
-ends the run at the core's completed event (include/pypeline/riscv/pypeline_riscv_guide.md#core-and-device-port).
+gives its verdict at the core's completed event and ends the run two cycles later
+(include/pypeline/riscv/pypeline_riscv_guide.md#core-and-device-port).
 """
 
 from pypeline import *

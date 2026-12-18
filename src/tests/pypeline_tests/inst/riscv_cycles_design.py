@@ -9,6 +9,7 @@ from cpu.run_report import run_report, run_report_t
 from riscv import firmware
 from riscv.configurations import TABLES
 from riscv.cores import CORES, make_rv32i_core
+from riscv.tohost import FINISH_DELAY_CYCLES
 from riscv_mailbox_design import make_fixture_mailbox, make_mailbox_core
 
 # A global CORE shadows the stream RAM's generated callable during elaboration
@@ -18,7 +19,9 @@ CORE_STYLE = param("CORE", "single_cycle", choices=CORES)
 CORE_CONFIG = param("CORE_CONFIG", "REGFILE_BRAM", choices=tuple(TABLES))
 CASE = param("CASE", "cycles", choices=("cycles", "lw_sw"))
 # The wrapper supplies an exact bound; the default covers 96 instructions and reset.
-MAX_CYCLES = param("MAX_CYCLES", 96 * TABLES[CORE_CONFIG].cycles_per_instruction + 1)
+MAX_CYCLES = param(
+    "MAX_CYCLES", 96 * TABLES[CORE_CONFIG].cycles_per_instruction + 1 + FINISH_DELAY_CYCLES
+)
 
 # The worked example uses a small map; the other fixture uses the default map.
 layout = (

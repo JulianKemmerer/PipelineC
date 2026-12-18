@@ -14,10 +14,11 @@ from typing import NamedTuple
 from pypeline import *
 
 # Pypeline libraries
-from cpu.mem_map import AddressMap, MemoryMap
+from cpu.mem_map import AddressMap, MemoryMap, make_mem_map_stream
 from riscv import firmware
 from riscv.configurations import TABLES
 from riscv.cores import CORES, make_rv32i_core
+from riscv.multi_cycle import make_mapped_core
 from riscv.isa_tests import (
     INCLUDES,
     ISA_TESTS,
@@ -59,9 +60,8 @@ CORE_CONFIG = param(
     choices=tuple(TABLES),
     help="Multi-cycle core configuration",
 )
-# The selected table and the longest instruction's fixed-latency count.
+# The selected table for a multi-cycle core.
 table = TABLES[CORE_CONFIG]
-cycles_per_instruction = 1 if CORE == "single_cycle" else table.cycles_per_instruction
 # Default instruction memory bytes: the C demo's, or an ISA test's, which the
 # physical test environment's prologue and trap vector make longer.
 default_imem_size = 1024
@@ -114,8 +114,8 @@ layout = AddressMap(
 # mem_map.h is generated from it. A program reports its result to tohost.
 mm = MemoryMap(layout)
 # A multi-cycle core completes the exit store when its response arrives, after the
-# mailbox takes the store, so the mailbox ends the simulation at the core's completed
-# event (include/pypeline/riscv/pypeline_riscv_guide.md#core-and-device-port).
+# mailbox takes the store, so the mailbox gives its verdict at the core's completed
+# event and ends the simulation two cycles later (include/pypeline/riscv/pypeline_riscv_guide.md#core-and-device-port).
 mm.add(
     "tohost",
     make_tohost_device(layout.tohost, end_at_completion=CORE != "single_cycle"),
@@ -147,9 +147,24 @@ else:
     fw = firmware.build((program_source,), layout, with_traps=WITH_TRAPS, mem_map=mm)
 
 # The CPU: one single-cycle or two multi-cycle styles, with the same firmware and map.
-core = make_rv32i_core(
-    CORE, fw.imem_init, fw.dmem_init, table, layout, WITH_TRAPS, mem_map
-)
+if CORE == "single_cycle":
+    cycles_per_instruction = 1
+    core = make_rv32i_core(
+        CORE, fw.imem_init, fw.dmem_init, table, layout, WITH_TRAPS, mem_map
+    )
+else:
+    core = make_rv32i_core(CORE, fw.imem_init, fw.dmem_init, table, layout, WITH_TRAPS)
+    # Completion is an independent simulation event, not an input to a mailbox read.
+    map_stream = make_mem_map_stream(
+        mem_map, register_request=True, custom_input_modes={"tohost": "live"}
+    )
+    core = make_mapped_core(core, mem_map, map_stream)
+    # The bound includes an MMIO response that can outlast the data RAM.
+    cycles_per_instruction = max(
+        table.cycles_per_instruction,
+        table.other_cycles + table.mem_input_reg + map_stream.latency,
+    )
+    print("MMIO: one registered request cycle, then one response cycle", flush=True)
 
 
 @struct
