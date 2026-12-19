@@ -123,7 +123,6 @@ example to place the entry.
 | [#451](#issue-451) | Both | A space in the output directory path breaks the build | Yes |
 | [#381](#issue-381) | Both | After the sweep meets timing, a failed trim trial is kept and the build ends TIMING NOT MET | Yes |
 | [#406](#issue-406) | Both | `--verilator --run all` crashes, and the Verilator model ignores `sim_finish()` | Yes, Python design |
-| [#452](#issue-452) | Both | Where GHDL buffers its output (seen on macOS), every print of a cocotb run lands after the last cycle, so every native-against-GHDL comparison reports a mismatch | No, reported on macOS; Linux writes through |
 | [#442](#issue-442) | Python | Look-alike plain factory arguments (`"1"` and `1`, a list and a tuple, strings equal after sanitizing) give a factory's struct one canonical name with two identities | Yes |
 | [#441](#issue-441) | Python | A top-level global replaces a name a library-generated function uses during elaboration | Yes |
 | [#358](#issue-358) | Python | `@enum` members named like a VHDL reserved word, or like a port of a function that uses them, produce invalid VHDL | Yes, GHDL |
@@ -1026,38 +1025,6 @@ example to place the entry.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t verilator_run_all_known_issue -j 1` (XFAIL while the bug is present; needs GHDL, Yosys and Verilator, about 40 seconds). `inst/verilator_run_all_test.py` passes once the run exits 0 by the cycle after `sim_finish()`.
 - **Workaround:** pass a cycle count, `--run N`.
 
-### Issue #452
-
-**[With GHDL's output buffered (seen on macOS), every `native_vs_vhdl_sim` test and `pypeline_sim_debug.py` report MISMATCH][i452]**
-
-- **Front ends:** both (the printf entity and the cocotb run are shared); the
-  comparison itself is Pypeline's.
-- **Intended behavior:** in the output of a cocotb + GHDL run, each `sim_print` line
-  comes under the `Clock: N` line of the cycle that printed it, on every host, so the
-  comparison with native simulation goes cycle by cycle.
-- **What happens:** reported on macOS (GHDL 6.1.0 release build, cocotb 2.1.0): every
-  `native_vs_vhdl_sim` test reports MISMATCH, `enum_int_compare_test_comb` included.
-  Every VHDL `sim_print` line comes after all of cocotb's `Clock: N` lines, so the
-  per-cycle diff puts them all in the last cycle; the printed values match native
-  simulation. A `--sim --cocotb --ghdl` log on such a host shows every print at the
-  end. Not reproduced on Ubuntu with GHDL 5.0.1, which passes each `write(output, ...)`
-  to a pipe as it runs: of two lines written about 50 s of wall time apart, the first
-  arrived 49 s before the second.
-- **Where to look:** `pypeline_sim_debug._cycles_of_debug_lines` puts each
-  `[SIM DEBUG PRINT: ...]` line in the cycle of the `Clock: N` line before it. The
-  cocotb testbench (`COCOTB.py`) prints `Clock: N` with `flush=True`, the printf entity
-  (`VHDL.GET_PRINTF_MODULE_TEXT`) prints with `write(output, ...)` and never flushes,
-  and `COCOTB.py` captures `make`'s stdout through a pipe. Suggested fix: `flush(output);`
-  after the write. `flush` is VHDL-2008 `std.textio`. Every GHDL run of the generated
-  VHDL uses `--std=08`, where GHDL 5.0.1 accepts it, and the process is inside
-  `synthesis translate_off`. Verify on an affected host.
-- **Reproduce:** on an affected host,
-  `run_all.py --category native_vs_vhdl_sim -t enum_int_compare_test_comb -j 1`. There
-  is no `known_issues` reproducer: where GHDL writes through it passes, which the runner
-  reports as an XPASS failure.
-- **Workaround:** compare `native.log` and `vhdl.log` in the run's output directory by
-  hand.
-
 ### Issue #442
 
 **[A factory's `@struct` gets one name for look-alike plain arguments][i442]**
@@ -1674,7 +1641,6 @@ example to place the entry.
 [i446]: https://github.com/JulianKemmerer/PipelineC/issues/446
 [i447]: https://github.com/JulianKemmerer/PipelineC/issues/447
 [i451]: https://github.com/JulianKemmerer/PipelineC/issues/451
-[i452]: https://github.com/JulianKemmerer/PipelineC/issues/452
 [i454]: https://github.com/JulianKemmerer/PipelineC/issues/454
 [i455]: https://github.com/JulianKemmerer/PipelineC/issues/455
 [i456]: https://github.com/JulianKemmerer/PipelineC/issues/456

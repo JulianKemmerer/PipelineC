@@ -1135,7 +1135,7 @@ python3 src/tests/pypeline_tests/run_all.py -j 5 --no_timeout
 
 The benchmark compares 16K/64K x 32 memories at latencies 1, 3, 5, 7, and 9
 over placement seeds 1–3. It retains mapped-cell counts and per-seed results
-in `ram_qor.json`. `PIPELINEC_OPEN_TOOLS_SEED` selects the nextpnr seed and is
+in `ram_qor.json`. `PYPELINEC_OPEN_TOOLS_SEED` selects the nextpnr seed and is
 included in the synthesis log cache name; the default remains one.
 
 Historical seed-1 measurements on `LFE5U-85F-6BG381C`, with one write

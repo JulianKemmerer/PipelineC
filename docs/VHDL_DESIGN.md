@@ -526,7 +526,7 @@ pipelined architecture", above) — rather than merely testing the scalar MUX
 path again.
 
 Current accepted fmax/slice numbers for all of these (which recipe and
-`MODEL_VERSION` they were taken under, and which remain live acceptance
+model version they were taken under, and which remain live acceptance
 gates) are tracked in [`pypeline_TESTS.md`](pypeline_TESTS.md#related), not
 here — they are evidence about the synthesis recipe and device model, not
 about this file's own VHDL-lowering correctness, and belong to one owner so

@@ -2139,7 +2139,7 @@ def PLAN_PIPELINE_PLACEMENTS(landscape, budget_units, fixed_placements=None):
     def _lower(view):
         return _lower_at(view, budget_units)
 
-    if os.environ.get("PIPELINEC_INTERNAL_EXACT_REQUESTED_BITS") == "1":
+    if os.environ.get("PYPELINEC_INTERNAL_EXACT_REQUESTED_BITS") == "1":
         return _lower_at(
             landscape, budget_units, exact_requested=True
         )
@@ -2479,7 +2479,7 @@ def PIPELINE_PLACEMENT_FINGERPRINT(placements_by_subtree, locks=None):
 
 # Intentionally not a command-line/source interface.  The opt-in QoR harness
 # uses this hook to pin known physical placements for controlled A/B builds.
-INTERNAL_PLACEMENT_FILE_ENV = "PIPELINEC_INTERNAL_PLACEMENT_FILE"
+INTERNAL_PLACEMENT_FILE_ENV = "PYPELINEC_INTERNAL_PLACEMENT_FILE"
 INTERNAL_PLACEMENT_SCHEMA_VERSION = 1
 
 
@@ -3334,7 +3334,7 @@ LATENCY_PIECE_KINDS = LATENCY_MEMORY_KINDS + ("lock", "main")
 # (digest, goal) variants kept per piece file, newest last
 LATENCY_MEMORY_MAX_ENTRIES = 16
 # Set by the pipelinec driver: False for --no_latency_memory or
-# PIPELINEC_INTERNAL_NO_LATENCY_MEMORY=1 (the test suite's default)
+# PYPELINEC_INTERNAL_NO_LATENCY_MEMORY=1 (the test suite's default)
 LATENCY_MEMORY_ENABLED = True
 # (kind, key) -> (value, source) the final parse applied, for the profile
 LATENCY_SEEDS_USED = {}

@@ -368,6 +368,66 @@ def test_openxc7_install_check_requires_xc7_specific_payload():
         OPEN_TOOLS.GET_XC7_CHIPDB_PATH = old_get_chipdb
 
 
+def test_open_tools_path_precedence_and_ghdl_plugin_fallback():
+    old_env_oss = OPEN_TOOLS.OSS_CAD_SUITE_ENV_PATH
+    old_def_oss = OPEN_TOOLS.DEFAULT_OSS_CAD_SUITE_PATH
+    old_get_tool = OPEN_TOOLS.GET_TOOL_PATH
+    old_built_in = OPEN_TOOLS.GHDL_PLUGIN_BUILT_IN
+    old_yosys_bin = OPEN_TOOLS.YOSYS_BIN_PATH
+    old_works = OPEN_TOOLS._YOSYS_PLUGIN_WORKS
+    old_env_plugin = os.environ.get("PYPELINEC_YOSYS_GHDL_PLUGIN")
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_bin = root / "env_oss" / "bin"
+            path_bin = root / "path_bin"
+            def_bin = root / "def_oss" / "bin"
+            for d in (env_bin, path_bin, def_bin):
+                d.mkdir(parents=True)
+                (d / "yosys").write_text("#!/bin/sh\n")
+                (d / "yosys").chmod(0o755)
+
+            OPEN_TOOLS.DEFAULT_OSS_CAD_SUITE_PATH = str(root / "def_oss")
+            OPEN_TOOLS.GET_TOOL_PATH = lambda exe: (
+                str(path_bin / exe) if exe == "yosys" else None
+            )
+
+            # Without explicit OSS_CAD_SUITE, a working PATH tool beats default fallback.
+            OPEN_TOOLS.OSS_CAD_SUITE_ENV_PATH = None
+            assert OPEN_TOOLS._RESOLVE_BIN_PATH(
+                "yosys", validator=lambda p: p == str(path_bin)
+            ) == str(path_bin)
+
+            # A PATH yosys failing validation falls back to default OSS CAD Suite.
+            assert OPEN_TOOLS._RESOLVE_BIN_PATH(
+                "yosys", validator=lambda p: p != str(path_bin)
+            ) == str(def_bin)
+
+            # Explicit OSS_CAD_SUITE takes priority over PATH.
+            OPEN_TOOLS.OSS_CAD_SUITE_ENV_PATH = str(root / "env_oss")
+            assert OPEN_TOOLS._RESOLVE_BIN_PATH(
+                "yosys", validator=lambda p: True
+            ) == str(env_bin)
+
+            # An incompatible PYPELINEC_YOSYS_GHDL_PLUGIN falls back to -m ghdl.
+            OPEN_TOOLS.GHDL_PLUGIN_BUILT_IN = False
+            OPEN_TOOLS.YOSYS_BIN_PATH = str(def_bin)
+            os.environ["PYPELINEC_YOSYS_GHDL_PLUGIN"] = "/nonexistent/ghdl.so"
+            OPEN_TOOLS._YOSYS_PLUGIN_WORKS = lambda _bin, plugin=None: plugin == "ghdl"
+            assert OPEN_TOOLS.GET_GHDL_PLUGIN_FLAGS() == "-m ghdl "
+    finally:
+        OPEN_TOOLS.OSS_CAD_SUITE_ENV_PATH = old_env_oss
+        OPEN_TOOLS.DEFAULT_OSS_CAD_SUITE_PATH = old_def_oss
+        OPEN_TOOLS.GET_TOOL_PATH = old_get_tool
+        OPEN_TOOLS.GHDL_PLUGIN_BUILT_IN = old_built_in
+        OPEN_TOOLS.YOSYS_BIN_PATH = old_yosys_bin
+        OPEN_TOOLS._YOSYS_PLUGIN_WORKS = old_works
+        if old_env_plugin is None:
+            os.environ.pop("PYPELINEC_YOSYS_GHDL_PLUGIN", None)
+        else:
+            os.environ["PYPELINEC_YOSYS_GHDL_PLUGIN"] = old_env_plugin
+
+
 if __name__ == "__main__":
     from _test_main import run_module_tests
 

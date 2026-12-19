@@ -202,7 +202,7 @@ USE_STORED_MEASUREMENTS = True
 # off until controlled A/B evidence promotes it; the synthesis/STA budget
 # continues to use Logic.delay regardless.
 USE_COMBINATIONAL_PLANNER_WEIGHTS = os.environ.get(
-    "PIPELINEC_INTERNAL_COMBINATIONAL_PLANNER_WEIGHTS", "0"
+    "PYPELINEC_INTERNAL_COMBINATIONAL_PLANNER_WEIGHTS", "0"
 ).lower() in ("1", "true", "yes", "on")
 COMBINATIONAL_PLANNER_MODEL_VERSION = 1
 
@@ -435,7 +435,7 @@ def CHECK_TOOL_INSTALLED(tool, part_str=None, allow_fail=False):
             "sky130 liberty STA not available -- need yosys+ghdl "
             "(OPEN_TOOLS) and a volare sky130 PDK install "
             "(see DEVICE_MODELS.LIBERTY_RAW_LIB_PATH / "
-            "PIPELINEC_SKY130_LIB_PATH)!"
+            "PYPELINEC_SKY130_LIB_PATH)!"
         )
     return _missing(f"Do not know how to check install of {tool.__name__}!")
 
@@ -2075,6 +2075,8 @@ def PART_CACHE_DIR_NAME(part):
 
 
 def GET_PATH_DELAY_CACHE_DIR(parser_state, dir_name="delay"):
+    if SYN_TOOL is None:
+        return None
     cache_dir = os.path.join(GET_CACHE_ROOT_DIR(), dir_name)
     PATH_DELAY_CACHE_DIR = os.path.join(cache_dir, str(SYN_TOOL.__name__).lower())
     if SYN_TOOL is PYRTL:
@@ -2085,7 +2087,7 @@ def GET_PATH_DELAY_CACHE_DIR(parser_state, dir_name="delay"):
         PATH_DELAY_CACHE_DIR += (
             "_" + DEVICE_MODELS.SELECTED_LIBRARY
             + "_" + DEVICE_MODELS.SELECTED_CORNER
-            + "_v" + str(DEVICE_MODELS.MODEL_VERSION)
+            + "_v" + str(DEVICE_MODELS.GET_MODEL_VERSION())
             + DEVICE_MODELS.GET_SYNTHESIS_RECIPE_CACHE_SUFFIX()
         )
     PATH_DELAY_CACHE_DIR += GET_PLANNER_DELAY_CACHE_SUFFIX()
@@ -2120,11 +2122,11 @@ def GET_AREA_CACHE_DIR(parser_state, dir_name="area"):
     DEVICE_MODELS measures area today, unlike the delay cache which every
     tool populates. Callers must check for None.
 
-    Keyed by DEVICE_MODELS.AREA_MODEL_VERSION, deliberately NOT
-    DEVICE_MODELS.MODEL_VERSION: leaf area depends only on which cells the
+    Keyed by DEVICE_MODELS.GET_AREA_MODEL_VERSION(), deliberately NOT
+    DEVICE_MODELS.GET_MODEL_VERSION(): leaf area depends only on which cells the
     synthesis recipe maps to (a flat histogram sum, see
     DEVICE_MODELS.MEASURE_NETLIST_AREA), not on run_sta()'s own STA physics.
-    A future STA-only MODEL_VERSION bump must not discard an
+    A future STA-only model version bump must not discard an
     otherwise-still-valid committed cache/area, and vice versa.
     """
     if SYN_TOOL is not DEVICE_MODELS:
@@ -2134,7 +2136,7 @@ def GET_AREA_CACHE_DIR(parser_state, dir_name="area"):
     AREA_CACHE_DIR += (
         "_" + DEVICE_MODELS.SELECTED_LIBRARY
         + "_" + DEVICE_MODELS.SELECTED_CORNER
-        + "_a" + str(DEVICE_MODELS.AREA_MODEL_VERSION)
+        + "_a" + str(DEVICE_MODELS.GET_AREA_MODEL_VERSION())
         + DEVICE_MODELS.GET_SYNTHESIS_RECIPE_CACHE_SUFFIX()
     )
     AREA_CACHE_DIR += "/syn"
@@ -2240,14 +2242,20 @@ def GET_CACHED_LOGIC_FILE_KEY(logic, parser_state):
 
 
 def GET_CACHED_PATH_DELAY_FILE_PATH(logic, parser_state):
+    cache_dir = GET_PATH_DELAY_CACHE_DIR(parser_state)
+    if cache_dir is None:
+        return None
     key = GET_CACHED_LOGIC_FILE_KEY(logic, parser_state)
-    file_path = GET_PATH_DELAY_CACHE_DIR(parser_state) + "/" + key + ".delay"
+    file_path = cache_dir + "/" + key + ".delay"
     return file_path
 
 
 def GET_CACHED_PATH_DELAY_COMPONENTS_FILE_PATH(logic, parser_state):
+    cache_dir = GET_PATH_DELAY_CACHE_DIR(parser_state)
+    if cache_dir is None:
+        return None
     key = GET_CACHED_LOGIC_FILE_KEY(logic, parser_state)
-    return GET_PATH_DELAY_CACHE_DIR(parser_state) + "/" + key + ".timing.json"
+    return cache_dir + "/" + key + ".timing.json"
 
 
 class _ReadScopes(threading.local):
@@ -2359,6 +2367,8 @@ def GET_CACHED_PATH_DELAY(logic, parser_state):
 
     # Look in cache dir
     file_path = GET_CACHED_PATH_DELAY_FILE_PATH(logic, parser_state)
+    if file_path is None:
+        return None
     delay_ns = READ_CACHED_PATH_DELAY_FILE(file_path)
     _record_cache_file_read("delay", file_path, delay_ns)
     return delay_ns
@@ -2487,6 +2497,8 @@ def GET_CACHED_PATH_DELAY_COMPONENTS(logic, parser_state, expected_delay_ns=None
     if not logic.is_c_built_in and LOGIC.FUNC_IS_OP_OVERLOAD(logic.func_name):
         return None
     path = GET_CACHED_PATH_DELAY_COMPONENTS_FILE_PATH(logic, parser_state)
+    if path is None:
+        return None
     if _read_scopes():
         RECORD_READ("components", path, CACHE_FILE_SIGNATURE("components", path))
     if not os.path.exists(path):

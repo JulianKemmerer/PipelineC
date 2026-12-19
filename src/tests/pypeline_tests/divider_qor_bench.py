@@ -988,10 +988,10 @@ def _compiler_source_records():
 
 def _model_record(recipe):
     device_models = _compiler_module("DEVICE_MODELS")
-    env_override = os.environ.get("PIPELINEC_SKY130_LIB_PATH")
+    env_override = os.environ.get("PYPELINEC_SKY130_LIB_PATH")
     if env_override:
         raise RuntimeError(
-            "PIPELINEC_SKY130_LIB_PATH is not allowed for acceptance QoR; "
+            "PYPELINEC_SKY130_LIB_PATH is not allowed for acceptance QoR; "
             "the benchmark requires the pinned vendored mapping liberty"
         )
     if device_models.LIBERTY_RAW_LIB_PATH is not None:
@@ -1024,7 +1024,7 @@ def _model_record(recipe):
 
     return {
         "backend": "DEVICE_MODELS",
-        "model_version": device_models.MODEL_VERSION,
+        "model_version": device_models.GET_MODEL_VERSION(),
         "library": library,
         "corner": corner,
         "recipe": recipe,
@@ -1473,7 +1473,7 @@ def _build_one(args, variant, run_dir):
         "sha256": _sha256(fixture_source),
     }
     env = os.environ.copy()
-    env["PIPELINEC_INTERNAL_SKY130_RECIPE"] = args.recipe
+    env["PYPELINEC_INTERNAL_SKY130_RECIPE"] = args.recipe
     placement_label = args.placement
     if args.placement in ("step-boundaries", "step-boundaries-div0"):
         if variant != "gate":
@@ -1486,7 +1486,7 @@ def _build_one(args, variant, run_dir):
                 hand_equivalent=args.placement == "step-boundaries-div0",
             ),
         )
-        env["PIPELINEC_INTERNAL_PLACEMENT_FILE"] = str(request_path.resolve())
+        env["PYPELINEC_INTERNAL_PLACEMENT_FILE"] = str(request_path.resolve())
         if args.extra_placement_id:
             placement_label += f"+{len(args.extra_placement_id)}"
 

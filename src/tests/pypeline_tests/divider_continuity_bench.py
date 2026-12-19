@@ -230,11 +230,11 @@ def _build_plan(
     env = os.environ.copy()
     env["PYPELINEC_CACHE_DIR"] = str(cache_root.resolve())
     if placement_config is not None:
-        env["PIPELINEC_INTERNAL_PLACEMENT_FILE"] = str(
+        env["PYPELINEC_INTERNAL_PLACEMENT_FILE"] = str(
             Path(placement_config).resolve()
         )
     if exact_requested_bits:
-        env["PIPELINEC_INTERNAL_EXACT_REQUESTED_BITS"] = "1"
+        env["PYPELINEC_INTERNAL_EXACT_REQUESTED_BITS"] = "1"
     cmd = [
         PYPELINEC,
         source_path,

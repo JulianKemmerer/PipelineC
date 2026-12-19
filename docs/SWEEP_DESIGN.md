@@ -461,7 +461,7 @@ equivalent hierarchy. Source hierarchy is retained as metadata and a
 coherence tie-break; it is not a requirement that the user predict one
 clock's worth of logic per helper.
 
-`PIPELINEC_INTERNAL_PLACEMENT_FILE` is an intentionally internal experiment
+`PYPELINEC_INTERNAL_PLACEMENT_FILE` is an intentionally internal experiment
 hook, not a command-line or source interface. Schema version 1 accepts generic
 selectors (`candidate_id`, kind, function, ancestor, instance path/regex,
 main/subtree, hierarchy depth, coherent-boundary flag, axis bounds, `all`, and
@@ -1403,7 +1403,7 @@ memory is ignored with a NOTE. Applied depths/counts print one line naming sourc
 and recorded goal; locks also print depth and whether they are locks or hints.
 
 **Disable.** `--no_latency_memory` (or the test harness's
-`PIPELINEC_INTERNAL_NO_LATENCY_MEMORY=1`) skips reading/writing memory but keeps the
+`PYPELINEC_INTERNAL_NO_LATENCY_MEMORY=1`) skips reading/writing memory but keeps the
 profile and explicit hints. Builds with no usable cache work normally.
 
 ### Untimed regions

@@ -48,7 +48,7 @@ Please read this short section before making changes. **LLMs must also read [AGE
 * **[Read the design doc](AGENTS.md#find-where-the-change-belongs) of each module you change.** New features go into Pypeline, the Python front end.
 * **[Keep changes small](AGENTS.md#scope-the-design)**, and [clean up](AGENTS.md#code-hygiene) what they replace. Format only the lines you change with Ruff ([ruff.toml](ruff.toml)).
 * **[Keep docs in step with the code](docs/AGENTS.md#documentation).**
-* **[Test what you changed](src/tests/pypeline_tests/AGENTS.md)**, with a regression test for a bug fix. The tests run on Linux; [Running](docs/pypeline_TESTS.md#running) lists the tools they need. With Nix, try [nix/dev-shell.nix](nix/dev-shell.nix): nobody has tried it yet, so please tell us what you find.
+* **[Test what you changed](src/tests/pypeline_tests/AGENTS.md)**, with a regression test for a bug fix. The tests run on Linux; [Running](docs/pypeline_TESTS.md#running) lists the tools they need. With Nix, `nix-shell nix/dev-shell.nix` provides the full open-source dev and test environment ([nix/dev-shell.nix](nix/dev-shell.nix)).
 * **[One issue per PR](AGENTS.md#pull-requests)**, started from current master, saying what you tested. Leave "Allow edits by maintainers" on, so small fixes can go onto your branch.
 * **[Found a separate bug?](docs/AGENTS.md#issues)** Draft a GitHub issue with a small reproducer.
 

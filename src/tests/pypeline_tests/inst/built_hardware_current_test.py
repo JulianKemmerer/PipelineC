@@ -151,15 +151,15 @@ def test_each_input_makes_the_build_run():
             )
         finally:
             SYN._COMPILER_SOURCE_HASH = saved
-        os.environ["PIPELINEC_BUILT_HARDWARE_CURRENT_TEST"] = "1"
+        os.environ["PYPELINEC_BUILT_HARDWARE_CURRENT_TEST"] = "1"
         try:
             expect_build(
                 design,
                 make_args(),
-                "the environment variable PIPELINEC_BUILT_HARDWARE_CURRENT_TEST",
+                "the environment variable PYPELINEC_BUILT_HARDWARE_CURRENT_TEST",
             )
         finally:
-            del os.environ["PIPELINEC_BUILT_HARDWARE_CURRENT_TEST"]
+            del os.environ["PYPELINEC_BUILT_HARDWARE_CURRENT_TEST"]
     with tempfile.TemporaryDirectory() as tmp:
         hints = os.path.join(tmp, "hints.json")
         with open(hints, "w") as f:

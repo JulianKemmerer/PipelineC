@@ -6,6 +6,7 @@ docs/DEVICE_MODELS_DESIGN.md explains how the sky130 backend's delay model diffe
 import os
 
 import importlib.util
+import shlex
 import sys
 
 import OPEN_TOOLS
@@ -46,15 +47,10 @@ def NO_TIMING_PATHS_ERROR_TEXT(log_path):
 
 
 def IS_INSTALLED():
-    try:
-        GET_SHELL_CMD_OUTPUT('python3 -c "import pyrtl"')
-    except:
-        return False
-    try:
-        GET_SHELL_CMD_OUTPUT('python3 -c "import pyparsing"')
-    except:
-        return False
-    return True
+    return (
+        importlib.util.find_spec("pyrtl") is not None
+        and importlib.util.find_spec("pyparsing") is not None
+    )
 
 
 class ParsedTimingReport:
@@ -302,7 +298,7 @@ export GHDL_PREFIX="""
             + f"""
 # pyrtl
 echo "Beginning PyRTL analysis..." &>> {log_file_name}
-python3 {py_file} &>> {log_file_name}
+{shlex.quote(sys.executable)} {py_file} &>> {log_file_name}
 """
         )
         f.close()

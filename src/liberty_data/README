@@ -11,7 +11,7 @@ external yosys/GHDL/abc synthesis step (dfflibmap/abc -liberty, mapping the
 design to real standard cells) -- DEVICE_MODELS.py's own Python STA engine
 never parses this file directly; it reads the much smaller extracted table
 below instead. See DEVICE_MODELS.LIBERTY_RAW_LIB_PATH /
-PIPELINEC_SKY130_LIB_PATH to override with a different file (e.g. a
+PYPELINEC_SKY130_LIB_PATH to override with a different file (e.g. a
 different corner) without touching this one.
 
 Source: SkyWater Open Source PDK (github.com/google/skywater-pdk),

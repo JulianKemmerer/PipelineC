@@ -323,7 +323,7 @@ def run_test(test: Test, tmp_root: Path) -> TestResult:
     # be set that way in the invoking shell), uncontained and never cleaned
     # up alongside the rest of that test's output.
     #
-    # PIPELINEC_INTERNAL_NO_LATENCY_MEMORY: a test's builds must not start from
+    # PYPELINEC_INTERNAL_NO_LATENCY_MEMORY: a test's builds must not start from
     # latencies a previous run of the same test remembered (its out_dir is
     # reused, and a --syn_cache store may be shared), or its sweep -- and what
     # it asserts about it -- would depend on run history. Latency memory tests
@@ -334,7 +334,7 @@ def run_test(test: Test, tmp_root: Path) -> TestResult:
         **os.environ,
         "PATH": TEST_PATH,
         "TMPDIR": str(test_dir),
-        "PIPELINEC_INTERNAL_NO_LATENCY_MEMORY": "1",
+        "PYPELINEC_INTERNAL_NO_LATENCY_MEMORY": "1",
         **{k: str(v) for k, v in test.env.items()},
     }
 
@@ -505,9 +505,11 @@ def make_arg_parser(description: str) -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "-k",
+        action="append",
         default=None,
         metavar="SUBSTRING",
-        help="Run only tests whose name contains SUBSTRING (may match several).",
+        help="Run only tests whose name contains SUBSTRING (may match several). "
+        "May be repeated: a test is selected if it contains any of them.",
     )
     parser.add_argument(
         "--list",
@@ -558,10 +560,11 @@ def filter_tests(tests: list, args) -> list:
                 sys.exit(1)
             tests = [tests[idx]]
     if getattr(args, "k", None):
-        tests = [t for t in tests if args.k in t.name]
-        if not tests:
-            print(f"Error: -k {args.k!r} matched no tests", file=sys.stderr)
-            sys.exit(1)
+        for substring in args.k:
+            if not any(substring in t.name for t in tests):
+                print(f"Error: -k {substring!r} matched no tests", file=sys.stderr)
+                sys.exit(1)
+        tests = [t for t in tests if any(substring in t.name for substring in args.k)]
     if getattr(args, "no_timeout", False):
         tests = [dataclasses.replace(t, timeout=NO_TIMEOUT_S) for t in tests]
     elif getattr(args, "timeout", None) is not None:

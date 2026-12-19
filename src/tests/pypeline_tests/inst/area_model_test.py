@@ -75,8 +75,11 @@ def _real_area_cache_dir():
     for the duration of the call and restores it after -- otherwise a caller
     running under an override (another test in this same file, or a nested
     invocation) would silently resolve to that override's directory instead
-    of the real committed one."""
+    of the real committed one. Always the `abc -fast` cache the repo ships,
+    whichever abc script the Yosys in use selects."""
     parser_state = _ParserState()
+    old_fast = DEVICE_MODELS._ABC_SUPPORTS_FAST
+    DEVICE_MODELS._ABC_SUPPORTS_FAST = True
     old_tool = SYN.SYN_TOOL
     old_recipe = DEVICE_MODELS._SELECTED_SYNTHESIS_RECIPE
     old_env = os.environ.pop("PYPELINEC_CACHE_DIR", None)
@@ -88,6 +91,7 @@ def _real_area_cache_dir():
         return SYN.GET_AREA_CACHE_DIR(parser_state)
     finally:
         SYN.SYN_TOOL = old_tool
+        DEVICE_MODELS._ABC_SUPPORTS_FAST = old_fast
         DEVICE_MODELS._SELECTED_SYNTHESIS_RECIPE = old_recipe
         if old_env is not None:
             os.environ["PYPELINEC_CACHE_DIR"] = old_env
@@ -216,12 +220,12 @@ def test_area_cache_dir_identity():
         # Area lives under the one combined cache root as a sibling of the
         # delay tree -- see SYN.GET_CACHE_ROOT_DIR.
         assert "/cache/area/" in production_path, production_path
-        assert f"_a{DEVICE_MODELS.AREA_MODEL_VERSION}" in production_path, (
+        assert f"_a{DEVICE_MODELS.GET_AREA_MODEL_VERSION()}" in production_path, (
             production_path
         )
-        # Independent of MODEL_VERSION: an STA-only version bump must not
+        # Independent of the delay model version: an STA-only version bump must not
         # appear in (or invalidate) the area cache identity.
-        assert f"_v{DEVICE_MODELS.MODEL_VERSION}" not in production_path, (
+        assert f"_v{DEVICE_MODELS.GET_MODEL_VERSION()}" not in production_path, (
             production_path
         )
         assert production_path.endswith("/syn")
@@ -384,7 +388,7 @@ def test_get_estimated_combinational_area_zero_delay_leaf_not_counted_missing():
 
 
 def test_committed_cache_excludes_sta_harness_registers():
-    """Regression guard for AREA_MODEL_VERSION 1 -> 2 (SYN.py's
+    """Regression guard for the area model version 1 -> 2 (SYN.py's
     ADD_PATH_DELAY_TO_LOOKUP now caches combinational_cell_area, not
     total_cell_area): a 1-bit AND is where a harness regression would be
     loudest, since three 1-bit dont_touch registers on the isolated-leaf STA

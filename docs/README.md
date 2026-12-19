@@ -1076,10 +1076,7 @@ The tool reports the first cycle where the runs differ and the number of mismatc
 prints both runs' tagged lines around it (`--context N`, default 10), and exits non-zero
 on any mismatch. Both runs' output is saved as `native.log` and `vhdl.log` in `--out_dir`
 (by default a new `pypeline_sim_debug_out_<design>_<pid>` directory), and `--wave
-FILE.vcd` records both runs' waveforms there as `native.vcd` and `vhdl.vcd`. Where GHDL
-holds its output until the simulation ends (seen on macOS), every VHDL print lands in
-the last cycle and the tool reports mismatches that aren't there; compare the two logs
-by hand ([#452](issues_inventory.md#issue-452)).
+FILE.vcd` records both runs' waveforms there as `native.vcd` and `vhdl.vcd`.
 
 ### Output directories: `--out_dir`
 
@@ -1455,10 +1452,11 @@ for which part selects which tool.
 * **Lattice Diamond**: Finds `diamondc` on the `PATH`, or edit the `DIAMOND_PATH` and
   `DIAMOND_TOOL` constants in [DIAMOND.py](../src/DIAMOND.py).
   * Test: `pypelinec ./examples/tool_tests/diamond.c`
-* **GHDL + Yosys + ghdl-yosys-plugin + nextpnr**: The easiest install is the
-  [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build). Extract a current build
-  and set `OSS_CAD_SUITE` to its root. Without it, Pypeline looks for the executables on
-  the `PATH`.
+* **GHDL + Yosys + ghdl-yosys-plugin + nextpnr**: The easiest install without Nix is
+  the [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) (or use
+  [`nix-shell nix/dev-shell.nix`](../nix/dev-shell.nix)). Pypeline checks an explicit
+  `OSS_CAD_SUITE` environment variable first if set, then `PATH` (for `yosys`, preferring
+  a build with GHDL plugin support), then the default `OSS_CAD_SUITE` install path.
   * **Warning:** Tool versions installed with `apt-get` are likely too old to work. If you
     build the tools yourself, use the latest [ghdl](https://github.com/ghdl/ghdl),
     [yosys](https://github.com/YosysHQ/yosys), and
@@ -1469,7 +1467,7 @@ for which part selects which tool.
   * Test: `pypelinec ./examples/tool_tests/open_tools.c`
 * **OpenXC7 (open-source Xilinx 7-series flow)**:
   * Set `OSS_CAD_SUITE` to a current
-    [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build).
+    [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) (or put Yosys + GHDL on `PATH`).
   * Set `OPENXC7` to an OpenXC7 bundle, or edit the `OPENXC7_PATH` default in
     [OPEN_TOOLS.py](../src/OPEN_TOOLS.py):
     * [FPGAwars/OpenXC7 prebuilt releases](https://github.com/FPGAwars/tools-openxc7/releases).
@@ -1504,10 +1502,11 @@ These are only needed for `--sim` runs (see [Simulation](#simulation)):
   the native simulator.
 * **Modelsim**: Install Modelsim, then put `vsim` on the `PATH` or edit the `MODELSIM_PATH`
   constant in [MODELSIM.py](../src/MODELSIM.py). Use `--modelsim`.
-* **Verilator or CXXRTL**: The easiest install is the
-  [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) with `OSS_CAD_SUITE` set
-  (see above). Without it, Pypeline looks for the executables on the `PATH`. Use
-  `--verilator` or `--cxxrtl`.
+* **Verilator or CXXRTL**: The easiest install without Nix is the
+  [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) (or use
+  [`nix-shell nix/dev-shell.nix`](../nix/dev-shell.nix)). Pypeline checks an explicit
+  `OSS_CAD_SUITE` environment variable first, then `PATH`, then the default `OSS_CAD_SUITE`
+  fallback. Use `--verilator` or `--cxxrtl`.
 * **cocotb + GHDL**: Follow the [cocotb install instructions](https://docs.cocotb.org/);
   cocotb 1.x and 2.x both work. GHDL is currently the only simulator supported, and `ghdl`
   must be on the `PATH`. Use `--cocotb --ghdl`.
@@ -1523,19 +1522,24 @@ These describe the machine and its tools, not the design. A design's own choices
 | Variable | Sets |
 |---|---|
 | `XILINX_VIVADO` | Vivado install root, when `vivado` is not on the `PATH` |
-| `OSS_CAD_SUITE` | OSS CAD Suite root (Yosys, nextpnr, GHDL, icepack, ...) |
+| `OSS_CAD_SUITE` | Explicit OSS CAD Suite root, overriding `PATH` (Yosys, nextpnr, GHDL, Verilator, ...) |
 | `OPENXC7` | OpenXC7 bundle root (nextpnr-xilinx) |
 | `OPENXC7_CHIPDB`, `PRJXRAY_DB_DIR` | Nonstandard OpenXC7 chipdb and Project X-Ray database locations |
-| `PYPELINEC_YOSYS_GHDL_PLUGIN` | Yosys GHDL plugin module to load (default `ghdl`) |
-| `PIPELINEC_SKY130_LIB_PATH` | A sky130 liberty file other than the vendored one |
-| `PIPELINEC_OPEN_TOOLS_SEED` | nextpnr placement seed (default 1) |
+| `PYPELINEC_YOSYS_GHDL_PLUGIN` | Yosys GHDL plugin module to load (default `ghdl`, falling back to `ghdl` if incompatible) |
+| `PYPELINEC_SKY130_LIB_PATH` | A sky130 liberty file other than the vendored one |
+| `PYPELINEC_OPEN_TOOLS_SEED` | nextpnr placement seed (default 1) |
 | `PYPELINEC_CACHE_DIR` | Root of the shared built-in operator delay/area cache (default: `cache/` in the checkout) |
 | `PYPELINE_SIM_SOFT_OPS` | Which software operator models native simulation executes (see [Simulation](#simulation)) |
 
 ### Nix
 
-For a more officially-packaged install currently limited to a minimal set of open source tools, the repo provides a Nix package
-(`default.nix`/`nix/package.nix`). It installs a self-contained PyRTL + GHDL + Yosys toolchain in one step, the same flow tools like [Latchup.app](https://latchup.app) are built around:
+For contributors and running the test suite, enter the self-contained dev shell from the repo root ([nix/dev-shell.nix](../nix/dev-shell.nix)):
+```
+nix-shell nix/dev-shell.nix
+```
+It provides Python 3 with `pyrtl`, `cocotb`, `numpy`, `matplotlib`, `pytest`, GHDL, Yosys + the GHDL plugin, `nextpnr`, Verilator, `gcc`/`cpp`, `ruff`, and `riscv32-none-elf-gcc`.
+
+For a packaged `pypelinec` CLI install limited to the core PyRTL + GHDL + Yosys flow (the same flow tools like [Latchup.app](https://latchup.app) are built around), use [`default.nix`](../default.nix) / [`nix/package.nix`](../nix/package.nix):
 ```
 nix-build default.nix
 export PATH=$PATH:$(pwd)/result/bin

@@ -816,7 +816,7 @@ The latency memory and `--latency_hints` (see
   landscape functions are candidates. With the helper defined in the root's own
   module the same check attributes the path to the helper.
 
-The harness sets `PIPELINEC_INTERNAL_NO_LATENCY_MEMORY=1` for every test (see
+The harness sets `PYPELINEC_INTERNAL_NO_LATENCY_MEMORY=1` for every test (see
 [Running](#running)); the memory build tests turn it back off for their own builds.
 
 ## Stream wrapper throughput coverage
@@ -2287,7 +2287,7 @@ python3 src/tests/pypeline_tests/run_all.py --category synth_quartus   # needs Q
 python3 src/tests/pypeline_tests/run_all.py -k sweep_float32           # the per-SYN_TOOL sweep matrix, every backend
 python3 src/tests/pypeline_tests/run_all.py --category known_issues   # opt-in
 python3 src/tests/pypeline_tests/run_all.py -t <name>              # one test, by name or list index
-python3 src/tests/pypeline_tests/run_all.py -k <substring>          # tests whose name contains SUBSTRING
+python3 src/tests/pypeline_tests/run_all.py -k <substring>          # tests whose name contains SUBSTRING (repeat -k for any of several)
 python3 src/tests/pypeline_tests/run_all.py --list                  # print the numbered list, don't run
 python3 src/tests/pypeline_tests/run_all.py --timeout 60             # override every test's timeout
 ```
@@ -2301,20 +2301,25 @@ Some tests also need Python packages that `pypelinec` itself doesn't:
 Where the system Python is externally managed (PEP 668), install them in a virtual
 environment and put its `bin/` first on `PATH`.
 
-With Nix, `nix-shell nix/dev-shell.nix` provides these packages (except `pyrtl`), GHDL,
-Yosys with the GHDL plugin, nextpnr, Verilator and a RISC-V gcc. It has not been
-evaluated yet: its header says what to check and where to report.
+With Nix, `nix-shell nix/dev-shell.nix` provides these Python packages (including
+`pyrtl`), GHDL, Yosys with the GHDL plugin, `nextpnr`, Verilator, `gcc` (`cpp`),
+`ruff`, and `riscv32-none-elf-gcc` (with `RISCV_GCC` and `PYPELINEC_YOSYS_GHDL_PLUGIN`
+pre-set; note nixpkgs' `riscv32-embedded` ships an `ilp32d` `libgcc.a`, so RV32I
+firmware that pulls `libgcc` helpers such as division still needs a soft-float/multilib
+cross compiler like `riscv64-unknown-elf-gcc`).
 
 A `synth_<tool>` / `build_report_<tool>` category needs that tool installed.
 The vendor backends are found by `PATH` first and then a hardcoded fallback path in
 `src/<TOOL>.py`, so a tool that is installed but not on `PATH` still works --
 which also means a tool name in `Test.requires=` (a `shutil.which` check) cannot
 gate these categories, and a missing backend shows up as a failure rather than a
-skip. Yosys, GHDL and nextpnr come from OSS CAD Suite's `bin/` first (the
-`OSS_CAD_SUITE` root, else the default install path in `src/utilities.py`), then
-`PATH`. The runner appends that `bin/` to the `PATH` its tests run with and its
-`Test.requires=` checks search, so tests that call Yosys need no `PATH` setup; a
-tool already on `PATH` keeps priority. A `Test.requires=` entry can instead be a zero-argument function that returns
+skip. Yosys, GHDL and `nextpnr` check an explicit `OSS_CAD_SUITE` environment
+variable first if set, then `PATH` (for `yosys`, preferring an install with working
+GHDL plugin support), then the default `OSS_CAD_SUITE` fallback in
+`src/utilities.py`. The runner keeps `PATH` ahead and only appends that OSS CAD Suite
+`bin/` when searching `Test.requires=`, so a Nix shell or system toolchain on `PATH`
+keeps priority while installs at the default fallback still work without manual
+`PATH` setup. A `Test.requires=` entry can instead be a zero-argument function that returns
 whether the requirement is met; a false one skips the test with the function's name
 and docstring as the reason. The RISC-V firmware tests use one, `common.riscv_gcc`,
 which runs the firmware helper's own gcc search, `/opt/riscv/bin` fallback included.
@@ -2333,7 +2338,7 @@ default timeout (`common.DEFAULT_CATEGORY_TIMEOUT_S`, overridable per `Test` or 
 suite. A summary table reports PASS/FAIL/XFAIL/XPASS/SKIP/TIMEOUT per test, with
 output directories of any failed test printed for inspection (and, for a tool-check
 failure, which tool the log named). `run_test` also sets
-`PIPELINEC_INTERNAL_NO_LATENCY_MEMORY=1`, which keeps each test's sweeps
+`PYPELINEC_INTERNAL_NO_LATENCY_MEMORY=1`, which keeps each test's sweeps
 independent of what an earlier run of the same test remembered in its reused
 output directory or a shared store. Tests of the latency memory set it back to
 `0` (see [Latency memory coverage](#latency-memory-coverage)).

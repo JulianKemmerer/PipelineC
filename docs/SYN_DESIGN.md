@@ -516,7 +516,7 @@ separate one:
 
 - **`cache/delay/`**. The
   directory is keyed by tool, the tool's model identity (PyRTL tech node and
-  flip-flop overhead; DEVICE_MODELS library, corner, `MODEL_VERSION` and
+  flip-flop overhead; DEVICE_MODELS library, corner, `GET_MODEL_VERSION()` and
   synthesis recipe), the planner-weight suffix
   (`GET_PLANNER_DELAY_CACHE_SUFFIX`), the part (except for DEVICE_MODELS, whose
   part only selects the tool), and `pnr` / `syn` (`TOOL_DOES_PNR`). The part's
@@ -531,7 +531,7 @@ separate one:
   (`GET_MUX_CACHE_KEY`), or collapsed to one entry where the tool does not
   distinguish widths (`MUX_DELAY_KEY_BY_WIDTH` overrides that).
 - **`cache/area/`**, DEVICE_MODELS only, keyed by
-  `AREA_MODEL_VERSION` rather than `MODEL_VERSION` so an STA-only change keeps it.
+  `GET_AREA_MODEL_VERSION()` rather than the delay model version, so an STA-only change keeps it.
 
 Only non-user code is disk-cached (`IS_USER_CODE`), plus built-in MUXes of any
 type. `USE_COMBINATIONAL_PLANNER_WEIGHTS` selects whether the planner weighs

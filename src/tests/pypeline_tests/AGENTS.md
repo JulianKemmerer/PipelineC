@@ -17,12 +17,21 @@ python3 src/tests/pypeline_tests/run_all.py --category elab --category unit -j 4
 python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1   # opt-in, even by name
 ```
 
+- **Easiest environment (Linux + Nix):** `nix-shell nix/dev-shell.nix` from the repo root
+  provides Python 3 with the test dependencies (`pyrtl`, `cocotb`, `numpy`, `matplotlib`,
+  `pytest`), GHDL, Yosys + `ghdl` plugin, `nextpnr`, Verilator, `gcc` (`cpp`), `ruff` and
+  `riscv32-none-elf-gcc` (with `RISCV_GCC` and `PYPELINEC_YOSYS_GHDL_PLUGIN` exported).
+  Open-source tools check an explicit `OSS_CAD_SUITE` env var first, then `PATH`, then the
+  default `OSS_CAD_SUITE` fallback, so a Nix or system toolchain on `PATH` is used even
+  when OSS CAD Suite is installed on the host. [Running](../../../docs/pypeline_TESTS.md#running)
+  covers non-Nix installs and each category's requirements.
 - **Select a test by category and exact name:** names repeat across categories, and a
   bare `-t NAME` picks one of them. No numeric `-t` indices (their order can differ from
   `--list`'s); `--list` ignores `-t` and `-k`.
-- **One `-t` and one `-k` per run:** a repeated one keeps only its last value, so run
-  names separately, and don't assume a substring selects every mode of a feature
-  ([selection review](../../../docs/code_reviews/tests_review/TEST_REVIEW.md#4-fix-targeting-before-changing-coverage)).
+- **One `-t` per run, but `-k` may repeat:** a repeated `-t` keeps only its last value, so
+  run names separately; repeated `-k` substrings select the tests matching any of them,
+  and each must match something. Don't assume a substring selects every mode of a
+  feature ([selection review](../../../docs/code_reviews/tests_review/TEST_REVIEW.md#4-fix-targeting-before-changing-coverage)).
 - **Run new or changed tests through the runner:** a direct run skips the category
   checks (such as the synthesis log naming the expected tool). Run directly only to
   diagnose.

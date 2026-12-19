@@ -285,9 +285,9 @@ def test_generated_python_and_delay_caches_do_not_enter_snapshot_hash():
 
 
 def test_model_record_rejects_external_liberty_override():
-    old = os.environ.get("PIPELINEC_SKY130_LIB_PATH")
+    old = os.environ.get("PYPELINEC_SKY130_LIB_PATH")
     try:
-        os.environ["PIPELINEC_SKY130_LIB_PATH"] = "/tmp/not-the-pinned-lib.lib"
+        os.environ["PYPELINEC_SKY130_LIB_PATH"] = "/tmp/not-the-pinned-lib.lib"
         try:
             bench._model_record("current")
         except RuntimeError as exc:
@@ -296,9 +296,9 @@ def test_model_record_rejects_external_liberty_override():
             raise AssertionError("external mapping-liberty override was accepted")
     finally:
         if old is None:
-            os.environ.pop("PIPELINEC_SKY130_LIB_PATH", None)
+            os.environ.pop("PYPELINEC_SKY130_LIB_PATH", None)
         else:
-            os.environ["PIPELINEC_SKY130_LIB_PATH"] = old
+            os.environ["PYPELINEC_SKY130_LIB_PATH"] = old
 
     record = bench._model_record("current")
     assert record["mapping_liberty"]["path"].endswith(".lib")

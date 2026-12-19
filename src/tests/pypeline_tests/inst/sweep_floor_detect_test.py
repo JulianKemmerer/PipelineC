@@ -11,7 +11,11 @@
 #
 # --syn_tool picks the stop path under test (see the design's header):
 #  sky130 (100 MHz goal): the measured plateau sits far above the soft-floor
-#    prediction, so the prediction-independent "plateau" stop ends the sweep
+#    prediction, so the prediction-independent "plateau" stop ends the sweep.
+#    Under plain `abc` (a Yosys without `abc -fast`) the measured fmax wobbles
+#    by several percent between runs, which can keep the plateau streak from
+#    forming; the sweep then ends once its decisions stop changing the
+#    hardware ("no_realized_change"), which also bounds the full syn runs
 #  pyrtl (50 MHz goal): the prediction matches, so "empirical_floor" does
 import argparse
 import json
@@ -26,17 +30,21 @@ PYPELINEC = os.path.join(THIS_DIR, "../../../pypelinec")
 DESIGN = os.path.join(THIS_DIR, "sweep_floor_detect_design.py")
 MAIN_NAME = "sweep_floor_main"
 
-# tool -> (goal MHz, expected stopped_reason, expected stop warning text)
+# tool -> (goal MHz, {accepted stopped_reason: its stop warning text, or None})
 TOOLS = {
-    "device_models": (100.0, "plateau", "fmax plateaued at"),
-    "pyrtl": (50.0, "empirical_floor", "at empirical (soft) frequency ceiling"),
+    "device_models": (
+        100.0,
+        {"plateau": "fmax plateaued at", "no_realized_change": None},
+    ),
+    "pyrtl": (50.0, {"empirical_floor": "at empirical (soft) frequency ceiling"}),
 }
 
 # Bound the complete search, including the measured-delay fallback for the
 # hierarchical soft comparator and the one permitted chunked-MUX refinement.
 # Measured sky130 history: fallback at run 2, MUX probe at run 4, final plateau
-# at run 7. These bounded probes must not become unbounded global densification.
-MAX_FULL_SYN_RUNS = 7
+# at run 7 (with `-fast`), or run 10 without `-fast`. These bounded probes must
+# not become unbounded global densification.
+MAX_FULL_SYN_RUNS = 10
 
 
 def main():
@@ -44,7 +52,7 @@ def main():
     parser.add_argument("--out_dir", default=None)
     parser.add_argument("--syn_tool", choices=sorted(TOOLS), default="device_models")
     args = parser.parse_args()
-    goal_mhz, want_reason, want_warning = TOOLS[args.syn_tool]
+    goal_mhz, want_reasons = TOOLS[args.syn_tool]
     out_dir = args.out_dir or tempfile.mkdtemp(prefix="sweep_floor_detect_")
 
     cmd = [
@@ -82,9 +90,6 @@ def main():
     if "below the" not in out or "goal" not in out:
         print("FAIL: no warning that the floor is below the timing goal")
         sys.exit(1)
-    if want_warning not in out:
-        print(f"FAIL: no '{want_warning}' stop warning")
-        sys.exit(1)
     full_syn_runs = len(re.findall(r"Running syn w timing params", out))
     if full_syn_runs > MAX_FULL_SYN_RUNS:
         print(
@@ -95,11 +100,15 @@ def main():
     with open(history_path) as f:
         final = json.load(f)["mains"][MAIN_NAME]["final"]
     reason = final.get("stopped_reason")
-    if reason != want_reason:
+    if reason not in want_reasons:
         print(
             f"FAIL: {history_path} final stopped_reason is {reason!r}, "
-            f"expected {want_reason!r}"
+            f"expected one of {sorted(want_reasons)!r}"
         )
+        sys.exit(1)
+    want_warning = want_reasons[reason]
+    if want_warning is not None and want_warning not in out:
+        print(f"FAIL: no '{want_warning}' stop warning for stop reason {reason!r}")
         sys.exit(1)
     if final.get("met") is not False:
         print(f"FAIL: {history_path} final verdict is not a failure: {final}")

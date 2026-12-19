@@ -851,19 +851,26 @@ SELECTED_CORNER = DEFAULT_CORNER
 DEFAULT_PART = "sky130"
 
 # Bump whenever run_sta()'s algorithm or the production synth recipe
-# (including ABC_EXTRA_ARGS below) changes in a way that could change a cached
-# leaf delay. Alternate experimental recipes also carry their own versioned
-# suffix. Both identities join SYN.GET_PATH_DELAY_CACHE_DIR alongside the
-# library/corner, so no recipe can silently replay another recipe's delay.
-MODEL_VERSION = 4
+# (including the abc flags, GET_ABC_EXTRA_ARGS below) changes in a way that
+# could change a cached leaf delay. Alternate experimental recipes also carry
+# their own versioned suffix. Both identities join SYN.GET_PATH_DELAY_CACHE_DIR
+# alongside the library/corner, so no recipe can silently replay another
+# recipe's delay.
+#
+# One version per abc script, picked by GET_MODEL_VERSION(): the committed
+# cache/delay holds the `abc -fast` one; a Yosys without `-fast` (0.72+) gets
+# the next version, whose cache starts empty and fills on the user's machine.
+FAST_ABC_MODEL_VERSION = 4
+PLAIN_ABC_MODEL_VERSION = 5
 
-# Separate from MODEL_VERSION on purpose: leaf AREA depends only on which
+# Separate from the model version on purpose: leaf AREA depends only on which
 # cells the synthesis recipe maps to (MEASURE_NETLIST_AREA is a flat sum,
 # not a graph algorithm), not on run_sta()'s own STA physics. A future
-# STA-only MODEL_VERSION bump must not discard an otherwise-still-valid
+# STA-only model version bump must not discard an otherwise-still-valid
 # committed cache/area, and vice versa -- see SYN.GET_AREA_CACHE_DIR, which
-# joins this alongside library/corner/recipe the same way
-# GET_PATH_DELAY_CACHE_DIR joins MODEL_VERSION.
+# joins GET_AREA_MODEL_VERSION() alongside library/corner/recipe the same way
+# GET_PATH_DELAY_CACHE_DIR joins GET_MODEL_VERSION(). The abc script decides
+# which cells get mapped, so the plain-abc script has its own area version.
 #
 # 1 -> 2: v1 cached total_cell_area, which includes the dont_touch STA
 # harness registers VHDL.WRITE_LOGIC_TOP wraps every isolated leaf in to give
@@ -876,7 +883,8 @@ MODEL_VERSION = 4
 # combinational_cell_area instead, which MEASURE_NETLIST_AREA already
 # reports split out by each cell's own is_sequential flag -- no new
 # measurement. See SYN.ADD_PATH_DELAY_TO_LOOKUP's WRITE_CACHED_LEAF_AREA call.
-AREA_MODEL_VERSION = 2
+FAST_ABC_AREA_MODEL_VERSION = 2
+PLAIN_ABC_AREA_MODEL_VERSION = 3
 
 # The one cell dfflibmap actually maps every D flip-flop to for this
 # library/corner+recipe. Confirmed, not assumed: it is what every one of
@@ -898,25 +906,76 @@ def GET_SEQUENTIAL_CELL_AREA(library=None, corner=None):
     return areas[SEQUENTIAL_CELL_NAME], AREA_UNIT
 
 
-# Extra flags passed to yosys' `abc` pass (see _run_synth_and_sta). Measured
-# (Phase 3.9 of the plan, not guessed): the plain `abc -liberty` invocation
-# uses yosys' modern default script (ending in `&nf {D}`, a network-flow
-# area-recovery mapper); `-fast` switches to the older, classic `map {D}`
-# technology mapper. `-fast` matched latchup's real mapping far better with
-# no other changes: against their pre-flatten netlists, predicted period
-# error went +33.6%->-1.6% at N=32 and +68.8%->-6.5% at N=1. Adding a -D
-# delay target back on top of -fast made it WORSE (-18.9%), and -D alone had
-# zero effect on the default script (swept 500-32000ps, bit-identical every
-# time), so this is deliberately just the bare flag.
-#
-# Re-validated 2026-08-20 against latchup's post-early-flatten netlists and
-# still correct, but note the cell-histogram evidence originally cited for it
-# has flipped: their PRE-flatten netlists contained zero mux2_1 (which `-fast`
-# reproduced exactly), while their post-flatten netlists contain hundreds
-# (838 at 33 stages, 745 at 65) -- which `-fast` also reproduces exactly under
-# the current recipe. Mux inference is a property of what abc is handed, not
-# of this flag; do not treat "zero mux2_1" as the signature to match.
-ABC_EXTRA_ARGS = "-fast"
+# The `abc -fast` flag selects the classic `map {D}` technology mapper instead
+# of the modern `&nf {D}` default; it matches latchup's Yosys 0.48-0.55 netlists
+# far better (docs/DEVICE_MODELS_DESIGN.md, "The -fast finding"). Yosys 0.72+
+# removed the flag, so it is used only when the Yosys in use still lists it:
+# probed once per process, and the model versions above follow the answer.
+# PYPELINEC_INTERNAL_ABC_FAST=0 or 1 overrides the probe (to test the other
+# script); it is not a user setting.
+_ABC_FAST_ENV = "PYPELINEC_INTERNAL_ABC_FAST"
+
+# None until ABC_SUPPORTS_FAST() has probed Yosys (cached for the process).
+_ABC_SUPPORTS_FAST = None
+
+
+def _abc_help_lists_fast(help_text):
+    """True if `yosys -p "help abc"` output lists the -fast option."""
+    return re.search(r"^\s+-fast\b", help_text, re.MULTILINE) is not None
+
+
+def ABC_SUPPORTS_FAST():
+    """True if `abc -fast` is available (also when Yosys can't be probed, so
+    machines without Yosys keep the committed-cache identity)."""
+    global _ABC_SUPPORTS_FAST
+    if _ABC_SUPPORTS_FAST is None:
+        forced = os.environ.get(_ABC_FAST_ENV)
+        if forced in ("0", "1"):
+            _ABC_SUPPORTS_FAST = forced == "1"
+        else:
+            _ABC_SUPPORTS_FAST = _probe_abc_supports_fast()
+    return _ABC_SUPPORTS_FAST
+
+
+def _probe_abc_supports_fast():
+    import subprocess
+
+    import OPEN_TOOLS
+
+    if OPEN_TOOLS.YOSYS_BIN_PATH is None:
+        return True
+    try:
+        result = subprocess.run(
+            [os.path.join(OPEN_TOOLS.YOSYS_BIN_PATH, "yosys"), "-p", "help abc"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True
+    if "abc" not in result.stdout:
+        return True
+    return _abc_help_lists_fast(result.stdout)
+
+
+def GET_ABC_EXTRA_ARGS():
+    """Extra flags for yosys' `abc` pass (see _run_synth_and_sta)."""
+    return "-fast" if ABC_SUPPORTS_FAST() else ""
+
+
+def GET_MODEL_VERSION():
+    """Delay model version for the abc script in use (see above)."""
+    return FAST_ABC_MODEL_VERSION if ABC_SUPPORTS_FAST() else PLAIN_ABC_MODEL_VERSION
+
+
+def GET_AREA_MODEL_VERSION():
+    """Area model version for the abc script in use."""
+    if ABC_SUPPORTS_FAST():
+        return FAST_ABC_AREA_MODEL_VERSION
+    return PLAIN_ABC_AREA_MODEL_VERSION
+
 
 # Fixed, internal-only recipe matrix used by the opt-in QoR benchmark. The
 # environment selector intentionally accepts names from this closed set: it
@@ -930,7 +989,7 @@ ABC_EXTRA_ARGS = "-fast"
 # ``early_flatten_opt`` scored 11.12%/21.29%. See
 # docs/DEVICE_MODELS_DESIGN.md. The historical pre-flatten recipe remains
 # available as the ``current`` control ID.
-_SYNTHESIS_RECIPE_ENV = "PIPELINEC_INTERNAL_SKY130_RECIPE"
+_SYNTHESIS_RECIPE_ENV = "PYPELINEC_INTERNAL_SKY130_RECIPE"
 _DEFAULT_SYNTHESIS_RECIPE = "early_flatten_noabc"
 _SELECTED_SYNTHESIS_RECIPE = os.environ.get(
     _SYNTHESIS_RECIPE_ENV, _DEFAULT_SYNTHESIS_RECIPE
@@ -963,7 +1022,7 @@ def GET_SYNTHESIS_RECIPE_CACHE_SUFFIX(recipe_name=None):
     """Stable cache/artifact suffix for a non-production experiment.
 
     The production recipe deliberately returns an empty recipe suffix. The
-    MODEL_VERSION bump on promotion invalidates older machine-local caches.
+    model version bump on promotion invalidates older machine-local caches.
     Every alternate recipe gets a distinct versioned suffix, preventing
     leaf-delay, min-period, log, and mapped-netlist replay across recipes.
     """
@@ -982,7 +1041,7 @@ def GET_MODEL_CACHE_IDENTITY(
     library = library or SELECTED_LIBRARY
     corner = corner or SELECTED_CORNER
     return (
-        f"device_models_{library}_{corner}_v{MODEL_VERSION}"
+        f"device_models_{library}_{corner}_v{GET_MODEL_VERSION()}"
         + GET_SYNTHESIS_RECIPE_CACHE_SUFFIX(recipe_name)
     )
 
@@ -990,7 +1049,7 @@ def GET_MODEL_CACHE_IDENTITY(
 def GET_MODEL_ARTIFACT_SUFFIX(recipe_name=None):
     """Filename-safe identity for synthesis outputs and timing reports.
 
-    Recipe-only filenames allowed a later ``MODEL_VERSION`` to replay an old
+    Recipe-only filenames allowed a later model version to replay an old
     mapped netlist or text timing log in a reused output directory.  Keep the
     public/cache identity as the single source of truth and put all of it in
     every generated artifact name.
@@ -1001,9 +1060,11 @@ def GET_MODEL_ARTIFACT_SUFFIX(recipe_name=None):
 
 def _get_synthesis_recipe_commands(top_entity_name, lib_path, recipe_name=None):
     name = _get_synthesis_recipe_name(recipe_name)
+    extra_args = GET_ABC_EXTRA_ARGS()
+    abc_args = f" {extra_args}" if extra_args else ""
     liberty_map = (
         f"dfflibmap -liberty {lib_path}; "
-        f"abc -liberty {lib_path} {ABC_EXTRA_ARGS}; "
+        f"abc -liberty {lib_path}{abc_args}; "
     )
     if name == "current":
         return f"synth -top {top_entity_name}; " + liberty_map + "flatten; "
@@ -1291,7 +1352,7 @@ def _find_raw_liberty_lib(library=None, corner=None):
     corner = corner or SELECTED_CORNER
     if LIBERTY_RAW_LIB_PATH is not None and os.path.exists(LIBERTY_RAW_LIB_PATH):
         return LIBERTY_RAW_LIB_PATH
-    env_path = os.environ.get("PIPELINEC_SKY130_LIB_PATH")
+    env_path = os.environ.get("PYPELINEC_SKY130_LIB_PATH")
     if env_path and os.path.exists(env_path):
         return env_path
     vendored_path = os.path.join(_LIBERTY_DATA_DIR, f"{library}__{corner}.lib")
@@ -1497,7 +1558,7 @@ def _write_sta_log(
             f"Sequential cell area: {sta_result['sequential_cell_area']:.6f} {area_unit}",
             f"N sequential cells: {sta_result['n_sequential_cells']}",
             f"N unpriced cells: {sta_result['n_unpriced_cells']}",
-            f"Area model version: {AREA_MODEL_VERSION}",
+            f"Area model version: {GET_AREA_MODEL_VERSION()}",
         ]
     with open(log_path, "w") as f:
         f.write("\n".join(lines) + "\n")
@@ -1517,14 +1578,14 @@ def _write_sta_json(
     structured["library"] = library
     structured["corner"] = corner
     structured["synthesis_recipe"] = _get_synthesis_recipe_name(recipe_name)
-    structured["model_version"] = MODEL_VERSION
+    structured["model_version"] = GET_MODEL_VERSION()
     structured["model_cache_identity"] = GET_MODEL_CACHE_IDENTITY(
         library, corner, recipe_name
     )
     structured["mapping_succeeded"] = sta_result.get("mapping_succeeded", True)
     structured["synthesis_inputs"] = synthesis_inputs
     if structured.get("area_unit") is not None:
-        structured["area_model_version"] = AREA_MODEL_VERSION
+        structured["area_model_version"] = GET_AREA_MODEL_VERSION()
     timing_json_path = os.path.splitext(log_path)[0] + "_timing.json"
     with open(timing_json_path, "w") as f:
         _json.dump(structured, f, indent=2, sort_keys=True)

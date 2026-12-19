@@ -795,7 +795,7 @@ Python entry registered; module auto-discovery. Registration(s): `unit:area_mode
 | [test_get_estimated_combinational_area_sums_across_hierarchy](../../../src/tests/pypeline_tests/inst/area_model_test.py#L289) | Get estimated combinational area sums across hierarchy. |
 | [test_get_estimated_combinational_area_reports_missing_leaf](../../../src/tests/pypeline_tests/inst/area_model_test.py#L328) | Get estimated combinational area reports missing leaf. |
 | [test_get_estimated_combinational_area_zero_delay_leaf_not_counted_missing](../../../src/tests/pypeline_tests/inst/area_model_test.py#L354) | Get estimated combinational area zero delay leaf not counted missing. |
-| [test_committed_cache_excludes_sta_harness_registers](../../../src/tests/pypeline_tests/inst/area_model_test.py#L386) | Regression guard for AREA_MODEL_VERSION 1 -> 2 (SYN.py's ADD_PATH_DELAY_TO_LOOKUP now caches combinational_cell_area, not total_cell_area): a 1-bit AND is where a harness regression would be loudest, since three 1-bit dont_touch registers on the isolated-leaf STA harness (VHDL.WRITE_LOGIC_TOP: two input ports, one output port) would cost 3*48.84 = 146.52 um2, dwarfing the and2_1 gate itself (13.6752 um2) if ever included again -- the v1-cached value for this exact leaf was 160.1952 um2, 11.7x the real gate. |
+| [test_committed_cache_excludes_sta_harness_registers](../../../src/tests/pypeline_tests/inst/area_model_test.py#L386) | Regression guard for the area model version 1 -> 2 (SYN.py's ADD_PATH_DELAY_TO_LOOKUP now caches combinational_cell_area, not total_cell_area): a 1-bit AND is where a harness regression would be loudest, since three 1-bit dont_touch registers on the isolated-leaf STA harness (VHDL.WRITE_LOGIC_TOP: two input ports, one output port) would cost 3*48.84 = 146.52 um2, dwarfing the and2_1 gate itself (13.6752 um2) if ever included again -- the v1-cached value for this exact leaf was 160.1952 um2, 11.7x the real gate. |
 | [test_um2_per_abstract_area_unit_matches_committed_cache](../../../src/tests/pypeline_tests/inst/area_model_test.py#L415) | Refits AUTO.UM2_PER_ABSTRACT_AREA_UNIT the same way it was measured: least-squares area-vs-width, through the origin, jointly across every BIN_OP_PLUS_uintA_t_uintB_t and BIN_OP_MINUS_uintA_t_uintB_t entry in the committed cache/area, width = max(A, B) -- both operators cost AREA_PER_BIT_ADD per _leaf_area, so one fit covers both, and this repo's own qor/multiplier and qor/divider designs between them exercise enough distinct widths for a meaningful slope (PLUS from the multiplier's soft-adder tree, MINUS… |
 
 ### inst/array_2d_order_test.py
@@ -1392,19 +1392,20 @@ Python entry registered; module auto-discovery. Registration(s): `unit:device_mo
 | [test_path_from_an_input_names_its_port](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L143) | A path from a top-level input names its input port bit (`start_port_name`); a register path names none. |
 | [test_zero_logic_path_has_explicit_empty_diagnostics](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L181) | Zero logic path has explicit empty diagnostics. |
 | [test_fixed_recipe_commands_and_cache_identity](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L199) | Fixed recipe commands and cache identity. |
-| [test_artifact_paths_fit_filename_limit](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L262) | Artifact paths fit filename limit. |
-| [test_syn_disk_caches_are_recipe_scoped](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L311) | Syn disk caches are recipe scoped. |
-| [test_mux_cache_keys_canonicalize_packed_types_by_width](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L352) | Mux cache keys canonicalize packed types by width. |
-| [test_struct_mux_reads_plain_uint_cache_entry](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L412) | Struct mux reads plain uint cache entry. |
-| [test_planner_component_weight_is_optional_and_deepcopied](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L437) | Planner component weight is optional and deepcopied. |
-| [test_component_cache_sidecar_round_trip_and_validation](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L471) | Component cache sidecar round trip and validation. |
-| [test_log_and_structured_report_round_trip](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L504) | Log and structured report round trip. |
-| [test_cached_timing_requires_exact_inputs_model_and_mapped_json_hash](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L563) | Cached timing requires exact inputs model and mapped json hash. |
-| [test_cached_timing_mismatch_reason_names_changed_input](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L619) | Cached timing mismatch reason names changed input. |
-| [test_synthesis_identity_survives_copying_the_output_directory](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L684) | Synthesis identity survives copying the output directory. |
-| [test_durable_qor_evidence_matrices_are_self_consistent](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L748) | Durable qor evidence matrices are self consistent. |
-| [test_max_capacitance_violations_are_parsed](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L939) | Max capacitance violations are parsed. |
-| [test_max_capacitance_violations_default_none_when_absent](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L954) | Max capacitance violations default none when absent. |
+| [test_abc_script_picks_model_version_and_cache_identity](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L263) | `abc -fast` is probed from the Yosys help; the delay and area model versions (4 and 2 with it, 5 and 3 without) and the recipe command follow, so plain `abc` never uses the committed caches. |
+| [test_artifact_paths_fit_filename_limit](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L306) | Artifact paths fit filename limit. |
+| [test_syn_disk_caches_are_recipe_scoped](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L355) | Syn disk caches are recipe scoped. |
+| [test_mux_cache_keys_canonicalize_packed_types_by_width](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L396) | Mux cache keys canonicalize packed types by width. |
+| [test_struct_mux_reads_plain_uint_cache_entry](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L456) | Struct mux reads plain uint cache entry. |
+| [test_planner_component_weight_is_optional_and_deepcopied](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L481) | Planner component weight is optional and deepcopied. |
+| [test_component_cache_sidecar_round_trip_and_validation](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L515) | Component cache sidecar round trip and validation. |
+| [test_log_and_structured_report_round_trip](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L548) | Log and structured report round trip. |
+| [test_cached_timing_requires_exact_inputs_model_and_mapped_json_hash](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L607) | Cached timing requires exact inputs model and mapped json hash. |
+| [test_cached_timing_mismatch_reason_names_changed_input](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L663) | Cached timing mismatch reason names changed input. |
+| [test_synthesis_identity_survives_copying_the_output_directory](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L728) | Synthesis identity survives copying the output directory. |
+| [test_durable_qor_evidence_matrices_are_self_consistent](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L792) | Durable qor evidence matrices are self consistent. |
+| [test_max_capacitance_violations_are_parsed](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L983) | Max capacitance violations are parsed. |
+| [test_max_capacitance_violations_default_none_when_absent](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L998) | Max capacitance violations default none when absent. |
 
 ### inst/diagram_build_test.py
 
@@ -3655,6 +3656,7 @@ Moved to another category:
 Gained cases:
 
 - `cocotb_verdict_test`: a `sim_assert` failing on the `sim_finish()` cycle
+- `device_models_sta_test`: the abc script (`-fast` or plain) selecting model versions and recipe
 - `diagram_render_test`: its feedback-data case draws the wire `diagram_test`'s second new case adds
 - `diagram_test`: two cases, the second a wire of an interface nesting an interface, whose forward data is not feedback
 - `double_parse_file_test`: two (a factory that holds a module, and a factory's struct and interface specialized on closures)
@@ -3666,6 +3668,7 @@ Gained cases:
 - `interface_hw_func_pairing_error_test`: six (halves of two interfaces, halves of two same-payload interfaces pairing, one half on both sides, array ports of different dimensions, a lone half of a 2-D array port, and the `_if` naming lint on arguments, struct fields, `@interface` fields and interface function parameters)
 - `interface_type_error_test`: a global wire of a 2-D array of `.fwd_t`; a `Reg`, `Feedback` and local of a 2-D array of halves, a local typed by an alias of a half, a copy of a port's half (an argument, an instance's return, an unpacking) and a call returning a bare half bound to a name, next to copies of its fields that elaborate; the `_if` naming lint on global wires holding an interface
 - `module_compound_const_known_issue`: its design gained a fifth form (a struct taken from a module-level table by a loop)
+- `openxc7_unit_test`: `PATH` vs `OSS_CAD_SUITE` resolution precedence and `PYPELINEC_YOSYS_GHDL_PLUGIN` fallback to `-m ghdl`
 - `reset_sim_timeline_test`: the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset
 - `reset_sweep_path_test`: one case
 - `riscv_configurations_test`: write-back register cycle count, round trip and stage limit, PC register and bypass notation, and execute input notation and limits
@@ -3677,6 +3680,7 @@ Gained cases:
 - `scoped_operator_registration_known_issue`: a third design, `scoped_operator_memo_design.py` (a scoped comparator flavor shadowed by an earlier unscoped lookup of the same types; #385)
 - `self_check_global_inst_test` (both registrations): an instance whose interface port nests interfaces
 - `sim_print_test` (`native_sim`): one case
+- `src_module_import_test`: two (`SYN_TOOL is None` cache helpers returning `None`, and default `--comb` fallback without `pyrtl` or synthesis tools installed)
 
 ### Review provenance
 

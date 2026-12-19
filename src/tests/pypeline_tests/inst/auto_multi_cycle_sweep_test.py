@@ -41,7 +41,7 @@ def run(out_dir, start=None, max_latency=None, extra=(), memory=False):
     # The harness turns the latency memory off for every test; (d) wants it
     env = dict(os.environ)
     if memory:
-        env["PIPELINEC_INTERNAL_NO_LATENCY_MEMORY"] = "0"
+        env["PYPELINEC_INTERNAL_NO_LATENCY_MEMORY"] = "0"
     result = subprocess.run(
         cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env
     )

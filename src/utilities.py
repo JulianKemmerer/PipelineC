@@ -13,11 +13,11 @@ from shutil import which
 from typing import Optional
 
 # OSS CAD Suite install root (https://github.com/YosysHQ/oss-cad-suite-build/releases/):
-# the OSS_CAD_SUITE environment variable, else this default install path. OPEN_TOOLS
-# takes Yosys, GHDL and nextpnr from its bin/ when that exists, before PATH.
-OSS_CAD_SUITE_PATH = (
-    os.environ.get("OSS_CAD_SUITE") or "/media/1TB/Programs/Linux/oss-cad-suite"
-)
+# explicit OSS_CAD_SUITE environment variable, else fallback path used when
+# tools are not on PATH.
+OSS_CAD_SUITE_ENV_PATH = os.environ.get("OSS_CAD_SUITE")
+DEFAULT_OSS_CAD_SUITE_PATH = "/media/1TB/Programs/Linux/oss-cad-suite"
+OSS_CAD_SUITE_PATH = OSS_CAD_SUITE_ENV_PATH or DEFAULT_OSS_CAD_SUITE_PATH
 
 
 def GET_TOOL_PATH(tool_exe_name: str) -> Optional[str]:

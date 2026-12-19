@@ -20,7 +20,7 @@ def run_case(out, size, latency, seed):
     directory.mkdir(parents=True, exist_ok=True)
     env = {
         **os.environ,
-        "PIPELINEC_OPEN_TOOLS_SEED": str(seed),
+        "PYPELINEC_OPEN_TOOLS_SEED": str(seed),
     }
     cmd = [
         sys.executable,

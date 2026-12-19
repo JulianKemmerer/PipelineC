@@ -145,7 +145,7 @@ synth -top <top> -noabc;                 # leave all structural mapping to the
                                          #   single liberty ABC pass below
 flatten; opt -full;                      # expose and simplify cross-entity logic
 dfflibmap -liberty <lib>;
-abc -liberty <lib> -fast;                # see "the -fast finding" below
+abc -liberty <lib> -fast;                # -fast only where Yosys has it, see "the -fast finding"
 flatten;
 write_json <out>.json
 ```
@@ -263,25 +263,26 @@ without the field was written before it existed and is remeasured, not reused.
 The no-early-flatten flow remains available as the `current` **control
 recipe**. The opt-in synthesis-recipe matrix also has fixed internal variants
 for `synth -flatten`, flattening with `-noabc` before the single liberty ABC
-pass, and the `early_flatten_opt` sequence (production under `MODEL_VERSION`
+pass, and the `early_flatten_opt` sequence (production under model version
 3, before it was superseded — see History). Each variant has a distinct
 artifact and cache identity. There is no public arbitrary-flags interface.
 
 The closed recipe IDs are `current`, `synth_flatten`, `synth_flatten_noabc`,
 `early_flatten_opt`, and the production `early_flatten_noabc`, selected only
-by the opt-in benchmark's internal `PIPELINEC_INTERNAL_SKY130_RECIPE`
+by the opt-in benchmark's internal `PYPELINEC_INTERNAL_SKY130_RECIPE`
 environment variable. The production identity has no recipe suffix. Every
 non-production mapped netlist, script, log, leaf-delay cache, and
 minimum-period cache carries a versioned `__recipe_<id>_v1` suffix, including
 the `current` control.
 
-**The empty-suffix rule makes a `MODEL_VERSION` bump mandatory on every
+**The empty-suffix rule makes a model version bump mandatory on every
 promotion.** Because the default recipe is exactly the one whose cache
 identity has no suffix, promoting a different recipe without bumping the
 version would leave the identity string unchanged and silently replay the
 *previous* recipe's leaf delays out of the same directory. The current
-production model is `MODEL_VERSION` 4, recipe `early_flatten_noabc` — see
-History for why it replaced the recipe before it.
+production model is version 4, recipe `early_flatten_noabc` — see
+History for why it replaced the recipe before it. Version 5 is the same recipe
+with plain `abc` ([Cache-key versioning](#cache-key-versioning)).
 
 **Per-leaf isolation (an architectural limit, not a bug).** Like every
 existing `SYN_TOOL`, a leaf-entity `SYN_AND_REPORT_TIMING` call synthesizes
@@ -311,17 +312,27 @@ mapper instead. With no other change, this closed nearly all of the gap:
 cell-histogram distance to the real netlist dropped by ~8x, `mux2_1` usage
 went to exactly zero, and predicted-period error at one measured point went
 from +33.6% to −1.6%. Adding a `-D` target back on top of `-fast` made it
-*worse* — the fix is the bare flag, not a tuned target. `ABC_EXTRA_ARGS` in
-`DEVICE_MODELS.py` is the single switch if this ever needs revisiting.
+*worse* — the fix is the bare flag, not a tuned target.
+`DEVICE_MODELS.GET_ABC_EXTRA_ARGS()` is the single switch if this ever needs
+revisiting.
 
-`-fast` remains part of the production recipe (it reproduces latchup's
-current netlists exactly), but "`mux2_1` usage goes to exactly zero" is not a
-property of the flag — it was a property of latchup's pre-flatten flow
-specifically. Their post-early-flatten netlists contain 838 `mux2_1` at 33
-stages and 745 at 65, and `-fast` under the current recipe reproduces those
-counts exactly too. Mux inference is a property of the network abc is
-handed, not of `-fast` in isolation; treat cell-histogram match against a
+`-fast` remains part of the production recipe where Yosys has it (it
+reproduces latchup's current netlists exactly), but "`mux2_1` usage goes to
+exactly zero" is not a property of the flag — it was a property of latchup's
+pre-flatten flow specifically. Their post-early-flatten netlists contain 838
+`mux2_1` at 33 stages and 745 at 65, and `-fast` under the current recipe
+reproduces those counts exactly too. Mux inference is a property of the network
+abc is handed, not of `-fast` in isolation; treat cell-histogram match against a
 real target netlist as the signature to match, not any one cell count.
+
+**Yosys `0.72+` removed `-fast` from `abc`.** `ABC_SUPPORTS_FAST()` asks the
+Yosys in use (`yosys -p "help abc"`, once per process) whether it still lists the
+option, and uses it only if so; with no Yosys to ask it assumes yes, so the
+shipped cache identity stays the default. Without `-fast` the model runs the plain
+`abc -liberty <lib>` script, whose mapping was never calibrated against latchup,
+and it gets its own cache versions (see [Cache-key versioning](#cache-key-versioning)).
+`PYPELINEC_INTERNAL_ABC_FAST=0` or `1` overrides the probe, to test the other
+script.
 
 ### Mux path-delay cache key
 
@@ -356,16 +367,19 @@ integer key, rather than a new timing model.
 
 ### Cache-key versioning
 
-`SYN.GET_PATH_DELAY_CACHE_DIR` appends library + corner + `DEVICE_MODELS.MODEL_VERSION`
-for this tool, the same way PyRTL appends `_<TECH>nm_<FF>ff`. Bump
-`MODEL_VERSION` on any change to `run_sta`'s algorithm or `ABC_EXTRA_ARGS` that
-could change a previously-cached leaf delay's value — otherwise a model
-change could silently replay a stale pre-change number.
+`SYN.GET_PATH_DELAY_CACHE_DIR` appends library + corner + `DEVICE_MODELS.GET_MODEL_VERSION()`
+for this tool, the same way PyRTL appends `_<TECH>nm_<FF>ff`. The version follows
+the abc script in use: `FAST_ABC_MODEL_VERSION` (4) with `abc -fast`, whose cache
+ships in `cache/delay/`, and `PLAIN_ABC_MODEL_VERSION` (5) with plain `abc`, whose
+cache ships empty and fills on the user's machine as designs build. Bump the
+version of the script you changed on any change to `run_sta`'s algorithm or the
+abc flags that could change a previously-cached leaf delay's value — otherwise a
+model change could silently replay a stale pre-change number.
 
 `GET_MODEL_CACHE_IDENTITY()` is the machine-readable source of truth used by
 both timing JSON and benchmark manifests. Fixed non-production recipes extend
 that identity with their recipe suffix. Promoting a different recipe requires
-a `MODEL_VERSION` bump; merely running an isolated alternate recipe does not
+a model version bump; merely running an isolated alternate recipe does not
 invalidate the unchanged production cache.
 
 ## 3. Results
@@ -411,7 +425,7 @@ barely matters (`early_flatten_opt` 207.74 MHz / 20,053 cells vs.
 counts).
 
 **The carry-save multiplier improvement did not tune this model.** With
-`MODEL_VERSION = 4`, `early_flatten_noabc`, the liberty data, and all timing
+model version 4, `early_flatten_noabc`, the liberty data, and all timing
 coefficients held byte-identical, the latchup-style
 `--no_sweep --no_hier_syn` candidate remains 700.640825 MHz at 31 stages for
 a 700 MHz request and reaches 909.794952 MHz at 60 stages for a 701 MHz
@@ -435,7 +449,7 @@ decisions this results section motivated are in
 | Arc-by-arc diff of one shared critical path (33 stages) | agreement is per-cell-arc, not just in total: 10 of 11 arcs within 8 ps, so the residual is one identified convention difference, not distributed error |
 | Our synth recipe vs. latchup's own mapped cell histogram, 4 hash-identical designs | mapping fidelity, not just number fidelity: exact on all 19 cell types on 3 of 4 designs (13,873/13,873 at 33 stages) |
 | Our synth recipe vs. a real sky130 netlist's own FF count | sequential mapping fidelity (exact, 4029/4029) |
-| Replay of all 4 shipped cache-source builds after a `MODEL_VERSION` bump | the regenerated leaf cache is complete: 100% cache hits, zero re-synthesis, exactly one sky130 cache directory |
+| Replay of all 4 shipped cache-source builds after a model version bump | the regenerated leaf cache is complete: 100% cache hits, zero re-synthesis, exactly one sky130 cache directory |
 | Per-stage bit-distribution readback (`*_registers.log`), all hash-verified builds | no zero-bit or degenerate pipeline splits silently wasting a stage |
 | Whole-design STA, our own synthesis, all 7 stage counts | the end-to-end shape bar: monotone, saturating, real 32→64 knee reproduced |
 | Real `pipelinec --syn_tool device_models` build, normal throughput sweep (not `--no_sweep`) | the full integration: per-leaf isolated synthesis, multimain confirmation, sweep convergence, all through the real CLI |
@@ -544,6 +558,11 @@ These are collected with the sweep planner's modeling gaps in [#352](https://git
   matching real sky130 results well on a different design, re-run the same
   methodology (§2, "The -fast finding") before assuming the physics model
   itself regressed.
+- **The model needs a Yosys whose `abc` has `-fast`.** Yosys `0.72+` does not,
+  so there the model uses the uncalibrated plain `abc` script, with its own
+  cache versions and no shipped cache: the first builds characterize every
+  leaf, and `AUTO.UM2_PER_ABSTRACT_AREA_UNIT`, fitted to the `-fast` area
+  cache, may be off. Tracked in the [DEVICE_MODELS complexity review](code_reviews/complexity_review/DEVICE_MODELS_COMPLEXITY_REVIEW.md).
 - **We are a yosys minor version behind the thing we model.** latchup runs
   yosys 0.55; this repo's oss-cad-suite is 0.48+51. On three of four
   hash-identical designs that costs nothing (exact cell-histogram match); on
@@ -650,13 +669,14 @@ Per-leaf area is measured and cached exactly like delay, in a **separately
 versioned** tree so the two invalidate independently:
 
 ```
-cache/area/device_models_<library>_<corner>_a<AREA_MODEL_VERSION><recipe_suffix>/syn/<leaf_key>.area
+cache/area/device_models_<library>_<corner>_a<area model version><recipe_suffix>/syn/<leaf_key>.area
 ```
 
-`AREA_MODEL_VERSION` (currently 2; see History for why it was bumped from 1)
-is deliberately not `MODEL_VERSION`: leaf area depends only on which cells
-the synthesis recipe maps to, not on `run_sta()`'s own STA algorithm, so a
-future STA-only `MODEL_VERSION` bump must not discard an otherwise-valid
+The area model version (`GET_AREA_MODEL_VERSION()`: 2 with `abc -fast`, see
+History for why it was bumped from 1, and 3 with plain `abc`, which maps other
+cells) is deliberately not the delay model version: leaf area depends only on
+which cells the synthesis recipe maps to, not on `run_sta()`'s own STA
+algorithm, so a future STA-only model version bump must not discard an otherwise-valid
 committed `cache/area`, and vice versa. `SYN.GET_AREA_CACHE_DIR` mirrors
 `GET_PATH_DELAY_CACHE_DIR` exactly (a sibling subtree under the one
 `PYPELINEC_CACHE_DIR` root, same recipe suffix, `None` for every `SYN_TOOL`
@@ -749,7 +769,7 @@ reproducing just the pre-step divisor-nonzero compare/select via
 [`synthesis_recipe_pre_divzero_wrapper.vhd`](../src/tests/pypeline_tests/qor/synthesis_recipe_pre_divzero_wrapper.vhd))
 confirmed early flattening (before the single liberty ABC pass, §2) removes
 it, at a cost of no functional difference on 141 ordered test vectors.
-`early_flatten_opt` was promoted first (`MODEL_VERSION` 3), selected by
+`early_flatten_opt` was promoted first (model version 3), selected by
 maximizing this repo's *own* fmax at equal latency (39.3% smaller than the
 un-flattened control, at roughly the control's own runtime).
 
@@ -766,7 +786,7 @@ nearly 3x its own mean. `early_flatten_noabc` (skip ABC's own structural
 mapping entirely, leaving all of it to the single liberty pass) is both
 closer on average and far more even — 5.42% MAE, worst case 6.52%, 3 of 4
 hash-identical designs matching every one of 19 cell types exactly.
-Promoted to `MODEL_VERSION` 4; the whole shipped leaf cache was
+Promoted to model version 4; the whole shipped leaf cache was
 regenerated, and 23 of its 35 entries changed value versus V3.
 
 The remaining ~5% gap under V4 concentrates almost entirely in two

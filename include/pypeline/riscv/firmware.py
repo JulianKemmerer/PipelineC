@@ -212,13 +212,23 @@ def makefile_text(gcc, commands):
     ]
     for tool, args in commands:
         if tool == "ar":
-            # Ask gcc for its archiver, run a relative answer from the project
-            # directory, and fail with a message if it does not exist.
+            # Ask gcc for its archiver, resolve bare names (e.g. Nix gcc-wrapper
+            # returning "ar") via target-prefixed ar or PATH, and fail loudly if missing.
             lookup = gcc_recipe + " -print-prog-name=ar"
             lines.extend(
                 [
                     '\tar="$$(' + lookup + ')" && \\',
-                    '\tcase "$$ar" in /*) ;; *) ar="./$$ar";; esac && \\',
+                    '\tcase "$$ar" in /*) ;; */*) ar="./$$ar";; *) '
+                    'pref="$$(basename -- ' + gcc_recipe + " | sed 's/gcc$$/ar/')\"; "
+                    'dir="$$(dirname -- ' + gcc_recipe + ')"; '
+                    'if [ "$$pref" != "$$(basename -- '
+                    + gcc_recipe
+                    + ')" ] && [ -x "$$dir/$$pref" ]; then ar="$$dir/$$pref"; '
+                    'elif [ "$$pref" != "$$(basename -- '
+                    + gcc_recipe
+                    + ')" ] && command -v "$$pref" >/dev/null 2>&1; then ar="$$(command -v "$$pref")"; '
+                    'elif command -v "$$ar" >/dev/null 2>&1; then ar="$$(command -v "$$ar")"; '
+                    'else ar="./$$ar"; fi;; esac && \\',
                     '\ttest -f "$$ar" && \\',
                     '\trm -f libdevices.a && "$$ar" '
                     + recipe(args)
@@ -398,8 +408,27 @@ def build(
                 text=True,
             )
             ar_name = lookup.stdout.strip()
-            ar = directory / ar_name
-            if lookup.returncode or not ar.is_file():
+            ar = None
+            if not lookup.returncode and ar_name:
+                candidate = directory / ar_name
+                if candidate.is_file():
+                    ar = candidate
+                elif os.sep not in ar_name and "/" not in ar_name:
+                    gcc_path = Path(gcc)
+                    if gcc_path.name.endswith("gcc"):
+                        prefixed = gcc_path.name[:-3] + "ar"
+                        sibling = gcc_path.parent / prefixed
+                        if sibling.is_file():
+                            ar = sibling
+                        else:
+                            found = shutil.which(prefixed)
+                            if found:
+                                ar = Path(found)
+                    if ar is None:
+                        found = shutil.which(ar_name)
+                        if found:
+                            ar = Path(found)
+            if ar is None:
                 raise RuntimeError(
                     f"cannot find archiver from {gcc} -print-prog-name=ar: "
                     f"{ar_name!r}\n{lookup.stderr}"
