@@ -20,6 +20,7 @@ def test_tables():
     expected = {
         "REGFILE_COMB": (1, 2),
         "REGFILE_BRAM": (2, 3),
+        "REGFILE_BRAM_EXE_OUT": (3, 4),
         "EXE_LATENCY_1": (3, 4),
         "EXE_LATENCY_2": (4, 5),
         "MEM_OUT_REGS": (4, 6),
@@ -30,6 +31,15 @@ def test_tables():
         "MOST_REGISTERS_COMB_EXE": (7, 9),
         "MOST_REGISTERS_WB_REG": (10, 12),
         "MOST_REGISTERS_WB_REG_EXE3": (11, 13),
+        "WB_REG_RF1": (9, 11),
+        "WB_REG_RF1_EXE3": (10, 12),
+        "WB_REG_RF0_DM0": (8, 9),
+        "WB_REG_RF0_DM0_EXE1": (7, 8),
+        "WB_REG_RF0_DM0_EXE0": (6, 7),
+        "WB_REG_RF0_DM0_EXE0_PC_BYPASS": (5, 6),
+        "WB_REG_EXE_INPUT": (9, 11),
+        "WB_REG_EXE_IO_DM0": (7, 8),
+        "WB_REG_EXE_IO_DM0_PC_BYPASS": (6, 7),
     }
     assert set(TABLES) == set(expected)
     for name, table in TABLES.items():
@@ -67,15 +77,15 @@ def test_named_tables():
         "load, store: PC FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC",
     )
     assert configuration_lines(most) == (
-        "other:       PC | FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | EXE$end | WRITE_BACK TRAP NEXT_PC",
-        "load, store: PC | FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | EXE$end | MEM$start | MEM$end | WRITE_BACK TRAP NEXT_PC",
+        "other:       PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | EXE$end | WRITE_BACK TRAP NEXT_PC",
+        "load, store: PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | EXE$end | MEM$start | MEM$end | WRITE_BACK TRAP NEXT_PC",
     )
     assert configuration_log(most) == "\n".join(
         (
             "Configuration MOST_REGISTERS: other 9 cycles, load and store 11",
             "  " + configuration_lines(most)[0],
             "  " + configuration_lines(most)[1],
-            "  PC |: the IMEM reads the PC register (imem_addr_from_pc_reg)",
+            "  PC$start | PC$end: the IMEM reads the PC register (imem_addr_from_pc_reg)",
             "  FETCH$start | FETCH$end: the IMEM's registered read",
             "  FETCH$end |: 1 IMEM output register (imem_out_regs=1)",
             "  REG_RD$start | REG_RD$end: the register file's block RAM read (regfile_read_latency=1)",
@@ -98,6 +108,33 @@ def test_named_tables():
 def test_round_trip():
     for name, table in TABLES.items():
         assert parse_configuration(name, "\n".join(configuration_lines(table))) == table
+
+
+def test_pc_notation():
+    registered = TABLES["STREAMSOC_COMB_EXE"]
+    lines = CONFIGURATIONS[registered.name]
+    legacy = lines.replace("PC$start | PC$end", "PC |")
+    assert parse_configuration(registered.name, legacy) == registered
+    assert configuration_lines(parse_configuration(registered.name, legacy)) == tuple(
+        lines.splitlines()
+    )
+
+    bypass = TABLES["REGFILE_BRAM"]
+    lines = CONFIGURATIONS[bypass.name].replace("PC FETCH", "PC$start PC$end FETCH")
+    assert parse_configuration(bypass.name, lines) == bypass
+
+
+def test_execute_input_stage():
+    text = CONFIGURATIONS["REGFILE_BRAM"].replace(" EXE ", " EXE$input | EXE ")
+    table = parse_configuration("INPUT", text)
+    assert table.exe_input_reg
+    assert table.regfile_out_regs == table.exe_latency == 0
+    assert not table.exe_output_reg
+    assert (table.other_cycles, table.memory_cycles) == (3, 4)
+    assert configuration_lines(table) == tuple(text.splitlines())
+    assert "EXE$input |: register the entire execute request" in configuration_log(
+        table
+    )
 
 
 def test_layouts():
@@ -170,10 +207,14 @@ def test_checks():
     # Register stages after a block.
     for before, after, reason in (
         ("DECODE REG_RD$start", "DECODE | REG_RD$start", "no register"),
+        ("EXE WRITE_BACK", "EXE$input EXE WRITE_BACK", "needs a register stage"),
+        ("EXE WRITE_BACK", "EXE$input | | EXE WRITE_BACK", "at most 1"),
         ("EXE WRITE_BACK", "EXE | | WRITE_BACK", "at most 1"),
         ("WRITE_BACK TRAP", "WRITE_BACK | | TRAP", "at most 1"),
-        ("PC FETCH$start", "PC | | FETCH$start", "at most 1"),
-        ("NEXT_PC", "NEXT_PC |", "start the line with PC |"),
+        ("PC FETCH$start", "PC | | FETCH$start", "no register there"),
+        ("PC FETCH$start", "PC$start | | PC$end FETCH$start", "at most one"),
+        ("PC FETCH$start", "PC$start | PC$end | FETCH$start", "no register there"),
+        ("NEXT_PC", "NEXT_PC |", "start the line with PC$start | PC$end"),
     ):
         bad = other.replace(before, after)
         case((bad, memory), reason, (bad,))
@@ -185,12 +226,12 @@ def test_checks():
     case((memory,), "missing class 'other'", ())
     more_exe = load.replace(" EXE ", " EXE$start | EXE$end ")
     case((other, more_exe, store), "EXE latency differs", (other, more_exe))
-    for before, after in (
-        ("PC FETCH$start", "PC | FETCH$start"),
-        ("REG_RD$end EXE", "REG_RD$end | EXE"),
-    ):
-        bad = memory.replace(before, after)
-        case((other, bad), "register stages after", (other, bad))
+    bad = memory.replace("PC FETCH$start", "PC$start | PC$end FETCH$start")
+    case((other, bad), "PC latency differs", (other, bad))
+    bad = memory.replace("REG_RD$end EXE", "REG_RD$end | EXE")
+    case((other, bad), "register stages after", (other, bad))
+    bad = memory.replace(" EXE ", " EXE$input | EXE ")
+    case((other, bad), "register stages after EXE$input differ", (other, bad))
     bad = other.replace("EXE WRITE_BACK", "EXE | WRITE_BACK")
     case((bad, memory), "output register", (bad, memory))
     bad = load.replace("EXE MEM$start", "EXE | MEM$start")

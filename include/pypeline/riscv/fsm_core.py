@@ -18,7 +18,7 @@ is in.
 
 The configuration's register stages become waits in two ways:
 - A unit's latency: the unit responds in a later cycle, and its END waits for it.
-- A register the core builds itself (`PC |`, `EXE | MEM$start`, or `WRITE_BACK |`):
+- A register the core builds itself (`PC$start | PC$end`, `EXE | MEM$start`, or `WRITE_BACK |`):
   the block sets only `next_state`, so the next block starts at the next clock edge.
 Without a register stage, a finishing block also sets `state`, and the next block's
 `if` runs in the same cycle: StreamSoC's "SAME CYCLE STATE TRANSITION".
@@ -159,7 +159,7 @@ def make_rv32i_fsm_core(
         rv.pc = pc
 
         # FETCH, START: send the PC to the IMEM, in the cycle after NEXT_PC loads the PC
-        # register (`PC |` on the configuration's lines). fetch_address is the IMEM
+        # register (`PC$start | PC$end` on the configuration's lines). fetch_address is the IMEM
         # word the PC selects, and whether fetching from the PC faults.
         fetch_address = stages.check_fetch_address(pc)
         imem_req: imem_req_if_t.stream_t

@@ -168,12 +168,12 @@ def make_register_file(read_latency, out_regs):
     return register_file
 
 
-def make_pipelined_unit(func, latency, output_reg=False):
+def make_pipelined_unit(func, latency, output_reg=False, input_reg=False):
     """Put valid/ready stream ports on a one-argument @hw_func, one request at a time.
 
-    func runs in an AUTO_PIPELINE of `latency` registers, then an output register with
-    output_reg. A result comes latency + output_reg cycles after its request is
-    accepted, or in the same cycle when both are 0. The request port is ready while no
+    func runs in an AUTO_PIPELINE of `latency` registers, with optional input and output
+    registers. A result comes input_reg + latency + output_reg cycles after its request
+    is accepted, or in the same cycle when the sum is 0. The request port is ready while no
     request is in flight. A result the response port doesn't take in its cycle waits in
     a one-entry buffer, a reverse-mode skid buffer, since the AUTO_PIPELINE can't stall
     (#122). A core that keeps the response port ready builds no buffer: it is constant,
@@ -196,7 +196,7 @@ def make_pipelined_unit(func, latency, output_reg=False):
         return out_plain_t(data=func(x.data), valid=x.valid)
 
     pipeline = make_auto_pipeline_with_io_regs(
-        func_stream, False, output_reg, latency=latency
+        func_stream, input_reg, output_reg, latency=latency
     )
     # The one-entry buffer: a result the response port didn't take.
     result_buffer = make_skid_buffer(resp_if_t, mode="reverse")
@@ -345,9 +345,12 @@ def make_core_units(imem_init, dmem_init, table, layout, with_traps):
         register_file=make_register_file(
             table.regfile_read_latency, table.regfile_out_regs
         ),
-        # Execute's AUTO_PIPELINE and its output register.
+        # Execute's AUTO_PIPELINE and its optional boundary registers.
         execute=make_pipelined_unit(
-            ex_unit, table.exe_latency, output_reg=table.exe_output_reg
+            ex_unit,
+            table.exe_latency,
+            output_reg=table.exe_output_reg,
+            input_reg=table.exe_input_reg,
         ),
         data_memory=make_data_memory(dmem, stages.mem_request_t),
         trap_unit=make_trap_unit(layout.imem_base) if with_traps else None,

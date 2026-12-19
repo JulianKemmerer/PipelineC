@@ -28,6 +28,11 @@ CONFIGURATIONS = {
         "other:       PC FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE WRITE_BACK TRAP NEXT_PC\n"
         "load, store: PC FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC"
     ),
+    # REGFILE_BRAM with an output register after combinational execute.
+    "REGFILE_BRAM_EXE_OUT": (
+        "other:       PC FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE | WRITE_BACK TRAP NEXT_PC\n"
+        "load, store: PC FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE | MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC"
+    ),
     # REGFILE_BRAM with one pipeline register inside execute.
     "EXE_LATENCY_1": (
         "other:       PC FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start | EXE$end WRITE_BACK TRAP NEXT_PC\n"
@@ -51,35 +56,80 @@ CONFIGURATIONS = {
     # StreamSoC's core without its execute registers: REGFILE_BRAM, with the IMEM
     # reading the PC register.
     "STREAMSOC_COMB_EXE": (
-        "other:       PC | FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE WRITE_BACK TRAP NEXT_PC\n"
-        "load, store: PC | FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC"
+        "other:       PC$start | PC$end FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE WRITE_BACK TRAP NEXT_PC\n"
+        "load, store: PC$start | PC$end FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC"
     ),
     # StreamSoC's core: registers before and after execute, with the IMEM reading the
     # PC register.
     "STREAMSOC": (
-        "other:       PC | FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end | EXE | WRITE_BACK TRAP NEXT_PC\n"
-        "load, store: PC | FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end | EXE | MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC"
+        "other:       PC$start | PC$end FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end | EXE | WRITE_BACK TRAP NEXT_PC\n"
+        "load, store: PC$start | PC$end FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end | EXE | MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC"
     ),
     # STREAMSOC with two pipeline registers inside execute and an output register on
     # each memory. The original configuration before the write-back register option.
     "MOST_REGISTERS": (
-        "other:       PC | FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | EXE$end | WRITE_BACK TRAP NEXT_PC\n"
-        "load, store: PC | FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | EXE$end | MEM$start | MEM$end | WRITE_BACK TRAP NEXT_PC"
+        "other:       PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | EXE$end | WRITE_BACK TRAP NEXT_PC\n"
+        "load, store: PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | EXE$end | MEM$start | MEM$end | WRITE_BACK TRAP NEXT_PC"
     ),
     # MOST_REGISTERS with a combinational execute, which the pico-ice can build (#446).
     "MOST_REGISTERS_COMB_EXE": (
-        "other:       PC | FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE | WRITE_BACK TRAP NEXT_PC\n"
-        "load, store: PC | FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE | MEM$start | MEM$end | WRITE_BACK TRAP NEXT_PC"
+        "other:       PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE | WRITE_BACK TRAP NEXT_PC\n"
+        "load, store: PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE | MEM$start | MEM$end | WRITE_BACK TRAP NEXT_PC"
     ),
     # MOST_REGISTERS with a register between write-back and trap selection.
     "MOST_REGISTERS_WB_REG": (
-        "other:       PC | FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | EXE$end | WRITE_BACK | TRAP NEXT_PC\n"
-        "load, store: PC | FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | EXE$end | MEM$start | MEM$end | WRITE_BACK | TRAP NEXT_PC"
+        "other:       PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | EXE$end | WRITE_BACK | TRAP NEXT_PC\n"
+        "load, store: PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | EXE$end | MEM$start | MEM$end | WRITE_BACK | TRAP NEXT_PC"
     ),
     # One more pipeline register inside execute for the staged Arty core.
     "MOST_REGISTERS_WB_REG_EXE3": (
-        "other:       PC | FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | | EXE$end | WRITE_BACK | TRAP NEXT_PC\n"
-        "load, store: PC | FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | | EXE$end | MEM$start | MEM$end | WRITE_BACK | TRAP NEXT_PC"
+        "other:       PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | | EXE$end | WRITE_BACK | TRAP NEXT_PC\n"
+        "load, store: PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | | EXE$end | MEM$start | MEM$end | WRITE_BACK | TRAP NEXT_PC"
+    ),
+    # MOST_REGISTERS_WB_REG with one register-file output stage instead of two.
+    "WB_REG_RF1": (
+        "other:       PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | EXE$start | | EXE$end | WRITE_BACK | TRAP NEXT_PC\n"
+        "load, store: PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | EXE$start | | EXE$end | MEM$start | MEM$end | WRITE_BACK | TRAP NEXT_PC"
+    ),
+    # WB_REG_RF1 with a third register inside execute.
+    "WB_REG_RF1_EXE3": (
+        "other:       PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | EXE$start | | | EXE$end | WRITE_BACK | TRAP NEXT_PC\n"
+        "load, store: PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | EXE$start | | | EXE$end | MEM$start | MEM$end | WRITE_BACK | TRAP NEXT_PC"
+    ),
+    # WB_REG_RF1 without register-file or data RAM output stages.
+    "WB_REG_RF0_DM0": (
+        "other:       PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE$start | | EXE$end | WRITE_BACK | TRAP NEXT_PC\n"
+        "load, store: PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE$start | | EXE$end | MEM$start | MEM$end WRITE_BACK | TRAP NEXT_PC"
+    ),
+    # WB_REG_RF0_DM0 with one internal execute register.
+    "WB_REG_RF0_DM0_EXE1": (
+        "other:       PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE$start | EXE$end | WRITE_BACK | TRAP NEXT_PC\n"
+        "load, store: PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE$start | EXE$end | MEM$start | MEM$end WRITE_BACK | TRAP NEXT_PC"
+    ),
+    # WB_REG_RF0_DM0 with combinational execute.
+    "WB_REG_RF0_DM0_EXE0": (
+        "other:       PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE | WRITE_BACK | TRAP NEXT_PC\n"
+        "load, store: PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE | MEM$start | MEM$end WRITE_BACK | TRAP NEXT_PC"
+    ),
+    # WB_REG_RF0_DM0_EXE0 with the next PC forwarded directly to the IMEM.
+    "WB_REG_RF0_DM0_EXE0_PC_BYPASS": (
+        "other:       PC FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE | WRITE_BACK | TRAP NEXT_PC\n"
+        "load, store: PC FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE | MEM$start | MEM$end WRITE_BACK | TRAP NEXT_PC"
+    ),
+    # WB_REG_RF1 with the execute request registered at execute's input.
+    "WB_REG_EXE_INPUT": (
+        "other:       PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE$input | EXE$start | | EXE$end | WRITE_BACK | TRAP NEXT_PC\n"
+        "load, store: PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE$input | EXE$start | | EXE$end | MEM$start | MEM$end | WRITE_BACK | TRAP NEXT_PC"
+    ),
+    # Combinational execute with both boundary registers and no data RAM output stage.
+    "WB_REG_EXE_IO_DM0": (
+        "other:       PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE$input | EXE | WRITE_BACK | TRAP NEXT_PC\n"
+        "load, store: PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE$input | EXE | MEM$start | MEM$end WRITE_BACK | TRAP NEXT_PC"
+    ),
+    # WB_REG_EXE_IO_DM0 with the next PC forwarded directly to the IMEM.
+    "WB_REG_EXE_IO_DM0_PC_BYPASS": (
+        "other:       PC FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE$input | EXE | WRITE_BACK | TRAP NEXT_PC\n"
+        "load, store: PC FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE$input | EXE | MEM$start | MEM$end WRITE_BACK | TRAP NEXT_PC"
     ),
 }
 
@@ -89,7 +139,7 @@ class CoreTable:
     """What a configuration's register stages become: unit latencies and registers."""
 
     name: str
-    imem_addr_from_pc_reg: bool  # PC |: the IMEM reads the PC register's output.
+    imem_addr_from_pc_reg: bool  # The IMEM reads the PC register's output.
     imem_out_regs: int  # FETCH$end | ...: registers after the IMEM's registered read.
     regfile_read_latency: int  # 1 in block RAM (REG_RD$start | REG_RD$end), 0 in LUTs.
     regfile_out_regs: int  # REG_RD$end | ...: registers after the register file.
@@ -98,6 +148,7 @@ class CoreTable:
     mem_input_reg: bool  # EXE | MEM$start on the load and store lines only.
     dmem_out_regs: int  # MEM$end | ...: registers after the data memory's read.
     write_back_reg: bool = False  # WRITE_BACK |: save the result before trap selection.
+    exe_input_reg: bool = False  # EXE$input |: save the entire execute request.
 
     @property
     def other_cycles(self):
@@ -108,6 +159,7 @@ class CoreTable:
             + self.imem_out_regs
             + self.regfile_read_latency
             + self.regfile_out_regs
+            + self.exe_input_reg
             + self.exe_latency
             + self.exe_output_reg
             + self.write_back_reg
@@ -124,12 +176,13 @@ class CoreTable:
         return max(self.other_cycles, self.memory_cycles)
 
 
-# The blocks in instruction order; only memory instructions use MEM.
+# The blocks in instruction order. EXE$input is optional, and only memory instructions use MEM.
 BLOCKS = (
     "PC",
     "FETCH",
     "DECODE",
     "REG_RD",
+    "EXE$input",
     "EXE",
     "MEM",
     "WRITE_BACK",
@@ -143,11 +196,18 @@ CLASS_BLOCKS = {
     kind: tuple(b for b in BLOCKS if kind != "other" or b != "MEM") for kind in CLASSES
 }
 # The units and the register stages each one's own latency can have, between NAME$start
-# and NAME$end: the memories read on one clock edge, the register file on one or none,
-# and execute's AUTO_PIPELINE on any number. A unit without one is written NAME.
-UNIT_LATENCIES = {"FETCH": (1, 1), "REG_RD": (0, 1), "EXE": (0, None), "MEM": (1, 1)}
+# and NAME$end: the PC can bypass to fetch, the memories read on one clock edge, the
+# register file on one or none, and execute's AUTO_PIPELINE on any number.
+UNIT_LATENCIES = {
+    "PC": (0, 1),
+    "FETCH": (1, 1),
+    "REG_RD": (0, 1),
+    "EXE": (0, None),
+    "MEM": (1, 1),
+}
 # What each unit is called in a diagnostic.
 _UNIT_NAMES = {
+    "PC": "the PC register",
     "FETCH": "the IMEM",
     "REG_RD": "the register file",
     "EXE": "execute",
@@ -155,10 +215,11 @@ _UNIT_NAMES = {
 }
 # The register stages the cores can build after each block, at most; None for any number.
 AFTER_LIMITS = {
-    "PC": 1,  # the IMEM reads the PC register
+    "PC": 0,
     "FETCH": None,  # IMEM output registers
     "DECODE": 0,
     "REG_RD": None,  # register file output registers
+    "EXE$input": 1,  # execute's input register, on every line
     "EXE": 1,  # execute's output register, or the memory stage's input register
     "MEM": None,  # data memory output registers
     "WRITE_BACK": 1,  # register the default write-back and next PC before TRAP
@@ -201,6 +262,9 @@ def parse_configuration(name, text):
                     f"{name}: unknown class {kind!r}; choose from {CLASSES}: {line!r}"
                 )
         tokens = body.split()
+        # Accept the original spelling of the PC register stage.
+        if tokens[:2] == ["PC", "|"]:
+            tokens[:2] = ["PC$start", "|", "PC$end"]
         for token in tokens:
             if token not in known:
                 raise ValueError(
@@ -219,6 +283,10 @@ def parse_configuration(name, text):
                     f"{name}: {_UNIT_NAMES[unit]} reads on a clock edge: write {unit}$start | {unit}$end: {line!r}"
                 )
             if most is not None and inside[unit] > most:
+                if unit == "PC":
+                    raise ValueError(
+                        f"{name}: {_UNIT_NAMES[unit]} takes at most one register stage: {line!r}"
+                    )
                 raise ValueError(
                     f"{name}: {_UNIT_NAMES[unit]} reads on at most {most} clock edge; put its output registers after {unit}$end: {line!r}"
                 )
@@ -228,7 +296,7 @@ def parse_configuration(name, text):
                 continue
             if block == "NEXT_PC":
                 raise ValueError(
-                    f"{name}: no register stage after NEXT_PC; for the IMEM to read the PC register, start the line with PC |: {line!r}"
+                    f"{name}: no register stage after NEXT_PC; for the IMEM to read the PC register, start the line with PC$start | PC$end: {line!r}"
                 )
             if most == 0:
                 raise ValueError(
@@ -284,7 +352,7 @@ def parse_configuration(name, text):
     exe_output = bool(other["EXE"])
     return CoreTable(
         name=name,
-        imem_addr_from_pc_reg=bool(other["PC"]),
+        imem_addr_from_pc_reg=bool(other_inside["PC"]),
         imem_out_regs=other["FETCH"],
         regfile_read_latency=other_inside["REG_RD"],
         regfile_out_regs=other["REG_RD"],
@@ -293,6 +361,7 @@ def parse_configuration(name, text):
         mem_input_reg=bool(load["EXE"]) and not exe_output,
         dmem_out_regs=load["MEM"],
         write_back_reg=bool(other["WRITE_BACK"]),
+        exe_input_reg=bool(other["EXE$input"]),
     )
 
 
@@ -312,6 +381,9 @@ def _count_stages(name, tokens, blocks, line):
 
     for block in blocks:
         token = tokens[pos] if pos < len(tokens) else None
+        if block == "EXE$input" and token != block:
+            after[block] = 0
+            continue
         if token == block:
             pos += 1
             if block in UNIT_LATENCIES:
@@ -329,6 +401,10 @@ def _count_stages(name, tokens, blocks, line):
                 f"{name}: expected {block} at {token or 'the end of the line'!r}; the blocks run {' '.join(blocks)}: {line!r}"
             )
         after[block] = register_stages()
+        if block == "EXE$input" and not after[block]:
+            raise ValueError(
+                f"{name}: EXE$input needs a register stage: write EXE$input |: {line!r}"
+            )
     if pos != len(tokens):
         raise ValueError(f"{name}: {tokens[pos]!r} after NEXT_PC: {line!r}")
     return inside, after
@@ -343,10 +419,12 @@ def configuration_lines(table):
         return [f"{block}$start", *["|"] * latency, f"{block}$end"]
 
     def render(kind):
-        words = ["PC", *["|"] * table.imem_addr_from_pc_reg]
+        words = unit("PC", table.imem_addr_from_pc_reg)
         words += [*unit("FETCH", 1), *["|"] * table.imem_out_regs, "DECODE"]
         words += [*unit("REG_RD", table.regfile_read_latency)]
         words += ["|"] * table.regfile_out_regs
+        if table.exe_input_reg:
+            words += ["EXE$input", "|"]
         words += unit("EXE", table.exe_latency)
         if kind == "other":
             words += ["|"] * table.exe_output_reg
@@ -378,7 +456,7 @@ def configuration_log(table):
         return f"{count} {what} output register" + ("s" if count != 1 else "")
 
     add(
-        "PC |",
+        "PC$start | PC$end",
         table.imem_addr_from_pc_reg,
         "the IMEM reads the PC register (imem_addr_from_pc_reg)",
     )
@@ -397,6 +475,11 @@ def configuration_log(table):
         f"{regfile_end} |",
         table.regfile_out_regs,
         f"{registers(table.regfile_out_regs, 'register file')} (regfile_out_regs={table.regfile_out_regs})",
+    )
+    add(
+        "EXE$input |",
+        table.exe_input_reg,
+        "register the entire execute request (exe_input_reg)",
     )
     add(
         "EXE$start | EXE$end",

@@ -1,12 +1,12 @@
-"""Check the one-in-flight pipelined unit at each latency, with and without its output
-register.
+"""Check the one-in-flight pipelined unit at each latency, with optional input and
+output registers.
 
 Each unit gets REQUESTS requests from a requester that holds each one until the unit
 accepts it, and a consumer that is not ready one cycle in STALL_PERIOD, so some
-responses wait in the unit's one-entry buffer. Every cycle checks each unit: it accepts
-no request while one is in flight, and is ready while none is; its response is valid
-from latency + output_reg cycles after the acceptance until the consumer takes it; and
-the responses carry the right data, in order. Registered in native_vs_vhdl_sim_tests.py,
+responses wait in the unit's one-entry buffer. Every cycle checks each unit's request
+ready against whether it has a request in flight. Its response is valid from
+input_reg + latency + output_reg cycles after acceptance until the consumer takes it.
+The responses carry the right data, in order. Registered in native_vs_vhdl_sim_tests.py,
 which compares the debug lines of native simulation and GHDL cycle by cycle.
 """
 
@@ -21,17 +21,21 @@ def add_three(x: uint8_t) -> uint8_t:
     return x + 3
 
 
-# Latency is the outer dimension, then the output register.
+# Latency, input register and output register. The last three units exercise
+# the input register with a combinational or pipelined function.
 CONFIGURATIONS = [
-    (latency, output_reg) for latency in range(3) for output_reg in (False, True)
-]
+    (latency, False, output_reg) for latency in range(3) for output_reg in (False, True)
+] + [(0, True, False), (1, True, True), (2, True, False)]
 UNITS = [
-    make_pipelined_unit(add_three, latency, output_reg=output_reg)
-    for latency, output_reg in CONFIGURATIONS
+    make_pipelined_unit(add_three, latency, output_reg=output_reg, input_reg=input_reg)
+    for latency, input_reg, output_reg in CONFIGURATIONS
 ]
 NUM_UNITS = len(UNITS)
 # The cycles from a request's acceptance to its response.
-DISTANCES = [latency + int(output_reg) for latency, output_reg in CONFIGURATIONS]
+DISTANCES = [
+    input_reg + latency + output_reg
+    for latency, input_reg, output_reg in CONFIGURATIONS
+]
 # Requests per unit, and the cycle by which every unit must have responded to all.
 REQUESTS = 6
 DEADLINE = 2 + REQUESTS * (max(DISTANCES) + 3)
@@ -128,7 +132,10 @@ def check_units():
         f"{next_request[2]} {responses[2].valid}/{responses[2].data} "
         f"{next_request[3]} {responses[3].valid}/{responses[3].data} "
         f"{next_request[4]} {responses[4].valid}/{responses[4].data} "
-        f"{next_request[5]} {responses[5].valid}/{responses[5].data}",
+        f"{next_request[5]} {responses[5].valid}/{responses[5].data} "
+        f"{next_request[6]} {responses[6].valid}/{responses[6].data} "
+        f"{next_request[7]} {responses[7].valid}/{responses[7].data} "
+        f"{next_request[8]} {responses[8].valid}/{responses[8].data}",
         debug=True,
     )
     sim_assert(cycle < DEADLINE, f"units not done by cycle {cycle}")

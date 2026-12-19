@@ -758,8 +758,8 @@ def get_tests() -> list:
             requires=["ghdl"],
         )
     )
-    # Compare the one-in-flight pipelined unit at each latency, with and without its
-    # output register.
+    # Compare the one-in-flight pipelined unit at each latency, with optional input and
+    # output registers.
     tests.append(
         Test(
             "riscv_pipelined_unit_test",

@@ -3668,9 +3668,10 @@ Gained cases:
 - `module_compound_const_known_issue`: its design gained a fifth form (a struct taken from a module-level table by a loop)
 - `reset_sim_timeline_test`: the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset
 - `reset_sweep_path_test`: one case
-- `riscv_configurations_test`: write-back register cycle count, round trip and stage limit
+- `riscv_configurations_test`: write-back register cycle count, round trip and stage limit, PC register and bypass notation, and execute input notation and limits
 - `riscv_mem_map_stream_test`: both adapter modes preserve handshake-cycle status reads, live custom-device events, autonomous progress, held responses and the two-cycle finish delay
 - `riscv_mem_map_test`: registered-adapter custom input modes and diagnostics; a handshake device's fields named like ports, and a field name matching another device's
+- `riscv_pipelined_unit_test`: input-register cases with combinational and pipelined functions under response backpressure
 - `riscv_records_test`: the extra device cycle in the SoC's registered map
 - `riscv_report_uart_test`: the report's held values appear two cycles after halt
 - `scoped_operator_registration_known_issue`: a third design, `scoped_operator_memo_design.py` (a scoped comparator flavor shadowed by an earlier unscoped lookup of the same types; #385)

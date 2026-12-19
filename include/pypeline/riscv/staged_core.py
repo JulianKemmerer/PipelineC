@@ -12,7 +12,7 @@ make_stage builds each stage's control: the register that holds its instruction,
 its valid/ready handshakes with the previous stage, its unit and the next stage. A stage
 sends its unit a request (START) and passes the instruction on when the response comes
 (END). The configuration's register stages become the units' latencies, and two waits
-in a stage's own register: with `PC |`, fetch holds the next PC for a clock edge before
+in a stage's own register: with `PC$start | PC$end`, fetch holds the next PC for a clock edge before
 it sends it to the IMEM, and with `EXE | MEM$start`, memory holds a load or store for a
 clock edge before it sends it to the data memory.
 
@@ -354,7 +354,7 @@ def make_rv32i_staged_core(
         imem_resp_if_t,
         fetch_request_logic,
         fetch_response_logic,
-        # `PC |`: the next PC waits in fetch's register, the PC register, for a clock
+        # `PC$start | PC$end`: the next PC waits in fetch's register, the PC register, for a clock
         # edge before the IMEM reads it.
         delay_request=table.imem_addr_from_pc_reg,
         reset_held=layout.imem_base,

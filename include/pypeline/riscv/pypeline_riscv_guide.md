@@ -228,7 +228,7 @@ its response, 0 for the same cycle.
 |---|---|---|---|---|
 | IMEM | `make_stream_ram`, one read port | The word `check_fetch_address` selects | The instruction | 1, plus `imem_out_regs` |
 | Register file | `make_register_file` | `reg_read_req_t`: rs1 and rs2 | `reg_read_resp_t`: both values | `regfile_read_latency`, 0 or 1, plus `regfile_out_regs` |
-| Execute | `make_pipelined_unit(ex_unit, ...)` | `ex_request_t`: `execute_shared_units`'s arguments | The result | `exe_latency`, plus 1 with `exe_output_reg` |
+| Execute | `make_pipelined_unit(ex_unit, ...)` | `ex_request_t`: `execute_shared_units`'s arguments | The result | `exe_latency`, plus 1 for each enabled boundary register (`exe_input_reg` and `exe_output_reg`) |
 | Data memory | `make_data_memory` | `mem_request_t`, from `route_load_store` | `mem_map_stream_resp_t`: the word read, whether a device claimed the address, and whether it asks the core to halt | 1, plus `dmem_out_regs`, from the data RAM; a device's own |
 
 The register file also has a write port, `reg_write_if_t`, a plain stream with no ready:
@@ -237,8 +237,9 @@ it takes a write every cycle, and a read in that cycle sees the old value.
 Each unit honors ready on both ports, so it works with any producer and consumer, and
 holds one request at a time:
 
-- `make_pipelined_unit(func, latency, output_reg)` runs a one-argument hardware function
-  in an `AUTO_PIPELINE` of `latency` registers, then an optional output register. Its
+- `make_pipelined_unit(func, latency, output_reg=False, input_reg=False)` runs a
+  one-argument hardware function in an `AUTO_PIPELINE` of `latency` registers with
+  optional input and output registers. Its
   request port is ready while no request is in flight. A result the response port
   doesn't take waits in a one-entry buffer, a reverse-mode
   [skid buffer](../stream/skid_buffer.py), since the `AUTO_PIPELINE` can't stall
@@ -311,8 +312,9 @@ stages become waits in two ways:
 - **A unit's latency:** END waits for the response. With a latency of 0, as in the
   example's combinational execute, the response comes in the START cycle, and END loads
   it in that cycle.
-- **A register the core builds itself,** `PC |`, `EXE | MEM$start` or `WRITE_BACK |`: the block sets
-  only `next_state`, so the next block starts at the next clock edge.
+- **A register the core builds itself,** `PC$start | PC$end`, `EXE | MEM$start` or
+  `WRITE_BACK |`: the block sets only `next_state`, so the next block starts at the
+  next clock edge.
 
 The registers between the blocks are the textbook's: the PC register, `fetched` (the
 instruction register, with the instruction's PC, PC + 4 and whether its fetch faulted),
@@ -371,8 +373,8 @@ checks with a `sim_assert` that the next stage takes each instruction. The optio
 a register in front of the unit, and set fetch up:
 
 - `delay_request` holds an arriving instruction for a clock edge before its request:
-  fetch's held register is the PC register with `PC |`, and memory's is the register in
-  front of the data memory with `EXE | MEM$start`. When every instruction waits, the
+  fetch's held register is the PC register with `PC$start | PC$end`, and memory's is
+  the register in front of the data memory with `EXE | MEM$start`. When every instruction waits, the
   unit's request reads only the held register. A delay that applies to only some
   instructions keeps the bypass for the others.
 - `reset_held` is the instruction held at reset: fetch holds the reset vector.
@@ -432,6 +434,7 @@ default map adapter. A device can respond sooner or stall longer.
 |---|---|---:|---:|
 | `REGFILE_COMB` | Register file in LUTs or flip-flops, read in decode's cycle | 1 | 2 |
 | `REGFILE_BRAM` | Register file in block RAM. The default | 2 | 3 |
+| `REGFILE_BRAM_EXE_OUT` | `REGFILE_BRAM` with an output register after combinational execute | 3 | 4 |
 | `EXE_LATENCY_1` | `REGFILE_BRAM` with one pipeline register inside execute | 3 | 4 |
 | `EXE_LATENCY_2` | `REGFILE_BRAM` with two pipeline registers inside execute | 4 | 5 |
 | `MEM_OUT_REGS` | `REGFILE_BRAM` with an output register on each memory | 4 | 6 |
@@ -442,6 +445,15 @@ default map adapter. A device can respond sooner or stall longer.
 | `MOST_REGISTERS_COMB_EXE` | `MOST_REGISTERS` with a combinational execute, for the pico-ice | 7 | 9 |
 | `MOST_REGISTERS_WB_REG` | `MOST_REGISTERS` with a write-back register before trap selection | 10 | 12 |
 | `MOST_REGISTERS_WB_REG_EXE3` | `MOST_REGISTERS_WB_REG` with three pipeline registers inside execute | 11 | 13 |
+| `WB_REG_RF1` | `MOST_REGISTERS_WB_REG` with one register-file output stage instead of two | 9 | 11 |
+| `WB_REG_RF1_EXE3` | `WB_REG_RF1` with a third pipeline register inside execute | 10 | 12 |
+| `WB_REG_RF0_DM0` | `WB_REG_RF1` with zero register-file and data RAM output stages | 8 | 9 |
+| `WB_REG_RF0_DM0_EXE1` | `WB_REG_RF0_DM0` with one internal execute register | 7 | 8 |
+| `WB_REG_RF0_DM0_EXE0` | `WB_REG_RF0_DM0` with combinational execute | 6 | 7 |
+| `WB_REG_RF0_DM0_EXE0_PC_BYPASS` | `WB_REG_RF0_DM0_EXE0` with the next PC forwarded directly to the IMEM | 5 | 6 |
+| `WB_REG_EXE_INPUT` | `WB_REG_RF1` with the entire execute request registered at execute's input | 9 | 11 |
+| `WB_REG_EXE_IO_DM0` | `WB_REG_EXE_INPUT` with combinational execute and zero data RAM output stages | 7 | 8 |
+| `WB_REG_EXE_IO_DM0_PC_BYPASS` | `WB_REG_EXE_IO_DM0` with the next PC forwarded directly to the IMEM | 6 | 7 |
 
 Every top importing the example SoC accepts `-D CORE_CONFIG=NAME`, defaulting
 to `REGFILE_BRAM`. A non-default configuration requires `-D CORE=fsm` or
@@ -469,16 +481,17 @@ A unit with a latency of its own is written `NAME$start ... NAME$end`, with its
 internal register stages between the two: the IMEM and the data memory read on one
 clock edge (`FETCH$start | FETCH$end`), the register file reads on one in block RAM
 (`REG_RD$start | REG_RD$end`), and execute's pipeline has any number. A unit without
-one is written by its bare name (`REG_RD`, `EXE`). Register stages after a unit are its
-output registers. Each place becomes this hardware:
+one is written by its bare name (`PC`, `REG_RD`, `EXE`). Register stages after a unit
+are its output registers. Each place becomes this hardware:
 
 | Place | Hardware |
 |---|---|
-| `PC \|` | The IMEM reads the PC register. Without it, the next PC goes straight to the IMEM's address register, at the clock edge that writes the PC register |
+| `PC$start \| PC$end` | The IMEM reads the current PC from the PC register, one cycle after the previous instruction writes it. With bare `PC`, the next PC goes straight to the IMEM's address register on the edge that also writes the PC register |
 | `FETCH$start \| FETCH$end` | The IMEM's registered read |
 | `FETCH$end \| ...` | IMEM output registers |
 | `REG_RD$start \| REG_RD$end` | The register file's block RAM read |
 | `REG_RD$end \| ...` | Register file output registers |
+| `EXE$input \|` | The execute input register captures the PC, decoded instruction, operands and request valid |
 | `EXE$start \| ... EXE$end` | Pipeline registers inside execute's `AUTO_PIPELINE` |
 | `EXE$end \|` | Execute's output register |
 | `EXE \| MEM$start`, on the load and store lines only | The memory stage's input register |
@@ -486,9 +499,12 @@ output registers. Each place becomes this hardware:
 | `MEM$end \| ...` | Data memory output registers |
 | `WRITE_BACK \|` | Register the default write-back, next PC and memory faults before trap selection. All instruction classes wait one cycle |
 
-The cores build at most one register after the PC, execute and write-back. They build
-no registers after decode, trap or next PC. Every line has the same register stages, except
-that the load and store lines may add the memory stage's input register.
+The PC stage takes at most one cycle. The original spelling `PC |` also parses as
+`PC$start | PC$end`. Write `EXE$input |` immediately before `EXE` or `EXE$start`
+to add one execute input register. The cores build at most one register after execute
+and write-back, and none after decode, trap or next PC. Every line has the same
+register stages, except that the load and store lines may add the memory stage's
+input register.
 `parse_configuration` rejects any other line, with an error that names the
 configuration and quotes the line.
 
