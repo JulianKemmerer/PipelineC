@@ -14,6 +14,7 @@ from pypeline import (
     sim_output,
     sim_wave,
     array_to_uint_le,
+    hs_xfer,
 )
 
 from kept_data_bus import make_kept_data_bus_t
@@ -329,14 +330,14 @@ def make_dwidth_widen(elem_t, narrow_n, ratio):
         wide_out_reg: Reg[wide_axis_if_t.stream_t]
 
         o.wide_out_if.stream = wide_out_reg
-        if o.wide_out_if.stream.valid & wide_out_if.ready:
+        if hs_xfer(o.wide_out_if, wide_out_if):
             wide_out_reg.valid = 0
             for i in range(wide_n):
                 wide_out_reg.data.frag.keep[i] = 0
             wide_out_reg.data.eod[0] = 0
 
         out_reg_ready: uint1_t = ~wide_out_reg.valid
-        if narrow_in_reg.valid & out_reg_ready:
+        if hs_xfer(narrow_in_reg, out_reg_ready):
             chunks: chunks_t = split_to_chunks(wide_out_reg.data)
             chunks = shift_into_top(chunks, narrow_in_reg)
             last_cycle: uint1_t = narrow_in_reg.data.eod[0]
@@ -355,7 +356,7 @@ def make_dwidth_widen(elem_t, narrow_n, ratio):
             wide_out_reg.valid = chunks[0].valid
 
         o.narrow_in_if.ready = ~narrow_in_reg.valid
-        if narrow_in_if.stream.valid & o.narrow_in_if.ready:
+        if hs_xfer(narrow_in_if, o.narrow_in_if):
             narrow_in_reg = narrow_in_if.stream
 
         return o
@@ -404,14 +405,14 @@ def make_dwidth_narrow(elem_t, narrow_n, ratio):
         narrow_out_reg: Reg[narrow_axis_if_t.stream_t]
 
         o.narrow_out_if.stream = narrow_out_reg
-        if o.narrow_out_if.stream.valid & narrow_out_if.ready:
+        if hs_xfer(o.narrow_out_if, narrow_out_if):
             narrow_out_reg.valid = 0
             for i in range(narrow_n):
                 narrow_out_reg.data.frag.keep[i] = 0
             narrow_out_reg.data.eod[0] = 0
 
         out_reg_ready: uint1_t = ~narrow_out_reg.valid
-        if wide_in_reg.valid & out_reg_ready:
+        if hs_xfer(wide_in_reg, out_reg_ready):
             chunks: chunks_t = split_to_chunks(wide_in_reg.data)
             narrow_out_reg = chunks[0]
             null_chunk: narrow_chunk_t = _make_null_chunk(
@@ -426,7 +427,7 @@ def make_dwidth_narrow(elem_t, narrow_n, ratio):
                 wide_in_reg.data.eod[0] = 0
 
         o.wide_in_if.ready = ~wide_in_reg.valid
-        if wide_in_if.stream.valid & o.wide_in_if.ready:
+        if hs_xfer(wide_in_if, o.wide_in_if):
             wide_in_reg = wide_in_if.stream
 
         return o
@@ -463,7 +464,7 @@ def make_axis_byte_source(axis_if_t, n, max_bytes):
     (while idle), then emits one `axis_if_t.stream_t` word per cycle with
     `keep[i] = remaining > i`, `eod[0]` set on the last beat, shifting the
     internal buffer down by `n` bytes each cycle the emitted word is actually
-    accepted (`stream.valid & stream_out_if.ready`). Generalizes the input-side
+    accepted (`hs_xfer(stream, stream_out_if)`). Generalizes the input-side
     FSM block duplicated across wireguard-fpga's `*_syn_tb.py` testbenches
     (e.g. `encrypt_syn_tb.py`'s plaintext-streaming block).
 
@@ -517,7 +518,7 @@ def make_axis_byte_source(axis_if_t, n, max_bytes):
             if remaining > i:
                 outw.data.frag.data[i] = buf[i]
 
-        if outw.valid & stream_out_if.ready:
+        if hs_xfer(outw, stream_out_if):
             if outw.data.eod[0]:
                 remaining = 0
             else:
@@ -578,7 +579,7 @@ def make_axis_byte_sink(axis_if_t, n, max_bytes):
         o.frame_data = buf
         o.frame_len = count
 
-        if stream_in_if.stream.valid & o.stream_in_if.ready:
+        if hs_xfer(stream_in_if, o.stream_in_if):
             # Unconditional write at every lane (even unkept trailing lanes on
             # the last beat of a packet) -- safe, since bytes beyond the final
             # frame_len are never read by a caller. (A conditional dynamic-indexed

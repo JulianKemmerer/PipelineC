@@ -120,8 +120,7 @@ def make_magnitude(
         ) -> magnitude_t:
             o: magnitude_t
             sp_o = sp_func(stream_in_if, stream_out_if)
-            o.stream_out_if = sp_o.stream_out_if
-            o.stream_in_if.ready = sp_o.stream_in_if.ready
+            o.stream_out_if, o.stream_in_if = sp_o.stream_out_if, sp_o.stream_in_if
             return o
 
         _core_ap = None  # no AUTO_PIPELINE core in elastic mode (make_stream_auto_pipeline)

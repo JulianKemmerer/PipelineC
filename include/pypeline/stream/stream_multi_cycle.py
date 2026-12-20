@@ -12,6 +12,7 @@ from pypeline import (
     hw_arg_types,
     hw_return_type,
     is_hw_func,
+    hs_xfer,
 )
 
 from stream import make_stream_interface
@@ -106,14 +107,14 @@ def make_stream_multi_cycle(func, latency: int):
         # Output side first, for same-cycle output/input handshake
         if cycles_since_launch == (latency + 1):
             o.stream_out_if.stream.valid = 1
-            if o.stream_out_if.stream.valid & stream_out_if.ready:
+            if hs_xfer(o.stream_out_if, stream_out_if):
                 cycles_since_launch = 0
         elif cycles_since_launch > 0:
             cycles_since_launch += 1
 
         if cycles_since_launch == 0:
             o.stream_in_if.ready = 1
-            if stream_in_if.stream.valid & o.stream_in_if.ready:
+            if hs_xfer(stream_in_if, o.stream_in_if):
                 launch = stream_in_if.stream.data
                 cycles_since_launch = 1
 
@@ -179,14 +180,14 @@ def make_stream_auto_multi_cycle(
         # Output side first, for same-cycle output/input handshake
         if cycles_since_launch == (MC.latency + 1):
             o.stream_out_if.stream.valid = 1
-            if o.stream_out_if.stream.valid & stream_out_if.ready:
+            if hs_xfer(o.stream_out_if, stream_out_if):
                 cycles_since_launch = 0
         elif cycles_since_launch > 0:
             cycles_since_launch += 1
 
         if cycles_since_launch == 0:
             o.stream_in_if.ready = 1
-            if stream_in_if.stream.valid & o.stream_in_if.ready:
+            if hs_xfer(stream_in_if, o.stream_in_if):
                 launch = stream_in_if.stream.data
                 cycles_since_launch = 1
 

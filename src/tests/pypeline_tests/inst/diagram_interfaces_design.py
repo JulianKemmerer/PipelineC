@@ -30,6 +30,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(_HERE, "..", "..", ".."))
 sys.path.insert(0, os.path.join(_HERE, "..", "..", "..", "..", "include", "pypeline"))
 from pypeline import (
+    INTRF_ASSIGN,
     MAIN,
     Feedback,
     Input,
@@ -84,12 +85,8 @@ def route(
 ) -> route_t:
     """Only routes fields: a block of the user's hierarchy all the same."""
     o: route_t
-    o.to_pipe_if.data = axis_in_if.data
-    o.to_pipe_if.valid = axis_in_if.valid
-    o.axis_out_if.data = from_pipe_if.data
-    o.axis_out_if.valid = from_pipe_if.valid
-    o.axis_in_if.ready = to_pipe_if.ready
-    o.from_pipe_if.ready = axis_out_if.ready
+    INTRF_ASSIGN(o.to_pipe_if, axis_in_if)
+    INTRF_ASSIGN(o.axis_out_if, from_pipe_if)
     return o
 
 

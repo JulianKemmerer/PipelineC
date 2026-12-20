@@ -46,6 +46,8 @@ import pdw_paths  # noqa: F401  (puts include/pypeline on sys.path)
 from pypeline import (
     MAIN,
     Reg,
+    hs_stall,
+    hs_xfer,
     hw_func,
     int16_t,
     sim_assert,
@@ -543,14 +545,14 @@ def pulse_extract_backpressure_tb():
             "backpressure: a held beat's data/last changed before it was "
             "accepted",
         )
-    held_valid = o.pkt_out_if.stream.valid & (~pkt_ready)
+    held_valid = hs_stall(o.pkt_out_if, pkt_ready)
     held_data = o.pkt_out_if.stream.data.sample.i.val
     held_last = o.pkt_out_if.stream.data.last
 
     beats_seen: Reg[uint32_t]
     pkts_done: Reg[uint32_t]
     expect_first: Reg[uint32_t]
-    if o.pkt_out_if.stream.valid & pkt_ready:
+    if hs_xfer(o.pkt_out_if, pkt_ready):
         got_i: int16_t = o.pkt_out_if.stream.data.sample.i.val
         want_i: int16_t = (expect_first + beats_seen)[15:0]
         sim_assert(

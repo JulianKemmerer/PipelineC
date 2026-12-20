@@ -7,7 +7,7 @@ line and a line that fills the buffer exactly.
 """
 
 from cpu.console import make_console
-from pypeline import MAIN, Reg, sim_finish, uint1_t, uint8_t
+from pypeline import MAIN, Reg, hs_xfer, sim_finish, uint1_t, uint8_t
 from ram import make_ram
 
 # The console's line capacity, small enough for the text to overflow it.
@@ -32,7 +32,7 @@ def feed_console():
     )
     if done:
         sim_finish()
-    if ports.uart_tx_if.ready & byte.valid:
+    if hs_xfer(byte, ports.uart_tx_if):
         if position == text_rom.size - 1:
             done = 1
         else:

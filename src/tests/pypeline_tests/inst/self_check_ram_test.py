@@ -47,6 +47,7 @@ from pypeline import (
     Wire,
     char_t,
     enum,
+    hs_xfer,
     int16_t,
     int64_t,
     make_int_t,
@@ -423,9 +424,9 @@ def self_check_ram_checker() -> lookup_t:
         sram_req_fwd_t(stream=req_s), sram_resp_fb_t(ready=resp_ready)
     )
     resp_s: sram_resp_stream_t = sr.p0_resp_if.stream
-    if req_s.valid & sr.p0_req_if.ready:
+    if hs_xfer(req_s, sr.p0_req_if):
         req_idx += 1
-    if resp_s.valid & resp_ready & ~done:
+    if hs_xfer(resp_s, resp_ready) & ~done:
         k: uint4_t = resp_idx
         if resp_idx < 8:
             sim_assert(resp_s.data.addr == k, "stream write response order")

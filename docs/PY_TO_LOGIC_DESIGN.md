@@ -529,9 +529,9 @@ unrelated Python-global operation bundle.
 ### Bare (Void) Call Statements
 
 `_elab_stmt`'s `ast.Expr(ast.Call(...))` branch recognizes a fixed whitelist of special
-markers (`_is_sim_output`, `_is_sim_input`, `_is_sim_print`, `sim_assert`,
-`sim_finish` and bare-name `vhdl`) and, for
-everything else, falls through to `self._elab_call(stmt.value)`, discarding the result:
+markers (`INTRF_ASSIGN` via `_elab_INTRF_ASSIGN`, `_is_sim_output` including `sim_wave`/`hs_wave`,
+`_is_sim_input`, `_is_sim_print`, `_is_sim_assert`, `_is_sim_finish`, and bare-name `vhdl`)
+and, for everything else, falls through to `self._elab_call(stmt.value)`, discarding the result:
 
 ```python
 else:
@@ -1553,7 +1553,7 @@ checking for that attribute would emit an invalid empty VHDL record. Registratio
 handled by `_register_struct_recursive`, which recursively registers nested struct field
 types (e.g. `vga_pos_t` inside `vga_timing_signals_t`) so that the backend can look up
 every field type at any depth. The `@struct`
-decorator adds `__class_getitem__` so `point_t[10]` produces `_make_ctype("point_t[10]")`
+decorator adds `__class_getitem__` so `point_t[10]` produces the array C type `point_t[10]`
 — a valid array C type object usable in further annotations.
 
 **Factory struct canonical naming (`_pypeline_ctype_name`):**
@@ -1847,8 +1847,9 @@ state that happens to look like stream data. The check (`_interface_half_owner`,
 every site below) takes an array's leaf at any depth (`pypeline._nested_interface_half`, so
 `Reg[some_if_t.fwd_t[n][m]]` is caught too), then looks for `_pypeline_interface_role` on it —
 set only by `@interface`'s `_derive` on `.fwd_t`/`.fb_t`, deliberately *not* on `.stream_t` even
-though `.stream_t` also carries a `_pypeline_interface` back-reference (so `interface_of()`
-answers for it) — `_pypeline_interface_role` is what distinguishes "a real paired half" from
+though a struct `.stream_t` also carries a `_pypeline_interface` back-reference (so
+`interface_of()` answers for it; a scalar or array one is shared by every user and isn't
+stamped) — `_pypeline_interface_role` is what distinguishes "a real paired half" from
 "the plain type that happens to know which interface it came from." An alias of a half (a
 factory's `.in_fwd_t`) is the same class, so it is caught alike.
 
@@ -4118,17 +4119,39 @@ each field separately (`plan[m][0]`, `plan[m][1]`, ...) — the elaborator previ
 to build the whole RHS tuple as one hardware value before ever reaching the target.
 
 **Case B — literal Tuple/List RHS of hardware expressions, flat target.** `a, b = b, a`
-(a swap) lowers to synthetic single-target assignments through per-element temporaries
-(`UNPACK_<i>_<loc_str>`, evaluated in RHS order before any real target is written, so swap
-semantics match Python's), each run back through the ordinary `_elab_assign` machinery —
-struct ctors, compound init, global wires, bit-slice assign, existing-hardware widening,
-all reused rather than duplicated. A nested target under a hardware-valued RHS is not
-supported (`NotImplementedError`); a non-literal-Tuple/List RHS that also isn't fully
-constant-foldable is an `ElaborationError` naming both shapes.
+(a swap) or `o.out_if.stream, o.in_if.ready = in_if.stream, out_if.ready` lowers to
+synthetic single-target assignments through per-element temporaries (`UNPACK_<i>_<loc_str>`,
+evaluated in RHS order before any real target is written, so swap semantics match Python's),
+each run back through the ordinary `_elab_assign` machinery — `Name`, `Attribute`, and
+`Subscript` targets, struct ctors, compound init, global wires, bit-slice assign, and
+existing-hardware widening, all reused rather than duplicated. A nested tuple/list target
+under a hardware-valued RHS is not supported (`NotImplementedError`); a non-literal-Tuple/List
+RHS that also isn't fully constant-foldable is an `ElaborationError` naming both shapes.
 
 Anything else (arity mismatch, a starred target, a non-iterable constant RHS) raises a
 precise `ElaborationError`/`NotImplementedError` — see `loop_iter_naming_test.py`'s error-
 path coverage.
+
+**Handshake & interface assignment builtins (`hs_*` and `INTRF_ASSIGN`).**
+- `_elab_hs_call` (dispatched from `_elab_call` for `hs_xfer`, `hs_stall`, `hs_waiting`,
+  and `hs_idle`) resolves `valid` and `ready` ASTs directly from 1-arg `Wire[stream_if_t]`
+  or `Fifo[T]` ends, 2-arg split `stream_t`+`uint1_t`, paired ports (`o.X_if, X_if`),
+  shorter paired ports (`o, X_if`), or 1-bit `(valid, ready)` pairs, and elaborates
+  `valid & ready` (or its inversions) as an ordinary expression, instantiating no submodule.
+  `_hs_valid_ready_asts` elaborates each operand once and binds it to a scratch name
+  (`hs_tmp_<loc_str>_<role>`, with no leading underscore for `_hw_name` to mangle) in
+  `env`, with its type in `wire_to_c_type`, where `_read_ref` looks up a compound name's
+  type; the `.stream.valid`/`.ready` reads go through that name, so an operand with
+  hardware of its own (a call) is built once. The shorter form reads `o.X_if` through `o`'s
+  scratch name the same way. Native simulation applies the shorter form at run time
+  (`pypeline._hs_short_ports`,
+  [Handshake and interface helpers](pypeline_sim_DESIGN.md#_typedannassignrewriter--truncation-at-every-typed-assignment)).
+- `_elab_INTRF_ASSIGN` (dispatched from `_elab_stmt` for standalone `INTRF_ASSIGN(dst, src)`
+  calls, and rejected as a value in `_elab_call`) validates that both operands share the
+  same `@interface` (`_same_interface` compares the halves' C type names, so two calls of
+  one factory, such as independent `make_stream_interface(T)` or `Fifo[T]` ends, match)
+  and lowers to ordered forward (`src -> dst`) and feedback (`dst -> src`) leaf assignments
+  via synthetic temporaries (`intrf_src_*`), skipping feedback when `fb_t is None`.
 
 ---
 
@@ -6343,9 +6366,9 @@ elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
 ```
 
 `_try_eval_const` evaluates the callee expression against `{**module_globals, **const_env}`.
-If it resolves to a Python callable with `_is_sim_output = True` (the attribute set by the
-`@sim_output` decorator) or `_is_sim_input = True` (`@sim_input`), the statement is silently
-skipped. This lets simulation-only calls like `capture_pixel(sig, px)` and `in_global()`
+If it resolves to a Python callable with `_is_sim_output = True` (set by `@sim_output`,
+`sim_wave`, and `hs_wave`) or `_is_sim_input = True` (`@sim_input`), the statement is silently
+skipped. This lets simulation-only calls like `capture_pixel(sig, px)`, `hs_wave(...)`, and `in_global()`
 live in `@MAIN` bodies without any conditional guard:
 
 ```python

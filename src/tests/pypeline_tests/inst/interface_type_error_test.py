@@ -38,7 +38,7 @@ _HEADER = """
 import sys, os
 sys.path.insert(0, {repo_root!r})
 sys.path.insert(0, {pypeline_dir!r})
-from pypeline import MAIN, NamedTuple, struct, hw_func, Reg, Feedback, wires, Wire, Input, Output, uint1_t, uint8_t
+from pypeline import MAIN, NamedTuple, struct, hw_func, Reg, Feedback, wires, Wire, Input, Output, hs_xfer, uint1_t, uint8_t
 from stream import make_stream_interface
 
 chan_if_t = make_stream_interface(uint8_t)
@@ -497,7 +497,7 @@ def drive_ready():
 def m() -> uint1_t:
     drive_stream()
     drive_ready()
-    return good_if.stream.valid & good_if.ready
+    return hs_xfer(good_if)
 """
     _expect_clean(src, "bare_interface_wire_test.py")
 

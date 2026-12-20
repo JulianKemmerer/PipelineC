@@ -20,6 +20,20 @@ Adds to the [root AGENTS.md](../AGENTS.md) for changes under `src/`. Before chan
   matched to part of the design is handled conservatively or reported, never dropped.
 - **Console noise:** print each compiler `NOTE:` or warning once per build phase or
   session, not per candidate pass or iteration.
+- **Pypeline syntax/builtins span native sim and elaboration:** user-visible helpers or
+  statement forms normally touch three places — runtime helpers + native AST rewriters
+  (`_GlobalWireRewriter` and `_TypedAnnAssignRewriter` in `pypeline.py`), `FuncElaborator`
+  dispatch (`_elab_stmt`, `_elab_call`, `_elab_assign` in `PY_TO_LOGIC.py`), and
+  `_prescan_written_globals` (`PY_TO_LOGIC.py`) when global wires can be read or driven.
+  Keep both paths' accepted forms and error wording consistent, and check it by running
+  each form, and each form elaboration rejects, both ways (`--sim`, and `--no_synth` or
+  GHDL), with operands that are a declared local, an instance's result, an unrolled
+  loop's element and a factory-made type, and with a wrong count of targets. A native
+  rewriter sees only the AST, so a form decided by an operand's type (an instance's
+  result has no declared type) is resolved at run time by a helper the rewritten code
+  calls. Raw mode (`SIM_RAW_INTS`) skips `_TypedAnnAssignRewriter`
+  ([#415](../docs/issues_inventory.md#issue-415)): a form lowered there fails in raw
+  mode, so add it to the issue's reproducer.
 
 ## Names, caches and determinism
 

@@ -11,6 +11,15 @@ Feature ideas and design questions live in [Discussions][discussions]. Requests 
 - **Baseline:** commit `5d2a9ca62616932aa401c8a3b07973afbb357ce5`. Every `file:line` reference points into that commit, except references into `src/C_TO_LOGIC.py`, `src/LOGIC.py` and `src/RAW_VHDL.py`, which point into commit `5f81adf4` (`LOGIC.py` was split out of `C_TO_LOGIC.py` before it). An entry that cites code newer than the baseline names functions instead of lines.
 - **Verified** means reproduced on the commit named by the entry, or on the baseline if it names none; some reproductions use GHDL. Unverified entries come from reading the code or from the issue thread.
 
+## Table of Contents
+
+- [Before you start](#before-you-start)
+- [Ranking](#ranking)
+- [Wrong hardware, or simulation disagrees with hardware](#wrong-hardware-or-simulation-disagrees-with-hardware)
+- [Invalid HDL, crashes and misleading errors](#invalid-hdl-crashes-and-misleading-errors)
+- [Missing features that block designs](#missing-features-that-block-designs)
+- [Slower builds, extra hardware, and reports not yet reproduced](#slower-builds-extra-hardware-and-reports-not-yet-reproduced)
+
 ## Before you start
 
 ### How the two front ends fit together
@@ -1389,7 +1398,9 @@ example to place the entry.
   - `o: pair_t = pair_t(lo=1, hi=2)` then `o.lo = x` raises `AttributeError: can't set attribute`, because a `NamedTuple` field can't be assigned. A string-subscript store such as
     `o['lo'] = x` raises `TypeError` for the same immutable record.
 
-  Strict and loose modes run all five. Library code uses the first form, so raw mode can't run a design that calls `make_stream_fifo` (`stream_fifo` declares `o: stream_fifo_t`).
+  - the rewriter also lowers unpacking onto fields (`o.lo, o.hi = x, y`), the port form of `INTRF_ASSIGN(o.out_if, in_if)` and the shorter `hs_xfer(o, in_if)` form. Raw mode leaves them to Python: the unpacking raises `AttributeError`, `INTRF_ASSIGN` raises its `RuntimeError` for a call it was never lowered for, and `hs_xfer` raises `TypeError: incompatible handshake operands`.
+
+  Strict and loose modes run all eight. Library code uses the first form, so raw mode can't run a design that calls `make_stream_fifo` (`stream_fifo` declares `o: stream_fifo_t`).
 - **Where to look:** `_build_reg_sim_func` in `src/pypeline.py` (`if not SIM_RAW_INTS:` around `_TypedAnnAssignRewriter`) and [Raw Mode Detail](pypeline_sim_DESIGN.md#raw-mode-detail). Keeping the rewriter's zero-initialization and whole-value field and element writes in raw mode, and skipping only its casts, is the likely fix.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t raw_mode_compound_local_known_issue -j 1` (XFAIL while the bug is present). `inst/raw_mode_compound_local_test.py` has one test per form. Once it passes, also add `"raw"` to the `stateless_caller_sim_state` modes in `native_sim_tests.py`.
 - **Workaround:** `--mode loose`, which keeps the rewriter and skips only the width masking.

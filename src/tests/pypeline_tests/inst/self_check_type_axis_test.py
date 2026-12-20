@@ -44,6 +44,7 @@ from pypeline import (
     Feedback,
     Reg,
     byte_length,
+    hs_xfer,
     sim_assert,
     sim_finish,
     sim_print,
@@ -107,11 +108,11 @@ def self_check_type_axis():
     rx_o = rx(rx.axis_if_t.fwd_t(tx_o.axis_out_if.stream), rx.out_fb_t(1))
     axis_ready = rx_o.axis_in_if.ready
 
-    if in_stream.valid & tx_o.stream_in_if.ready:
+    if hs_xfer(in_stream, tx_o.stream_in_if):
         sent = sent + 1
 
     beat = tx_o.axis_out_if.stream
-    if beat.valid & axis_ready:
+    if hs_xfer(beat, axis_ready):
         # Gated on a real transfer, so no 'U' warm-up value is ever printed.
         sim_print(
             f"beat d0={beat.data.frag.data[0]} d3={beat.data.frag.data[3]} "

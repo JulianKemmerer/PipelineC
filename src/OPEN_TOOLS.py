@@ -84,13 +84,45 @@ def _RESOLVE_BIN_PATH(exe_name, validator=None):
     return path_bin
 
 
+def GET_GHDL_PREFIX(ghdl_bin_path):
+    """The GHDL_PREFIX under which yosys's ghdl plugin finds the VHDL standard
+    libraries (`std`, `ieee`) of the ghdl in ghdl_bin_path. OSS CAD Suite keeps
+    them in <bin>/../lib/ghdl; Debian and Ubuntu keep them in
+    lib/ghdl/<backend>/vhdl (such as /usr/lib/ghdl/mcode/vhdl), so that ghdl is
+    asked where its libraries are. Without a library directory found, falls back
+    to <bin>/../lib/ghdl."""
+    suite_prefix = os.path.abspath(os.path.join(ghdl_bin_path, "..", "lib", "ghdl"))
+    if os.path.isdir(os.path.join(suite_prefix, "std")):
+        return suite_prefix
+    # A GHDL_PREFIX already in the environment would be echoed back, not ghdl's own.
+    env = {k: v for k, v in os.environ.items() if k != "GHDL_PREFIX"}
+    try:
+        out = subprocess.run(
+            [os.path.join(ghdl_bin_path, GHDL_EXE), "--disp-config"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=15,
+            env=env,
+            text=True,
+        ).stdout
+    except Exception:
+        return suite_prefix
+    for line in out.splitlines():
+        if line.startswith("library prefix:"):
+            prefix = line.split(":", 1)[1].strip()
+            if os.path.isdir(os.path.join(prefix, "std")):
+                return prefix
+    return suite_prefix
+
+
 # Exe paths: explicit OSS_CAD_SUITE env var, else PATH, else default OSS CAD Suite fallback.
 YOSYS_BIN_PATH = _RESOLVE_BIN_PATH(YOSYS_EXE, validator=_YOSYS_SUPPORTS_GHDL)
 GHDL_BIN_PATH = _RESOLVE_BIN_PATH(GHDL_EXE)
 NEXTPNR_BIN_PATH = _RESOLVE_BIN_PATH(NEXT_PNR_EXE)
 GHDL_PREFIX = None
 if GHDL_BIN_PATH is not None:
-    GHDL_PREFIX = os.path.abspath(os.path.join(GHDL_BIN_PATH, "..", "lib", "ghdl"))
+    GHDL_PREFIX = GET_GHDL_PREFIX(GHDL_BIN_PATH)
 elif YOSYS_BIN_PATH is not None:
     candidate_prefix = os.path.abspath(os.path.join(YOSYS_BIN_PATH, "..", "lib", "ghdl"))
     if os.path.exists(candidate_prefix):

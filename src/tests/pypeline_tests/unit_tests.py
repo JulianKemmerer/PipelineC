@@ -749,6 +749,15 @@ def get_tests() -> list:
             cmd=[INST_DIR / "vivado_version_unit_test.py"],
         )
     )
+    # run_all.py's -t / -k selection (repeats, errors) and --list's marking of
+    # tests that would skip for a missing tool. Synthetic Test entries only.
+    tests.append(
+        Test(
+            name="runner_selection_test",
+            category="unit",
+            cmd=[INST_DIR / "runner_selection_test.py"],
+        )
+    )
     return tests
 
 

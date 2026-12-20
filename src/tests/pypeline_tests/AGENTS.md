@@ -7,6 +7,32 @@ First read [`docs/pypeline_TESTS.md`](../../../docs/pypeline_TESTS.md), especial
 [Adding a test](../../../docs/pypeline_TESTS.md#adding-a-test). Reference material about
 the suite belongs there.
 
+## Set up the tools
+
+Install the open-source tools before you choose what to run. GHDL, cocotb, Yosys with the
+GHDL plugin, `nextpnr`, Verilator and a RISC-V gcc are free and quick to get, so "the tool
+wasn't installed" is not a reason a relevant test didn't run. Only a vendor synthesis tool
+(Vivado, Quartus, ...) you can't get may be absent, and the report says so
+([Before you report](../../../AGENTS.md#before-you-report)). `run_all.py --list` marks each
+test that would skip for a missing tool.
+
+- **Linux with Nix, the easiest:** `nix-shell nix/dev-shell.nix` from the repo root
+  provides Python 3 with the test dependencies (`pyrtl`, `cocotb`, `numpy`, `matplotlib`,
+  `pytest`), GHDL, Yosys + `ghdl` plugin, `nextpnr`, Verilator, `gcc` (`cpp`), `ruff` and
+  `riscv32-none-elf-gcc` (with `RISCV_GCC` and `PYPELINEC_YOSYS_GHDL_PLUGIN` exported).
+- **Any other Linux, an Ubuntu virtual machine included: the OSS CAD Suite.** One download
+  holds current GHDL, Yosys + `ghdl` plugin, `nextpnr` and Verilator. Put its `bin/` on
+  `PATH` or set `OSS_CAD_SUITE`, then `pip install cocotb pyrtl numpy matplotlib pytest`
+  (in a virtual environment where the system Python is externally managed) and install a
+  RISC-V gcc.
+- **Distribution packages (`apt install ghdl yosys ...`) are the last resort:** they are
+  old, and Ubuntu 26.04 has no `yosys-plugin-ghdl` for Yosys to load GHDL with.
+- Open-source tools check an explicit `OSS_CAD_SUITE` env var first, then `PATH`, then the
+  default `OSS_CAD_SUITE` fallback, so a Nix or system toolchain on `PATH` is used even
+  when OSS CAD Suite is installed on the host.
+  [Running](../../../docs/pypeline_TESTS.md#running) covers each package, each category's
+  requirements and what ran on Ubuntu 24.04's packages.
+
 ## Run the existing suite
 
 ```sh
@@ -17,35 +43,36 @@ python3 src/tests/pypeline_tests/run_all.py --category elab --category unit -j 4
 python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1   # opt-in, even by name
 ```
 
-- **Easiest environment (Linux + Nix):** `nix-shell nix/dev-shell.nix` from the repo root
-  provides Python 3 with the test dependencies (`pyrtl`, `cocotb`, `numpy`, `matplotlib`,
-  `pytest`), GHDL, Yosys + `ghdl` plugin, `nextpnr`, Verilator, `gcc` (`cpp`), `ruff` and
-  `riscv32-none-elf-gcc` (with `RISCV_GCC` and `PYPELINEC_YOSYS_GHDL_PLUGIN` exported).
-  Open-source tools check an explicit `OSS_CAD_SUITE` env var first, then `PATH`, then the
-  default `OSS_CAD_SUITE` fallback, so a Nix or system toolchain on `PATH` is used even
-  when OSS CAD Suite is installed on the host. [Running](../../../docs/pypeline_TESTS.md#running)
-  covers non-Nix installs and each category's requirements.
 - **Select a test by category and exact name:** names repeat across categories, and a
   bare `-t NAME` picks one of them. No numeric `-t` indices (their order can differ from
   `--list`'s); `--list` ignores `-t` and `-k`.
-- **One `-t` per run, but `-k` may repeat:** a repeated `-t` keeps only its last value, so
-  run names separately; repeated `-k` substrings select the tests matching any of them,
-  and each must match something. Don't assume a substring selects every mode of a
-  feature ([selection review](../../../docs/code_reviews/tests_review/TEST_REVIEW.md#4-fix-targeting-before-changing-coverage)).
+- **Repeat `-t` or `-k` to run several:** repeated `-t` runs each named test once;
+  repeated `-k` substrings select the tests matching any of them (plain substrings, not
+  regexes), and each must match something. Don't assume a substring selects every mode of
+  a feature
+  ([selection review](../../../docs/code_reviews/tests_review/TEST_REVIEW.md#4-fix-targeting-before-changing-coverage)).
 - **Run new or changed tests through the runner:** a direct run skips the category
   checks (such as the synthesis log naming the expected tool). Run directly only to
-  diagnose.
+  diagnose (passing `--out_dir` outside the repo).
 - **Read the logs of failures:** the runner makes a fresh output root and prints each
   test's log path. Fit `-j` to the machine (some tests run parallel work of their own)
   and keep timeouts on unless the workload calls for an override.
 
 ## Choose what to run
 
+- **Find tests for what you changed with `rg`:** grep `src/tests/pypeline_tests/inst/`,
+  `native_sim_tests.py`, and `native_vs_vhdl_sim_tests.py` for the library module, helper,
+  or feature name instead of reading `TEST_INVENTORY.md` linearly.
 - **Test what changed:** the reproducer, the new regression test, the categories whose
   code paths the change touches (`elab`, `elab_introspect`, `native_sim`, `unit`, ...)
-  and the affected example's own test. Shared planner or sweep policy changes also need
-  that policy's categories. A full default `run_all.py` starts hours of vendor
-  synthesis: only for broad compiler or backend changes.
+  and the affected example's own test. Watch the category long poles: `native_sim`
+  includes `pdw_tb` (`timeout=NO_TIMEOUT_S`, ~9,000 s under load, which you may stop once
+  the rest of the category passed), `unit` includes `auto_fsm_unit_test` (~360–500 s), and
+  `--category native_vs_vhdl_sim -k _comb` isolates the fast combinational passthrough
+  GHDL diffs from multi-minute synthesis sweeps.
+  Shared planner or sweep policy changes also need that policy's categories. A full
+  default `run_all.py` starts hours of vendor synthesis: only for broad compiler or
+  backend changes.
 - **Run the reporter's command too:** when a downstream script reported the bug (a CI
   lint reading `vhdl_files.txt`, say), also run its command from frozen copies before and
   after the fix: a small regression test proves the mechanism, not the consumer.
@@ -90,7 +117,10 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   untouched (an unchanged field is the same object), not a value the hardware never
   holds (a `uint8_t` field holding 300), which a harmless later fix would break.
 - **Test each new error:** a case that triggers it and checks that the message names
-  what the user wrote.
+  what the user wrote. Assert the exception type and the message of the check you added:
+  a case that accepts `(TypeError, RuntimeError)` and matches a word of the call passes
+  when another check, or a crash, raises instead. An error both native simulation and
+  elaboration raise gets a case in each.
 - **Test what must still fail:** a change that makes elaboration accept more (a call
   form, a name, a type) keeps rejecting what Python rejects. Test the near misses next to
   the newly accepted form: a misspelled keyword, a duplicate argument.

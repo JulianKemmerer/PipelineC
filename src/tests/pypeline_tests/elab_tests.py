@@ -39,6 +39,7 @@ NO_SYNTH_TEST_FILES = [
     "cast_test.py",
     "cast_interface_test.py",
     "cast_hw_func_test.py",
+    "handshake_syntax_test.py",
 ]
 # fmt: on
 

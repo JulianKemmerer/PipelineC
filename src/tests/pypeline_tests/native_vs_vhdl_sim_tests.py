@@ -241,6 +241,9 @@ COMB_TEST_FILES = [
     # A wire of an array of stream interfaces, Wire[iface[2]], is an array of the
     # interface's .wire_t: two producers drive the streams, a consumer the readies.
     ("interface_array_wire_test.py", INST_DIR, []),
+    # hs_*, hs_wave (deleted in VHDL), INTRF_ASSIGN and attribute/subscript
+    # tuple target unpacking checked between native sim and GHDL.
+    ("handshake_syntax_test.py", INST_DIR, []),
 ]
 # Non---comb (pipelined/scheduled) compares: full build, then native sim runs
 # with the discovered latencies emulated, diffed against real pipelined VHDL.

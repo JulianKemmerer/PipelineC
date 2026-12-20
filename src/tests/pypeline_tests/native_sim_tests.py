@@ -1288,6 +1288,23 @@ def get_tests() -> list:
             needs_out_dir=True,
         )
     )
+    # hs_*, hs_wave and INTRF_ASSIGN syntax coverage (including Fifo[T] ends)
+    # and tuple target unpacking with attributes/subscripts.
+    tests.append(
+        Test(
+            name="handshake_syntax_test",
+            category="native_sim",
+            cmd=[
+                PYPELINEC,
+                INST_DIR / "handshake_syntax_test.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+            ],
+            needs_out_dir=True,
+        )
+    )
     return tests
 
 

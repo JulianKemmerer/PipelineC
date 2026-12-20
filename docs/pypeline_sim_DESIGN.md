@@ -504,8 +504,10 @@ pattern to plain unsigned integers on both sides of the sim/elaborate boundary.
 The rewriter traverses the entire function body recursively; `_declared_types` is populated
 top-to-bottom so declarations always precede uses in well-structured hardware code.
 
-`__sim_ann_{lineno}_{col_offset}__` is a unique name per rewrite site; the ctype object is
-injected into the compiled function's `__globals__` at decoration time.
+`__sim_ann_{lineno}_{col_offset}_{serial}__` (incremented via `_ann_serial`, so
+expanded unpacking or `INTRF_ASSIGN` assignments sharing one source line never collide)
+is a unique name per rewrite site; the ctype object is injected into the compiled
+function's `__globals__` at decoration time.
 
 **Rule 3 — Bare local declarations** (`AnnAssign`, no value, scalar, struct or array type):
 
@@ -694,6 +696,30 @@ store, and elaboration rejects these forms too
 `ast.Slice` node in Rule 4's path list, so the rewritten body fails to compile and
 `_build_reg_sim_func` runs the function unrewritten, where the store raises `TypeError`.
 
+**Unpacking onto fields or elements** (`Assign` with a tuple/list target holding an
+`Attribute` or `Subscript`, and no starred target): `o.out_if.stream, o.in_if.ready = a, b`
+becomes `_sim_unpack_tmp_..._0, _sim_unpack_tmp_..._1 = a, b`, then one assignment per
+target, which `visit_Assign` rewrites like any other (Rule 2's cast, Rule 4's lens write). A
+struct value is an immutable `NamedTuple`, so Python's own unpacking onto `o.out_if.stream`
+raised `AttributeError`. Python still does the unpacking into the temporaries, so any iterable
+works and a count mismatch raises `ValueError`, which elaboration rejects too
+(`_elab_unpack_assign`).
+
+**Handshake and interface helpers.** `visit_Call` passes the two operands of an `hs_*(a, b)`
+or `hs_wave(prefix, a, b)` call that names one of them (a bare name, or an attribute's last
+name) through `_hs_short_ports(a, b, a_name, b_name)`. At run time it applies the shorter
+port form `hs_*(o, X_if)`, reading `o.X_if`, when one operand is a plain struct value and the
+other a port half, whatever the struct value is (a declared local, a parameter, an
+instance's result), as `PY_TO_LOGIC`'s `_hs_valid_ready_asts` does. `visit_Expr` lowers the
+port form of `INTRF_ASSIGN(o.X_if, src)` (and `o.X_if[i]`), the form `_GlobalWireRewriter`
+leaves: `o.X_if = src`, then, unless the interface is forward-only, the feedback
+`o.<src name> = X_if` by the `_if` pairing. `_declared_type` types both operands from the
+declared locals and parameters, and `_intrf_port_assigns` applies `_elab_INTRF_ASSIGN`'s
+checks with its messages; a rejected form becomes `raise TypeError(...)`
+(`_type_error_stmt`), which raises when the statement runs. A source it can't type (an
+instance's output) passes only for a forward-only interface, as elaboration requires a port
+argument there for the feedback.
+
 ### `_sim_cast_deep(value, ctype)` — Typed Casting Through Arrays
 
 ```python
@@ -732,7 +758,7 @@ matching C's `T x[A][B]` and `PY_TO_LOGIC.py`'s elaboration-side `_array_first_d
   later bare `have = expr` reassignment in the same body is still auto-cast, exactly like a
   non-`Reg` scalar local — without this tracking, a plain reassignment could commit an
   untyped/unmasked raw Python int as the register's persisted state
-- Tuple-unpack targets: `a, b = f()`
+- Tuple-unpack targets that are all names (`a, b = f()`), and any with a starred target
 - Whole-variable reassignment of a compound local (`rv = some_full_value`) — no cast or
   lens rewrite applies; plain Python rebinding is already correct
 - Global wire `AnnAssign` nodes (already converted to `Expr(Call)` by `_GlobalWireRewriter`)
@@ -1034,6 +1060,7 @@ to module-level `Wire[T]`/`Input[T]`/`Output[T]` names to call the sim wire stat
 | `wire[hi:lo] = expr` / `wire[i] = expr` on a scalar integer wire (incl. `module_alias.wire[hi:lo]`) | `_sim_wire_bit_store('wire', slice(hi, lo) or i, expr)` (Expr stmt, a whole-wire write) |
 | `wire += expr` (AugAssign, whole-wire) | `_sim_wire_write('wire', _sim_cast_deep(_sim_wire_read('wire') + expr, <wire ctype>))` |
 | `wire.field += expr` (AugAssign, field/index) | `_sim_wire_lens_write('wire', [path...], _sim_cast_deep(_sim_wire_lens_read('wire', [path...]) + expr, <leaf ctype>))` |
+| `INTRF_ASSIGN(dst, src)` with any wire or `Fifo[T]` end | `_intrf_field_assigns` recursively expands forward (`src -> dst`) and feedback (`dst -> src`, omitted if `fb_t is None`) leaf assigns, checking `@interface` match via `_same_interface` and emitting `raise TypeError(...)` on mismatch/invalid operands |
 
 **Every write is cast to the type it stores into** (`_cast_to_wire_type`): the wire's type for
 a whole-wire write, the leaf type for a field/index write. A named field expression
@@ -2243,6 +2270,11 @@ included, and `_check_sim_only_call_sites` allows it only as a statement. Under
   `sim_print(debug=True)`, `sim_wave` calls `_sim_check_debug_probe_not_in_pipeline(frame,
   what)`, which raises inside a pipelined pure MAIN or an AUTO_PIPELINE core: native sim
   evaluates those at stage 0.
+- **`hs_wave(prefix, ...)`.** Uses the same `_is_sim_output = True` marker,
+  `_sim_converging` gate, and pipeline check as `sim_wave`; extracts `(valid, ready)` via
+  `_hs_extract_valid_ready` from any `hs_*` form (supporting shorter `hs_wave(prefix, o,
+  X_if)` via `_TypedAnnAssignRewriter.visit_Call`) and calls
+  `_sim_wave_recorder.tap(prefix + "_valid"/"_ready", ...)`.
 
 ### `sim_assert` / `sim_finish` — simulation control builtins
 

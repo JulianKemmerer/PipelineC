@@ -3,6 +3,7 @@ from pypeline import (
     struct,
     NamedTuple,
     uint1_t,
+    hs_xfer,
     hw_func,
     Reg,
     AUTO_FSM,
@@ -86,14 +87,14 @@ def make_stream_auto_fsm(func, max_latency=None):
         # to the accept decision below in the same cycle.
         o.stream_out_if.stream.data = result
         o.stream_out_if.stream.valid = result_valid
-        if result_valid & stream_out_if.ready:
+        if hs_xfer(o.stream_out_if, stream_out_if):
             result_valid = 0
 
         # Accept only when the FSM is idle AND the output slot is free.
         o.stream_in_if.ready = ~busy & ~result_valid
         s: fsm.in_stream_t
         s.data = stream_in_if.stream.data
-        s.valid = stream_in_if.stream.valid & o.stream_in_if.ready
+        s.valid = hs_xfer(stream_in_if, o.stream_in_if)
         f = fsm(s)
         if s.valid:
             busy = 1

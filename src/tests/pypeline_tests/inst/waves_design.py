@@ -10,6 +10,8 @@ holds every kind of signal, with values the test computes per cycle.
   link_if, an AXI-Stream interface shown flat by axis_wave as /s_axis_t*.
 - sim_wave signals: n (named after its source), snap.delta (a scope from the
   source text), /marker (a str at the top scope) and pair (an array).
+- hs_wave signals: link_if's valid and ready as /link_* (a Wire of a stream
+  interface) and req_* (a 1-bit valid and ready).
 - Stream perf probes: the handshake beat and the state probe fsm.
 
 n counts from reset: 0 in cycles 0 and 1 (the reset edge ends cycle 0), then
@@ -73,6 +75,8 @@ def counter() -> uint8_t:
     link_if.stream = s
     link_if.ready = n[1]
     axis_wave("/s_axis", link_if)
+    hs_wave("/link", link_if)
+    hs_wave("req", n[0], n[2])
     sim_wave(n)
     sim_wave(snap.delta)
     sim_wave("/marker", "low" if n < 4 else "high")

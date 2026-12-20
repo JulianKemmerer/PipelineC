@@ -505,6 +505,10 @@ def check_design_waveform(path):
             "top/s_axis_tlast": int(n == 3),
             "top/s_axis_tvalid": 1,
             "top/s_axis_tready": n >> 1 & 1,
+            "top/link_valid": 1,
+            "top/link_ready": n >> 1 & 1,
+            "top/counter/req_valid": n & 1,
+            "top/counter/req_ready": n >> 2 & 1,
         }
         expect["top/counter_return_output"] = n + 1
         for name, value in expect.items():

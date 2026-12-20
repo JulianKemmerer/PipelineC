@@ -775,7 +775,11 @@ class _CTypeMeta(type):
     def __getitem__(cls, dim):
         if not isinstance(dim, int):
             raise TypeError(f"Array dimension must be int, got {type(dim)}: {dim!r}")
+        arr = _ctype_array_cache.get((cls, dim))
+        if arr is not None:
+            return arr
         name = f"{cls._ctype_name}[{dim}]"
+        arr = _CTypeMeta(name, (object,), {"_ctype_name": name})
         inner_elem = getattr(cls, "_elem_ctype", None)
         if inner_elem is not None:
             # cls is itself an array type (from an earlier bracket, e.g. T[A]). A
@@ -784,13 +788,12 @@ class _CTypeMeta(type):
             # dimension and dim is inner -- so push the new dim onto the leaf
             # element type instead of wrapping outside, keeping this array's own
             # outer length (A) unchanged.
-            arr = _make_ctype(name)
             arr._elem_ctype = inner_elem[dim]
             arr._arr_len = cls._arr_len
-            return arr
-        arr = _make_ctype(name)
-        arr._elem_ctype = cls
-        arr._arr_len = dim
+        else:
+            arr._elem_ctype = cls
+            arr._arr_len = dim
+        _ctype_array_cache[cls, dim] = arr
         return arr
 
     @property
@@ -853,12 +856,25 @@ class _CTypeMeta(type):
         return _sim_cast(val, cls)
 
 
+# Each scalar type by name, built once (_make_ctype): one type is one object, so
+# `==` (identity) compares types
+_ctype_cache: dict = {}
+# Each array type by the type it subscripts and its length (_CTypeMeta.__getitem__,
+# _struct_class_getitem); not by name, since two @struct classes can share a name
+# and an array holds its element class (_elem_ctype)
+_ctype_array_cache: dict = {}
+
+
 def _make_ctype(name: str):
-    """Create a C type as a real Python class.
-    Passes isinstance(t, type) so NamedTuple accepts it as a field annotation.
-    str(uint32_t) == 'uint32_t',  uint32_t[2] -> _make_ctype('uint32_t[2]').
+    """The C type named `name` as a real Python class, built once per name
+    (_ctype_cache). Passes isinstance(t, type) so NamedTuple accepts it as a
+    field annotation. str(uint32_t) == 'uint32_t', and make_uint_t(32) is
+    uint32_t. Array types come from subscription (uint32_t[2]).
     """
-    return _CTypeMeta(name, (object,), {"_ctype_name": name})
+    t = _ctype_cache.get(name)
+    if t is None:
+        t = _ctype_cache[name] = _CTypeMeta(name, (object,), {"_ctype_name": name})
+    return t
 
 
 def make_uint_t(width: int):
@@ -938,15 +954,14 @@ for _w in range(1, 65):
 del _w
 
 # The uint<width>_t type of each value native simulation computes (a bit slice,
-# concat ...), by width: the types above, then one make_uint_t per wider width.
-# Shared since each make_uint_t builds a new class and adds an entry to every
-# cache keyed by type object (_ctype_str, _sim_cast_param_cache).
+# concat ...), by width: the types above, then make_uint_t of each wider width.
+# Looked up by width, without building the name make_uint_t looks up.
 _SIM_UINT_T = {width: globals()[f"uint{width}_t"] for width in range(1, 65)}
 
 
 def _sim_uint_t(width):
-    """The shared uint<width>_t type of a value native simulation computes, which
-    is read for its name and width only (_SIM_UINT_T)."""
+    """make_uint_t(width), for a value native simulation computes, looked up by
+    width on that per-value path (_SIM_UINT_T)."""
     t = _SIM_UINT_T.get(width)
     if t is None:
         t = _SIM_UINT_T[width] = make_uint_t(width)
@@ -1127,13 +1142,18 @@ def _mangle_type(s):
 
 
 def _struct_class_getitem(cls, dim):
-    """Enables point_t[10] -> _make_ctype('point_t[10]') using the canonical C type name.
-    Always a base case (cls is the scalar struct type, never itself an array -- a
-    further bracket on the result goes through _CTypeMeta.__getitem__ instead)."""
-    name = getattr(cls, "_pypeline_ctype_name", cls.__name__)
-    arr = _make_ctype(f"{name}[{dim}]")
+    """Enables point_t[10]: the array type named by the canonical C type name, built
+    once per struct class and length (_ctype_array_cache). Always a base case (cls
+    is the scalar struct type, never itself an array -- a further bracket on the
+    result goes through _CTypeMeta.__getitem__ instead)."""
+    arr = _ctype_array_cache.get((cls, dim))
+    if arr is not None:
+        return arr
+    name = f"{getattr(cls, '_pypeline_ctype_name', cls.__name__)}[{dim}]"
+    arr = _CTypeMeta(name, (object,), {"_ctype_name": name})
     arr._elem_ctype = cls
     arr._arr_len = dim
+    _ctype_array_cache[cls, dim] = arr
     return arr
 
 
@@ -2279,6 +2299,7 @@ def _struct(cls, name, frame):
     # PRE-rebuild `cls` after this point would be invisible on the object
     # actually returned/bound at the call site.
     cls = _CastDispatchMeta(cls.__name__, cls.__bases__, dict(vars(cls)))
+    _struct_by_ctype_name[cls._pypeline_ctype_name] = cls
     return cls
 
 
@@ -5301,11 +5322,11 @@ def _as_matcher(x):
 @_functools.lru_cache(maxsize=None)
 def _reconstruct_int_ctype(ctype_str: str):
     """Rebuild a ctype OBJECT (make_uint_t/make_int_t) from its canonical
-    string, one object per name. Hands a generic-registration factory concrete
-    type objects (exact, non-matcher registrations never need this), gives
-    arith_result_type its effective input types, and types a plain int for
-    cast dispatch (_value_ctype) on every such cast in native simulation, where
-    a new object per call would stay in each cache keyed by type object."""
+    string. Hands a generic-registration factory concrete type objects (exact,
+    non-matcher registrations never need this), gives arith_result_type its
+    effective input types, and types a plain int for cast dispatch
+    (_value_ctype) on every such cast in native simulation, cached so that
+    per-value path skips parsing the name."""
     is_signed, width = _ctype_info(ctype_str)
     return make_int_t(width) if is_signed else make_uint_t(width)
 
@@ -7029,14 +7050,18 @@ def _global_fifo_types(data_t):
     not depend on include/pypeline (see _make_auto_fsm_stream_t)."""
     types = _global_fifo_type_cache.get(data_t)
     if types is None:
-        from stream import make_stream_t
+        from stream import make_stream_interface
 
-        stream_t = make_stream_t(data_t)
+        stream_if_t = make_stream_interface(data_t)
+        stream_t = stream_if_t.stream_t
 
         @struct
         class global_fifo_end_t(NamedTuple):
             stream: stream_t
             ready: uint1_t
+
+        global_fifo_end_t._pypeline_is_wire = True
+        global_fifo_end_t._pypeline_interface = stream_if_t
 
         @struct
         class global_fifo_t(NamedTuple):
@@ -9638,6 +9663,201 @@ def strlen(arr) -> int:
     return len(arr)
 
 
+# @struct, interface half and interface wire classes by C type name (hs_*, INTRF_ASSIGN)
+_struct_by_ctype_name = {}
+
+
+def _hs_is_1bit_type(t):
+    if isinstance(t, str):
+        return t in ("uint1_t", "bool", "int1_t")
+    return getattr(t, "_ctype_name", None) in ("uint1_t", "bool", "int1_t")
+
+
+def _hs_classify_type(t):
+    """Classify an operand type for hs_* / INTRF_ASSIGN helpers:
+    'wire', 'fwd', 'fb', 'stream', 'struct', 'array', or 'bit'."""
+    if isinstance(t, str):
+        t = _struct_by_ctype_name.get(t, t)
+    role = getattr(t, "_pypeline_interface_role", None)
+    if role in ("fwd", "fb"):
+        return role
+    if getattr(t, "_pypeline_is_wire", False):
+        return "wire"
+    if _array_elem_ctype(t) is not None:
+        return "array"
+    if hasattr(t, "_fields"):
+        if "data" in t._fields and "valid" in t._fields:
+            return "stream"
+        return "struct"
+    return "bit"
+
+
+def _same_interface(a, b):
+    """True when two @interface types are one hardware type: the same class,
+    or classes whose halves have the same C type names, such as two calls of
+    one factory (make_stream_interface(T), a library's make_..._if(n))."""
+    if a is b:
+        return True
+    if a is None or b is None:
+        return False
+
+    def names(t):
+        return tuple(None if h is None else _ctype_str(h) for h in (t.fwd_t, t.fb_t))
+
+    return names(a) == names(b)
+
+
+def _hs_check_1bit_val(v, what):
+    if type(v) is SimVal and v._ctype is not None and not _hs_is_1bit_type(v._ctype):
+        raise TypeError(
+            f"handshake {what} must be 1-bit (uint1_t), got {_ctype_str(v._ctype)}"
+        )
+
+
+def _hs_extract_valid_ready(*args):
+    """Extract (valid, ready) SimVals/ints from 1 or 2 handshake operands in native sim."""
+    if len(args) == 1:
+        a = args[0]
+        ta = type(a)
+        if _hs_classify_type(ta) != "wire":
+            raise TypeError(
+                f"single-argument handshake helper expects a Wire[stream_if_t] value, got {ta.__name__}"
+            )
+        if not ("stream" in ta._fields and "ready" in ta._fields):
+            raise TypeError(
+                f"handshake helper requires a stream interface with .stream and .ready, got {ta.__name__}"
+            )
+        if not _hs_is_1bit_type(ta.__annotations__["ready"]):
+            raise TypeError(
+                f"handshake ready field must be 1-bit (uint1_t), got {_ctype_str(ta.__annotations__['ready'])}"
+            )
+        return a.stream.valid, a.ready
+    if len(args) != 2:
+        raise TypeError(f"handshake helper expects 1 or 2 arguments, got {len(args)}")
+    a, b = args
+    ta, tb = type(a), type(b)
+    ca, cb = _hs_classify_type(ta), _hs_classify_type(tb)
+    if ca == "wire" or cb == "wire":
+        raise TypeError("Wire[stream_if_t] takes 1 argument, not 2")
+    if ca == "bit" and cb == "bit":
+        _hs_check_1bit_val(a, "valid")
+        _hs_check_1bit_val(b, "ready")
+        return a, b
+    if ca in ("fwd", "stream") and cb in ("fb", "bit"):
+        fwd, fb = a, b
+        cf, cr = ca, cb
+    elif cb in ("fwd", "stream") and ca in ("fb", "bit"):
+        fwd, fb = b, a
+        cf, cr = cb, ca
+    else:
+        raise TypeError(
+            f"incompatible handshake operands: {ta.__name__} ({ca}) and {tb.__name__} ({cb})"
+        )
+    if cf == "fwd":
+        if "stream" not in type(fwd)._fields or "valid" not in type(fwd.stream)._fields:
+            raise TypeError(f"expected stream forward half, got {type(fwd).__name__}")
+        v = fwd.stream.valid
+    else:
+        v = fwd.valid
+    if cr == "fb":
+        tfb = type(fb)
+        if "ready" not in tfb._fields:
+            raise TypeError(
+                f"expected stream feedback half with .ready, got {tfb.__name__}"
+            )
+        if not _hs_is_1bit_type(tfb.__annotations__["ready"]):
+            raise TypeError(
+                f"handshake ready field must be 1-bit (uint1_t), got {_ctype_str(tfb.__annotations__['ready'])}"
+            )
+        r = fb.ready
+    else:
+        _hs_check_1bit_val(fb, "ready")
+        r = fb
+    return v, r
+
+
+def _hs_short_ports(a, b, a_name, b_name):
+    """Native side of the shorter port form hs_*(o, X_if): a plain struct paired
+    with a port half named X_if stands for the struct's X_if field, as in
+    PY_TO_LOGIC's _hs_valid_ready_asts. a_name and b_name are the operands'
+    source names (a bare name or the last attribute), None for other
+    expressions; _TypedAnnAssignRewriter.visit_Call inserts the call."""
+    ca, cb = _hs_classify_type(type(a)), _hs_classify_type(type(b))
+    if ca == "struct" and cb in ("fwd", "fb") and b_name is not None:
+        return _hs_port_field(a, b_name), b
+    if cb == "struct" and ca in ("fwd", "fb") and a_name is not None:
+        return a, _hs_port_field(b, a_name)
+    return a, b
+
+
+def _hs_port_field(holder, name):
+    """Field `name` of struct value `holder`, for _hs_short_ports."""
+    if name not in type(holder)._fields:
+        raise TypeError(
+            f"shorter port syntax: struct {type(holder).__name__!r} has no "
+            f"port field {name!r}"
+        )
+    return getattr(holder, name)
+
+
+def hs_xfer(*args):
+    """True when valid & ready (a transfer occurs this cycle)."""
+    v, r = _hs_extract_valid_ready(*args)
+    return uint1_t(int(v) & int(r))
+
+
+def hs_stall(*args):
+    """True when valid & ~ready (upstream has data, downstream not ready)."""
+    v, r = _hs_extract_valid_ready(*args)
+    return uint1_t(int(v) & (1 - (int(r) & 1)))
+
+
+def hs_waiting(*args):
+    """True when ~valid & ready (downstream ready, upstream has no data)."""
+    v, r = _hs_extract_valid_ready(*args)
+    return uint1_t((1 - (int(v) & 1)) & int(r))
+
+
+def hs_idle(*args):
+    """True when ~valid & ~ready (neither valid nor ready)."""
+    v, r = _hs_extract_valid_ready(*args)
+    return uint1_t((1 - (int(v) & 1)) & (1 - (int(r) & 1)))
+
+
+def hs_wave(prefix, *args):
+    """Record <prefix>_valid and <prefix>_ready waveforms in native simulation
+    (@sim_output semantics; elaboration deletes the call)."""
+    if _const_folding:
+        raise SimOnlyCallInElab(hs_wave)
+    if not isinstance(prefix, str):
+        raise TypeError(
+            f"hs_wave(prefix, ...) expects a string prefix first, got {type(prefix).__name__}"
+        )
+    if len(args) not in (1, 2):
+        raise TypeError(
+            f"hs_wave(prefix, ...) expects 1 or 2 handshake arguments, got {len(args)}"
+        )
+    if _sim_converging or _sim_wave_recorder is None:
+        return SimVal(0)
+    v, r = _hs_extract_valid_ready(*args)
+    frame = _sys._getframe(1)
+    _sim_check_debug_probe_not_in_pipeline(frame, f"hs_wave({prefix!r}, ...)")
+    _sim_wave_recorder.tap(prefix + "_valid", v, _sim_current_main)
+    _sim_wave_recorder.tap(prefix + "_ready", r, _sim_current_main)
+    return SimVal(0)
+
+
+hs_wave._is_sim_output = True
+
+
+def INTRF_ASSIGN(dst, src):
+    """Connect an interface dst <- src (forward src->dst, feedback dst->src).
+    Lowered by the elaborator and native-sim AST rewriter."""
+    raise RuntimeError(
+        "INTRF_ASSIGN() must be called as a statement inside a @hw_func or @MAIN"
+    )
+
+
 # SimVal is not iterable, like int. Without this, Python's legacy iteration
 # protocol would call __getitem__(0), __getitem__(1), ... and never stop, since
 # a bit select past the width is 0, not an IndexError: list(x) of an integer
@@ -10645,6 +10865,22 @@ class _ModuleWireRefs:
         return None
 
 
+def _type_error_stmt(msg, ref_node):
+    """`raise TypeError(msg)` at ref_node's location: how the native rewriters
+    reject an INTRF_ASSIGN form, when the statement runs."""
+    st = _ast.Raise(
+        exc=_ast.Call(
+            func=_ast.Name(id="TypeError", ctx=_ast.Load()),
+            args=[_ast.Constant(value=msg)],
+            keywords=[],
+        ),
+        cause=None,
+    )
+    st = _ast.copy_location(st, ref_node)
+    _ast.fix_missing_locations(st)
+    return st
+
+
 class _GlobalWireRewriter(_ast.NodeTransformer):
     """AST transformer that rewrites global wire reads/writes in hw_func bodies.
 
@@ -11030,6 +11266,168 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
                 )
         return self.generic_visit(node)
 
+    def _wire_expr_ctype(self, expr):
+        root = self._wire_root(expr)
+        if root is not None:
+            return root.ctype
+        if isinstance(expr, (_ast.Attribute, _ast.Subscript)):
+            root, _path, kinds = self._wire_chain_to_path(expr)
+            if root is not None and root.ctype is not None:
+                return _sim_store_leaf_ctype(root.ctype, kinds)[0]
+        return None
+
+    def _intrf_field_assigns(self, iface, dst_fwd, src_fwd, dst_fb, src_fb, ref_node):
+        """Recursively emit leaf forward and feedback Assign ASTs for iface."""
+        fwd_stmts, fb_stmts = [], []
+
+        def _walk(cur_iface, d_f, s_f, d_b, s_b):
+            for fname in cur_iface._fields:
+                ann = cur_iface.__annotations__[fname]
+                is_fb = isinstance(ann, _FeedbackType)
+                inner = ann.inner_ctype if is_fb else ann
+                dims, leaf = _array_dims_and_leaf(inner)
+                if getattr(leaf, "_pypeline_is_interface", False):
+                    # Nested interface (or array of interfaces)
+                    def _step(base, idx_list, fname=fname):
+                        if base is None:
+                            return None
+                        n = _ast.Attribute(
+                            value=_copy.deepcopy(base), attr=fname, ctx=_ast.Load()
+                        )
+                        for k in idx_list:
+                            n = _ast.Subscript(
+                                value=n, slice=_ast.Constant(value=k), ctx=_ast.Load()
+                            )
+                        return n
+
+                    ranges = [()]
+                    for d in dims:
+                        ranges = [r + (i,) for r in ranges for i in range(d)]
+                    for idx_tuple in ranges:
+                        _walk(
+                            leaf,
+                            _step(d_f, idx_tuple),
+                            _step(s_f, idx_tuple),
+                            _step(d_b, idx_tuple),
+                            _step(s_b, idx_tuple),
+                        )
+                elif is_fb:
+                    if s_b is not None and d_b is not None:
+                        st = _ast.copy_location(
+                            _ast.Assign(
+                                targets=[
+                                    _ast.Attribute(
+                                        value=_copy.deepcopy(s_b),
+                                        attr=fname,
+                                        ctx=_ast.Store(),
+                                    )
+                                ],
+                                value=_ast.Attribute(
+                                    value=_copy.deepcopy(d_b),
+                                    attr=fname,
+                                    ctx=_ast.Load(),
+                                ),
+                            ),
+                            ref_node,
+                        )
+                        fb_stmts.append(st)
+                else:
+                    if d_f is not None and s_f is not None:
+                        st = _ast.copy_location(
+                            _ast.Assign(
+                                targets=[
+                                    _ast.Attribute(
+                                        value=_copy.deepcopy(d_f),
+                                        attr=fname,
+                                        ctx=_ast.Store(),
+                                    )
+                                ],
+                                value=_ast.Attribute(
+                                    value=_copy.deepcopy(s_f),
+                                    attr=fname,
+                                    ctx=_ast.Load(),
+                                ),
+                            ),
+                            ref_node,
+                        )
+                        fwd_stmts.append(st)
+
+        _walk(iface, dst_fwd, src_fwd, dst_fb, src_fb)
+        return fwd_stmts + fb_stmts
+
+    def _intrf_assign_error_stmt(self, ref_node, msg):
+        self.modified = True
+        return _type_error_stmt(msg, ref_node)
+
+    def visit_Expr(self, node):
+        if (
+            isinstance(node.value, _ast.Call)
+            and isinstance(node.value.func, _ast.Name)
+            and node.value.func.id == "INTRF_ASSIGN"
+            and len(node.value.args) == 2
+        ):
+            dst, src = node.value.args
+            dst_is_wire = self._has_wire_leaf(dst)
+            src_is_wire = self._has_wire_leaf(src)
+            if dst_is_wire or src_is_wire:
+                td = self._wire_expr_ctype(dst) if dst_is_wire else None
+                ts = self._wire_expr_ctype(src) if src_is_wire else None
+                iface_d = getattr(td, "_pypeline_interface", None)
+                iface_s = getattr(ts, "_pypeline_interface", None)
+                if (
+                    iface_d is not None
+                    and iface_s is not None
+                    and not _same_interface(iface_d, iface_s)
+                ):
+                    return self._intrf_assign_error_stmt(
+                        node,
+                        f"INTRF_ASSIGN(dst, src) operands must belong to the same @interface (got {td!r} and {ts!r})",
+                    )
+                iface = iface_d or iface_s
+                if iface is None:
+                    return self._intrf_assign_error_stmt(
+                        node,
+                        f"INTRF_ASSIGN(dst, src) expects forward halves or Wire[if_t]s (got {td!r} and {ts!r})",
+                    )
+                if dst_is_wire and src_is_wire:
+                    raw = self._intrf_field_assigns(iface, dst, src, dst, src, node)
+                elif src_is_wire and (
+                    isinstance(dst, _ast.Attribute)
+                    or (
+                        isinstance(dst, _ast.Subscript)
+                        and isinstance(dst.value, _ast.Attribute)
+                    )
+                ):
+                    if isinstance(dst, _ast.Attribute):
+                        fb_dst = _ast.Name(id=dst.attr, ctx=_ast.Load())
+                    else:
+                        fb_dst = _ast.Subscript(
+                            value=_ast.Name(id=dst.value.attr, ctx=_ast.Load()),
+                            slice=_copy.deepcopy(dst.slice),
+                            ctx=_ast.Load(),
+                        )
+                    raw = self._intrf_field_assigns(iface, dst, src, fb_dst, src, node)
+                elif dst_is_wire and not src_is_wire and iface.fb_t is None:
+                    raw = self._intrf_field_assigns(iface, dst, src, None, None, node)
+                elif dst_is_wire:
+                    return self._intrf_assign_error_stmt(
+                        node,
+                        "INTRF_ASSIGN(wire, in_if) cannot infer return struct for feedback; write wire.stream, o.in_if.ready = in_if.stream, wire.ready",
+                    )
+                else:
+                    return self._intrf_assign_error_stmt(
+                        node,
+                        "INTRF_ASSIGN dst forward half must be a return struct field (e.g. o.out_if)",
+                    )
+                self.modified = True
+                stmts = []
+                for s in raw:
+                    _ast.fix_missing_locations(s)
+                    v = self.visit_Assign(s)
+                    stmts += v if isinstance(v, list) else [v]
+                return stmts
+        return self.generic_visit(node)
+
 
 class _TypedAnnAssignRewriter(_ast.NodeTransformer):
     """Rewrites typed assignments to call _sim_cast, mirroring hardware truncation.
@@ -11092,6 +11490,8 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
     def __init__(self, eval_ns, ann_ctypes_out):
         self._eval_ns = eval_ns
         self._ann_ctypes_out = ann_ctypes_out  # filled in-place: key → ctype_obj
+        self._ann_serial = _itertools.count()
+        self._sig_anns = {}
         self._declared_types = {}  # var_name → ctype, populated by AnnAssign visits
         self._compound_declared = {}  # var_name → ctype, bare/typed struct or array locals
         # Names bound by an untyped `name = ...` in the function being visited
@@ -11129,6 +11529,7 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
     def track_params(self, func_def, sig_anns):
         """Rule 6: track typed parameters (resolved annotation objects from the
         function's __annotations__) exactly like declared locals."""
+        self._sig_anns = dict(sig_anns or {})
         for arg in func_def.args.args + func_def.args.kwonlyargs:
             ann_val = sig_anns.get(arg.arg)
             if _is_compound_pypeline_type(ann_val):
@@ -11137,10 +11538,10 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
                 self._declared_types[arg.arg] = ann_val
 
     def _make_cast(self, value_node, ctype, ref_node):
-        """Return a _sim_cast(value_node, __sim_ann_L_C__) Call node. A str
+        """Return a _sim_cast(value_node, __sim_ann_L_C_N__) Call node. A str
         literal goes to _sim_cast_deep instead, whose clear "use ord(...)"
         error the hot-path _sim_cast deliberately doesn't check for."""
-        key = f"__sim_ann_{ref_node.lineno}_{ref_node.col_offset}__"
+        key = f"__sim_ann_{ref_node.lineno}_{ref_node.col_offset}_{next(self._ann_serial)}__"
         self._ann_ctypes_out[key] = ctype
         is_str_literal = isinstance(value_node, _ast.Constant) and isinstance(
             value_node.value, str
@@ -11154,8 +11555,8 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
         )
 
     def _make_zero_call(self, ctype, ref_node):
-        """Return a _make_sim_zero(__sim_ann_L_C__) Call node."""
-        key = f"__sim_ann_{ref_node.lineno}_{ref_node.col_offset}__"
+        """Return a _make_sim_zero(__sim_ann_L_C_N__) Call node."""
+        key = f"__sim_ann_{ref_node.lineno}_{ref_node.col_offset}_{next(self._ann_serial)}__"
         self._ann_ctypes_out[key] = ctype
         return _ast.Call(
             func=_ast.Name(id="_make_sim_zero", ctx=_ast.Load()),
@@ -11164,12 +11565,12 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
         )
 
     def _make_deep_cast(self, value_node, ctype, ref_node):
-        """Return a _sim_cast_deep(value_node, __sim_ann_L_C__) Call node.
+        """Return a _sim_cast_deep(value_node, __sim_ann_L_C_N__) Call node.
 
         Use the declared type for a whole value or the leaf type for a
         Rule-4 partial write before it goes through _sim_lens_set.
         """
-        key = f"__sim_ann_{ref_node.lineno}_{ref_node.col_offset}__deep__"
+        key = f"__sim_ann_{ref_node.lineno}_{ref_node.col_offset}_{next(self._ann_serial)}__deep__"
         self._ann_ctypes_out[key] = ctype
         return _ast.Call(
             func=_ast.Name(id="_sim_cast_deep", ctx=_ast.Load()),
@@ -11204,7 +11605,7 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
         leaf_ctype, runtime_type = _sim_store_leaf_ctype(root_ctype, kinds)
         if runtime_type:
             fn = "_sim_typed_lens_set"
-            key = f"__sim_ann_{node.lineno}_{node.col_offset}__root__"
+            key = f"__sim_ann_{node.lineno}_{node.col_offset}_{next(self._ann_serial)}__root__"
             self._ann_ctypes_out[key] = root_ctype
             args += [value, _ast.Name(id=key, ctx=_ast.Load())]
         else:
@@ -11303,6 +11704,146 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
         )
         return _ast.copy_location(new_node, node)
 
+    def visit_Call(self, node):
+        self.generic_visit(node)
+        # The shorter port form hs_*(o, X_if) picks o's field by the source name
+        # X_if, which the call can't see: pass both operands' names on to
+        # _hs_short_ports, which applies the form when the operand types call for
+        # it, for any struct value (a declared local, a parameter, an instance's
+        # result), as elaboration does.
+        if isinstance(node.func, _ast.Name) and node.func.id in (
+            "hs_xfer",
+            "hs_stall",
+            "hs_waiting",
+            "hs_idle",
+            "hs_wave",
+        ):
+            first = 1 if node.func.id == "hs_wave" else 0
+            pair = node.args[first:]
+            if len(pair) == 2 and not any(isinstance(a, _ast.Starred) for a in pair):
+                names = [
+                    a.id
+                    if isinstance(a, _ast.Name)
+                    else a.attr
+                    if isinstance(a, _ast.Attribute)
+                    else None
+                    for a in pair
+                ]
+                if names != [None, None]:
+                    self.modified = True
+                    short = _ast.Call(
+                        func=_ast.Name(id="_hs_short_ports", ctx=_ast.Load()),
+                        args=[*pair, *(_ast.Constant(value=n) for n in names)],
+                        keywords=[],
+                    )
+                    node.args[first:] = [_ast.Starred(value=short, ctx=_ast.Load())]
+        return node
+
+    def visit_Expr(self, node):
+        self.generic_visit(node)
+        call = node.value
+        if not (
+            isinstance(call, _ast.Call)
+            and isinstance(call.func, _ast.Name)
+            and call.func.id == "INTRF_ASSIGN"
+        ):
+            return node
+        # _GlobalWireRewriter already lowered the forms with a wire or a Fifo end,
+        # so this is the port form, INTRF_ASSIGN(o.X_if, in_if)
+        self.modified = True
+        lowered = self._intrf_port_assigns(call, node)
+        if isinstance(lowered, str):
+            return _type_error_stmt(lowered, node)
+        stmts = []
+        for s in lowered:
+            _ast.fix_missing_locations(s)
+            v = self.visit_Assign(s)
+            stmts += v if isinstance(v, list) else [v]
+        return stmts
+
+    def _declared_type(self, expr):
+        """The declared type of a local or parameter, or of a field or element
+        path off one; None when the rewriter can't know it (an instance result)."""
+        if isinstance(expr, _ast.Name):
+            return self._compound_declared.get(expr.id) or self._sig_anns.get(expr.id)
+        if isinstance(expr, _ast.Attribute):
+            t = self._declared_type(expr.value)
+            if t is not None and expr.attr in getattr(t, "_fields", ()):
+                return t.__annotations__[expr.attr]
+            return None
+        if isinstance(expr, _ast.Subscript):
+            t = self._declared_type(expr.value)
+            return None if t is None else _array_elem_ctype(t)
+        return None
+
+    def _intrf_port_assigns(self, call, ref_node):
+        """The forward and feedback Assigns of a port INTRF_ASSIGN(o.X_if, src),
+        or the message elaboration rejects the form with: the checks follow
+        PY_TO_LOGIC's _elab_INTRF_ASSIGN. A source the rewriter can't type (an
+        instance's output) is only checked for being a port argument."""
+        if len(call.args) != 2 or call.keywords:
+            return "INTRF_ASSIGN(dst, src) expects exactly 2 positional arguments"
+        dst, src = call.args
+        dst_t, src_t = self._declared_type(dst), self._declared_type(src)
+
+        def name(t):
+            return repr(getattr(t, "__name__", str(t)))
+
+        if dst_t is None:
+            return (
+                "INTRF_ASSIGN dst forward half must be a return struct field "
+                "(e.g. o.out_if)"
+            )
+        cd = _hs_classify_type(dst_t)
+        cs = None if src_t is None else _hs_classify_type(src_t)
+        if cd != "fwd" or cs not in (None, "fwd"):
+            got_s = "an instance output" if src_t is None else f"{name(src_t)} ({cs})"
+            return (
+                f"INTRF_ASSIGN(dst, src) expects forward halves or Wire[if_t]s, "
+                f"got {name(dst_t)} ({cd}) and {got_s}"
+            )
+        iface = dst_t._pypeline_interface
+        if src_t is not None and not _same_interface(iface, src_t._pypeline_interface):
+            return (
+                f"INTRF_ASSIGN(dst, src) operands must belong to the same "
+                f"@interface (got {name(dst_t)} and {name(src_t)})"
+            )
+        if isinstance(dst, _ast.Attribute):
+            holder, port, idx = dst.value, dst.attr, None
+        elif isinstance(dst, _ast.Subscript) and isinstance(dst.value, _ast.Attribute):
+            holder, port, idx = dst.value.value, dst.value.attr, dst.slice
+        else:
+            return (
+                "INTRF_ASSIGN dst forward half must be a return struct field "
+                "(e.g. o.out_if)"
+            )
+        store = _copy.deepcopy(dst)
+        store.ctx = _ast.Store()
+        assigns = [
+            _ast.copy_location(_ast.Assign(targets=[store], value=src), ref_node)
+        ]
+        if iface.fb_t is None:
+            return assigns
+        if not (isinstance(src, _ast.Name) and src.id in self._sig_anns):
+            return (
+                "INTRF_ASSIGN src forward half must be an input port argument "
+                "(e.g. in_if), not an instance output field"
+            )
+        # Feedback, by the _if pairing: the fb_t argument named like dst's port
+        # into the return field named like src
+        fb_val = _ast.Name(id=port, ctx=_ast.Load())
+        if idx is not None:
+            fb_val = _ast.Subscript(
+                value=fb_val, slice=_copy.deepcopy(idx), ctx=_ast.Load()
+            )
+        fb_target = _ast.Attribute(
+            value=_copy.deepcopy(holder), attr=src.id, ctx=_ast.Store()
+        )
+        assigns.append(
+            _ast.copy_location(_ast.Assign(targets=[fb_target], value=fb_val), ref_node)
+        )
+        return assigns
+
     def visit_Assign(self, node):
         self.generic_visit(node)
         if len(node.targets) != 1:
@@ -11326,6 +11867,36 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
             )
             return _ast.copy_location(new_node, node)
         if isinstance(target, (_ast.Tuple, _ast.List)):
+            if any(
+                isinstance(e, (_ast.Attribute, _ast.Subscript)) for e in target.elts
+            ) and not any(isinstance(e, _ast.Starred) for e in target.elts):
+                # A field or element target gets its cast or lens write as its own
+                # assignment. Python unpacks into temporaries first, so a count
+                # mismatch still raises ValueError, as elaboration rejects it.
+                self.modified = True
+                base = f"_sim_unpack_tmp_{node.lineno}_{node.col_offset}_{next(self._ann_serial)}"
+                temps = [f"{base}_{i}" for i in range(len(target.elts))]
+                unpack = _ast.Assign(
+                    targets=[
+                        _ast.Tuple(
+                            elts=[_ast.Name(id=t, ctx=_ast.Store()) for t in temps],
+                            ctx=_ast.Store(),
+                        )
+                    ],
+                    value=node.value,
+                )
+                stmts = [_ast.copy_location(unpack, node)]
+                for elt, tmp in zip(target.elts, temps):
+                    leaf = _ast.copy_location(
+                        _ast.Assign(
+                            targets=[elt], value=_ast.Name(id=tmp, ctx=_ast.Load())
+                        ),
+                        node,
+                    )
+                    _ast.fix_missing_locations(leaf)
+                    visited = self.visit_Assign(leaf)
+                    stmts += visited if isinstance(visited, list) else [visited]
+                return stmts
             # `a, b = ...` binds untyped locals too (rule 7)
             self._untyped_locals.update(
                 n.id
@@ -12111,6 +12682,7 @@ def _build_reg_sim_func(fn):
         _sim_module_wire_store=_sim_module_wire_store,
         _sim_wire_reset_claims=_sim_wire_reset_claims,
         _sim_set_converging=_sim_set_converging,
+        _hs_short_ports=_hs_short_ports,
     )
     for _name, _zero in reg_zeros.items():
         new_globals[f"__reg_zero_{_name}__"] = _zero

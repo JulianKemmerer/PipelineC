@@ -27,8 +27,9 @@ And asserts the docs/ directory reads as reference material, not a logbook
   - every docs/*.md design doc and guide carries the convention note, and
     docs/pypeline_DESIGN.md itself carries the anchor that note links to.
 
-And that every docs/*_DESIGN.md has a '## Table of Contents' linking each of
-its '##' headings, in document order.
+And that every docs/*_DESIGN.md, and every other Markdown file of 400+ lines under
+docs/, include/ and examples/, has a '## Table of Contents' linking each of its '##'
+headings, in document order.
 
 Run standalone: python3 doc_links_test.py
 """
@@ -404,6 +405,40 @@ def _ordered_headings(text: str) -> list:
     return out
 
 
+def _toc_problems(path: str) -> list:
+    """What is wrong with the '## Table of Contents' of one Markdown file: it is
+    missing, a link in it does not resolve, or it does not list each '##'
+    heading after it in document order."""
+    name = os.path.relpath(path, REPO_ROOT)
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    headings = _ordered_headings(text)
+    toc = [h for h in headings if h[0] == 2 and h[1] == "table-of-contents"]
+    if not toc:
+        return [f"{name}: no '## Table of Contents'"]
+    toc_line = toc[0][2]
+    lines = text.split("\n")
+    toc_links = []
+    for line in lines[toc_line:]:
+        if line.strip() == "---" or _HEADING_RE.match(line):
+            break
+        toc_links += [t[1:] for t in re.findall(r"\]\((#[^)\s]+)\)", line)]
+    problems = []
+    anchors = {slug for level, slug, i in headings}
+    unresolved = [slug for slug in toc_links if slug not in anchors]
+    if unresolved:
+        problems.append(f"{name}: TOC links to missing anchor(s): {', '.join(unresolved)}")
+    wanted = [slug for level, slug, i in headings if level == 2 and i > toc_line]
+    missing = [slug for slug in wanted if slug not in toc_links]
+    if missing:
+        problems.append(f"{name}: TOC misses ## heading(s): {', '.join(missing)}")
+        return problems
+    listed = [slug for slug in toc_links if slug in wanted]
+    if listed != wanted:
+        problems.append(f"{name}: TOC lists ## headings out of document order")
+    return problems
+
+
 def test_design_docs_have_complete_toc():
     """Every docs/*_DESIGN.md has a '## Table of Contents' (ended by the next
     '---' rule or heading) whose in-page links cover each '##' heading after
@@ -414,35 +449,37 @@ def test_design_docs_have_complete_toc():
     for path in sorted(
         os.path.join(DOCS_DIR, n) for n in os.listdir(DOCS_DIR) if n.endswith("_DESIGN.md")
     ):
-        name = os.path.basename(path)
-        with open(path, encoding="utf-8") as fh:
-            text = fh.read()
-        headings = _ordered_headings(text)
-        toc = [h for h in headings if h[0] == 2 and h[1] == "table-of-contents"]
-        if not toc:
-            problems.append(f"{name}: no '## Table of Contents'")
-            continue
-        toc_line = toc[0][2]
-        lines = text.split("\n")
-        toc_links = []
-        for line in lines[toc_line:]:
-            if line.strip() == "---" or _HEADING_RE.match(line):
-                break
-            toc_links += [t[1:] for t in re.findall(r"\]\((#[^)\s]+)\)", line)]
-        anchors = {slug for level, slug, i in headings}
-        unresolved = [slug for slug in toc_links if slug not in anchors]
-        if unresolved:
-            problems.append(f"{name}: TOC links to missing anchor(s): {', '.join(unresolved)}")
-        wanted = [slug for level, slug, i in headings if level == 2 and i > toc_line]
-        missing = [slug for slug in wanted if slug not in toc_links]
-        if missing:
-            problems.append(f"{name}: TOC misses ## heading(s): {', '.join(missing)}")
-            continue
-        listed = [slug for slug in toc_links if slug in wanted]
-        if listed != wanted:
-            problems.append(f"{name}: TOC lists ## headings out of document order")
+        problems += _toc_problems(path)
     if problems:
         raise AssertionError("Design-doc table of contents check failed:\n  " + "\n  ".join(problems))
+
+
+# A Markdown file this long is read by section, so a reader needs its TOC first.
+_TOC_MIN_LINES = 400
+
+
+def test_long_docs_have_complete_toc():
+    """Every other Markdown file of _TOC_MIN_LINES lines or more under docs/,
+    include/ and examples/ (guides, reviews, inventories, READMEs) has the same
+    complete '## Table of Contents' as a design doc, so a reader or an LLM can
+    read the TOC and open only the sections it needs."""
+    problems = []
+    for top in ("docs", "include", "examples"):
+        for dirpath, dirnames, filenames in os.walk(os.path.join(REPO_ROOT, top)):
+            dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != "__pycache__"]
+            for filename in sorted(filenames):
+                path = os.path.join(dirpath, filename)
+                if not filename.endswith(".md") or filename.endswith("_DESIGN.md"):
+                    continue
+                with open(path, encoding="utf-8") as fh:
+                    if fh.read().count("\n") < _TOC_MIN_LINES:
+                        continue
+                problems += _toc_problems(path)
+    if problems:
+        raise AssertionError(
+            f"Table of contents check failed for Markdown files of {_TOC_MIN_LINES}+ lines:\n  "
+            + "\n  ".join(problems)
+        )
 
 
 if __name__ == "__main__":

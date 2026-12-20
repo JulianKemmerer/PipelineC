@@ -165,7 +165,7 @@ def stand_in_core():
     )
     response = result.resp_if.stream
     accepted = sending & result.req_if.ready
-    completed = response.valid & ready
+    completed = hs_xfer(response, ready)
 
     # The custom device keeps running while requests and responses stall.
     sim_assert(result.mem_map_outputs.custom.cycles == cycle, "custom device stopped")

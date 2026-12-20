@@ -491,6 +491,16 @@ def get_tests() -> list:
             cmd=[INST_DIR / "field_by_name_test.py"],
         )
     )
+    # The errors of hs_*, hs_wave, INTRF_ASSIGN and unpacking onto fields, each
+    # form checked in elaboration (PARSE_FILE) and in native simulation for its
+    # exception type and message.
+    tests.append(
+        Test(
+            name="handshake_syntax_error_test",
+            category="elab_introspect",
+            cmd=[INST_DIR / "handshake_syntax_error_test.py"],
+        )
+    )
     return tests
 
 

@@ -190,8 +190,7 @@ def eth_tx_main():
 # through the wires.
 @MAIN
 def rmii_tx_mac_fifo_connect():
-    rmii_eth_mac_tx_fifo.wr.stream = eth_tx_mac_axis_in_if.stream
-    eth_tx_mac_axis_in_if.ready = rmii_eth_mac_tx_fifo.wr.ready
+    INTRF_ASSIGN(rmii_eth_mac_tx_fifo.wr, eth_tx_mac_axis_in_if)
 
 
 # Instance of rmii_tx_mac connected to the wires

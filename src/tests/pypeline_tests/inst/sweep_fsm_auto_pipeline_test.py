@@ -14,6 +14,7 @@ from typing import NamedTuple
 from pypeline import (
     MAIN,
     make_auto_pipeline_with_io_regs,
+    hs_xfer,
     hw_func,
     struct,
     Reg,
@@ -80,7 +81,7 @@ def sweep_fsm_auto_pipeline_main(
     o.pipeline_in_ready = ready_reg
     ready_reg = ~ready_reg
     gated_in: stream_t
-    gated_in.valid = pipeline_in.valid & o.pipeline_in_ready
+    gated_in.valid = hs_xfer(pipeline_in, o.pipeline_in_ready)
     gated_in.data = pipeline_in.data
     o.pipeline_out = auto_pipelined_heavy_pipeline(gated_in)
     return o

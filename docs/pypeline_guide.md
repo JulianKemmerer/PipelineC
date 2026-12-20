@@ -1026,19 +1026,19 @@ supplies its type.
 
 ### Tuple and list unpacking
 
-Compile-time values support nested tuple/list unpacking. Hardware expressions support a
-flat tuple or list on each side, including swaps; all right-hand expressions are evaluated
-before any target is written:
+Compile-time values support nested tuple/list unpacking. Hardware expressions support a flat tuple or list on each side, including swaps and
+struct-field or array-element targets; all right-hand expressions are evaluated before any
+target is written:
 
 ```python
 a, b = b, a
 lo, hi = x[7:0], x[15:8]
+o.out_if.stream, o.in_if.ready = in_if.stream, out_if.ready
 ```
 
 For a hardware-valued right side, nested targets, starred targets, and unpacking a
 non-literal tuple/list expression are not supported ([#345](https://github.com/JulianKemmerer/PipelineC/discussions/345)). Assign fields or elements
-explicitly
-in those cases.
+explicitly in those cases.
 
 ---
 
@@ -2755,14 +2755,15 @@ def parser():
 def executor():
     slow: Reg[uint1_t]
     cmds.rd.ready = slow                  # the read end: take a word every other cycle
-    if cmds.rd.stream.valid & slow:
+    if hs_xfer(cmds.rd):
         run(cmds.rd.stream.data)
     slow = ~slow
 ```
 
 A global FIFO is always a valid/ready stream. `T` is the data type, and the FIFO supplies
 the handshake, so each end is a
-[valid/ready stream](#the-stream-interface-validready-handshaking) of `T`. The producer uses
+[valid/ready stream](#the-stream-interface-validready-handshaking) of `T` (so `hs_xfer`,
+`hs_stall`, `hs_waiting`, `hs_idle`, `hs_wave`, and `INTRF_ASSIGN` accept `.wr`/`.rd` ends directly). The producer uses
 the write end `.wr`, and the consumer the read end `.rd`:
 
 | End | It is the FIFO's | The function using it drives | and reads |
@@ -2771,8 +2772,10 @@ the write end `.wr`, and the consumer the read end `.rd`:
 | `cmds.rd` | output port | `.ready` | `.stream` (`.data` and `.valid`) |
 
 An end's halves are the ones a stream module's ports carry: `.stream` is a
-`make_stream_t(T)` value and `.ready` a `uint1_t`. Connecting a stream module's output port
-to the write end therefore takes one assignment in each direction:
+`make_stream_t(T)` value and `.ready` a `uint1_t`. Two `Fifo[T]` ends, or a
+`Wire[stream_if_t]` and a `Fifo[T]` end, connect directly with `INTRF_ASSIGN(dst, src)`;
+connecting an instance call's output port to a FIFO end passes `ready` in and writes
+`.stream`:
 
 ```python
 cmd_if_t = make_stream_interface(cmd_t)
@@ -3351,8 +3354,9 @@ def access_ram(write_addr: addr_t, write_data: uint32_t,
 ```
 
 The stream factory takes the request-forward and response-feedback halves for every
-port. A request transfers on `request.stream.valid & result.*_req_if.ready`; a response
-transfers on `result.*_resp_if.stream.valid & response_ready`:
+port. A request transfers on `hs_xfer(request, result.*_req_if)`
+(`request.stream.valid & result.*_req_if.ready`); a response transfers on
+`hs_xfer(result.*_resp_if.stream, response_ready)`:
 
 ```python
 write_req_fwd_t = stream_ram.p0_req_if_t.fwd_t
@@ -3880,10 +3884,26 @@ def relay(
     stream_in_if: uint32_stream_if_t.fwd_t, stream_out_if: uint32_stream_if_t.fb_t
 ) -> relay_t:
     o: relay_t
-    o.stream_out_if = stream_in_if               # data and valid downstream
-    o.stream_in_if.ready = stream_out_if.ready   # backpressure upstream
+    INTRF_ASSIGN(o.stream_out_if, stream_in_if)   # forward stream + reverse ready
     return o
 ```
+
+When connecting modules, prefer writing an
+[interface function](#interface-functions-write-feedforward-get-the-reverse-wired)
+annotated with whole `@interface` types whenever possible, so reverse wiring is generated
+automatically without manual feedback plumbing. When writing explicit port-half or global
+`Wire`/`Fifo` connections instead, prefer `INTRF_ASSIGN(dst, src)` over manual field assignments
+or tuple unpacking (`o.out_if.stream, o.in_if.ready = in_if.stream, out_if.ready`), falling
+back to tuple unpacking only when `INTRF_ASSIGN` cannot connect separate interfaces or fields.
+
+Built-in handshake and interface helpers work across single wires, `Fifo[T]` ends,
+split stream+ready variables, paired port halves (`o.X_if, X_if` or shorter `o, X_if`), and raw 1-bit pairs:
+
+- `hs_xfer(...)` (`valid & ready`), `hs_stall(...)` (`valid & ~ready`),
+  `hs_waiting(...)` (`~valid & ready`), `hs_idle(...)` (`~valid & ~ready`)
+- `hs_wave(prefix, ...)` records `<prefix>_valid` and `<prefix>_ready` waveforms in native simulation
+- `INTRF_ASSIGN(dst, src)` connects any `@interface` (including nested interfaces, array elements,
+  `Wire[if_t]`, `Fifo[T]` ends, and forward-only interfaces) forward `src -> dst` and feedback `dst -> src`
 
 The reverse channel can be wider than a ready bit: `make_stream_interface(data_t,
 feedback_t=...)` carries a credit count or a struct of flags. Every streaming block in the
@@ -4096,8 +4116,8 @@ Array ports are for outputs; an array input port is an error.
   ```
 
 - **Handshake conditions on the ports:** write a transfer as
-  `o.req_if.stream.valid & req_if.ready`, naming the interface on both sides, rather than
-  through a local copy of the valid bit.
+  `hs_xfer(o, req_if)` or `hs_xfer(o.req_if, req_if)` (`o.req_if.stream.valid & req_if.ready`),
+  naming the interface rather than a local copy of the valid bit.
 
 ---
 
@@ -4988,7 +5008,7 @@ def app():
     sync[1] = sync[0]
     sync[0] = link_up
     rx.rd.ready = up                             # the read end
-    if up & rx.rd.stream.valid:
+    if hs_xfer(rx.rd):
         handle_byte(rx.rd.stream.data)           # some hardware function of yours
 ```
 
@@ -5953,6 +5973,16 @@ def port_waves():
     axis_wave("/s_axis", axis_ports.axis_in_if)  # top/s_axis_tdata, ...
 ```
 
+`hs_wave(prefix, ...)` records just `<prefix>_valid` and `<prefix>_ready` from any valid/ready
+form (`Wire[stream_if_t]`, `Fifo[T]` `.wr`/`.rd`, split `stream_t` + `uint1_t`, paired ports
+`o.X_if, X_if` / `o, X_if`, or 1-bit `(valid, ready)`). Like `sim_wave`, elaboration deletes
+it (`@sim_output` semantics) so it emits no hardware:
+
+```python
+hs_wave("/req", w_req_if)         # top/req_valid, top/req_ready
+hs_wave("stage0", s, next_ready)  # top/<MAIN>/stage0_valid, top/<MAIN>/stage0_ready
+```
+
 ### `@sim_model` — Python simulation models for hardware functions
 
 `sim_model(target)` attaches a Python model to a `@hw_func` or `@MAIN`: native simulation
@@ -6123,7 +6153,7 @@ a feature discussion, or a reproducer.
 | Simulation | **`@sim_input` called with different arguments, or a stateful one from several places, in one cycle** | Wrong in native simulation | The once-per-cycle cache ignores arguments and call sites, so every call in a cycle returns the first call's value, and only that call advances its `Reg[T]` state. Use one function per value, and call a stateful one from one place | [#355](https://github.com/JulianKemmerer/PipelineC/issues/355) |
 | Simulation | **A `@sim_input` result stored in a local, or used inside an expression** | Rejected | `x = stim()` and `stim() + 1` raise a clear error in native sim (at import) and in elaboration. Declare a module-level `Input[T]` and assign the call to it as its own statement (`in0 = stim()`); it becomes a real top-level port (see [`@sim_input`](#sim_input--driving-simulation-inputs)) | — |
 | Simulation | **`sim_print`/`sim_assert` in a function whose result is unused, or in two calls with the same inputs** | Wrong in VHDL simulation | The generated VHDL leaves out a call whose result nothing reads, with its prints and checks, and keeps one of two calls with the same inputs, so a failing check there can pass in GHDL. Use the result (printing it is enough) and give each call its own inputs | [#410](https://github.com/JulianKemmerer/PipelineC/issues/410) |
-| Simulation | **`sim_wave` signals in HDL simulation** | Not supported | `sim_wave` and the stream perf probes record in native simulation only. Elaboration deletes them, so GHDL's `--wave` dump has the generated VHDL's own signals instead | — |
+| Simulation | **`sim_wave` / `hs_wave` signals in HDL simulation** | Not supported | `sim_wave`, `hs_wave`, and the stream perf probes record in native simulation only. Elaboration deletes them, so GHDL's `--wave` dump has the generated VHDL's own signals instead | — |
 | Simulation | **Records and arrays in GHDL's VCD and FST** | Not supported by GHDL | GHDL's VCD and FST writers skip records and arrays of vectors, which hold most Pypeline data. Write `--wave FILE.ghw`, GHDL's own format, which keeps every VHDL type, or record the native simulation | — |
 | Simulation | **`@initial`/`@final` under `sim_call`** | Not run | Hooks run in clocked simulation runs (`pypelinec --sim`, `pypeline_sim.py`) only. A plain Python script that drives `sim_call` itself has no run start/end for the tools to hook — call its setup/teardown code directly | — |
 

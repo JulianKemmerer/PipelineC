@@ -48,7 +48,7 @@ Please read this short section before making changes. **LLMs must also read [AGE
 * **[Read the design doc](AGENTS.md#find-where-the-change-belongs) of each module you change.** New features go into Pypeline, the Python front end.
 * **[Keep changes small](AGENTS.md#scope-the-design)**, and [clean up](AGENTS.md#code-hygiene) what they replace. Format only the lines you change with Ruff ([ruff.toml](ruff.toml)).
 * **[Keep docs in step with the code](docs/AGENTS.md#documentation).**
-* **[Test what you changed](src/tests/pypeline_tests/AGENTS.md)**, with a regression test for a bug fix. The tests run on Linux; [Running](docs/pypeline_TESTS.md#running) lists the tools they need. With Nix, `nix-shell nix/dev-shell.nix` provides the full open-source dev and test environment ([nix/dev-shell.nix](nix/dev-shell.nix)).
+* **[Test what you changed](src/tests/pypeline_tests/AGENTS.md)**, with a regression test for a bug fix. The tests run on Linux, and the open-source tools they need (GHDL, cocotb, Yosys, `nextpnr`, a RISC-V gcc, ...) are expected to be installed, so every test relevant to your change can run. With Nix, `nix-shell nix/dev-shell.nix` provides the full dev and test environment ([nix/dev-shell.nix](nix/dev-shell.nix)); otherwise use the [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) on any Linux or Ubuntu VM, not distribution packages. [Running](docs/pypeline_TESTS.md#running) lists every tool and package.
 * **[One issue per PR](AGENTS.md#pull-requests)**, started from current master, saying what you tested. Leave "Allow edits by maintainers" on, so small fixes can go onto your branch.
 * **[Found a separate bug?](docs/AGENTS.md#issues)** Draft a GitHub issue with a small reproducer.
 

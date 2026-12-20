@@ -7,6 +7,23 @@ the C demo or a selected ISA test during design import. Start with the
 [example commands](../../../examples/pypeline/riscv/README.md).
 Select a multi-cycle configuration with `-D CORE_CONFIG=NAME` ([configurations](#cores-and-configurations)).
 
+## Table of Contents
+
+- [The datapath](#the-datapath)
+- [The multi-cycle units](#the-multi-cycle-units)
+- [The FSM core](#the-fsm-core)
+- [The staged core](#the-staged-core)
+- [Cores and configurations](#cores-and-configurations)
+- [Address map and reset](#address-map-and-reset)
+- [Core and device port](#core-and-device-port)
+- [Memory map](#memory-map)
+- [Console](#console)
+- [C header](#c-header)
+- [Traps and CSRs](#traps-and-csrs)
+- [Building firmware](#building-firmware)
+- [ISA tests and traces](#isa-tests-and-traces)
+- [Future work](#future-work)
+
 ## The datapath
 
 [`single_cycle.py`](single_cycle.py) builds the single-cycle datapath of
@@ -294,7 +311,7 @@ else:
 ex_req.valid = executing
 ex = execute_unit(ex_req_if_t.fwd_t(ex_req), ex_resp_if_t.fb_t(ready=1))
 # Execute accepts it: wait in END for the result.
-if ex_req.valid & ex.req_if.ready:
+if hs_xfer(ex_req, ex.req_if):
     next_state = cpu_state_t(cpu_stage_t.EXE, is_start=0)
     state = next_state
 # EXE, END: execute responds with the result. Load it.

@@ -58,6 +58,11 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews a
 - **Every `docs/*_DESIGN.md` has the convention note and a complete `## Table of
   Contents`;** a new `##` heading needs a TOC line. `inst/doc_links_test.py` checks both,
   and the links in every Markdown file.
+- **Every Markdown file of 400 or more lines has the same TOC:** readers (an LLM
+  included) read the TOC first and open only the sections they need, so a long guide,
+  review, inventory or README without one can't be used that way. Keep a file in order
+  rather than appending to it, and when one grows past 400 lines, add the TOC in the same
+  change. `doc_links_test` checks every such file under `docs/`, `include/` and `examples/`.
 - **No machine-local absolute paths** in docs or issues. Read every link you add: a
   malformed one (a space in the URL) is not parsed as a link, so the link test passes it.
 - **Diagrams are generated:** edit the Python source next to an image (such as

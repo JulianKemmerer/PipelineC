@@ -127,7 +127,7 @@ def late_device(
         rv.req_if.ready = rv.req_if.ready & (waited == READY_HOLD)
         if waited < READY_HOLD:
             waited += 1
-    accepted = request.valid & rv.req_if.ready
+    accepted = hs_xfer(request, rv.req_if)
 
     # Return the response to a pending request, then update the delay.
     rv.resp_if.stream = mem_map_resp_if_t.stream_t(
@@ -210,7 +210,7 @@ def stalled_load():
             cpu.pc == layout.imem_base, "first completion after reset at wrong PC"
         )
         seen_completion = 1
-    if request.valid & req_ready & (request.data.addr == TOHOST):
+    if hs_xfer(request, req_ready) & (request.data.addr == TOHOST):
         exit_count += 1
         sim_assert(exit_count == 1, "exit accepted more than once")
 

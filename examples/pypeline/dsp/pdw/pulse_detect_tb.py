@@ -35,7 +35,7 @@ Run:
 
 import pdw_paths  # noqa: F401  (puts include/pypeline on sys.path)
 
-from pypeline import MAIN, Reg, sim_assert, uint1_t, uint3_t, uint32_t, Input, make_reset
+from pypeline import MAIN, Reg, hs_xfer, sim_assert, uint1_t, uint3_t, uint32_t, Input, make_reset
 
 from pulse_detect import make_pulse_detect_fsm
 
@@ -97,7 +97,7 @@ def pulse_detect_elastic_tb():
         max_width=MAX_WIDTH_NORMAL,
     )
 
-    accepted: uint1_t = in_stream.valid & o.stream_in_if.ready
+    accepted: uint1_t = hs_xfer(in_stream, o.stream_in_if)
     if accepted:
         sample_index = sample_index + 1
 
@@ -121,7 +121,7 @@ def pulse_detect_elastic_tb():
         gate_run_len = 0
 
     # gate_last <-> candidate handshake land on the same cycle (by design).
-    pdw_fire: uint1_t = o.pdw_out_if.stream.valid & pdw_ready
+    pdw_fire: uint1_t = hs_xfer(o.pdw_out_if, pdw_ready)
     if o.gate_last:
         sim_assert(
             pdw_fire, "gate_last fired without a candidate handshake the same cycle"

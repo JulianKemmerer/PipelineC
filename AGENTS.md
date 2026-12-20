@@ -71,10 +71,10 @@ the issues inventory and the code reviews.
 
 ```
 ./src/pypelinec design.py --comb --no_synth --out_dir OUT   # elaborate and write VHDL, no synthesis
-./src/pypelinec tb.py --sim --comb --run all                 # native Python simulation
-./src/pypelinec tb.py --sim --comb --cocotb --ghdl --run all # generated VHDL through cocotb + GHDL
+./src/pypelinec tb.py --sim --comb --run all --out_dir OUT    # native Python simulation
+./src/pypelinec tb.py --sim --comb --cocotb --ghdl --run all --out_dir OUT # generated VHDL through cocotb + GHDL
 ./src/pipelinec design.c --comb --no_synth --out_dir OUT     # legacy C front end
-python3 src/tests/pypeline_tests/run_all.py --category CATEGORY -t NAME -j 1       # one test
+python3 src/tests/pypeline_tests/run_all.py --category CATEGORY -t NAME -j 1       # one test (repeat -t or -k for several)
 python3 src/tests/pypeline_tests/run_all.py --category unit -t doc_links_test -j 1 # after Markdown edits
 ```
 
@@ -106,6 +106,13 @@ python3 src/tests/pypeline_tests/run_all.py --category unit -t doc_links_test -j
   pairs with `docs/X_DESIGN.md` by name (no mapping table); modules without one (tool
   and simulator backends, `utilities.py`, `src/pipelinec`, ...) name the covering doc
   section in their module docstring.
+- **Read a long document by section, never whole:** the design docs, the guides,
+  `docs/pypeline_TESTS.md`, `docs/issues_inventory.md` and the test inventory run to
+  hundreds or thousands of lines. Read its `## Table of Contents` first, then only the
+  sections that cover your change, found with `rg -n` on the heading. Search the large
+  sources (`src/pypeline.py`, `src/PY_TO_LOGIC.py`) by symbol with `rg -n` the same way.
+  The test inventory's newest entries are at its bottom, under
+  [Registry changes](docs/code_reviews/tests_review/TEST_INVENTORY.md#registry-changes-after-the-snapshot).
 - **A feature that fits a section of a design doc goes in that doc's module.** A new
   `src/X.py` is only for a genuinely new subsystem, with its own `docs/X_DESIGN.md`. If
   code lands in another module than its doc text, move the text to that module's doc. A
@@ -170,10 +177,13 @@ python3 src/tests/pypeline_tests/run_all.py --category unit -t doc_links_test -j
 ## Code hygiene
 
 - **Keep diffs small:** other work edits the same files. Format only the lines you
-  change with Ruff ([ruff.toml](ruff.toml)), don't rewrap or reorder text you don't
-  otherwise change, put a new list or table entry where the list's order puts it (name
-  order, or the issues inventory's priority) rather than at the end, and never renumber
-  entries.
+  change with Ruff ([ruff.toml](ruff.toml)) — pass `--config ruff.toml` without
+  `--select`, which would override the config's ignores for bare Pypeline type
+  annotations (`x: uint8_t`); format a hunk of lines S to E with `--range=S-E:999` (an
+  end without a column stops before line E, and `E+1` also formats the statement starting
+  there). Don't rewrap or reorder text you don't otherwise change,
+  put a new list or table entry where the list's order puts it (name order, or the
+  issues inventory's priority) rather than at the end, and never renumber entries.
 - **No unused parameters,** flags or state arguments: wire each into running code, or
   remove it.
 - **Module globals** get a one-line comment, like their neighbors.
@@ -195,12 +205,19 @@ python3 src/tests/pypeline_tests/run_all.py --category unit -t doc_links_test -j
   when it may be read (a `.latency`, an identity hash, a cache key, a record format),
   check each reader in `src/`, `include/`, `examples/`, the tests and named downstream
   designs. A value hashed into generated names renames hardware when it changes.
-- **Pypeline types compare by name:** each subscription (`uint8_t[4]`, `Output[T]`)
-  builds a new object, and `==` is identity
-  ([`_CTypeMeta`](docs/pypeline_DESIGN.md#_ctypemeta-metaclass)). Compare `str()`, and
-  test array types as well as scalars.
+- **Factory-made Pypeline types compare by name:** a scalar or array type is built once
+  (`make_uint_t(8) is uint8_t`, `uint8_t[4] is uint8_t[4]`), so `==`, which is identity,
+  compares them ([`_CTypeMeta`](docs/pypeline_DESIGN.md#_ctypemeta-metaclass)). Each call
+  of a type factory (`make_stream_interface(T)`, an `@interface` or `@struct` defined in a
+  function) builds a new class, and each annotation (`Wire[T]`, `Output[T]`) a new
+  object: compare those by C type name (`str()`, `_same_interface` for interfaces), and
+  test a factory's type made by two calls, alone and in an array. Don't special-case one
+  factory: a check that compared interfaces by name only for streams rejected two calls of
+  any other interface factory in native simulation.
 - **Re-read what a scripted edit wrote:** a literal `\n`, a sentence run onto a list item
-  or a docstring replaced by an import passes every test, the link test included. A
+  or a docstring replaced by an import passes every test, the link test included, and so
+  does a find-and-replace of a code name that also rewrites the comments and docs naming
+  it (replacing `pypeline.` by `_pypeline_mod.` renamed `pypeline.py` in comments). A
   script that edits source by `ast` offsets checks the text at each offset (before
   Python 3.12, columns inside f-strings can be wrong).
 
@@ -273,7 +290,10 @@ Check first:
 Then report, in this order (a pull request description too):
 
 4. **What you couldn't run:** skips, timeouts, missing tools and stopped runners are not
-   passes. Say why, and give the commands that complete the coverage.
+   passes. Say why, and give the commands that complete the coverage. A missing
+   open-source tool (GHDL, cocotb, Yosys, `nextpnr`, a RISC-V gcc, ...) is not a reason:
+   [install it](src/tests/pypeline_tests/AGENTS.md#set-up-the-tools) and run the tests;
+   only a vendor tool (Vivado, Quartus, ...) you can't get is one.
 5. **What you observed:** each command with its result, never before its run finishes,
    and whether a pass count is one complete run or reruns of failures. Base
    recommendations on test results.

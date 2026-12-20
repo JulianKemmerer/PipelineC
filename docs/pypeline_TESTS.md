@@ -14,6 +14,60 @@ category per synthesis tool -- one pair for every backend `pypelinec` can select
 > than appending a new one. See
 > [documentation conventions](pypeline_DESIGN.md#documentation-conventions).
 
+## Table of Contents
+
+- [Categories](#categories)
+- [Naming convention in `inst/`](#naming-convention-in-inst)
+- [Adding a test](#adding-a-test)
+- [Choosing a synthesis tool](#choosing-a-synthesis-tool)
+- [Per-SYN_TOOL sweep coverage](#per-syn_tool-sweep-coverage)
+- [Sweep evidence and cross-pass replay coverage](#sweep-evidence-and-cross-pass-replay-coverage)
+- [OpenXC7 `--pins` bitstream coverage](#openxc7---pins-bitstream-coverage)
+- [Fixed user pipeline coverage](#fixed-user-pipeline-coverage)
+- [AUTO_PIPELINE latency constraint coverage](#auto_pipeline-latency-constraint-coverage)
+- [Latency memory coverage](#latency-memory-coverage)
+- [Stream wrapper throughput coverage](#stream-wrapper-throughput-coverage)
+- [UART coverage](#uart-coverage)
+- [Stream performance measurement coverage](#stream-performance-measurement-coverage)
+- [Waveform coverage](#waveform-coverage)
+- [AUTO_MULTI_CYCLE coverage](#auto_multi_cycle-coverage)
+- [AUTO_COMB_AREA_OPT coverage](#auto_comb_area_opt-coverage)
+- [Global wire name coverage](#global-wire-name-coverage)
+- [Global wire semantics and pipeline timing coverage](#global-wire-semantics-and-pipeline-timing-coverage)
+- [Global FIFO coverage](#global-fifo-coverage)
+- [Multi-clock coverage](#multi-clock-coverage)
+- [Global instance coverage](#global-instance-coverage)
+- [Field names and loop calls coverage](#field-names-and-loop-calls-coverage)
+- [RISC-V CPU coverage](#risc-v-cpu-coverage)
+- [pico-ice example coverage](#pico-ice-example-coverage)
+- [Reset coverage](#reset-coverage)
+- [Factory-made MAIN coverage](#factory-made-main-coverage)
+- [Match statement coverage](#match-statement-coverage)
+- [Augmented assignment coverage](#augmented-assignment-coverage)
+- [`@wires` contract coverage](#wires-contract-coverage)
+- [Wiring-only leaf coverage](#wiring-only-leaf-coverage)
+- [Conditional import coverage](#conditional-import-coverage)
+- [Design parameter coverage](#design-parameter-coverage)
+- [Synthesis cache coverage](#synthesis-cache-coverage)
+- [Output directory coverage](#output-directory-coverage)
+- [Design diagram coverage](#design-diagram-coverage)
+- [Simulation-only function state coverage](#simulation-only-function-state-coverage)
+- [`@initial` / `@final` hook coverage](#initial--final-hook-coverage)
+- [RAM coverage](#ram-coverage)
+- [Keyword call coverage](#keyword-call-coverage)
+- [Indented function source coverage](#indented-function-source-coverage)
+- [Interface function coverage](#interface-function-coverage)
+- [Generated-name regression coverage](#generated-name-regression-coverage)
+- [Module prefix coverage](#module-prefix-coverage)
+- [Karatsuba leaf coverage](#karatsuba-leaf-coverage)
+- [Operator-cost regression coverage](#operator-cost-regression-coverage)
+- [Character-array printing coverage](#character-array-printing-coverage)
+- [`native_vs_vhdl_sim` probe rules](#native_vs_vhdl_sim-probe-rules)
+- [Testing generated host code](#testing-generated-host-code)
+- [Running](#running)
+- [Related](#related)
+- [History](#history)
+
 ## Categories
 
 | Category | What it checks | Verdict |
@@ -934,11 +988,12 @@ hand-worked numbers.
 `--wave FILE` ([SIM_DESIGN.md](SIM_DESIGN.md#6-waveforms)) is covered by one wrapper,
 `inst/waves_test.py`, registered once per variant, and its fixture `inst/waves_design.py`
 (ports, a struct/array/enum/signed global Wire, a return, `sim_wave` signals of each kind,
-`axis_wave`, a handshake and a state probe, and a `sim_finish()` end). Each variant was
+`axis_wave`, `hs_wave` of a wire and of a 1-bit pair, a handshake and a state probe, and a
+`sim_finish()` end). Each variant was
 mutation-checked by hand: samples written a cycle late, the `sim_finish()` cycle dropped,
 untyped widths not grown, enums shown as bits, ports, probes or the pipelined-MAIN refusal
-skipped, axis lanes reversed, `.fst` passed to GHDL as `--vcd`, and `--wave` counted as a
-build input each fail a check.
+skipped, axis lanes reversed, `hs_wave`'s valid and ready swapped, `.fst` passed to GHDL as
+`--vcd`, and `--wave` counted as a build input each fail a check.
 - `waves_unit` (unit, in-process): VCD layouts of structs, arrays, enums, signed and
   untyped values and strings; tap paths and source-text names; the sampled-twice NOTE;
   type changes; clock edges, cycle times and the end time; the header written at close;
@@ -1165,6 +1220,16 @@ The remaining global wire tests:
   `.wire_t`: two producers drive the streams and a consumer the readies, native
   simulation against GHDL. `interface_type_error_test` (`elab_introspect`) checks that
   a 2-D array of `.fwd_t` in a `Wire` is still rejected.
+- `handshake_syntax_test` (`native_sim`, `elab`, `native_vs_vhdl_sim` (`--comb`)) checks
+  tuple target unpacking (`o.out_if.stream, o.in_if.ready = ...`), `INTRF_ASSIGN(dst, src)`
+  (port halves, `Wire[if_t]`, nested interfaces, array outputs, `Fifo[T]` ends,
+  forward-only interfaces, and two calls of one interface factory, alone and in arrays),
+  `hs_xfer`/`hs_stall`/`hs_waiting`/`hs_idle` across every form
+  (wires, `Fifo[T]` ends, split streams, paired ports, shorter `o, X_if`, 1-bit pairs), and
+  `hs_wave` (run, and deleted in elaboration; `waves_test` checks the signals it records).
+  `handshake_syntax_error_test` (`elab_introspect`) checks each form's errors in
+  elaboration and in native simulation, by exception type and message, in pairs of
+  functions by form (`hs_*`, `INTRF_ASSIGN`, unpacking).
 - `nested_interface_wire_test` (`unit`, in process) checks that the `.wire_t` of an
   interface keeps both halves of a nested interface field and of an array of
   interfaces, that 2-D array fields (of interfaces and plain) keep their dimensions in
@@ -2286,20 +2351,29 @@ python3 src/tests/pypeline_tests/run_all.py --category synth_vivado build_report
 python3 src/tests/pypeline_tests/run_all.py --category synth_quartus   # needs Quartus; likewise synth_<any backend>
 python3 src/tests/pypeline_tests/run_all.py -k sweep_float32           # the per-SYN_TOOL sweep matrix, every backend
 python3 src/tests/pypeline_tests/run_all.py --category known_issues   # opt-in
-python3 src/tests/pypeline_tests/run_all.py -t <name>              # one test, by name or list index
+python3 src/tests/pypeline_tests/run_all.py -t <name>              # one test, by name or list index (repeat -t for several)
 python3 src/tests/pypeline_tests/run_all.py -k <substring>          # tests whose name contains SUBSTRING (repeat -k for any of several)
-python3 src/tests/pypeline_tests/run_all.py --list                  # print the numbered list, don't run
+python3 src/tests/pypeline_tests/run_all.py --list                  # print the numbered list, don't run; marks tests that would skip for a missing tool
 python3 src/tests/pypeline_tests/run_all.py --timeout 60             # override every test's timeout
 ```
 
-Some tests also need Python packages that `pypelinec` itself doesn't:
-- `cocotb`, for every `--cocotb` test;
-- `pyrtl`, for the `pyrtl` categories;
-- `numpy`, for the PDW, VGA and NCO tests and `sim_model_convergence_test`;
-- `matplotlib`, for the FIR example testbenches (`fir_*_tb`), which write a plot.
+Install the open-source tools before you run a category. They are free and quick to get,
+so a relevant test that skipped or failed for want of one is a gap in the run, not a
+result; only the vendor synthesis tools (Vivado, Quartus, ...) may be absent.
+`run_all.py --list` marks each test that would skip for a missing tool. The tests need
+more than `pypelinec` itself (Python 3.10 or newer, per `ruff.toml`):
+- `cocotb` and `pytest`, for every `--cocotb` test;
+- `pyrtl`, for the `pyrtl` categories and any `native_vs_vhdl_sim` test whose design uses
+  `AUTO_PIPELINE`/`AUTO_COMB` without `PART` (PyRTL is the timing model when no part is
+  given, and it runs Yosys with the GHDL plugin; `nix/dev-shell.nix` pins 0.11.3, and
+  1.0.3 passes too);
+- `numpy`, for the PDW, VGA and NCO tests and the `sim_model*` tests;
+- `matplotlib`, for the FIR example testbenches (`fir_*_tb`), which write a plot;
+- GHDL, Yosys with its GHDL plugin, `nextpnr` and Verilator;
+- a RISC-V gcc, for the RISC-V firmware tests.
 
-Where the system Python is externally managed (PEP 668), install them in a virtual
-environment and put its `bin/` first on `PATH`.
+Where the system Python is externally managed (PEP 668), install the Python packages in a
+virtual environment and put its `bin/` first on `PATH`.
 
 With Nix, `nix-shell nix/dev-shell.nix` provides these Python packages (including
 `pyrtl`), GHDL, Yosys with the GHDL plugin, `nextpnr`, Verilator, `gcc` (`cpp`),
@@ -2307,6 +2381,24 @@ With Nix, `nix-shell nix/dev-shell.nix` provides these Python packages (includin
 pre-set; note nixpkgs' `riscv32-embedded` ships an `ilp32d` `libgcc.a`, so RV32I
 firmware that pulls `libgcc` helpers such as division still needs a soft-float/multilib
 cross compiler like `riscv64-unknown-elf-gcc`).
+
+Without Nix, use the [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build): a
+current GHDL, Yosys with its GHDL plugin, `nextpnr` and Verilator in one download
+([Set up your tools](README.md#set-up-your-tools)). Put its `bin/` on `PATH` or set
+`OSS_CAD_SUITE` to it, `pip install cocotb pyrtl numpy matplotlib pytest` and install a
+RISC-V gcc ([RISC-V example](../examples/pypeline/riscv/README.md#copy-and-run)). This works
+the same on a plain Ubuntu virtual machine.
+
+Distribution packages are the last resort: they are old, and the GHDL plugin for Yosys
+is not packaged in every release. Ubuntu 24.04 ships GHDL 4.1 and Yosys 0.33 with
+`yosys-plugin-ghdl`; Ubuntu 26.04 has no `yosys-plugin-ghdl`, so its packaged Yosys
+can't load GHDL. On 24.04, `apt install ghdl yosys yosys-abc yosys-plugin-ghdl` plus the
+Python packages ran the `elab` and `elab_introspect` categories, a selection of `unit`
+tests and the `native_vs_vhdl_sim` `_comb` tests (`nextpnr-ice40`, `nextpnr-ecp5` and
+`verilator` are packaged too, but no test of theirs ran there). Debian's GHDL keeps its
+libraries in `lib/ghdl/<backend>/vhdl` (`ghdl --disp-config`'s `library prefix`), not in
+OSS CAD Suite's `lib/ghdl`; `OPEN_TOOLS.GET_GHDL_PREFIX` finds either for the
+`GHDL_PREFIX` Yosys's GHDL plugin needs.
 
 A `synth_<tool>` / `build_report_<tool>` category needs that tool installed.
 The vendor backends are found by `PATH` first and then a hardcoded fallback path in

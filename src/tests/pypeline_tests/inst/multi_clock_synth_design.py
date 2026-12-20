@@ -44,9 +44,7 @@ def forward():
     LINK = sync[1]
     sync[1] = sync[0]
     sync[0] = link_up
-    rx.rd.ready = cmds.wr.ready
-    cmds.wr.stream.data = rx.rd.stream.data
-    cmds.wr.stream.valid = rx.rd.stream.valid
+    INTRF_ASSIGN(cmds.wr, rx.rd)
 
 
 @MAIN(100.0)

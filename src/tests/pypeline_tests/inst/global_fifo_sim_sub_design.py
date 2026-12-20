@@ -3,7 +3,7 @@
 module. Its producer is here; the consumer is in the importing design, which
 reaches the read end as `global_fifo_sim_sub_design.e.rd`."""
 
-from pypeline import MAIN, Fifo, Reg, global_fifo, uint1_t, uint8_t, Input, make_clock, make_reset
+from pypeline import MAIN, Fifo, Reg, global_fifo, hs_xfer, uint1_t, uint8_t, Input, make_clock, make_reset
 
 N_WORDS = 24
 
@@ -23,6 +23,6 @@ def e_producer():
     valid: uint1_t = (t[0] | t[1]) & (n < N_WORDS)
     e.wr.stream.data = n + 200
     e.wr.stream.valid = valid
-    if valid & e.wr.ready:
+    if hs_xfer(e.wr):
         n += 1
     t += 1

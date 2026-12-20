@@ -57,8 +57,7 @@ class delay_line_out_t(NamedTuple):
 def delay_line(in_if: chan_if_t.fwd_t, out_if: chan_if_t.fb_t) -> delay_line_out_t:
     previous: Reg[byte_stream_t]
     rv: delay_line_out_t
-    rv.in_if.ready = out_if.ready
-    rv.out_if.stream = in_if.stream
+    INTRF_ASSIGN(rv.out_if, in_if)
     rv.last = previous
     previous = in_if.stream
     return rv

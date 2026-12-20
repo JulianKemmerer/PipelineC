@@ -24,6 +24,7 @@ Usage:
 from pypeline import (
     NamedTuple,
     Reg,
+    hs_xfer,
     hw_func,
     make_auto_pipeline_with_io_regs,
     struct,
@@ -151,7 +152,7 @@ def make_fir(
             sp_in.valid = stream_in_if.stream.valid
             sp_o = sp_func(sp_func.in_if_t.fwd_t(sp_in), stream_out_if)
 
-            accepted: uint1_t = stream_in_if.stream.valid & sp_o.stream_in_if.ready
+            accepted: uint1_t = hs_xfer(stream_in_if, sp_o.stream_in_if)
             if accepted:
                 window = shifted
 

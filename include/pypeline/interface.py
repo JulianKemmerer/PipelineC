@@ -86,6 +86,7 @@ from pypeline import (
     _describe,
     _derived_type,
     _interface_half_symbol,
+    _struct_by_ctype_name,
     warn_interface_field_name,
 )
 
@@ -205,6 +206,7 @@ def _derive(iface, role, params):
     cls._pypeline_name_info = _derived_type(iface, role, fields)
     cls._pypeline_interface = iface
     cls._pypeline_interface_role = role
+    _struct_by_ctype_name[cls._pypeline_ctype_name] = cls
     memo[role] = cls
     return cls
 
@@ -242,6 +244,9 @@ def _derive_wire(iface, params):
     wire._pypeline_named_by_interface = True  # as for the halves (_derive)
     cls = struct(wire)
     cls._pypeline_name_info = _derived_type(iface, "wire", fields)
+    cls._pypeline_interface = iface
+    cls._pypeline_is_wire = True
+    _struct_by_ctype_name[cls._pypeline_ctype_name] = cls
     memo["wire"] = cls
     return cls
 
@@ -310,8 +315,10 @@ def interface(cls):
     # .fwd_t/.fb_t already carry a _pypeline_interface back-reference (set by
     # _derive, above). Stamp .stream_t the same way, so interface_of() answers
     # for it too. It gets no _pypeline_interface_role: it is a plain type, not
-    # one half of a port.
-    if cls.stream_t is not None:
+    # one half of a port. A scalar or array `stream` field is left unstamped:
+    # that type is one object for every user (`uint8_t[4] is uint8_t[4]`), so a
+    # stamp would tie them all to this interface.
+    if cls.stream_t is not None and hasattr(cls.stream_t, "_fields"):
         cls.stream_t._pypeline_interface = cls
     cls.wire_t = _derive_wire(cls, params)
     return cls

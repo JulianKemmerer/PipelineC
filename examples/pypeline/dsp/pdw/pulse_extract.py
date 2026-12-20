@@ -67,6 +67,7 @@ from pypeline import (
     NamedTuple,
     Reg,
     enum,
+    hs_xfer,
     hw_func,
     sim_assert,
     struct,
@@ -478,7 +479,7 @@ def make_packet_store(
                 if pdw_out_if.ready:
                     state = store_state_t.SEND_PKT
             case store_state_t.SEND_PKT:
-                if df.data_out_valid & pkt_out_if.ready:
+                if hs_xfer(o.pkt_out_if, pkt_out_if):
                     if remaining == 1:
                         state = store_state_t.IDLE
                     else:

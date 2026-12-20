@@ -194,19 +194,25 @@ Key dunder methods on `_CTypeMeta`:
 
 ```python
 str(uint32_t)          # → "uint32_t"   (via __str__ / __repr__)
-uint32_t[4]            # → _make_ctype("uint32_t[4]")   (via __getitem__)
+uint32_t[4]            # → the array type "uint32_t[4]"   (via __getitem__)
 len(uint32_t)          # → 32   (bit width via __len__, or the array dimension)
 uint32_t.width         # → 32   (property, raises for array types)
 ```
 
-`__getitem__` calls `_make_ctype(f"{cls._ctype_name}[{dim}]")`, so `point_t[10]`
+`__getitem__` returns a `_CTypeMeta` class named `f"{cls._ctype_name}[{dim}]"`, so `point_t[10]`
 returns a proper class object with `_ctype_name = "point_t[10]"`. This is why
 `uint32_t[4]` works as a type annotation in `NamedTuple` fields.
 
-Every subscription builds a new class, and `_CTypeMeta` defines no `__eq__`, so
-`uint32_t[4] == uint32_t[4]` is false. The same holds for the annotation wrappers
-(`Wire[T]`, `Output[T]`, ...). Code that compares a re-evaluated type with another one
-compares names (`str()`), as
+Each type is built once: `_make_ctype` keeps one scalar type per name (`_ctype_cache`),
+and a subscription keeps one array type per subscripted type and length
+(`_ctype_array_cache`, which `_struct_class_getitem` shares for a struct's arrays). So
+`uint32_t[4] is uint32_t[4]` and `make_uint_t(32) is uint32_t`, `==` (identity, which
+`_CTypeMeta` doesn't override) compares types, and a cache keyed by type object
+(`_ctype_str`, `_sim_cast_param_cache`) holds one entry per type. Arrays aren't kept by
+name: two `@struct` classes can share a name, and an array holds its element class
+(`_elem_ctype`). The annotation wrappers (`Wire[T]`, `Output[T]`, ...) are still built per
+subscription, so code that compares a re-evaluated annotation with another one compares
+names (`str()`), as
 [conditional global declarations](PY_TO_LOGIC_DESIGN.md#conditional-global-declarations)
 do.
 
@@ -215,7 +221,7 @@ reference to the element type object (not just its name string) and this array's
 outer element count. This lets the simulator zero-initialize arrays of structs correctly
 (`_make_sim_zero`, see [`pypeline_sim_DESIGN.md`](pypeline_sim_DESIGN.md)): re-deriving
 the element type by parsing `_ctype_name` only recovers a name string, which is enough
-for scalar elements (`_make_ctype("uint1_t")` is equivalent to `uint1_t`) but not for
+for scalar elements (`_make_ctype("uint1_t")` is `uint1_t`) but not for
 struct elements, since a struct's field layout isn't recoverable from its name alone.
 `_elem_ctype`/`_arr_len` are preferred when present; the string-derived fallback (leftmost
 `[N]`) still exists for array types constructed without going through `__getitem__`.
@@ -246,8 +252,8 @@ make_array_t(elem_t, n) → array type     # n elem_t values; outer dimension ev
 `elem_t[n]` on an array `elem_t` pushes `n` inward. That is the intended C order
 (see above), not something `make_array_t` works around.
 
-`_make_ctype(name)` is the primitive: creates a class with `_CTypeMeta` metaclass and
-`_ctype_name = name`. Both factories call it.
+`_make_ctype(name)` is the primitive: returns the class with `_CTypeMeta` metaclass and
+`_ctype_name = name`, built by the first call for that name. Both factories call it.
 
 HDL factories return their primary object rather than a tuple of an object and
 metadata. Function factories expose the complete annotated result type as
@@ -611,7 +617,8 @@ turned into a `struct_to_field_type_dict` key or ref_toks token. See
 for the full list of call sites.
 
 **2. Adds type and instance indexing.** `__class_getitem__` delegates to
-`_struct_class_getitem`. For example, `point_t[10]` produces `_make_ctype("point_t_x_uint32_t_y_uint32_t[10]")` — a valid array C type usable
+`_struct_class_getitem`. For example, `point_t[10]` produces the array C type named
+`point_t_x_uint32_t_y_uint32_t[10]`, built once per struct class and length — a valid array C type usable
 in further annotations. The canonical name is used as the base. As with `_CTypeMeta.__getitem__`
 above, the returned array class also gets `_elem_ctype = point_t` set, so the simulator can
 zero-initialize `point_t[10]` arrays as a list of zero-valued `point_t` instances rather than
@@ -1269,11 +1276,11 @@ FIFO"), `main_suffix` (`_INST` / `_FIFO`), `stem` (the generated MAIN's local na
 two stream ports are bound to the ends `wr` and `rd`.
 
 - **The wire type.** `_global_fifo_types(T)` builds `{wr: end, rd: end}` with
-  end = `{stream: make_stream_t(T), ready: uint1_t}`. The stream half is the library's
-  `make_stream_t` (`include/pypeline/stream/stream.py`), so `rx.wr.stream =
-  r.x_out_if.stream` type-matches. It is imported when a `Fifo[T]` is first evaluated,
-  never at load: `pypeline.py` keeps no load-time dependency on `include/pypeline` (see
-  `_make_auto_fsm_stream_t`). `_global_fifo_type_cache` keeps one pair of types per `T`.
+  end = `{stream: make_stream_t(T), ready: uint1_t}` via `make_stream_interface(T)`,
+  stamping `global_fifo_end_t._pypeline_is_wire = True` and
+  `global_fifo_end_t._pypeline_interface = stream_if_t`. Because two `make_stream_interface(T)`
+  calls share `_ctype_str` for their `fwd_t` and `fb_t`, `_same_interface` (which
+  compares any two `@interface` classes by those half names) recognizes FIFO ends alongside `Wire[stream_if_t]` for `INTRF_ASSIGN`, while `rx.wr.stream = r.x_out_if.stream`, `hs_*(rx.wr/rd)`, and `hs_wave(..., rx.wr/rd)` work directly. `make_stream_interface` is imported when a `Fifo[T]` is first evaluated, never at load: `pypeline.py` keeps no load-time dependency on `include/pypeline` (see `_make_auto_fsm_stream_t`). `_global_fifo_type_cache` keeps one pair of types per `T`.
 - **Subscript errors** (`_FifoMeta`): `Fifo[T, ...]`; `T` an interface or a port half
   (the message says the FIFO supplies valid and ready itself); `T` not a hardware type.
 - **Initializers.** `global_fifo(n, impl=None)`, `global_sync_fifo(n)` and
@@ -2661,14 +2668,16 @@ Python's `int` has no `__getitem__`; `SimVal` adds it to match hardware bit-slic
 High index first, matching Verilog/VHDL convention.
 
 The result is typed by the `uintN_t` of the slice width, which `hex()` reads to pad to
-the width. `_sim_uint_t` gives one type per width: the module's own `uint1_t` to
-`uint64_t`, so `x[7:0]` is a `uint8_t`, and one shared `make_uint_t` above that. `concat`
-and the other bit-manipulation functions type their results the same way, and a cast of a
-plain int (`uint8_t(5)`) dispatches on one inferred type object per type name
-(`_reconstruct_int_ctype`). A new type per value (`make_uint_t` builds a class) made each
-bit select slow, and stayed in every cache keyed by type object (`_ctype_str`,
-`_sim_cast_param_cache`), so memory grew with every simulated cycle. Soft comparators,
-which select every operand bit, made that a large share of a CPU's native simulation time.
+the width. `_sim_uint_t` looks the type up by width (`_SIM_UINT_T`: the module's own
+`uint1_t` to `uint64_t`, then `make_uint_t` above that), so `x[7:0]` is a `uint8_t`
+without building its name per value. `concat` and the other bit-manipulation functions
+type their results the same way, and a cast of a plain int (`uint8_t(5)`) dispatches on
+the type its inferred type name gives (`_reconstruct_int_ctype`, cached). A new type per
+value (before `make_uint_t` kept one class per name,
+[`_CTypeMeta`](#_ctypemeta-metaclass)) made each bit select slow, and stayed in every
+cache keyed by type object (`_ctype_str`, `_sim_cast_param_cache`), so memory grew with
+every simulated cycle. Soft comparators, which select every operand bit, made that a large
+share of a CPU's native simulation time.
 
 `SimVal` has no `__setitem__`: it is an immutable `int`, so a bit store `v[hi:lo] = x`
 must rebind `v`. Native simulation rewrites the store to `v = _sim_bit_store(v, key, x)`
@@ -2886,6 +2895,9 @@ shared `Logic.vhdl_module_text` field (also used by the C frontend's `__vhdl__("
 | `sim_print(fstring_or_str)` | printf-style console output — same once-per-cycle firing as `@sim_output`, but *also* elaborates to a real VHDL `write(output, ...)` statement (see `PY_TO_LOGIC_DESIGN.md`) |
 | `sim_wave(name, value)` / `sim_wave(value)` | A signal in the native simulation's waveform (`--wave`): records into `_sim_wave_recorder` in the final pass; marked `_is_sim_output`, so elaboration deletes it; one argument names it after its source text ([`sim_wave`](pypeline_sim_DESIGN.md#sim_wave--signals-in-the-simulations-waveform)) |
 | `sim_wave_enabled()` / `SET_SIM_WAVE_RECORDER(recorder)` | Whether a `sim_wave` call would record now (a library skips building names otherwise); install or remove the recorder (`SIM.START_NATIVE_WAVES` / `STOP_NATIVE_WAVES`) |
+| `hs_xfer(...)` / `hs_stall(...)` / `hs_waiting(...)` / `hs_idle(...)` | Builtin valid/ready handshake helpers supporting `Wire[stream_if_t]`, `Fifo[T]` ends, split `stream_t` + `uint1_t`, paired ports (`o.X_if, X_if` / shorter `o, X_if`), and raw 1-bit pairs; elaborated directly (`_elab_hs_call`) without submodule instances and evaluated natively via `_hs_extract_valid_ready` |
+| `hs_wave(prefix, ...)` | Records `<prefix>_valid` and `<prefix>_ready` waveforms from any `hs_*` form into `_sim_wave_recorder`; marked `_is_sim_output` so elaboration emits zero hardware |
+| `INTRF_ASSIGN(dst, src)` | Statement-only interface assignment helper connecting any `@interface` forward `src -> dst` and feedback `dst -> src` across ports, `Wire[if_t]`, `Fifo[T]` ends, nested interfaces, arrays, and forward-only interfaces (`fb_t is None`); compatibility checked via `_same_interface` |
 | `sim_assert(cond, msg=None)` | simulation-only condition check — raises `AssertionError` in native sim, elaborates to VHDL `assert ... report ... severity failure;` (see `PY_TO_LOGIC_DESIGN.md`) |
 | `sim_finish()` | simulation-only stop at the end of the cycle — in native sim records a request that `pypeline_sim.py` turns into `SimFinish` after the cycle's final pass (an outermost `sim_call()`, after its call), elaborates to VHDL `std.env.finish;` (see `PY_TO_LOGIC_DESIGN.md`) |
 | `@initial` / `@final` (`sim=`) | Host-Python hooks run once at the start / end of a simulation (the bare form is `sim=True`; `syn=True` raises `ValueError`); never elaborated, zero-argument; marks `_is_pypeline_hook`, appends `(fn, when)` to `_hook_registry` (see `pypeline_sim_DESIGN.md` and `PY_TO_LOGIC_DESIGN.md`) |
@@ -2927,13 +2939,13 @@ shared `Logic.vhdl_module_text` field (also used by the C frontend's `__vhdl__("
 | `vhdl(text, reset=None)` | Raw VHDL passthrough; `reset="sync"` gives the text `RESET` — recognized structurally by name in `PY_TO_LOGIC._elab_stmt`, never called during elaboration; the real function only runs when called outside elaboration (directly, via `sim_call()`, or via `pypeline_sim.py`) and raises `NotImplementedError` unless a simulation model is attached via `sim_model` |
 | `sim_model(target, copy_state=True)` | Attaches a Python simulation model to an `@hw_func`/`@MAIN` function (exactly one per target): an `@hw_func` delegate with matching signature, or a class/callable holding arbitrary per-instance state with Reg-like deepcopy-commit timing; sim-only, invisible to elaboration (see `pypeline_sim_DESIGN.md`) |
 | `sim_zero(ctype)` | Returns a zero-initialized simulation value for any pypeline ctype (scalar/struct/array) — the same value `Reg[T]` uses for its reset default; a public wrapper around `_make_sim_zero` for `sim_model` authors needing a typed placeholder (e.g. an empty buffer/queue's output slot) |
-| `_make_ctype(name)` | Dynamically creates C type class objects (used by `make_uint_t`, array subscript, etc.) |
+| `_make_ctype(name)` | Returns the scalar C type class of a name, created on its first call (used by `make_uint_t`, `make_int_t`, etc.) |
 | `SimVal` | Simulation typed integer: bit-slice `__getitem__`, operator dispatch, hardware-accurate arithmetic |
 | `_RawField` | Raw-mode int subclass for struct fields: C-level arithmetic + `__getitem__` for bit slicing |
 | `_sim_cast(val, ctype)` | Mask/sign-extend a Python int/SimVal to a pypeline scalar ctype's bit width — assignment's own truncation logic, and (via `_CTypeMeta.__call__`) `T(x)` scalar casting's, since the two are defined to be identical (see Casting) |
 | `_sim_val_make(v, ctype)` | Fast `SimVal` allocation bypassing Python `__new__`; checks flyweight cache first |
 | `_SIM_CONST_CACHE` | Flyweight cache: `(int_value, ctype)` → `SimVal` for values 0–15 per ctype |
-| `_sim_uint_t(width)` | The one `uint<width>_t` type of the values simulation computes (bit slices, `concat` and the other bit-manipulation results): the module's own type up to 64 bits, else one kept in `_SIM_UINT_T` ([`__getitem__`](#__getitem__--hardware-bit-slicing)) |
+| `_sim_uint_t(width)` | `make_uint_t(width)` looked up by width (`_SIM_UINT_T`), for the values simulation computes (bit slices, `concat` and the other bit-manipulation results) ([`__getitem__`](#__getitem__--hardware-bit-slicing)) |
 | `AUTO_FSM(func)` | Tag object: implements a pure single-argument function as a resource-shared FSM; `.latency`, `.in_stream_t`, `.out_stream_t`; see AUTO_FSM_DESIGN.md |
 | `hw_func` | Decorator for inner hardware functions; adds sim-mode type casting and register state management |
 | `hw_arg_types(func)` | Returns a hardware function's parameter types, in declaration order, as a tuple — reads through `__wrapped__`/`__annotations__` so it works on `@hw_func`-wrapped or plain functions alike |

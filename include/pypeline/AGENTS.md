@@ -63,9 +63,10 @@ The guide's [Common patterns](../../docs/pypeline_guide.md#common-patterns) show
   own named `uint1_t` local (`sending = ...`, then `req.valid = sending`): a reader
   ignores the data while valid is 0, so an `if` around the data builds a mux on every
   data bit for nothing.
-- **Write handshake conditions on the ports:** `o.req_if.stream.valid & req_if.ready`, not
-  a local copy of the valid bit, so a reader sees which interface transfers. Comment each
-  state change a handshake causes.
+- **Write handshake conditions on the ports:** `hs_xfer(o.req_if, req_if)` (or
+  `o.req_if.stream.valid & req_if.ready`), not a local copy of the valid bit, so a reader
+  sees which interface transfers. Use `INTRF_ASSIGN(o.out_if, in_if)` for passthrough
+  interfaces. Comment each state change a handshake causes.
 - **Name a request and its reply `req` and `resp`** (request and response), `_in` and
   `_out`, or by their path (`decode_to_execute`).
 

@@ -8,6 +8,32 @@ Companion: [TEST_REVIEW.md](TEST_REVIEW.md). Reference: [docs/pypeline_TESTS.md]
 
 Snapshot commit: `ddd87701a255e8e9de9383f94cf7814e4b0055b7`. Worktree status at refresh: contains local changes.
 
+## Table of Contents
+
+- [Scope and reading the inventory](#scope-and-reading-the-inventory)
+- [Category totals](#category-totals)
+- [native_sim](#native_sim)
+- [native_vs_vhdl_sim](#native_vs_vhdl_sim)
+- [elab](#elab)
+- [elab_introspect](#elab_introspect)
+- [unit](#unit)
+- [multi_clock](#multi_clock)
+- [synth_device_models](#synth_device_models)
+- [synth_vivado](#synth_vivado)
+- [synth_open_tools](#synth_open_tools)
+- [synth_pyrtl](#synth_pyrtl)
+- [synth_quartus](#synth_quartus)
+- [synth_efinity](#synth_efinity)
+- [build_report_open_tools](#build_report_open_tools)
+- [build_report_vivado](#build_report_vivado)
+- [build_report_device_models](#build_report_device_models)
+- [build_report_pyrtl](#build_report_pyrtl)
+- [known_issues](#known_issues)
+- [Supporting files and manual tests](#supporting-files-and-manual-tests)
+- [Test-case declaration index](#test-case-declaration-index)
+- [History](#history)
+  - [Registry changes after the snapshot](#registry-changes-after-the-snapshot)
+
 ## Scope and reading the inventory
 
 - **454 registered invocations**, including **20 opt-in known issues**; the default set contains **434**. Each category table has one row per `(category, name)` identity, including parameter/backend variants and registered examples outside this directory.
@@ -3545,6 +3571,8 @@ Added:
 - `global_wire_bit_select_test_comb` (`native_vs_vhdl_sim`)
 - `global_wire_nested_split_test_comb` (`native_vs_vhdl_sim`)
 - `global_wire_unshared_readback_test_comb` (`native_vs_vhdl_sim`)
+- `handshake_syntax_error_test` (`elab_introspect`)
+- `handshake_syntax_test` (`native_sim`, `elab`, `native_vs_vhdl_sim`)
 - `hw_func_default_arg` (`elab`)
 - `hw_func_default_arg_error_test` (`elab_introspect`)
 - `ice40_wide_operator_ports_known_issue` (`known_issues`; `open_tools`; issue #446)
@@ -3604,6 +3632,7 @@ Added:
 - `riscv_stalled_load_staged` (`native_vs_vhdl_sim`)
 - `riscv_stalled_load_test` (`native_vs_vhdl_sim`)
 - `riscv_stalled_load_reset_<point>_<core>_<table>` (`native_sim`, `native_vs_vhdl_sim`)
+- `runner_selection_test` (`unit`; repeated `-t` and `-k`, `--list` marking tests that would skip for a missing tool)
 - `scoped_registration_id_reuse_known_issue` (`known_issues`; #436)
 - `sim_assert_fail_print_test` (`build_report_device_models`)
 - `sim_finish_print_test_comb` (`native_vs_vhdl_sim`)
@@ -3660,6 +3689,7 @@ Gained cases:
 - `device_models_sta_test`: the abc script (`-fast` or plain) selecting model versions and recipe
 - `diagram_render_test`: its feedback-data case draws the wire `diagram_test`'s second new case adds
 - `diagram_test`: two cases, the second a wire of an interface nesting an interface, whose forward data is not feedback
+- `doc_links_test`: a complete `## Table of Contents` in every Markdown file of 400 or more lines, not only the design docs
 - `double_parse_file_test`: two (a factory that holds a module, and a factory's struct and interface specialized on closures)
 - `example_riscv_compute_tb_sim`: the byte-swap device and firmware operand values
 - `factory_closure_naming_test`: two (struct keys for callable and object factory arguments that differ, and for closures that match)
@@ -3667,9 +3697,11 @@ Gained cases:
 - `global_wire_errors_test`: two (a module picked by a runtime `if` or ternary, and a write the pre-scan missed)
 - `interface_func_test`: a nested interface function whose docstring continues at column 0
 - `interface_hw_func_pairing_error_test`: six (halves of two interfaces, halves of two same-payload interfaces pairing, one half on both sides, array ports of different dimensions, a lone half of a 2-D array port, and the `_if` naming lint on arguments, struct fields, `@interface` fields and interface function parameters)
+- `interface_test`: a `.stream_t` names its interface only when it is a struct, not when a scalar or array type every user shares
 - `interface_type_error_test`: a global wire of a 2-D array of `.fwd_t`; a `Reg`, `Feedback` and local of a 2-D array of halves, a local typed by an alias of a half, a copy of a port's half (an argument, an instance's return, an unpacking) and a call returning a bare half bound to a name, next to copies of its fields that elaborate; the `_if` naming lint on global wires holding an interface
 - `module_compound_const_known_issue`: its design gained a fifth form (a struct taken from a module-level table by a loop)
-- `openxc7_unit_test`: `PATH` vs `OSS_CAD_SUITE` resolution precedence and `PYPELINEC_YOSYS_GHDL_PLUGIN` fallback to `-m ghdl`
+- `openxc7_unit_test`: `PATH` vs `OSS_CAD_SUITE` resolution precedence and `PYPELINEC_YOSYS_GHDL_PLUGIN` fallback to `-m ghdl`; `GHDL_PREFIX` for OSS CAD Suite's and Debian's GHDL library layouts
+- `raw_mode_compound_local_known_issue`: unpacking onto struct fields, the port form of `INTRF_ASSIGN` and the shorter `hs_xfer(o, in_if)` form (#415)
 - `reset_sim_timeline_test`: the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset
 - `reset_sweep_path_test`: one case
 - `riscv_configurations_test`: write-back register cycle count, round trip and stage limit, PC register and bypass notation, and execute input notation and limits
@@ -3682,6 +3714,7 @@ Gained cases:
 - `self_check_global_inst_test` (both registrations): an instance whose interface port nests interfaces
 - `sim_print_test` (`native_sim`): one case
 - `src_module_import_test`: two (`SYN_TOOL is None` cache helpers returning `None`, and default `--comb` fallback without `pyrtl` or synthesis tools installed)
+- `waves_native_vcd`, `waves_native_fst`: the `hs_wave` signals of a wire of a stream interface and of a 1-bit valid and ready
 
 ### Review provenance
 

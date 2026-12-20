@@ -29,6 +29,7 @@ from pypeline import (
     PypelineEnum,
     Reg,
     enum,
+    hs_xfer,
     hw_func,
     struct,
     uint1_t,
@@ -146,7 +147,7 @@ def eth_8_tx(
                 o.mac_axis_if.stream.data.eod[0] = frame_if.stream.data.payload.eod[0]
             o.mac_axis_if.stream.valid = frame_if.stream.valid
             o.frame_if.ready = mac_axis_if.ready
-            if o.mac_axis_if.stream.valid & mac_axis_if.ready:
+            if hs_xfer(o.mac_axis_if, mac_axis_if):
                 if frame_if.stream.data.payload.eod[0]:
                     # Add padding after user frame payload?
                     if undersized_payload:
@@ -161,7 +162,7 @@ def eth_8_tx(
             o.mac_axis_if.stream.data.frag.data[0] = 0
             o.mac_axis_if.stream.data.eod[0] = ~undersized_payload
             o.mac_axis_if.stream.valid = 1
-            if o.mac_axis_if.stream.valid & mac_axis_if.ready:
+            if hs_xfer(o.mac_axis_if, mac_axis_if):
                 counter += 1
                 if o.mac_axis_if.stream.data.eod[0]:
                     state = eth8_state_t.IDLE_DST_MAC

@@ -42,6 +42,7 @@ from pypeline import (
     Feedback,
     Reg,
     final,
+    hs_xfer,
     sim_finish,
     sim_output,
     uint1_t,
@@ -127,7 +128,7 @@ def eth_8_tx_frame_test():
     in_stream.valid = sent < len(SAMPLES)
 
     ax = to_axis(to_axis.in_if_t.fwd_t(in_stream), to_axis.axis_fb_t(axis_ready))
-    if in_stream.valid & ax.stream_in_if.ready:
+    if hs_xfer(in_stream, ax.stream_in_if):
         sent += 1
 
     # Frame: constant header, payload bytes from the serializer

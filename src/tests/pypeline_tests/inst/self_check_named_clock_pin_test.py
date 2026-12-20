@@ -26,6 +26,7 @@ from pypeline import (
     Input,
     Reg,
     global_fifo,
+    hs_xfer,
     make_clock,
     make_reset,
     sim_assert,
@@ -51,7 +52,7 @@ def producer():
     n: Reg[uint8_t]
     words.wr.stream.data = n
     words.wr.stream.valid = n < N_WORDS
-    if words.wr.ready & (n < N_WORDS):
+    if hs_xfer(words.wr):
         n += 1
 
 
@@ -61,7 +62,7 @@ def consumer():
     n: Reg[uint8_t]
     ready: uint1_t = t[0]
     words.rd.ready = ready
-    if ready & words.rd.stream.valid:
+    if hs_xfer(words.rd):
         w: uint8_t = words.rd.stream.data
         sim_assert(w == n, f"self_check_named_clock_pin: got {w}, expected {n}")
         # No debug print on the sim_finish() cycle (see native_vs_vhdl_sim_tests.py)

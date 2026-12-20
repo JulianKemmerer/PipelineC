@@ -22,6 +22,8 @@ from pypeline import (
     Output,
     Reg,
     global_fifo,
+    hs_stall,
+    hs_xfer,
     sim_assert,
     sim_finish,
     sim_print,
@@ -62,9 +64,9 @@ def producer():
     valid: uint1_t = (t[0] | t[1]) & (n < N_WORDS)
     words.wr.stream.data = word_t(n=n, sq=n * n)
     words.wr.stream.valid = valid
-    if valid & words.wr.ready:
+    if hs_xfer(words.wr):
         n += 1
-    if valid & ~words.wr.ready:
+    if hs_stall(words.wr):
         sim_print(f"self_check_global_fifo full at n={n}", debug=True)
     t += 1
 
@@ -77,7 +79,7 @@ def consumer():
     last_sq = sq
     ready: uint1_t = t[1] & t[2]
     words.rd.ready = ready
-    if ready & words.rd.stream.valid:
+    if hs_xfer(words.rd):
         w: word_t = words.rd.stream.data
         sim_assert(w.n == n, f"self_check_global_fifo: got word {w.n}, expected {n}")
         sim_assert(w.sq == n * n, f"self_check_global_fifo: word {n} square {w.sq}")

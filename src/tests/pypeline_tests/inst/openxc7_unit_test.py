@@ -428,6 +428,52 @@ def test_open_tools_path_precedence_and_ghdl_plugin_fallback():
             os.environ["PYPELINEC_YOSYS_GHDL_PLUGIN"] = old_env_plugin
 
 
+def test_ghdl_prefix_finds_oss_cad_suite_and_debian_library_layouts():
+    """GHDL_PREFIX points at the directory holding `std` and `ieee`: OSS CAD
+    Suite's <bin>/../lib/ghdl without running ghdl, Debian/Ubuntu's
+    lib/ghdl/<backend>/vhdl from the ghdl's own `--disp-config`, not from an
+    inherited GHDL_PREFIX."""
+    old_env_prefix = os.environ.get("GHDL_PREFIX")
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def fake_ghdl(name, script):
+                bin_dir = root / name / "bin"
+                bin_dir.mkdir(parents=True)
+                (bin_dir / "ghdl").write_text("#!/bin/sh\n" + script)
+                (bin_dir / "ghdl").chmod(0o755)
+                return bin_dir
+
+            # OSS CAD Suite layout: found by directory, ghdl never started.
+            suite_bin = fake_ghdl("suite", "exit 1\n")
+            (root / "suite" / "lib" / "ghdl" / "std").mkdir(parents=True)
+            assert OPEN_TOOLS.GET_GHDL_PREFIX(str(suite_bin)) == str(
+                root / "suite" / "lib" / "ghdl"
+            )
+
+            # Debian layout: asks ghdl; an inherited GHDL_PREFIX is not what it reports.
+            debian_vhdl = root / "debian" / "lib" / "ghdl" / "mcode" / "vhdl"
+            (debian_vhdl / "std").mkdir(parents=True)
+            debian_bin = fake_ghdl(
+                "debian",
+                'echo "library prefix: ${GHDL_PREFIX:-%s}"\n' % debian_vhdl,
+            )
+            os.environ["GHDL_PREFIX"] = str(root / "not_ghdls_own")
+            assert OPEN_TOOLS.GET_GHDL_PREFIX(str(debian_bin)) == str(debian_vhdl)
+
+            # No usable answer: the old <bin>/../lib/ghdl guess.
+            silent_bin = fake_ghdl("silent", "exit 1\n")
+            assert OPEN_TOOLS.GET_GHDL_PREFIX(str(silent_bin)) == str(
+                root / "silent" / "lib" / "ghdl"
+            )
+    finally:
+        if old_env_prefix is None:
+            os.environ.pop("GHDL_PREFIX", None)
+        else:
+            os.environ["GHDL_PREFIX"] = old_env_prefix
+
+
 if __name__ == "__main__":
     from _test_main import run_module_tests
 

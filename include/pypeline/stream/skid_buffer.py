@@ -34,7 +34,7 @@ slices. `"full"` here deliberately derives both outputs from registers only,
 before any clear or write, which is what makes it fully registered in both
 directions -- see the comment in its body.
 """
-from pypeline import NamedTuple, Reg, hw_func, struct, uint1_t
+from pypeline import INTRF_ASSIGN, NamedTuple, Reg, hs_xfer, hw_func, struct, uint1_t
 
 from interface import is_interface
 from stream.serdes_common import check_choice
@@ -121,7 +121,7 @@ def make_skid_buffer(data_t_or_if_t, mode: str = "full"):
             o.stream_in_if.ready = ready_in
 
             # An accepted input fills whichever buffer is NOT being presented...
-            if stream_in_if.stream.valid & ready_in:
+            if hs_xfer(stream_in_if, ready_in):
                 if out_is_skid:
                     buf = stream_in_if.stream
                 else:
@@ -182,7 +182,7 @@ def make_skid_buffer(data_t_or_if_t, mode: str = "full"):
             # catch the beat that was accepted anyway. This is the "skid". The
             # condition names the stall itself, so with a consumer that is
             # always ready it is constant 0 and synthesis removes the slot.
-            if stream_in_if.stream.valid & o.stream_in_if.ready & ~stream_out_if.ready:
+            if hs_xfer(stream_in_if, o.stream_in_if) & ~stream_out_if.ready:
                 skid = stream_in_if.stream
             elif stream_out_if.ready:
                 # The presented beat is taken: the slot's, if it holds one.
@@ -197,8 +197,7 @@ def make_skid_buffer(data_t_or_if_t, mode: str = "full"):
             stream_in_if: stream_if_t.fwd_t, stream_out_if: stream_if_t.fb_t
         ) -> skid_buffer_t:
             o: skid_buffer_t
-            o.stream_out_if.stream = stream_in_if.stream
-            o.stream_in_if.ready = stream_out_if.ready
+            INTRF_ASSIGN(o.stream_out_if, stream_in_if)
             return o
 
     skid_buffer.stream_if_t = stream_if_t

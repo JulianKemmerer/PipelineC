@@ -11,6 +11,7 @@ from pypeline import (
     MAIN,
     NamedTuple,
     Reg,
+    hs_xfer,
     hw_func,
     register_operator,
     sim_assert,
@@ -137,9 +138,9 @@ def self_check_auto_fsm_pipelined_unit() -> uint32_t:
     response = SERVICE(
         SERVICE.in_fwd_t(stream=request), SERVICE.out_fb_t(ready=ready_now)
     )
-    if request.valid & response.stream_in_if.ready:
+    if hs_xfer(request, response.stream_in_if):
         sent = 1
-    if response.stream_out_if.stream.valid & ready_now:
+    if hs_xfer(response.stream_out_if, ready_now):
         value: uint32_t = response.stream_out_if.stream.data
         sim_assert(
             value == expected[index], "pipelined stream result under backpressure"

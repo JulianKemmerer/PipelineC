@@ -191,6 +191,7 @@ FALLBACK_TIMEOUT_S = 7200
 # A Test timeout that never fires: the longest test (pdw_tb) and --no_timeout
 NO_TIMEOUT_S = 10**9
 
+# Test.requires entries (executable names and availability checks) -> met, asked once per run
 _TOOL_WHICH_CACHE = {}
 
 
@@ -198,6 +199,16 @@ def _tool_available(tool: str) -> bool:
     if tool not in _TOOL_WHICH_CACHE:
         _TOOL_WHICH_CACHE[tool] = shutil.which(tool, path=TEST_PATH) is not None
     return _TOOL_WHICH_CACHE[tool]
+
+
+def _requirement_met(requirement) -> bool:
+    """One Test.requires entry: an executable name on TEST_PATH, or a
+    zero-argument check (asked once per run: --list asks it for every test)."""
+    if callable(requirement):
+        if requirement not in _TOOL_WHICH_CACHE:
+            _TOOL_WHICH_CACHE[requirement] = bool(requirement())
+        return _TOOL_WHICH_CACHE[requirement]
+    return _tool_available(requirement)
 
 
 @dataclasses.dataclass
@@ -285,18 +296,22 @@ def make_tmp_root() -> Path:
     return tmp_root
 
 
+def missing_requirements(test: Test) -> list:
+    """What run_test would skip the test for: the unmet Test.requires entries,
+    as the executable name or the check's name and docstring."""
+    return [
+        f"{r.__name__} ({r.__doc__})" if callable(r) else r
+        for r in test.requires
+        if not _requirement_met(r)
+    ]
+
+
 def run_test(test: Test, tmp_root: Path) -> TestResult:
     test_dir = tmp_root / test.category / test.name
     test_dir.mkdir(parents=True, exist_ok=True)
     out_log = test_dir / "out.log"
 
-    missing = []
-    for requirement in test.requires:
-        if callable(requirement):
-            if not requirement():
-                missing.append(f"{requirement.__name__} ({requirement.__doc__})")
-        elif not _tool_available(requirement):
-            missing.append(requirement)
+    missing = missing_requirements(test)
     if missing:
         reason = f"missing tool(s): {', '.join(missing)}"
         _log(f"[SKIP] {test.category:26s} {test.name}  ({reason})")
@@ -498,10 +513,11 @@ def make_arg_parser(description: str) -> argparse.ArgumentParser:
     parser.add_argument(
         "--test",
         "-t",
+        action="append",
         default=None,
         metavar="INDEX_OR_NAME",
-        help="Run only one test: either its position in the list (0-based, see "
-        "--list) or its exact name.",
+        help="Run only this test: either its position in the list (0-based, see "
+        "--list) or its exact name. May be repeated to run several.",
     )
     parser.add_argument(
         "-k",
@@ -515,7 +531,8 @@ def make_arg_parser(description: str) -> argparse.ArgumentParser:
         "--list",
         "-l",
         action="store_true",
-        help="Print the numbered list of tests and exit without running anything.",
+        help="Print the numbered list of tests and exit without running anything. "
+        "A test whose required tools are missing is marked as one that would skip.",
     )
     parser.add_argument(
         "--timeout",
@@ -536,29 +553,36 @@ def filter_tests(tests: list, args) -> list:
     if args.list:
         # In the order they will actually be submitted/started.
         for i, t in enumerate(submission_order(tests)):
-            print(f"  {i:3d}  [{t.category}]  {t.name}")
+            missing = missing_requirements(t)
+            note = f"  (would SKIP, missing tool(s): {', '.join(missing)})" if missing else ""
+            print(f"  {i:3d}  [{t.category}]  {t.name}{note}")
         sys.exit(0)
-    if args.test is not None:
+    if args.test:
         by_name = {t.name: t for t in tests}
-        if args.test in by_name:
-            tests = [by_name[args.test]]
-        else:
-            try:
-                idx = int(args.test)
-            except ValueError:
-                print(
-                    f"Error: --test {args.test!r} matches no test name and is not "
-                    f"a valid index",
-                    file=sys.stderr,
-                )
-                sys.exit(1)
-            if idx < 0 or idx >= len(tests):
-                print(
-                    f"Error: --test {idx} out of range (0-{len(tests) - 1})",
-                    file=sys.stderr,
-                )
-                sys.exit(1)
-            tests = [tests[idx]]
+        chosen = []
+        for value in args.test:
+            if value in by_name:
+                test = by_name[value]
+            else:
+                try:
+                    idx = int(value)
+                except ValueError:
+                    print(
+                        f"Error: --test {value!r} matches no test name and is not "
+                        f"a valid index",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
+                if idx < 0 or idx >= len(tests):
+                    print(
+                        f"Error: --test {idx} out of range (0-{len(tests) - 1})",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
+                test = tests[idx]
+            if all(test is not c for c in chosen):
+                chosen.append(test)
+        tests = chosen
     if getattr(args, "k", None):
         for substring in args.k:
             if not any(substring in t.name for t in tests):
