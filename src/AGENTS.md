@@ -1,7 +1,34 @@
 # AGENTS.md: compiler, simulators and backends
 
-Adds to the [root AGENTS.md](../AGENTS.md) for changes under `src/`. Before changing
-`src/X.py`, read `docs/X_DESIGN.md`.
+Adds to the [root AGENTS.md](../AGENTS.md) for changes under `src/`.
+
+## Where a change belongs
+
+- **Read the design doc of every module you change:** the design docs are the
+  architectural record of how a module works and where a change belongs. `src/X.py`
+  pairs with `docs/X_DESIGN.md` by name (no mapping table); modules without one (tool
+  and simulator backends, `utilities.py`, `src/pipelinec`, ...) name the covering doc
+  section in their module docstring.
+- **A feature that fits a section of a design doc goes in that doc's module.** A new
+  `src/X.py` is only for a genuinely new subsystem, with its own `docs/X_DESIGN.md`. If
+  code lands in another module than its doc text, move the text to that module's doc. A
+  helper several modules call is described once, in its own module's doc, and the
+  callers' docs link there.
+- **The driver stays thin:** `src/pipelinec` is argparse, run settings and a sequence of
+  named calls, with no functions and no loops. A step with logic is a function in the
+  module whose feature it serves
+  ([`SYN_DESIGN.md`](../docs/SYN_DESIGN.md#the-build-driver-srcpipelinec)).
+- **Backend scripts are strings in `src/<TOOL>.py`,** written at run time (TCL, `.ys`,
+  `.sh`); no checked-in helper scripts. Better still, do the work inside the tool.
+- **Look for one central hook before editing every backend:** the decision point in
+  `SYN.py` that all backends already call. If per-backend edits really are needed, say so
+  before editing, with the alternative.
+- **Plain native simulation never imports `PY_TO_LOGIC`** (`pypeline_sim.py` loads it
+  only to align stages around a `@pipeline_latency` function,
+  [Fixed User Pipelines](../docs/pypeline_sim_DESIGN.md#fixed-user-pipelines)), so code
+  every native run needs can't live there.
+- **A library feature is not a reason to change `src/`:** library features stay pure
+  Pypeline ([include/pypeline/AGENTS.md](../include/pypeline/AGENTS.md#writing-pypeline-designs-and-libraries)).
 
 ## Compiler code
 
@@ -16,6 +43,19 @@ Adds to the [root AGENTS.md](../AGENTS.md) for changes under `src/`. Before chan
   that reaches the changed branch, through GHDL: an A/B of the designs the feature
   converts doesn't reach it. (Typing enum constants read through a name as the enum, for
   one corner of `match`, made `x == INIT` with an integer `x` fail GHDL.)
+- **Check every consumer of a changed contract.** Before changing what a value means or
+  when it may be read (a `.latency`, an identity hash, a cache key, a record format),
+  check each reader in `src/`, `include/`, `examples/`, the tests and named downstream
+  designs. A value hashed into generated names renames hardware when it changes.
+- **Factory-made Pypeline types compare by name:** a scalar or array type is built once
+  (`make_uint_t(8) is uint8_t`, `uint8_t[4] is uint8_t[4]`), so `==`, which is identity,
+  compares them ([`_CTypeMeta`](../docs/pypeline_DESIGN.md#_ctypemeta-metaclass)). Each
+  call of a type factory (`make_stream_interface(T)`, an `@interface` or `@struct` defined
+  in a function) builds a new class, and each annotation (`Wire[T]`, `Output[T]`) a new
+  object: compare those by C type name (`str()`, `_same_interface` for interfaces), and
+  test a factory's type made by two calls, alone and in an array. Don't special-case one
+  factory: a check that compared interfaces by name only for streams rejected two calls of
+  any other interface factory in native simulation.
 - **Keep evidence you can't attribute:** a measurement (a timing path, say) that can't be
   matched to part of the design is handled conservatively or reported, never dropped.
 - **Console noise:** print each compiler `NOTE:` or warning once per build phase or
@@ -87,8 +127,15 @@ Adds to the [root AGENTS.md](../AGENTS.md) for changes under `src/`. Before chan
 
 ## Timing a change
 
-Time compiler or simulator changes only, to price what every run pays
-([Scope the design](../AGENTS.md#scope-the-design)). Run A and B once each, from frozen
+Price what every run pays. A step added to a path every run takes, or a skip removed from
+one (the up-to-date check, a testbench replay, a cache lookup), is measured on the largest
+design the task names next to the cheapest alternative that meets the requirement, and
+both numbers go in the plan
+([Scope the design](../AGENTS.md#scope-the-design)). Elaborating the design in the
+up-to-date check made one large design's check 34 times slower; declaring imported files
+with `pypeline.depends_on` caught the same edits without slowing it.
+
+Time compiler or simulator changes only. Run A and B once each, from frozen
 copies, with the same command and fresh output directories (or two copies of one warm
 directory when the step needs a prior build), under the same load: never time one side
 while your own background runs share the machine. (A reported 35% elaboration slowdown

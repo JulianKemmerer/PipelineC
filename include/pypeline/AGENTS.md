@@ -5,6 +5,12 @@ here, `examples/pypeline/`, test designs and downstream designs.
 
 ## Writing Pypeline designs and libraries
 
+- **Library features stay pure Pypeline** (raw `vhdl()`, `@pipeline_latency`,
+  `@sim_model` and generated functions), with no `src/` changes and no C front-end
+  machinery. A compiler bug you hit gets a draft issue and a reproducer right away
+  ([Issues](../../docs/AGENTS.md#issues)), a library workaround if a clean one exists
+  (described in the draft, so the next design to hit the bug finds it) and a handoff for
+  the fix.
 - **Synthesize what you build.** Native simulation (`sim_call`, `--sim` without
   `--cocotb`) runs the design as Python and writes no VHDL; it elaborates only the
   callers of a `@pipeline_latency` function, so it misses errors like the next two.

@@ -99,47 +99,15 @@ python3 src/tests/pypeline_tests/run_all.py --category unit -t doc_links_test -j
   proposals, not proof that a bug is unfixed or that a proposed API, flag or layout
   exists. Go by the source, and update a finding that changed.
 
-### Find where the change belongs
+### Read long documents by section
 
-- **Read the design doc of every module you change:** the design docs are the
-  architectural record of how a module works and where a change belongs. `src/X.py`
-  pairs with `docs/X_DESIGN.md` by name (no mapping table); modules without one (tool
-  and simulator backends, `utilities.py`, `src/pipelinec`, ...) name the covering doc
-  section in their module docstring.
-- **Read a long document by section, never whole:** the design docs, the guides,
-  `docs/pypeline_TESTS.md`, `docs/issues_inventory.md` and the test inventory run to
-  hundreds or thousands of lines. Read its `## Table of Contents` first, then only the
-  sections that cover your change, found with `rg -n` on the heading. Search the large
-  sources (`src/pypeline.py`, `src/PY_TO_LOGIC.py`) by symbol with `rg -n` the same way.
-  The test inventory's newest entries are at its bottom, under
-  [Registry changes](docs/code_reviews/tests_review/TEST_INVENTORY.md#registry-changes-after-the-snapshot).
-- **A feature that fits a section of a design doc goes in that doc's module.** A new
-  `src/X.py` is only for a genuinely new subsystem, with its own `docs/X_DESIGN.md`. If
-  code lands in another module than its doc text, move the text to that module's doc. A
-  helper several modules call is described once, in its own module's doc, and the
-  callers' docs link there.
-- **Plain native simulation never imports `PY_TO_LOGIC`** (`pypeline_sim.py` loads it
-  only to align stages around a `@pipeline_latency` function,
-  [Fixed User Pipelines](docs/pypeline_sim_DESIGN.md#fixed-user-pipelines)), so code
-  every native run needs can't live there.
-
-### Layering rules
-
-- **The driver stays thin:** `src/pipelinec` is argparse, run settings and a sequence of
-  named calls, with no functions and no loops. A step with logic is a function in the
-  module whose feature it serves
-  ([`SYN_DESIGN.md`](docs/SYN_DESIGN.md#the-build-driver-srcpipelinec)).
-- **Backend scripts are strings in `src/<TOOL>.py`,** written at run time (TCL, `.ys`,
-  `.sh`); no checked-in helper scripts. Better still, do the work inside the tool.
-- **Look for one central hook before editing every backend:** the decision point in
-  `SYN.py` that all backends already call. If per-backend edits really are needed, say so
-  before editing, with the alternative.
-- **Library features stay pure Pypeline** (raw `vhdl()`, `@pipeline_latency`,
-  `@sim_model` and generated functions in `include/pypeline/`), with no `src/` changes
-  and no C front-end machinery. A compiler bug you hit gets a draft issue and a
-  reproducer right away ([Issues](docs/AGENTS.md#issues)), a library workaround if a
-  clean one exists (described in the draft, so the next design to hit the bug finds it)
-  and a handoff for the fix.
+Never read a long document whole: the design docs, the guides,
+`docs/pypeline_TESTS.md`, `docs/issues_inventory.md` and the test inventory run to
+hundreds or thousands of lines. Read its `## Table of Contents` first, then only the
+sections that cover your change, found with `rg -n` on the heading. Search the large
+sources (`src/pypeline.py`, `src/PY_TO_LOGIC.py`) by symbol with `rg -n` the same way.
+The test inventory's newest entries are at its bottom, under
+[Registry changes](docs/code_reviews/tests_review/TEST_INVENTORY.md#registry-changes-after-the-snapshot).
 
 ### Scope the design
 
@@ -157,13 +125,8 @@ python3 src/tests/pypeline_tests/run_all.py --category unit -t doc_links_test -j
   regression: what stops working, for which designs, who relies on it (tests, guides,
   scripts that parse its console line) and the evidence. A limit that exists only because
   a first attempt failed is a bug to find, not a scope decision.
-- **Price what every run pays.** A step added to a path every run takes, or a skip
-  removed from one (the up-to-date check, a testbench replay, a cache lookup), is
-  measured on the largest design the task names next to the cheapest alternative that
-  meets the requirement, and both numbers go in the plan
-  ([Timing a change](src/AGENTS.md#timing-a-change)). Elaborating the design in the
-  up-to-date check made one large design's check 34 times slower; declaring imported
-  files with `pypeline.depends_on` caught the same edits without slowing it.
+- **Price what every run pays:** a step added to a path every run takes, or a skip
+  removed from one, is measured first ([Timing a change](src/AGENTS.md#timing-a-change)).
 - **Verify each thing once.** The plan names each run at the step that first needs it;
   later steps rerun only the tests of what they changed, the final check reruns nothing
   that passed since, and each run shows something no other run shows.
@@ -201,19 +164,6 @@ python3 src/tests/pypeline_tests/run_all.py --category unit -t doc_links_test -j
   false and keep the rest: why a step is non-fatal, what a call elaborates to, which bug
   a test catches and the order its check relies on, cross-references, advice to users,
   and facts about the bench, tools or machine, which stay true when the design changes.
-- **Check every consumer of a changed contract.** Before changing what a value means or
-  when it may be read (a `.latency`, an identity hash, a cache key, a record format),
-  check each reader in `src/`, `include/`, `examples/`, the tests and named downstream
-  designs. A value hashed into generated names renames hardware when it changes.
-- **Factory-made Pypeline types compare by name:** a scalar or array type is built once
-  (`make_uint_t(8) is uint8_t`, `uint8_t[4] is uint8_t[4]`), so `==`, which is identity,
-  compares them ([`_CTypeMeta`](docs/pypeline_DESIGN.md#_ctypemeta-metaclass)). Each call
-  of a type factory (`make_stream_interface(T)`, an `@interface` or `@struct` defined in a
-  function) builds a new class, and each annotation (`Wire[T]`, `Output[T]`) a new
-  object: compare those by C type name (`str()`, `_same_interface` for interfaces), and
-  test a factory's type made by two calls, alone and in an array. Don't special-case one
-  factory: a check that compared interfaces by name only for streams rejected two calls of
-  any other interface factory in native simulation.
 - **Re-read what a scripted edit wrote:** a literal `\n`, a sentence run onto a list item
   or a docstring replaced by an import passes every test, the link test included, and so
   does a find-and-replace of a code name that also rewrites the comments and docs naming

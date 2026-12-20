@@ -9,29 +9,23 @@ the suite belongs there.
 
 ## Set up the tools
 
-Install the open-source tools before you choose what to run. GHDL, cocotb, Yosys with the
-GHDL plugin, `nextpnr`, Verilator and a RISC-V gcc are free and quick to get, so "the tool
-wasn't installed" is not a reason a relevant test didn't run. Only a vendor synthesis tool
-(Vivado, Quartus, ...) you can't get may be absent, and the report says so
-([Before you report](../../../AGENTS.md#before-you-report)). `run_all.py --list` marks each
-test that would skip for a missing tool.
+Install the open-source tools (GHDL, cocotb, Yosys with the GHDL plugin, `nextpnr`,
+Verilator, a RISC-V gcc) before you choose what to run: "the tool wasn't installed" is not
+a reason a relevant test didn't run. Only a vendor tool (Vivado, Quartus, ...) you can't
+get may be absent, and the report says so
+([Before you report](../../../AGENTS.md#before-you-report)). `run_all.py --list` marks
+each test that would skip for a missing tool.
 
-- **Linux with Nix, the easiest:** `nix-shell nix/dev-shell.nix` from the repo root
-  provides Python 3 with the test dependencies (`pyrtl`, `cocotb`, `numpy`, `matplotlib`,
-  `pytest`), GHDL, Yosys + `ghdl` plugin, `nextpnr`, Verilator, `gcc` (`cpp`), `ruff` and
-  `riscv32-none-elf-gcc` (with `RISCV_GCC` and `PYPELINEC_YOSYS_GHDL_PLUGIN` exported).
-- **Any other Linux, an Ubuntu virtual machine included: the OSS CAD Suite.** One download
-  holds current GHDL, Yosys + `ghdl` plugin, `nextpnr` and Verilator. Put its `bin/` on
-  `PATH` or set `OSS_CAD_SUITE`, then `pip install cocotb pyrtl numpy matplotlib pytest`
-  (in a virtual environment where the system Python is externally managed) and install a
-  RISC-V gcc.
-- **Distribution packages (`apt install ghdl yosys ...`) are the last resort:** they are
-  old, and Ubuntu 26.04 has no `yosys-plugin-ghdl` for Yosys to load GHDL with.
-- Open-source tools check an explicit `OSS_CAD_SUITE` env var first, then `PATH`, then the
-  default `OSS_CAD_SUITE` fallback, so a Nix or system toolchain on `PATH` is used even
-  when OSS CAD Suite is installed on the host.
-  [Running](../../../docs/pypeline_TESTS.md#running) covers each package, each category's
-  requirements and what ran on Ubuntu 24.04's packages.
+- **Nix, the easiest:** `nix-shell nix/dev-shell.nix` provides all of them.
+- **Any other Linux, an Ubuntu virtual machine included: the OSS CAD Suite,** one download
+  with current GHDL, Yosys + plugin, `nextpnr` and Verilator. Put its `bin/` on `PATH`,
+  then `pip install cocotb pyrtl numpy matplotlib pytest` (in a virtual environment where
+  the system Python is externally managed) and install a RISC-V gcc.
+- **Distribution packages are the last resort:** they are old, and Ubuntu 26.04 has no
+  `yosys-plugin-ghdl` for Yosys to load GHDL with.
+
+[Running](../../../docs/pypeline_TESTS.md#running) lists each package, how the tools are
+found and what each category needs.
 
 ## Run the existing suite
 
@@ -83,8 +77,9 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
 - **Sample the designs a library change reaches:** a change with no `src/` edit runs the
   tests of the changed files, its new tests, and one or two tests of each design that
   imports them, not every registration of those designs.
-- **Run each test once per change,** again only if code it covers changed since. Don't
-  run tests to time them: the runner prints each test's time.
+- **Run each test once per change,** again only if code it covers changed since
+  ([Scope the design](../../../AGENTS.md#scope-the-design)). Don't run tests to time them:
+  the runner prints each test's time.
 - **The per-tool sweep matrix** (`-k sweep_float32`) needs only the backends whose code or
   shared timing parsing changed; restrict it with `--category synth_<tool>`.
 - **Match the execution mode to the claim:** an `elab` pass doesn't prove the VHDL
