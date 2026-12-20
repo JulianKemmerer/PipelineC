@@ -78,6 +78,9 @@ cycle to an MMIO access.
 The FSM configuration `MOST_REGISTERS_WB_REG` and the staged configuration
 `MOST_REGISTERS_WB_REG_EXE3` meet the 100 MHz pin-clock constraint after routing
 the capacity design with the Arty board pins.
+The shortest configurations found that meet the pin-clock goal in the standard
+compiler estimates are `WB_REG_MEM_IN_PC_BYPASS` for FSM and
+`WB_REG_EXE_INPUT_MEM_IN_PC_BYPASS` for staged.
 
 RGB LED 0 shows the run state; this top doesn't show the counts and signature on
 VGA. The console uses the same USB-UART pins as the board top. The bench Arty's

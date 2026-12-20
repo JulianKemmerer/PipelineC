@@ -37,9 +37,11 @@ def test_tables():
         "WB_REG_RF0_DM0_EXE1": (7, 8),
         "WB_REG_RF0_DM0_EXE0": (6, 7),
         "WB_REG_RF0_DM0_EXE0_PC_BYPASS": (5, 6),
+        "WB_REG_MEM_IN_PC_BYPASS": (4, 6),
         "WB_REG_EXE_INPUT": (9, 11),
         "WB_REG_EXE_IO_DM0": (7, 8),
         "WB_REG_EXE_IO_DM0_PC_BYPASS": (6, 7),
+        "WB_REG_EXE_INPUT_MEM_IN_PC_BYPASS": (5, 7),
     }
     assert set(TABLES) == set(expected)
     for name, table in TABLES.items():

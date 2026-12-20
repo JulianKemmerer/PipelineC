@@ -116,6 +116,11 @@ CONFIGURATIONS = {
         "other:       PC FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE | WRITE_BACK | TRAP NEXT_PC\n"
         "load, store: PC FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE | MEM$start | MEM$end WRITE_BACK | TRAP NEXT_PC"
     ),
+    # WB_REG_RF0_DM0_EXE0_PC_BYPASS with the execute result held only for memory requests.
+    "WB_REG_MEM_IN_PC_BYPASS": (
+        "other:       PC FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE WRITE_BACK | TRAP NEXT_PC\n"
+        "load, store: PC FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE | MEM$start | MEM$end WRITE_BACK | TRAP NEXT_PC"
+    ),
     # WB_REG_RF1 with the execute request registered at execute's input.
     "WB_REG_EXE_INPUT": (
         "other:       PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE$input | EXE$start | | EXE$end | WRITE_BACK | TRAP NEXT_PC\n"
@@ -129,6 +134,11 @@ CONFIGURATIONS = {
     # WB_REG_EXE_IO_DM0 with the next PC forwarded directly to the IMEM.
     "WB_REG_EXE_IO_DM0_PC_BYPASS": (
         "other:       PC FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE$input | EXE | WRITE_BACK | TRAP NEXT_PC\n"
+        "load, store: PC FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE$input | EXE | MEM$start | MEM$end WRITE_BACK | TRAP NEXT_PC"
+    ),
+    # WB_REG_MEM_IN_PC_BYPASS with the execute request registered at execute's input.
+    "WB_REG_EXE_INPUT_MEM_IN_PC_BYPASS": (
+        "other:       PC FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE$input | EXE WRITE_BACK | TRAP NEXT_PC\n"
         "load, store: PC FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end EXE$input | EXE | MEM$start | MEM$end WRITE_BACK | TRAP NEXT_PC"
     ),
 }

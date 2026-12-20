@@ -1,9 +1,9 @@
 """Check a load that waits for acceptance and then for its response in both simulators.
 
 The fixture connects a late device directly to the selected core's stream ports. From
-the load's first request to its response it checks every cycle: the request and its
-payload held until ready, no request after, the PC held, and the load completing with
-its response. The exit store then checks the loaded word.
+the load's first request to its completion it checks every cycle: the request and its
+payload held until ready, no request after, the PC held, and the load completing at
+the configured distance from its response. The exit store then checks the loaded word.
 The riscv_stalled_load_test and riscv_stalled_load_staged registrations cover
 the FSM and staged cores; per-table registrations cover the other configurations.
 The riscv_stalled_load_reset_<point>_<core>_<table> registrations reset with
@@ -64,6 +64,11 @@ LOAD_PC = layout.imem_base + 4 * LOAD_INDEX
 EXIT_INDEX = next(i for i, word in enumerate(fw.imem_init) if word & 0x7F == 0x23)
 EXIT_PC = layout.imem_base + 4 * EXIT_INDEX
 table = TABLES[CORE_CONFIG]
+# The registered write-back edge delays completion after a response is consumed.
+WRITE_BACK_DELAY = int(table.write_back_reg)
+# Response and retirement cycles relative to the first valid load request.
+LOAD_RESPONSE_AGE = READY_HOLD + RESPONSE_HOLD
+LOAD_COMPLETION_AGE = LOAD_RESPONSE_AGE + WRITE_BACK_DELAY
 load_request = schedule(table, [None] * LOAD_INDEX + ["device"], 1)[-1].request
 # The checker's resettable counter is zero on the first released cycle.
 first_completion = schedule(table, [None], 1)[0].completion - 1
@@ -175,6 +180,7 @@ def stalled_load():
     taken_count: Reg[uint8_t]
     rows_seen: Reg[uint8_t]
     exit_count: Reg[uint8_t]
+    saved_exit_response: Reg[uint1_t]
     seen_completion: Reg[uint1_t]
     halted_cycles: Reg[uint8_t]
     halt_seen: Reg[uint1_t]
@@ -222,7 +228,7 @@ def stalled_load():
 
     # Check each cycle relative to the first valid request (T).
     age = local_cycle - first_cycle
-    if saw_request & (age <= READY_HOLD + RESPONSE_HOLD):
+    if saw_request & (age <= LOAD_COMPLETION_AGE):
         rows_seen += 1
         if age <= READY_HOLD:
             sim_assert(is_load, f"load request missing at T+{age}")
@@ -243,27 +249,31 @@ def stalled_load():
         else:
             sim_assert(~request.valid, f"request repeated at T+{age}")
         sim_assert(cpu.pc == LOAD_PC, f"load PC changed at T+{age}")
-        if age < READY_HOLD + RESPONSE_HOLD:
-            sim_assert(
-                ~cpu.completed & ~response.valid, f"load finished early at T+{age}"
-            )
+        if age == LOAD_RESPONSE_AGE:
+            sim_assert(taken & ~response.data.halt, f"load response missing at T+{age}")
         else:
-            sim_assert(
-                taken & ~response.data.halt & cpu.completed & cpu.retired,
-                f"load response did not complete at T+{age}",
-            )
+            sim_assert(~taken, f"unexpected response at T+{age}")
+        if age == LOAD_COMPLETION_AGE:
+            sim_assert(cpu.completed & cpu.retired, f"load did not retire at T+{age}")
+        else:
+            sim_assert(~cpu.completed & ~cpu.retired, f"load retired early at T+{age}")
 
     # The exit store proves write-back used the loaded value.
     sim_assert(cycle < DEADLINE, f"stalled load timed out at cycle {cycle}")
-    if cpu.halt & cpu.completed:
-        sim_assert(
-            taken & response.data.halt, "exit did not complete with its response"
-        )
+    exit_response = taken & response.data.halt
+    expected_exit_completion = exit_response
+    if WRITE_BACK_DELAY:
+        expected_exit_completion = saved_exit_response
+        saved_exit_response = exit_response
+    exit_completion = cpu.halt & cpu.completed
+    sim_assert(
+        exit_completion == expected_exit_completion,
+        "exit did not complete at the configured delay after its response",
+    )
+    if exit_completion:
         sim_assert(accepted_count == 1, "expected exactly one load acceptance")
         sim_assert(taken_count == 1, "expected exactly one load response")
-        sim_assert(
-            rows_seen == READY_HOLD + RESPONSE_HOLD + 1, "missing stalled-load cycles"
-        )
+        sim_assert(rows_seen == LOAD_COMPLETION_AGE + 1, "missing stalled-load cycles")
         sim_assert(device.stored_word == 1, "exit store did not write the loaded value")
         sim_assert(cpu.pc == EXIT_PC, "exit completed at the wrong PC")
         sim_assert(exit_count == 1, "expected one exit acceptance")

@@ -156,6 +156,7 @@ def test_device_and_access_fault_distances():
 
 def test_execute_reset_requires_pipeline():
     assert execute_reset_cycle(TABLES["MOST_REGISTERS"], 30) == 28
+    assert execute_reset_cycle(TABLES["WB_REG_EXE_IO_DM0_PC_BYPASS"], 30) == 29
     try:
         execute_reset_cycle(TABLES["REGFILE_BRAM"], 10)
     except ValueError as exc:

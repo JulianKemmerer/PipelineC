@@ -59,7 +59,7 @@ def schedule(table, accesses, first_fetch):
 
 def execute_reset_cycle(table, load_request):
     """Reset after the load enters an execute pipeline with at least two registers."""
-    latency = table.exe_latency + table.exe_output_reg
+    latency = table.exe_input_reg + table.exe_latency + table.exe_output_reg
     if latency < 2:
         raise ValueError(
             f"{table.name}: execute reset requires at least two pipeline cycles"

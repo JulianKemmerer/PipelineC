@@ -451,9 +451,11 @@ default map adapter. A device can respond sooner or stall longer.
 | `WB_REG_RF0_DM0_EXE1` | `WB_REG_RF0_DM0` with one internal execute register | 7 | 8 |
 | `WB_REG_RF0_DM0_EXE0` | `WB_REG_RF0_DM0` with combinational execute | 6 | 7 |
 | `WB_REG_RF0_DM0_EXE0_PC_BYPASS` | `WB_REG_RF0_DM0_EXE0` with the next PC forwarded directly to the IMEM | 5 | 6 |
+| `WB_REG_MEM_IN_PC_BYPASS` | `WB_REG_RF0_DM0_EXE0_PC_BYPASS` with the execute-result register on load and store requests only | 4 | 6 |
 | `WB_REG_EXE_INPUT` | `WB_REG_RF1` with the entire execute request registered at execute's input | 9 | 11 |
 | `WB_REG_EXE_IO_DM0` | `WB_REG_EXE_INPUT` with combinational execute and zero data RAM output stages | 7 | 8 |
 | `WB_REG_EXE_IO_DM0_PC_BYPASS` | `WB_REG_EXE_IO_DM0` with the next PC forwarded directly to the IMEM | 6 | 7 |
+| `WB_REG_EXE_INPUT_MEM_IN_PC_BYPASS` | `WB_REG_MEM_IN_PC_BYPASS` with the entire execute request registered at execute's input | 5 | 7 |
 
 Every top importing the example SoC accepts `-D CORE_CONFIG=NAME`, defaulting
 to `REGFILE_BRAM`. A non-default configuration requires `-D CORE=fsm` or
@@ -494,7 +496,7 @@ are its output registers. Each place becomes this hardware:
 | `EXE$input \|` | The execute input register captures the PC, decoded instruction, operands and request valid |
 | `EXE$start \| ... EXE$end` | Pipeline registers inside execute's `AUTO_PIPELINE` |
 | `EXE$end \|` | Execute's output register |
-| `EXE \| MEM$start`, on the load and store lines only | The memory stage's input register |
+| `EXE \| MEM$start`, on the load and store lines only | The memory stage's input register holds the execute result for the request |
 | `MEM$start \| MEM$end` | The data memory's registered read |
 | `MEM$end \| ...` | Data memory output registers |
 | `WRITE_BACK \|` | Register the default write-back, next PC and memory faults before trap selection. All instruction classes wait one cycle |

@@ -2756,10 +2756,11 @@ for the FSM and `riscv_stalled_load_staged` for the staged core; the other
 named tables run in the `native_sim:riscv_stalled_load_<core>_<table>` registrations.
 `riscv_stalled_load_design.S` reads a device that stalls acceptance and delays
 its response. The fixture checks the load PC, held request, single acceptance,
-completion in the response's cycle and the exit store's value. Reset registrations
-interrupt a request, a response or execute's pipeline and repeat the checks after
-restart; the
-fixture watches the quiet port and running device after halt.
+completion at the configured write-back delay after the response, and the exit
+store's value and completion timing. Reset registrations interrupt a request, a
+response or execute's pipeline and repeat the checks after restart. The execute
+reset timing includes the request and response register edges. The fixture watches
+the quiet port and running device after halt.
 
 ### inst/riscv_trap_test.py
 

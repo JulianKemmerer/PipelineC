@@ -990,12 +990,13 @@ Edition*, section 7.4).
     unit is ready. The `$end` waits for the response's `valid`. That `valid` counts the
     register stages between the two, and the unit's output registers
     ([Handshakes](#handshakes)).
-  - At the two register stages the core builds itself, `PC$start | PC$end` and the memory
-    stage's input register, the transition between two blocks waits for the next cycle;
-    elsewhere it is taken in the same cycle.
+  - At the PC, memory input and write-back registers the core builds itself, the
+    transition between blocks waits for the next cycle. The other transitions take
+    place in the same cycle when the unit is ready.
   - The table gives each such transition as a constant, read in a compile-time `if`
-    inside the branch for the classes whose line has it, so the datapath code is the
-    same in every configuration:
+    inside the branch for the classes whose line has it. With the memory input
+    register, the request logic reads the saved ALU result. Other instructions can
+    still pass the live result straight to write-back.
 
   ```python
   if exe_taken:  # EXE$end: execute's response is valid
@@ -1046,18 +1047,21 @@ control, which `make_stage` builds:
 - **Each stage holds an instruction for its own register stages, and passes it on
   otherwise.** An instruction whose line lists the stage's unit starts the unit, waits in
   the stage for the unit's `valid`, and leaves with the response. Any other passes
-  through in the same cycle, as an `add` passes through memory. The two register stages
-  the core builds itself are waits in a stage's own register, for the classes whose line
-  has them: with `PC$start | PC$end`, fetch holds the next PC for a clock edge before
-  the IMEM reads it, and with the memory stage's input register, memory holds a load or
-  store for one before the data memory gets it.
+  through in the same cycle, as an `add` passes through memory. The stages the core
+  builds itself hold the instruction for a clock edge where the line calls for it.
+  With `PC$start | PC$end`, fetch holds the next PC before the IMEM reads it. The
+  memory stage's input register holds a load or store before the data memory gets it.
+  The write-back register holds the default result before trap selection.
 - **That hold is all the control the chain needs.** `make_stage` builds it: a register
   for the instruction (`held`), a bit that says the stage holds one (`holding`), a bit
   that says its unit accepted the request (`sent`), and a few muxes. Its hooks are
   combinational: `arrival_logic` forms what the stage holds from the arriving
   instruction, `request_logic` the unit's request, and `response_logic` the instruction
   out from the unit's response, and `delay_request` picks the instructions that wait a
-  clock edge before their request. The `sent` bit tells an instruction waiting for its
+  clock edge before their request. The memory input register also selects
+  `request_from_register`, so the memory request reads the held instruction. An
+  instruction that skips memory can still pass through to `response_logic` in its
+  arrival cycle. The `sent` bit tells an instruction waiting for its
   unit to accept the request from one waiting for the response: a unit can be busy, and
   can respond late. With one instruction in flight, the stages' `holding` bits are a
   one-hot state register: the same FSM as the FSM core's, encoded one-hot, but with no
@@ -1496,7 +1500,7 @@ The Arty builds 64 KiB of IMEM and 32 KiB of DMEM with traps. The pico-ice uses
 `ICE_25` for console TX until halt and the run report afterwards. It builds 4 KiB
 of IMEM and 2 KiB of DMEM without traps.
 The capacity program's cycles break ties between configurations of the same
-count, after routed margin.
+count, after the timing margin from the same measurement flow.
 
 The single-cycle comparisons use the working tree based on `55ba3f3f`, with
 unconstrained pins. The pico-ice open-tools command sets placement seed 1.
@@ -1931,7 +1935,8 @@ matches 64 records in 205 cycles.
 Use the board measurement tops with `pypelinec --jobs 1` and the backend's default
 settings. For an exact fixed configuration, `--comb` measures the top with the
 specified register placements. The normal sweep also measures design pieces and
-can choose the depth of an automatic pipeline.
+can choose the depth of an automatic pipeline. The capacity ELFs for the named
+configurations match the board-specific SHA-256 values in this section.
 
 | Core and configuration | Cycles, other / RAM | Compiler estimate | Limiting path |
 |---|---:|---:|---|
@@ -1939,9 +1944,23 @@ can choose the depth of an automatic pipeline.
 | Arty staged, `WB_REG_EXE_IO_DM0` | 7 / 8 | 120.149 MHz | Fetch sent state through core memory control to data RAM enable |
 | Arty FSM, `WB_REG_RF0_DM0_EXE0_PC_BYPASS` (automatic trial `TRY_FSM_BYPASS_PC`) | 5 / 6 | 110.86 MHz | Fetch through core memory control to data RAM enable |
 | Arty staged, `WB_REG_EXE_IO_DM0_PC_BYPASS` (automatic trial `TRY_STAGED_BYPASS_PC`) | 6 / 7 | 120.13 MHz | Fetch sent state through core memory control to data RAM enable |
+| Arty FSM, `TRY_FSM_IMEM_OUT_0` | 4 / 5 | 104.811 MHz, IMEM mapped to logic | Saved instruction through trap control to an IMEM read register |
+| Arty staged, `TRY_STAGED_IMEM_OUT_0` | 5 / 6 | 105.742 MHz, IMEM mapped to logic | Saved write-back instruction through trap control to an IMEM read register |
+| Arty FSM, `TRY_FSM_WB_0` | 4 / 5 | 91.954 MHz | FSM state through completion and trap selection to the IMEM BRAM address |
+| Arty staged, `TRY_STAGED_WB_0` | 5 / 6 | 91.241 MHz | Execute hold through stage control to the IMEM BRAM address |
+| Arty FSM, `TRY_FSM_EXE_OUT_0` | 4 / 5 | 83.278 MHz | Decoded opcode through execute's subtract carry chain to data RAM enable |
+| Arty staged, `TRY_STAGED_EXE_OUT_0` | 5 / 6 | 85.317 MHz | Execute input register through the subtract carry chain to data RAM enable |
+| Arty FSM, `TRY_FSM_MEM_IN` | 4 / 6 | 83.375 MHz | Decoded opcode through the same carry chain to data RAM enable |
+| Arty staged, `TRY_STAGED_MEM_IN` | 5 / 7 | 88.129 MHz | Execute input register through the same carry chain to data RAM enable |
+| Arty FSM, `WB_REG_MEM_IN_PC_BYPASS` and trial `TRY_FSM_HELD_MEM_IN` | 4 / 6 | 101.978 MHz | Register-file BRAM through the subtract carry chain to the write-back register |
+| Arty staged, `WB_REG_EXE_INPUT_MEM_IN_PC_BYPASS` and trial `TRY_STAGED_HELD_MEM_IN` | 5 / 7 | 104.428 MHz | Execute input register through the subtract carry chain to the write-back fault register |
 | pico-ice FSM, `REGFILE_BRAM` | 2 / 3 | 11.900 MHz | Execute and completion control through the next-PC bypass to fetch enable |
+| pico-ice staged, `REGFILE_BRAM` | 2 / 3 | 10.560 MHz | Decode control through the register-file and memory handshake to fetch enable |
+| pico-ice FSM, `STREAMSOC_COMB_EXE` | 3 / 4 | 12.550 MHz | Saved decode through the register file and memory response control to the core's halt enable |
+| pico-ice staged, `REGFILE_BRAM_EXE_OUT` on `39516dfd` | 3 / 4 | 16.930 MHz | Decode control through the register-file handshake to the execute output register |
+| pico-ice staged, `REGFILE_BRAM_EXE_OUT` with the held-memory changes | 3 / 4 | 16.600 MHz | Power-on reset through core control to fetch enable |
 
-These two `--comb` builds use Vivado out-of-context synthesis at the 100 MHz
+The first two `--comb` builds use Vivado out-of-context synthesis at the 100 MHz
 target and generate the named configurations from the main tree.
 The normal sweep of `TRY_FSM_BYPASS_PC` estimates the standalone execute function
 at 6.848 ns. It tries one top-level cut and trims back to zero at the same
@@ -1953,9 +1972,110 @@ The staged sweep also measures execute at 6.848 ns. It reaches 120.08 MHz with
 one top-level cut and keeps the zero-cut implementation at 120.13 MHz. Its
 native sample matches 64 records in 397 cycles. The pre-synthesis soft ceiling
 is 4.5 MHz and the retained hardware meets the 100 MHz target.
+
+Removing the IMEM output register on `39516dfd` passes the clock estimate for
+both cores. Their 64-record native samples take 269 cycles for FSM and 333 for
+staged. Both builds change the memory mapping. The preliminary ROM tables say
+block RAM. The final mapping uses nine BRAM tiles, down from 24.5. Both
+limiting paths terminate at an IMEM fabric register. These trials fall outside
+the comparison with all three memories in block RAM.
+Removing the FSM write-back register instead keeps 24.5 BRAM tiles. The clock
+estimate drops below 100 MHz on the completion-to-fetch loop. The path runs
+through the state-dependent decode and completion muxes, trap selection, and the
+PC bypass to the IMEM BRAM address. Its 64-record native sample takes 269 cycles.
+Removing the staged write-back register also keeps 24.5 BRAM tiles and misses
+100 MHz on the feedback to the IMEM BRAM address. Intermediate LUT names contain
+`input_retired`, but the cells belong to the core's fetch and memory controllers.
+The staged 64-record native sample takes 333 cycles.
+With the FSM execute-output register removed, the carry chain and the load/store
+request logic share one interval before the data RAM enable. The estimate drops
+to 83.278 MHz with 23.5 BRAM tiles. Its 64-record native sample takes 269 cycles.
+The staged trial exposes the same carry chain from the execute input register.
+It uses 24.5 BRAM tiles and matches 64 native records in 333 cycles. These two
+paths motivate trying a register on load and store requests only.
+The FSM memory-only register delays the request in the cycle sample, which
+matches 64 records in 279 cycles, but its datapath still selects between the
+live ALU result and the held register. The same 21-level static path remains.
+A trial that drives the request directly from the saved result tests whether
+removing this connection supplies the intended timing cut.
+The staged memory-only option retains the same live connection through its
+stage-control mux. Its native sample matches 64 records in 343 cycles.
+The FSM request driven directly from the held result meets 100 MHz with 24.5
+BRAM tiles and 2,085 LUTs. The limiting path moves to the interval from the
+register-file BRAM through execute to the write-back register. The 64-record
+native sample still takes 279 cycles. Ordinary instructions save one cycle
+because they pass the live execute result straight to write-back.
+The staged core also meets 100 MHz with 24.5 BRAM tiles and 2,300 LUTs when
+requests use only the held instruction. The limiting path moves from the data
+RAM enable to the write-back register's memory-fault input. The 64-record native
+sample still takes 343 cycles. Both permanent configuration names reproduce the
+corresponding trial estimates.
+
 The standard Open Tools estimate for the three-cycle pico-ice FSM misses the
 12 MHz goal by about 0.7 ns. Its slowest path goes through the core's completion
 logic to the fetch clock enable, so a PC wait is the next boundary to compare.
+The three-cycle staged build misses by about 11.4 ns. Its longest path has
+25.01 ns of logic and 69.71 ns of routing. The mapped cells stay within the core,
+from the decode controller through the register-file and memory stages to a
+fetch clock enable. The FSM and staged builds use
+3,489 and 4,041 logic cells respectively, and both use 18 EBRs.
+
+The FSM meets 12 MHz after restoring the PC wait in `STREAMSOC_COMB_EXE`. This
+build uses `39516dfd`, Yosys 0.48+51 and nextpnr-ice40 0.7-142, with the standard
+Open Tools settings and unconstrained pins. The path to the core's halt-register
+enable takes 24.13 ns of logic and 55.57 ns of routing. The design uses 3,494 logic
+cells and 18 EBRs. The native instruction sample matches
+64 records in 204 cycles, and the capacity simulation retires 155 instructions
+in 499 active cycles with signature `95D1723E`, or 3.73 million instructions per
+second at 12 MHz.
+
+The staged core meets 12 MHz with `REGFILE_BRAM_EXE_OUT` under the same compiler
+and device settings. The execute-output register cuts the path between decode
+and completion while keeping the next-PC bypass. The new longest path takes
+18.62 ns of logic and 40.45 ns of routing. The design uses 4,044 logic cells and
+18 EBRs. The native instruction sample matches 64 records in 205 cycles, and the
+capacity simulation retires 155 instructions in 500 active cycles with signature
+`95D1723E`, or 3.72 million instructions per second at 12 MHz.
+
+The final-source FSM rerun reproduces 12.550 MHz, the limiting halt-enable path
+and the earlier utilization. The staged rerun uses 4,048 logic cells and 18 EBRs.
+Its path starts at the power-on reset register and crosses the core's decode,
+execute and memory controls to a fetch enable, with 16.47 ns of logic and
+43.76 ns of routing. Both final-source reruns use the same capacity ELF as the
+earlier pico-ice measurements.
+
+In native capacity simulation the Arty FSM PC-bypass configuration retires 192
+instructions in 1,013 active cycles, or 18.95 million instructions per second at
+100 MHz. The staged configuration retires 192 in 1,206 cycles, or 15.92 million
+instructions per second. The FSM with the memory-only cut retires the same 192
+instructions in 866 cycles, or 22.17 million instructions per second at 100 MHz.
+The staged core with the memory-only cut retires 192 in 1,059 cycles, or 18.13
+million instructions per second. All four produce signature `BD7D9385`.
+
+Native and GHDL simulation match all 64 instruction records for each selected
+configuration. The sample takes 279 and 343 cycles on the Arty FSM and staged
+cores, and 204 and 205 on the pico-ice cores. The report UART, registered
+memory-map backpressure and execute boundary-register comparisons also pass.
+
+Execute's reverse skid buffer holds results during backpressure. Both cores keep
+execute's response ready, so synthesis removes that buffer. A full skid buffer
+would add a registered data path and a second storage slot. The execute input and
+output options already provide the forward register cuts tried here.
+
+The separate pico-ice fit runs enable traps in the measurement top and keep the
+same memory sizes and compiler settings. Both use capacity ELF SHA-256
+`e95e01bc7a4b12759f62c978c2fec4c260d1de2659fccb4a8a785916cb81d549`.
+
+| Trap-enabled fit run | Logic cells out of 5,280 | EBRs out of 30 | Compiler estimate | Limiting path |
+|---|---:|---:|---:|---|
+| FSM, `STREAMSOC_COMB_EXE` | 4,097 | 18 | 11.260 MHz | Saved decode through the carry chain and core memory control to fetch |
+| Staged, `REGFILE_BRAM_EXE_OUT` | 4,957 | 18 | 16.200 MHz | Fetch and core memory control through trap selection to the IMEM address |
+
+Both fit. The FSM misses 12 MHz with 30.40 ns of logic and 58.38 ns of routing
+on its limiting path. The staged path takes 19.72 ns of logic and 42.01 ns of
+routing. Its mapped LUT named for `run_report.input_retired` feeds both the
+report input register and several core LUTs. The timed path takes the core
+branch through the CSR read mux to IMEM.
 
 ### Phases
 
@@ -1970,71 +2090,6 @@ design text above that no later phase uses.
 
 Every phase below is M6, and M7 starts after the last.
 
-12. **Search for goal 1 on both boards** ([Configurations](#configurations)).
-    - Start with the passing configurations for each style on each board's measurement
-      top. Try removing register stages and use each limiting path to choose which
-      boundaries to keep or move. The pico-ice runs at
-      12 MHz with nextpnr's estimates, and the Arty at 100 MHz with Vivado's synthesis
-      estimates. Each configuration runs the `--program cycles` sample first
-      ([Measuring and testing](#measuring-and-testing), step 4). Ties go to the larger
-      margin reported by the compiler, then to fewer cycles on the
-      [capacity program](#configurations-tried).
-    - **Continuation point after the non-core timing work:** the
-      [current-tree maximum-stage cross-check](#current-tree-maximum-stage-cross-check)
-      is the new-tree level-0 result for this search. Arty FSM `MOST_REGISTERS` reaches
-      90.752 MHz (11.019 ns, WNS -1.019 ns) and staged `MOST_REGISTERS` reaches
-      90.637 MHz (11.033 ns, WNS -1.033 ns), both below 100 MHz. Their worst paths are
-      core-only: FSM state to execute stage register (11.011 ns, 28 logic levels), and
-      staged register-file read to the IMEM address (10.383 ns, 10 levels). Registered
-      report/map inputs are below the 10 ns boundary
-      target. Pico-ice `MOST_REGISTERS_COMB_EXE` passes its 12 MHz goal in both styles.
-      That work did not search more CPU configurations.
-    - Continue goal 1 on both boards from these results; a core-only path is the start of
-      this CPU search, not a reason to close it. Compare every candidate with the
-      measurements under [Configurations tried](#configurations-tried), then try
-      unmeasured legal line configurations and new variants that move a supported
-      register stage to a different cut. `CONFIGURATIONS`, `UNIT_LATENCIES` and
-      `AFTER_LIMITS` in [`configurations.py`](../include/pypeline/riscv/configurations.py)
-      define the current legal placements. Include the register-file implementation
-      (`REGFILE_COMB` or `REGFILE_BRAM`) and the IMEM, register-file, execute and memory
-      output/input register placements in the candidate description. `MOST_REGISTERS`
-      exercises the original register placements. `MOST_REGISTERS_WB_REG` adds the
-      registered write-back boundary where the register-file write path needs it. Run
-      the `--program cycles` sample required above before each candidate and retain its
-      exact cycle count and output.
-    - For every candidate, classify the complete mapped-cell sequence. Core-to-core
-      start and end registers alone do not prove the path is core-only: include any
-      combinational cells from intervening modules. Names such as `*map_devices*` and
-      `soft_cmp_prefix_mem_map` are not sufficient evidence either. The current Pico
-      `soft_cmp_prefix_mem_map` paths use the core's address-check helper, and the Arty
-      map-name filter matched flattened core-to-core paths; the current detailed cell
-      sequences are recorded in the cross-check above. Change core-side address-check,
-      control or pipeline logic when its cells are on the measured path. Change the
-      external SoC memory map only if the traced cells show it contributes.
-    - The [core path cuts](#phase-12-core-path-cuts) find routed 100 MHz candidates on
-      Arty with `MOST_REGISTERS_WB_REG` for FSM and `MOST_REGISTERS_WB_REG_EXE3`
-      for staged. The shorter FSM test without the write-back register and the
-      staged test with only two execute pipeline registers miss. The pico-ice
-      `STREAMSOC` staged candidate meets 12 MHz at six RAM cycles, and
-      `MOST_REGISTERS_COMB_EXE` remains a passing nine-cycle FSM control from the
-      non-core checkpoint. The [cycle reduction trials](#phase-12-cycle-reduction)
-      bring the longest Arty lines down to seven cycles for FSM with physical
-      optimization and eight for staged with the default route.
-      The pico-ice FSM reaches three cycles with seed 3 and the staged core reaches four
-      cycles with the execute-output cut. The [standard compiler estimates](#standard-compiler-estimates)
-      also support bypassing the PC wait on Arty, with longest lines of six cycles
-      for FSM and seven for staged. The least cycle count and the pico-ice trap
-      fit remain open.
-    - Continue with the timing estimates from standard `pypelinec` builds. Use
-      `--comb` for fixed-depth top-level comparisons and the normal sweep when
-      choosing latency or examining per-function reports. Read those reports
-      alongside the sweep's top-level timing and selected latency.
-    - Run one hardware build at a time on this host after concurrent builds exhausted
-      RAM. Give each candidate its own output directory and use `pypelinec --jobs 1`
-      with the backend's default settings.
-    - Records: each configuration tried, on both boards in both styles, with its
-      conditions; the program's own rate on each winner; and a pico-ice build with traps,
-      as a fit result apart.
 13. **Search for goal 2 on both boards** ([Configurations](#configurations)).
     - On each board, from goal 1's winners, add each register where the last critical
       path says, build both styles, and scan execute's fixed latencies, until a register

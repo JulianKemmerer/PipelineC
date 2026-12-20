@@ -139,6 +139,7 @@ def make_stage(
     reset_held=None,
     registered_response=False,
     accept_on_leave=False,
+    request_from_register=False,
 ):
     """Build a stage's control: the register that holds its instruction, and its handshakes.
 
@@ -186,6 +187,9 @@ def make_stage(
     - accept_on_leave: take a new instruction in the cycle the held one leaves. Use it
       only with registered_response, whose response valid comes from a register, so
       in_if's ready doesn't depend on the request it enables.
+    - request_from_register: use only the held instruction for the request and its
+      valid. delay_request must hold every instruction that needs the unit. Other
+      instructions can still pass through to response_logic in their arrival cycle.
     """
     if accept_on_leave and not registered_response:
         raise ValueError("accept_on_leave needs registered_response")
@@ -252,8 +256,10 @@ def make_stage(
             active = still_holding | (arriving & ~delaying)
 
         # req_if, START: the unit's request, valid until the unit accepts it.
-        request = request_logic(inst)
-        requesting = active & request.valid
+        request_inst = held if request_from_register else inst
+        request_active = still_holding if request_from_register else active
+        request = request_logic(request_inst)
+        requesting = request_active & request.valid
         rv.req_if.stream.data = request.data
         rv.req_if.stream.valid = requesting & ~still_sent
         accepted = rv.req_if.stream.valid & req_if.ready
@@ -510,6 +516,7 @@ def make_rv32i_staged_core(
         memory_request_logic,
         memory_response_logic,
         delay_request=memory_delay_request if table.mem_input_reg else None,
+        request_from_register=table.mem_input_reg,
     )
 
     def memory_stage(

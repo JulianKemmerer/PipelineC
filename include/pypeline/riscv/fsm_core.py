@@ -150,6 +150,7 @@ def make_rv32i_fsm_core(
         saved_decode = decoded
         saved_imm = imm
         saved_read_data = read_data
+        saved_alu_result = alu_result
         saved_mem_halt = mem_resp.halt
         starting_in_trap = state.stage == cpu_stage_t.TRAP
 
@@ -281,8 +282,11 @@ def make_rv32i_fsm_core(
         # data RAM or the device port by its address. An instruction whose fetch faulted
         # reaches no memory: its word is an aliased IMEM word.
         mem_running = ~fetched.fetch_fault
+        # The memory-input edge keeps the live ALU result off the request path.
+        # Non-memory write-back can still use the live result.
+        mem_address = saved_alu_result if table.mem_input_reg else alu_result
         mem_route = stages.route_load_store(
-            alu_result, read_data.read_data2, decoded, mem_running
+            mem_address, read_data.read_data2, decoded, mem_running
         )
         access = mem_route.access
         transfers = mem_running & access.aligned & (access.in_ram | access.in_mmio)

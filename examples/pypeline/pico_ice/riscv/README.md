@@ -148,6 +148,9 @@ The multi-cycle SoC registers map requests, adding one cycle to an MMIO access.
 
 The staged `STREAMSOC` configuration meets the 12 MHz pin-clock constraint
 with the board PCF. RAM loads and stores take six cycles.
+The shortest configurations found that meet the pin-clock goal in the standard
+compiler estimates are `STREAMSOC_COMB_EXE` for FSM and `REGFILE_BRAM_EXE_OUT`
+for staged.
 
 The top always builds the run report. The active-low RGB LED shows the run
 state. `ICE_25` carries console TX until halt, then sends the report about once
