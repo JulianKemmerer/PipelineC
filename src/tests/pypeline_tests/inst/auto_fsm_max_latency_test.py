@@ -101,7 +101,7 @@ def main():
     print(out2[-4000:])
     if rc2 == 0:
         fail(
-            "a max_latency=2 cap on a 5-deep dependency chain at 90 MHz was "
+            "a max_latency=2 cap on a 5-deep dependency chain at 65 MHz was "
             "reported as met; an impossible cap must fail the build"
         )
     if "cannot be met" not in out2:

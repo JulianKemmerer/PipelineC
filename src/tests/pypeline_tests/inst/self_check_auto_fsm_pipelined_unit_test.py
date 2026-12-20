@@ -1,8 +1,8 @@
 """Shared pipelined arithmetic, exact latency and stream stalls through GHDL.
 
 Three dependent seven-add helpers must fit a six-cycle cap. A scheduled build
-must select a pipelined implementation, so passing cannot exercise only
-combinational units. A second raw call site asserts valid continuously with
+must select a pipelined implementation (where the synthesis model times the adds
+slowly enough to need one), so passing cannot exercise only combinational units. A second raw call site asserts valid continuously with
 changing inputs: only idle requests count, and each result matches its launch.
 """
 
@@ -25,6 +25,7 @@ from pypeline import (
     Input,
     make_reset,
 )
+import DEVICE_MODELS
 from stream.stream_auto_fsm import make_stream_auto_fsm
 
 
@@ -79,7 +80,9 @@ EXPECTED = tuple(
 # Both instances share a generated entity and own independent transaction state.
 SERVICE = make_stream_auto_fsm(kernel, max_latency=6)
 RAW = SERVICE.fsm
-if RAW.schedule is not None:
+# Plain `abc` (no -fast) times the seven adds under the 60 MHz state budget, so the
+# helper stays one combinational unit and no clock goal pipelines it within the cap
+if RAW.schedule is not None and DEVICE_MODELS.ABC_SUPPORTS_FAST():
     assert RAW.schedule.get(
         "implementations"
     ), "fixture must exercise a pipelined functional unit"

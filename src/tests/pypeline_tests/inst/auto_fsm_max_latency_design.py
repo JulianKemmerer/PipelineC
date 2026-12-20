@@ -70,9 +70,10 @@ _IMPOSSIBLE = param("PYPELINE_AUTO_FSM_IMPOSSIBLE_LATENCY", False)
 # delay budget, not the unit count, would be what forces the states.
 #
 # The goal is sized for sky130 (the test builds with --syn_tool device_models, where an
-# int16 add is ~3 ns): 90 MHz leaves a ~10 ns state budget, which two adds plus
-# their operand muxes (~8 ns) fit, but the impossible cap's single state of
-# five adds (~17 ns) does not. At a loose goal such as 25 MHz all five adds fit
+# int16 add is ~3 ns with abc -fast and ~5.8 ns with plain abc): 65 MHz leaves a
+# ~13.8 ns state budget, which two adds plus their operand muxes (~8 ns fast, ~13 ns
+# plain) fit, but the impossible cap's single state of five adds (~15 ns fast, ~29 ns
+# plain) does not. At a loose goal such as 25 MHz all five adds fit
 # one sky130 state, and the "impossible" cap would quietly be met.
 CHAIN_FSM = AUTO_FSM(add_chain, max_latency=2 if _IMPOSSIBLE else 4)
 
@@ -82,7 +83,7 @@ CHAIN_FSM = AUTO_FSM(add_chain, max_latency=2 if _IMPOSSIBLE else 4)
 rst: Input[uint1_t] = make_reset()
 
 
-@MAIN(90.0, reset=rst, reset_registers="all")
+@MAIN(65.0, reset=rst, reset_registers="all")
 def auto_fsm_max_latency_top(start: uint1_t, x: chain_in_t) -> int16_t:
     s: CHAIN_FSM.in_stream_t
     s.data = x
