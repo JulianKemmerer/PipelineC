@@ -1,29 +1,31 @@
 # Manual timing feedback planning
 
-A designer who misses a clock target needs to know where a signal starts,
-what it passes through, and where it has to arrive by the next clock edge.
-The next decision is often whether to change the logic, put a register between
-two operations, or adjust a pipeline that already exists.
+PypelineC should explain each synthesis result and **suggest where a
+register could shorten the critical path**. Use the synthesis report to
+locate the problem, the compiler's circuit graph to find places to split
+the work, and component timing estimates to judge which split could help.
 
-The proposal is to explain the critical path **as part of each synthesis run
-in `pypelinec`**. The first useful report should work with a single path.
-The examples below use [saved CPU builds](cpu_planning.md#standard-compiler-estimates).
-The compiler should need only the design and the synthesis results to produce
-them. Command names, defaults and formats below are proposals.
+The reports belong in the ordinary `pypelinec` build. One timing path is
+enough to start. The examples use [saved CPU builds](cpu_planning.md#standard-compiler-estimates)
+and illustrative designs. All commands, formats and advice below are proposals.
 
 ## Table of Contents
 
 - [What the user sees during a build](#what-the-user-sees-during-a-build)
+  - [Multiple clock domains](#multiple-clock-domains)
 - [Explain a single critical path](#explain-a-single-critical-path)
   - [Where to look in the source](#where-to-look-in-the-source)
   - [When synthesis has changed the names](#when-synthesis-has-changed-the-names)
-- [Would another pipeline stage help?](#would-another-pipeline-stage-help)
-  - [Show where the registers are](#show-where-the-registers-are)
-  - [Show where the time went](#show-where-the-time-went)
-  - [Use the circuit graph to check a proposed cut](#use-the-circuit-graph-to-check-a-proposed-cut)
-  - [When a component estimate changes the next step](#when-a-component-estimate-changes-the-next-step)
+- [Suggest where to add a register](#suggest-where-to-add-a-register)
+  - [Identify the functions sharing a cycle](#identify-the-functions-sharing-a-cycle)
+  - [Estimate the effect of a cut](#estimate-the-effect-of-a-cut)
+  - [Find candidates in the circuit graph](#find-candidates-in-the-circuit-graph)
+  - [Handle state and bypasses](#handle-state-and-bypasses)
+  - [Show existing register boundaries](#show-existing-register-boundaries)
 - [What the saved builds establish](#what-the-saved-builds-establish)
-- [Proposed SYN.py contract](#proposed-synpy-contract)
+- [Share timing evidence with the compiler](#share-timing-evidence-with-the-compiler)
+  - [Backend scope](#backend-scope)
+  - [Proposed SYN.py contract](#proposed-synpy-contract)
 - [Compiler integration](#compiler-integration)
 
 ## What the user sees during a build
@@ -58,246 +60,266 @@ extra path text. Both files are available in all three modes. `all` includes
 isolated measurements. Label the artificial constraint used to characterize
 a component so that it cannot be mistaken for a failed design goal.
 
-Use a consistent field order, units, precision and source paths relative to
-the design. Keep the steps in path order. Put run identifiers and raw tool
-names in their own fields so that a plain diff of two logs or formatted JSON
-files shows the design changes clearly.
+Keep the field order, units, precision and path order stable for a plain
+diff. Put identifiers that vary per run in their own fields. Store source
+paths relative to the project in JSON and record the base for resolving them.
+
+### Multiple clock domains
+
+Report each constrained clock under its own name and target. For example,
+a run with one passing clock and one miss could print this summary and
+expand the failing path below it.
+
+```text
+Timing report: whole design
+  * clk_125p0_eth_rx   125 MHz    8.000 ns cycle    met by 0.310 ns
+  * clk_100p0          100 MHz   10.000 ns cycle    late by 1.200 ns
+```
+
+- Use the same clock and goal lookup as the build
+  (`SYN.GET_CLK_TO_MHZ_AND_CONSTRAINTS_PATH` and `GET_TARGET_MHZ`). Preserve
+  both the constrained name and the tool's clock net. Two domains can have
+  identical frequencies. Require an unambiguous mapping before assigning
+  a target or advising a change. Show an absent result as unreported.
+- Retain the launch and capture clocks, check type, edges and actual timing
+  requirement when available. For a multi-cycle path show the allowed cycles
+  and the check's slack. A per-cycle estimate is a separate value. Keep
+  setup and hold checks distinct. Use the reported slack when present and
+  label margins derived from a frequency estimate.
+- For a timed path between clocks, show both clocks and the tool's explicit
+  relationship or requirement. Keep asynchronous, unconstrained and unknown
+  relationships separate from same-clock results. Stop cut suggestions at
+  domain crossings. A path inside one side of a FIFO can still miss that
+  side's target. A path through several MAINs can stay on a single clock.
+- Resolve each instance using its own clock and measured pipeline variant.
+  Two uses of the same function can have different depths. Keep isolated
+  test clocks separate from both owners' design goals.
 
 ## Explain a single critical path
 
-The following examples use Vivado 2019.2 synthesis for xc7a100tcsg324-1
-at 100 MHz and Open Tools for ICE40UP5K-SG48 at 12 MHz with seed 1.
-Source lines refer to those builds. These are sketches of the proposed
-output. The [artifact check](#what-the-saved-builds-establish) describes
-which matches a script recovered.
+The Arty example uses Vivado 2019.2 synthesis for xc7a100tcsg324-1 at
+100 MHz. The pico-ice example uses Open Tools for ICE40UP5K-SG48 at 12 MHz
+with seed 1. Source lines refer to the saved builds. The sketches abbreviate
+long endpoint names with `…`. Print the complete backend paths directly
+after `Start` and `End` in the actual report.
 
 ### Where to look in the source
 
-In the Arty FSM trial `TRY_FSM_MEM_IN`, the designer added a register to
-the memory request. The timing report can show why it is worth checking
-which value feeds the memory enable.
+The Arty FSM trial `TRY_FSM_MEM_IN` added a register to the memory request.
+The critical path still reaches the RAM enable from the calculation.
 
 ```text
-The design missed 100 MHz on clk_100p0.
+Timing report: whole design
+Clock: 100 MHz, clk_100p0
+Cycle duration: 10.000 ns
+Arrived late: 1.994 ns
 
-One clock cycle lasts 10.000 ns.
-The signal arrived 1.994 ns late.
-
-Where the signal starts
-  A register holding bit 4 of decoded.opcode.
-  The enclosing core is instantiated at multi_cycle.py:381.
-
-What the signal passes through
-  A subtraction at rv32i.py:394
-      difference = left_ext - right_ext
-
-Where the signal must arrive
-  The enable input of the data memory at fsm_core.py:293.
-  This input tells the memory whether to act on the clock edge.
-
-Where to look next
-  There is no register between the subtraction and the memory enable
-  on this path. Check which result feeds the enable logic.
+Start: soc_main_0CLK_29c29025/…/decoded_reg[opcode][4]/C
+  * Register: bit 4 of decoded.opcode
+  * Core instance: include/pypeline/riscv/multi_cycle.py:381
+Logic path:
+  * Subtraction: include/pypeline/riscv/rv32i.py:394
+    difference = left_ext - right_ext
+End: soc_main_0CLK_29c29025/…/ram_mem_reg_0_0/ENARDEN
+  * Data memory enable (RAMB36E1, port A)
+  * Memory request: include/pypeline/riscv/fsm_core.py:293
+  * The enable controls whether this port acts on the clock edge.
+Where to look next:
+  * No register separates the subtraction from the memory enable here.
+  * Check which result feeds the enable logic.
 ```
 
-Use source names the designer wrote. When a generated instance is the
-closest match, walk up to the nearest user call site. Link the exact instance,
-definition, source span and original tool names in the log and JSON. Show a
-source expression only when the matching build supplies it. The expression
-above is abbreviated from the typed assignment.
+Use a path that opens from the build's working directory in terminals such
+as VS Code. Print `path/to/file.py:line` or `path/to/file.py:line:column`
+with no trailing punctuation. Use an absolute path when a relative path
+would be ambiguous. Use one-based editor positions, converting zero-based
+columns from compiler metadata when reliable. A bare basename can lead to
+the wrong file. Give the nearest user call site above generated code and
+retain the definition, generated instance and full span in JSON.
 
-Explain unfamiliar hardware terms at the point where they matter. The log
-could expand the same path as follows.
-
-```text
-The starting register is a flip-flop (FDRE).
-  Vivado names its clock pin decoded_reg[opcode][4]/C.
-  The stored bit appears at the Q output after the clock edge.
-
-The subtraction uses a chain of nine CARRY4 cells.
-  Each cell passes carry information between bits of the arithmetic.
-
-The destination is a block RAM (RAMB36E1).
-  Vivado calls its port A enable pin ENARDEN.
-  The memory instance is at multi_cycle.py:280.
-```
-
-Decode a pin using the backend, primitive and pin together. A memory address,
-data input and enable can lead the designer to different code. Keep an
-unrecognized pin's spelling. A tool that gives only frequency can still
-report the target, achieved frequency and absence of endpoint information.
+Show a source expression only from the matching build. The example shortens
+the typed assignment. Decode a pin using the tool, primitive and pin together.
+Keep the original spelling when the role is uncertain.
 
 ### When synthesis has changed the names
 
-In the pico-ice staged build the packed cell's name includes a comparison
-helper. The pin is identifiable even though the original register is uncertain.
-
 ```text
-The design met 12 MHz on clk_12p0.
-The tool estimated a maximum of 16.60 MHz.
+Timing report: whole design
+Clock: 12 MHz, clk_12p0
+Estimated maximum: 16.60 MHz (met)
 
-The path starts in power_on_reset.
-It ends at a clock enable (CEN).
-  This input controls whether a register takes a new value.
-
-The tool's cell name matches logic at soft_cmp.py:431.
-The original register could not be identified.
+Start: power_on_reset_0clk_e2ec40d7.reg_comb_s1_SB_DFF_Q_DFFLC.O
+  * Power-on reset
+End: …left_SB_DFFESR_Q_D_SB_LUT4_O_LC.CEN
+  * Clock enable: controls whether the register loads a new value
+  * Name matches logic at include/pypeline/operators/soft_cmp.py:431
+  * Original register unknown
 ```
 
-Here a packed cell can inherit the name of one of its inputs. Keep the
-evidence for the enable and for the source match separate. Include the
-original tool clock and full pin name in the files.
+A packed cell can inherit an input's name. Here the pin identifies the
+enable, while the source match only explains the surviving name. If the
+tool supplies only frequency, show that result and indicate that endpoint
+information is unavailable.
 
-## Would another pipeline stage help?
+## Suggest where to add a register
 
-### Show where the registers are
+### Identify the functions sharing a cycle
 
-Use the measured configuration, even if the sweep later selects another one.
-Show a small diagram for the relevant data path. Explain what a register does
-before showing the compiler's names for the stages. This example uses the
-Arty FSM automatic execute trial.
-
-```text
-The execute unit takes one clock cycle to produce its result.
-
-  Input  -->  Calculation  -->  [Result register]  -->  Output
-
-The input goes straight into the calculation.
-The compiler added no registers inside the calculation.
-The result is stored on the next clock edge.
-
-The slowest path starts at the instruction memory output register
-and ends at the data memory enable.
-
-Two logic cells on this path have names inside the execute unit.
-Neither name identifies a step inside the calculation itself.
-Check how the memory enable is generated before adding a stage
-to the calculation.
-```
-
-The detailed evidence is two LUT6 cells and two nets under the pipeline
-wrapper, with no reported step matching its `func_stream` child. The diagram
-shows the forward data path. The timing path may follow control logic.
-A match to the enclosing instance alone cannot tell us which register
-would divide that path.
-
-Use the measured region's actual depth and timing parameters, including
-compiler I/O cuts as in `AUTO_PIPELINE.CAPTURE_CONCRETE_PIPELINE`. Explicit
-`Reg[T]`s in `make_auto_pipeline_with_io_regs` are separate state. Record their
-association with the region at elaboration if needed. Count serial boundaries
-once and identify constraints such as fixed depth. A forward latency says
-how long the calculation takes. Transaction time can also depend on stalls
-and other state. [Boundary registers](pypeline_guide.md#boundary-registers-around-an-auto_pipelined-call)
-
-### Show where the time went
-
-An ordered path can answer a more specific question than the name of the
-slowest operation. In the Arty memory request example, the designer can see
-how much logic and wiring still follow the carry chain.
+List the functions and operations in signal order, with the call site for
+each instance. Where the backend gives ordered steps and the mapping is
+specific enough, show the delay attributable to each. This illustrative
+example has two functions in series.
 
 ```text
-Time spent on the data path
-
-  Before the first carry cell          3.116 ns
-  Through the nine carry cells         1.584 ns
-  From there to the memory enable      6.767 ns
-                                      ---------
-  Total                               11.467 ns
-
-More than half the delay comes after the carry chain.
-Check the logic that selects the result and enables the memory.
+Logic path: 11.000 ns of data delay
+  * subtract_offset   6.000 ns   filter.py:42
+    delta = sample - offset
+  * add_bias          4.000 ns   filter.py:43
+    result = delta + bias
+  * Other delay       1.000 ns   endpoints and wiring between functions
 ```
 
-These intervals come from Vivado's arrival times. Subtract the arrival at
-the launch clock pin from the arrival just before the first carry cell,
-then take successive differences through the last carry output and the RAM
-enable. Include the starting register's clock-to-output delay in the first
-interval. Exclude clock distribution and capture setup from this breakdown.
-The tool also gives 3.892 ns of logic and 7.575 ns of estimated routing.
-Clock and setup terms explain why the reported lateness differs from
-11.467 ns minus the 10 ns period.
+Use the backend's data path increments or arrival differences. Attribute
+each step once to the most specific supported instance. Keep boundary
+wiring, shared cells and uncertain steps separate. Show repeated visits in
+path order. Exclude clock distribution and setup from the data total, and
+reconcile the sum to the tool's precision. When a name survives only on a
+few cells, identify those steps without claiming the full function delay.
+If the ordering or split is unknown, omit the unsupported numbers. A set of
+resource names alone gives neither order nor duration.
 
-The carry cells are only part of the subtraction's implementation. Label
-the boundaries the report actually identifies. A region can appear several
-times along a path. Show each contiguous span and leave uncertain steps
-unassigned. Check the sum against the tool's data delay within its printed
-precision. Omit numerical splits when the tool gives only endpoints or the
-steps cannot be reconciled.
+### Estimate the effect of a cut
 
-### Use the circuit graph to check a proposed cut
-
-In this CPU trial, the memory request could select either the saved result
-or the current calculation. The current value still had a path to the RAM
-enable. A useful compiler hint, **if the graph confirms both connections**,
-would look like this.
+Use existing isolated timing runs to answer **which operations could fit
+in separate cycles?** The following example continues the illustrative
+path above. The component measurements include their own test registers.
+The stage predictions also account for surrounding logic on the design path.
 
 ```text
-The memory request can get its value two ways.
-
-  Current result ---+--------------------> Select --> Memory request
-                    |                        ^
-                    +--> [Saved result] -----+
-
-The upper route skips the register.
-Check the choice of alu_result at fsm_core.py:270 and its use
-in the memory request at fsm_core.py:284.
+Clock: 100 MHz, clk_100p0
+Cycle duration: 10.000 ns
+Measured in isolation:
+  * subtract_offset   6.400 ns
+  * add_bias          4.500 ns
+Suggested cut: register delta after subtract_offset at filter.py:42
+  * Each function fits by itself. Together they miss the target.
+  * Estimated stages: 6.900 ns, then 5.200 ns
+  * Cost: one extra cycle. Delay bias and valid by one cycle too.
 ```
 
-The saved timing path shows only one route. The compiler would need to
-establish the other route from the circuit graph before giving this hint.
-
-1. Match endpoints and intermediate cells to the measured design. Follow
-   `Logic.wire_driven_by` backwards and `wire_drives` forwards across connected
-   ports. Include mux selects, data, enables and other control dependencies.
-2. Use `AUTO_PIPELINE.GET_PIPELINE_MAP`, register lifetimes and the actual
-   state and memory boundaries to stop a same-cycle walk at registers.
-   At a selector, inspect the other input separately to identify a saved
-   version of the same value. Require evidence for both routes before drawing
-   them. [Pipeline stages](AUTO_PIPELINE_DESIGN.md#3-pipeline-stages-and-register-lifetimes)
-3. Distinguish a route in the compiler graph from a route observed in the
-   mapped design. A connection can be optimized away or its selection can
-   depend on protocol state. If several routes fit, show the common facts
-   and where the ambiguity begins. Leave the choice of a legal change to
-   the designer.
-
-### When a component estimate changes the next step
-
-Use an isolated measurement to answer a design question when the tool gives
-too little detail to divide the path. For example, suppose a matching
-combinational calculation takes longer by itself than one target cycle.
-The following numbers are illustrative.
+If a single calculation already exceeds the cycle budget, look for a
+legal split inside it. For example, an isolated function with a matching
+slow path could give this guidance.
 
 ```text
-Your clock allows 10 ns per cycle.
-The calculation alone took about 12 ns between test registers.
-
-The reported path crosses this calculation.
-Try splitting the calculation internally. Adding another register
-at its output would still leave that calculation in a single cycle.
+Clock budget: 10.000 ns
+Measured in isolation: 12.000 ns through calculate at filter.py:60
+Suggested cut: inside calculate after the multiply at filter.py:65
+  * An output register would leave the whole calculation in one cycle.
 ```
 
-Show this hint only for the same implementation and relevant input-to-output
-span, with the test register overhead accounted for and a legal internal cut.
-If an isolated block fits but the integrated path misses, use the graph to
-locate operations sharing the cycle before and after the block. If the
-compiler can show a long chain of such operations, point to the boundary
-where the designer could separate them. A short isolated delay by itself
-does not identify the cause of a miss.
+Match the part or model, function variant, widths, existing cuts and
+relevant ports or internal stage. A standalone worst path may use different
+ports. Give the source of each number in JSON, including cached measurements
+and composed estimates. Use combinational components when available and
+charge launch and setup once per predicted stage. Never subtract a standalone
+delay from a whole-design delay to infer the rest of the path. Omit stage
+numbers when the model cannot price the proposed split.
 
-Use component delays already collected by the ordinary sweep to estimate
-the relative cost of operations on a candidate route. Sum compatible
-non-overlapping spans in series. Follow the latest arrival at a join.
-Keep estimates distinct from tool measurements. Never subtract a standalone
-worst delay from the top's delay to infer the time outside a region. The
-two paths may use different ports, registers or logic.
+### Find candidates in the circuit graph
 
-For instance, the automatic execute trial's isolated calculation took
-6.848 ns between test registers. The top path only matched the enclosing
-unit. Leave that number in the component report. Its 1 ns test constraint
-and the planner's soft ceiling give the designer no reason to change the
-execute depth. A `--comb` run honors fixed latencies and skips timing-driven
-pipelining. Use whatever evidence exists for that run without launching
-additional synthesis. [Scoped measurements](SYN_DESIGN.md#measurements-and-estimates)
+Generate suggestions from the same graph and timing information used for
+automatic pipelining. The report should be able to propose a cut even when
+the user has yet to choose one.
+
+1. **Locate the interval.** Resolve launch, capture and any intermediate
+   matches in the measured configuration. Use `AUTO_PIPELINE.GET_PIPELINE_MAP`
+   and register lifetimes to identify existing stages. Follow
+   `Logic.wire_drives` from the launch and `wire_driven_by` from the capture
+   through connected instance ports. Intersect the reachable logic within
+   the cycle. Include select, enable and ready paths. Stop at state, memory
+   and clock boundaries. A name match to an enclosing instance is only a
+   starting point. [Pipeline stages](AUTO_PIPELINE_DESIGN.md#3-pipeline-stages-and-register-lifetimes)
+2. **Find places to split the work.** Within eligible subtrees reuse
+   `SWEEP.BUILD_SLICE_LANDSCAPE` and `PLAN_PIPELINE_PLACEMENTS` for legal
+   operation outputs, internal splits and groups of parallel cuts. Match
+   the proposed placements back to the interval and source expressions.
+   The planner's zero-cut delay map describes possible placements. The
+   measured stage map establishes which registers already exist. Respect
+   fixed placements, latency limits and `AUTO_PIPELINE.ADDED_LATENCY_BLOCKER`.
+   [Placement candidates](SWEEP_DESIGN.md#landscape-segments-and-typed-candidates)
+3. **Estimate each candidate.** Reuse the planner's calibrated component
+   delays and `PREDICTED_STAGE_NS` for the eligible subtree. Include logic
+   sharing the affected cycles outside it when estimating the whole path.
+   Sum non-overlapping serial delays and propagate the latest arrival at
+   each join. Check parallel paths and operands that must stay aligned.
+   An apparent halfway point on one route can leave another route intact.
+4. **Rank and explain.** Prefer a split predicted to meet the target
+   with the fewest added cycles, then the lowest worst stage delay. If no
+   candidate meets the goal, explain the remaining bottleneck. Show the
+   source value to register, related values that need matching delay, and
+   whether an existing automatic region can place the cut. A prediction
+   is a reason to try a placement. The next synthesis measures its effect.
+5. **Handle gaps explicitly.** If the backend gives only endpoints, the
+   graph can identify candidate routes. Label inferred operations and
+   estimates. Recommend a cut common to the plausible routes when possible.
+   If they disagree, show the competing branches and the source location
+   where they diverge. Opaque logic or a missing delay is unknown cost.
+   Use existing evidence in `--comb` builds as well as ordinary sweeps.
+   [Scoped measurements](SYN_DESIGN.md#measurements-and-estimates)
+
+### Handle state and bypasses
+
+Stateful logic can require a design change that the automatic planner cannot
+make. A manual suggestion should identify the dependency and the behavior
+the designer must preserve. In the Arty trial, the request could see both the
+saved result and the current calculation. If the compiler confirms both
+routes, it could suggest using the existing register.
+
+```text
+Suggested cut: feed the memory request from the saved result
+  * Select: include/pypeline/riscv/fsm_core.py:270
+  * Request: include/pypeline/riscv/fsm_core.py:284
+  * The current result can bypass the register and reach the RAM enable.
+  * Issue the request when the saved address and controls are valid.
+```
+
+Check both inputs of the selector and the saved value's driver. The timing
+report shows one route. The other needs graph evidence. Distinguish a
+possible connection from a transfer that occurs in a particular state.
+For feedback, handshake and memory control paths, explain any necessary
+protocol change or unresolved dependency. A cut that changes when state
+updates needs the designer's review.
+
+### Show existing register boundaries
+
+The automatic execute trial illustrates when further pipelining has little
+support from the reported path.
+
+```text
+Execute unit: 1 cycle
+  Input --> Calculation --> [Result register] --> Output
+  * Input registers: 0
+  * Internal registers added by the compiler: 0
+  * Output registers: 1
+
+Slowest path: instruction memory output register to data memory enable
+  * Two cells match the execute unit's name.
+  * Neither identifies a step inside the calculation.
+Where to look next:
+  * Trace the memory enable before increasing the calculation's depth.
+```
+
+Two LUT6 cells and two nets matched the wrapper. No step matched its
+`func_stream` child. The isolated calculation took 6.848 ns between test
+registers. Keep that result in its own report since the top path does not
+establish a connection to that calculation.
+
+Use the timing parameters in `AUTO_PIPELINE.CAPTURE_CONCRETE_PIPELINE`
+for compiler I/O registers. Associate explicit `Reg[T]`s introduced by
+`make_auto_pipeline_with_io_regs` with their region at elaboration.
+Count each serial boundary once. The forward latency excludes protocol
+stalls. [Boundary registers](pypeline_guide.md#boundary-registers-around-an-auto_pipelined-call)
 
 ## What the saved builds establish
 
@@ -333,18 +355,55 @@ The pico-ice staged example uses Open Tools input manifest
 `24d3826dc71e1eb0`. That history has a null input signature, so a prototype
 needs to verify artifact identity separately.
 
-For a general solution use the compiler's emitted identifiers and matching
-timing variant, including escaped names. Reuse the hierarchy walk in
-`SYN.PATH_CELLS_BY_MAIN` where applicable. Keep the deepest confirmed ancestor
-and the unmatched suffix. A MAIN fallback for sweep ownership cannot establish
-the source of a register. Preserve all origins of merged logic and distinguish
-a generated source from the user's instantiation. If hierarchy disappears,
-try explicit aliases or connectivity in a matching saved netlist. Stop at the
-last supported fact. Never infer a source statement from a suggestive LUT
-name, or order a set of resources alphabetically to reconstruct a path.
-[Imported helper attribution](issues_inventory.md#issue-389)
+## Share timing evidence with the compiler
 
-## Proposed SYN.py contract
+Resolve each path once against the design that produced it. Give internal
+timing passes and report writers access to the same instance matches, graph
+boundaries, alternative origins and reasons for uncertainty. This lets an
+improvement to flattened endpoint recovery benefit both. Keep the decision
+to change a placement in the sweep. A report can suggest a manual change
+that would require the designer to adjust an interface.
+
+- Reuse the emitted names, instance labels and call sites behind
+  `SYN.WRITE_NAME_INDEX_LOG`. Use the measured timing variant and preserve
+  escaped names. Extend the walk in `SYN.PATH_CELLS_BY_MAIN` to retain the
+  deepest confirmed ancestor and unmatched suffix. Preserve multiple origins
+  when synthesis merges logic. [Name index](SYN_DESIGN.md#build-output-name_indexlog)
+- Use `SWEEP.PATH_MAIN_ROLES` to distinguish endpoint owners from other
+  MAINs along a path when available. Its through-path classification says
+  nothing about clock domains. Keep the signal's clock identity separately.
+  Treat `RANK_PATH_FUNC_CANDIDATES` substring matches as possible origins.
+  A sweep fallback that implicates a whole MAIN cannot identify a register.
+  [Imported helper attribution](issues_inventory.md#issue-389)
+- Share the verified netlist alias lookup currently in
+  `AUTO_FSM._mapped_endpoint_aliases` through a public backend helper.
+  Retain the digest check and all candidate names. Let AUTO_FSM add its
+  knowledge of states and writers. Use
+  `AUTO_MULTI_CYCLE.AUTO_MULTI_CYCLE_GROUP_FOR_PATH_REPORT` for existing
+  multi-cycle constraints, including its endpoint pin checks.
+- Keep evidence collection independent of console settings. Exercise existing
+  sweep choices when sharing the lookup. If better source matches would
+  change automatic placement, evaluate those changes against the current
+  planner before using them to drive decisions.
+
+### Backend scope
+
+Start with the built-in device models, Vivado and as much of Open Tools as
+the reports support. Quartus is a bonus.
+
+| Backend | Evidence to use first | Limits to make visible |
+|---|---|---|
+| Device models | Read the ordered `critical_path` arcs, pins, loads and delays from the existing `*_timing.json`. Use its port names and mapped netlist for flattened designs. | The current sky130 flow reports one timing group. Map it to a design clock only when unambiguous. An input port can start the path. |
+| Vivado | Use ordered `path_elements` on detailed paths, clock groups, requirements, slack, endpoint pins and primitive types. | Compact queries can lack intermediate steps. Use the labeled data breakdown for logic and routing. |
+| Open Tools | Extend `OPEN_TOOLS.PathReport` to keep nextpnr source, sink, net and delay rows in order alongside the existing first and last net names. Keep the tool clock and its alias. | Packed cell names can hide the register. Older tables may supply only part of the path. Distinguish clock paths from cross-domain sections. |
+| Quartus | Start with `QUARTUS.PathReport` clock, slack and endpoint names. Retain raw node names alongside normalized names. | The current parser rejects differing launch and latch clocks. The resource set gives no path order. |
+
+The device model's existing `*_timing.json` is an input to the common
+report. Keep the new `.timing.json` at a distinct path. Read the same
+structured evidence on fresh builds and cache hits.
+[Device model timing](DEVICE_MODELS_DESIGN.md#2-how-it-works)
+
+### Proposed SYN.py contract
 
 Keep the existing synthesis entry points and the clock-worst
 `ParsedTimingReport.path_reports` contract. Let backends supply optional
@@ -356,10 +415,12 @@ distinction. [Current backend contract](SYN_DESIGN.md#3-the-backend-contract)
 |---|---|---|
 | Timing | Existing delay, group, period, requirement, slack and data delay | Keep tool values and mark derived values. Preserve raw requirement and cycle count for multi-cycle paths alongside per-cycle delay. |
 | Endpoints | Raw cell, pin, port, net, cell type and available aliases on each side | Identify the kind explicitly. A net-only endpoint stays a net. Allow just one known side. |
-| Ordered steps | Vivado `path_elements`, optional nextpnr table rows | Keep phase, resource, cell or net, edge, increment and arrival where present. Retain unordered resources independently. |
+| Ordered steps | Backend arcs or path table rows | Keep phase, resource, cell or net, edge, increment and arrival where present. Retain unordered resources independently. |
 | Delay components | Tool breakdown or DEVICE_MODELS clock-to-Q, combinational and setup components | Preserve the backend's definitions. Missing components stay unknown. |
 | Context | Query scope, coverage, tool, part, mode, signatures, log and relative evidence location | Distinguish unavailable, truncated, parse error and a successful empty query. |
 | Attribution | Compiler-side instance, source span, register or region, matching method and alternatives | Record evidence per claim. A known pin can coexist with an unresolved source. |
+| Function delays | Ordered steps linked to a specific instance | Keep unassigned delay and distinguish measured steps from graph estimates. |
+| Suggested cuts | Source location, affected values, added cycles, predicted stage delays, constraints and assumptions | Label design changes needing manual review. Leave unknown costs unset. |
 
 In this proposed JSON fragment the compact query gives a pin and no ordered
 steps. The reader can distinguish this from a failed parse.
@@ -368,6 +429,9 @@ steps. The reader can distinguish this from a failed parse.
 {
   "schema_version": 1,
   "clock": "clk_100p0",
+  "launch_clock": "clk_100p0",
+  "capture_clock": "clk_100p0",
+  "check": "setup",
   "scope": "failing",
   "slack_ns": -1.994,
   "capture": {
@@ -376,7 +440,7 @@ steps. The reader can distinguish this from a failed parse.
     "pin": "ENARDEN",
     "pin_role": "port_a_enable",
     "source_match": "ancestor",
-    "call_site": "fsm_core.py:293"
+    "call_site": {"file": "include/pypeline/riscv/fsm_core.py", "line": 293}
   },
   "steps": null,
   "unavailable": {"steps": "compact_query"}
@@ -397,10 +461,6 @@ steps. The reader can distinguish this from a failed parse.
   For Vivado, parse the labeled data breakdown directly. The compact parser
   assigns total data delay to `logic_delay`, so that field alone cannot
   establish a logic/routing split.
-- In `OPEN_TOOLS.PathReport`, optionally retain the ordered table and actual
-  cell pins alongside the current net fields. Preserve the tool clock and the
-  compiler clock alias. Accept older layouts with partial evidence. A PyRTL
-  result with only Fmax can still show frequency and derived period.
 - Preserve available evidence when optional parsing fails. Include the reason
   and a relative link to the original log. Reject stale or ambiguous joins.
   Let the existing backend decide whether a base timing result is valid.
@@ -409,9 +469,11 @@ steps. The reader can distinguish this from a failed parse.
 
 1. **Prototype against saved reports.** A temporary program outside the
    repository can exercise the source lookup and text layout. Check the
-   Arty carry span and RAM enable, the ambiguous pico-ice name, an isolated
-   measurement and a frequency-only result. Use a small design with repeated
-   instances to check that the output also works outside the CPU examples.
+   Arty subtraction and RAM enable, the ambiguous pico-ice name, a device
+   model's ordered arcs, an isolated measurement and a frequency-only result.
+   Use a small design with repeated instances to verify call-site attribution.
+   Open a console link in VS Code from a build launched outside the source
+   directory, including a path with spaces.
    Move the useful logic into the compiler and retire the standalone program.
 2. **Emit one report per synthesis result.** Put shared normalization and
    output in `SYN.py`. Cover whole designs through `RUN_MULTIMAIN_SYN` and
@@ -435,9 +497,15 @@ steps. The reader can distinguish this from a failed parse.
    exit. Label provisional results and characterizations. Preserve the
    original timing verdict, sweep choices and fast up-to-date check.
    [Sweep history](SWEEP_DESIGN.md#plan)
-5. **Add design guidance where the evidence supports it.** Start with pin
-   explanations and known register boundaries. Check the graph inference
-   on both the live and held memory request designs. The held-only version
+5. **Check the clock assignments.** Extend the existing Open Tools and
+   Vivado multi-clock cases with a pass and a miss in one run, a renamed
+   clock net, distinct clocks at equal frequency and a FIFO path. Use the
+   two-goal case to verify per-instance depth. Check a missing clock result
+   and a timed multi-cycle path. [Multi-clock coverage](pypeline_TESTS.md#multi-clock-coverage)
+6. **Validate the suggestions.** Use a chain of two functions and a parallel
+   branch to check the proposed cut, alignment and predicted delays. Build
+   the proposed variant to see whether it divides the intended path. Check
+   both the live and held memory request designs. The held-only version
    should receive no bypass hint. Verify that a wrapper match alone cannot
    trigger advice to deepen a calculation. Measure reporting time, output
    size and peak memory on a large build against the existing build, using
