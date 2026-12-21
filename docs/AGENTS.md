@@ -1,0 +1,113 @@
+# AGENTS.md: docs, reviews and issues
+
+Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews and the
+[issues inventory](issues_inventory.md).
+
+## Documentation
+
+- **Every source change updates its docs:** every design doc describing the changed code,
+  and the user docs, including the top-level [`README.md`](../README.md) (with its
+  Pypeline-versus-PipelineC feature table) and [`docs/README.md`](README.md) when a
+  user-visible feature is added, removed or limited. Those two name features and link to
+  their guides: a new option or variant of a listed feature changes its guide, not them.
+- **Fix every occurrence:** for a changed flag, configuration variable, output path or
+  function name, grep all of `docs/` and `README.md`, tables included. Rewrite only what
+  the change makes false or incomplete: a command that still works keeps its one
+  spelling.
+- **Audience separation:** the user guides (`README.md`, `docs/README.md`,
+  `docs/pypeline_guide.md`) are for people who use `pypelinec`, not for compiler
+  contributors, and cover workflows, CLI usage and behavior in plain terms.
+  Implementation details and internal data structures belong in the module's
+  `*_DESIGN.md`, test coverage in `docs/pypeline_TESTS.md`, and PipelineC equivalents in
+  `docs/pipelinec_to_pypeline.md`.
+- **Only planning docs link to planning docs:** a `docs/*_planning.md` file or gap
+  analysis is a work plan, deleted when its work is done. Guides, READMEs, design docs,
+  the issues inventory and comments in library, example and test code state what they
+  need, or link to a guide or design doc that does.
+- **Say a function use instantiates a module:** an unconditional use of a hardware
+  function builds one instance of it, and a use under an `if` clock-enables that instance
+  for the cycles the condition holds
+  ([Calling Functions](pypeline_guide.md#calling-functions)). Write that in docs and
+  comments, never that code "calls a module" or "calls a unit"; "call" names only the
+  Python syntax (a call site).
+- **Reference, not a logbook:** docs describe the code now, in the present tense, with no
+  dated entries, "recently added", "now supports" or session write-ups. A reason worth
+  keeping goes in the file's `## History` section, under the entry owning the topic
+  ([conventions](pypeline_DESIGN.md#documentation-conventions)).
+- **Edit in place:** change the section that covers the subject; never append summary
+  paragraphs or trailing notes. Other docs link to that section rather than restate what
+  grows with the work (the cores a top accepts, a plan's status), so the next change
+  edits one place.
+- **Finished plan items leave the plan:** when you complete a plan's to-do list, delete
+  the done items (or the section) and every status line or link saying work waits on
+  them; don't rewrite them as a description of the new code, and don't name measurements
+  after the work ("with the cleanup"): give their conditions.
+- **Document a limit by the condition the code branches on,** and name every call that
+  condition affects, without "usually" where the code decides.
+- **Check what you write about generated HDL in a generated file,** not in the generator
+  or a plan: the generated VHDL carries an enum as an `unsigned` vector, not a VHDL
+  enumeration type.
+- **Numbers carry their conditions** (tool, part, model version, a commit hash pinning an
+  artifact), not dates. Put each measurement in one doc and link to it. A time taken
+  while other jobs shared the machine is rough: say so, and don't rerun it to sharpen it.
+- **Follow the file's existing shape:** a coverage section in `docs/pypeline_TESTS.md` is
+  a `Test | Category | What it covers` table in the feature's `## ... coverage` section.
+  Per-test timing tables and runner shell loops belong in the report.
+- **Cite other docs by anchor,** in code comments too: `SYN_DESIGN.md#6-caches`, not
+  "section 6".
+- **Every `docs/*_DESIGN.md` has the convention note and a complete `## Table of
+  Contents`;** a new `##` heading needs a TOC line. `inst/doc_links_test.py` checks both,
+  and the links in every Markdown file.
+- **Every Markdown file of 400 or more lines has the same TOC:** readers (an LLM
+  included) read the TOC first and open only the sections they need, so a long guide,
+  review, inventory or README without one can't be used that way. Keep a file in order
+  rather than appending to it, and when one grows past 400 lines, add the TOC in the same
+  change. `doc_links_test` checks every such file under `docs/`, `include/` and `examples/`.
+- **No machine-local absolute paths** in docs or issues. Read every link you add: a
+  malformed one (a space in the URL) is not parsed as a link, so the link test passes it.
+- **Diagrams are generated:** edit the Python source next to an image (such as
+  `docs/images/dev_board.py`) and re-render; never hand-edit the SVG.
+
+## Reviews
+
+- **Keep reviews current.** When a finding is resolved, partly addressed, inaccurate or
+  changed by your work, revise it in place with its recommendations, any summary of it
+  and the matching `*_DESIGN.md` sections; state what remains and the evidence. A
+  revised finding keeps its `(working tree based on <commit>)`, updated to the tree you
+  checked. Keep historical measurements tied to their conditions, and claim only checks
+  you reran.
+- **Add what you learn to the reviews** (`docs/code_reviews/`): what made the code hard
+  to work with and isn't recorded yet (a hidden coupling, a misleading name or comment,
+  state with no owner, a duplicated rule), not what you changed (`git log` has that). Put
+  it in the section that covers it, name the functions and tree (`(working tree based on
+  <commit>)`), give evidence, and label suspicions. Write what stays true after your
+  change: "in `<commit>`, X did Y" about the bug you just fixed is a change record. A bug
+  with a reproducer goes in the issues inventory ([Issues](#issues)), not also in a
+  review.
+
+## Issues
+
+- **Issue or discussion?** An issue is something broken in a real design (wrong hardware,
+  a sim/hardware mismatch, invalid HDL, a crash, a misleading error) or a missing feature
+  that practically blocks designs. Ideas, cosmetics and generated-HDL style go to
+  Discussions, after probing for a real bug inside. Close a C-only issue that Pypeline
+  already solves, saying so. Open-ended discussions stay open.
+- **When you find a bug to address later,** including a form your own change leaves
+  broken, draft a GitHub issue: a title, what happens with a minimal reproducing snippet,
+  the observed effect and any workaround. It names files by repo path only, never a
+  scratch or other machine-local path. File the general case, with its intended
+  behavior ([general case](../AGENTS.md#bugs-find-the-general-case)). If an issue and
+  reproducer already cover the same bug, extend them. Otherwise register a reproducer
+  ([Known-issue reproducers](../src/tests/pypeline_tests/AGENTS.md#known-issue-reproducers))
+  and wait for the human to confirm that the GitHub issue exists and provide its number.
+- **Then add the inventory entry:** `### Issue #<number>` is its heading, and the
+  [priority rules](issues_inventory.md#ranking) place it and its table row. The entry
+  holds the trigger, reproducer and fix plan; the guide gives the workaround and the
+  design doc gives the code rule. Priority decides where an entry appears and can change
+  independently of its links.
+- **Cite known issues by GitHub issue number,** the sole identifier in docs and code
+  comments, linked to the entry's `#issue-<number>` anchor, as in
+  [#82](issues_inventory.md#issue-82). Until the number exists, name the reproducer's
+  registration (`known_issues:<name>`), never a TBD placeholder or anchor; when it
+  arrives, the inventory entry and the registration's comment take it, and other
+  citations switch when next edited.

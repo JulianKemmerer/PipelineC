@@ -22,6 +22,7 @@ from pypeline import (
     Feedback,
     NamedTuple,
     Reg,
+    hs_xfer,
     hw_func,
     make_uint_t,
     struct,
@@ -76,7 +77,7 @@ def make_zero_stuffer(data_t, factor):
         else:
             o.stream_out_if.stream.data = zero
 
-        beat: uint1_t = have & stream_out_if.ready
+        beat: uint1_t = hs_xfer(o.stream_out_if, stream_out_if)
         last_beat: uint1_t = beat & (count == LAST)
         o.stream_in_if.ready = ~have | last_beat
 
@@ -86,7 +87,7 @@ def make_zero_stuffer(data_t, factor):
                 count = 0
             else:
                 count += 1
-        accepted: uint1_t = stream_in_if.stream.valid & o.stream_in_if.ready
+        accepted: uint1_t = hs_xfer(stream_in_if, o.stream_in_if)
         if accepted:
             held = stream_in_if.stream.data
             have = 1

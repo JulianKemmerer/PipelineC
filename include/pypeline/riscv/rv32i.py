@@ -27,6 +27,9 @@ from typing import NamedTuple
 
 from pypeline import *
 
+# A `case` compares with a dotted name such as enc.FUNCT3_SLL. A bare name in a
+# case would capture the value instead, as in Python, so the cases use `enc.`
+# (docs/pypeline_guide.md#match--ifelif-chain).
 from riscv import encoding as enc
 from riscv.encoding import (
     FUNCT3_LB,
@@ -54,10 +57,7 @@ WORD_MASK = 0b1111
 class result_src_t(IntEnum):
     """ResultSrc: which value the write-back stage writes to rd.
 
-    No member may share a name, in any case, with a port of a function that
-    uses it: result_mux's `alu_result` and `read_data` ports would hide
-    members named ALU_RESULT and READ_DATA in the generated VHDL. See
-    docs/issues_inventory.md#issue-358.
+    Members are not named like result_mux's ports (#358).
     """
 
     ALU = 0  # execute's result: arithmetic, LUI and AUIPC
@@ -238,8 +238,11 @@ def execute(
     A branch compares rs1 with rs2 here and returns its target if taken and
     PC + 4 if not, so `pc_src` can select the result for every branch.
 
-    Each instruction has an operator of its own here. The cores call
-    `execute_shared_units`, which computes the same results in fewer cells.
+    Each instruction has an operator of its own here, as the ISA manual lists
+    them: separate adders, comparators and shifters for the register and
+    immediate forms, and a comparator for each branch. No core instantiates it.
+    The cores instantiate `execute_shared_units`, which computes the same results
+    in fewer cells (pypeline_riscv_guide.md#the-datapath).
     """
     result: uint32_t = 0
     # The same register bits read as two's-complement numbers, for SLT,
@@ -331,7 +334,10 @@ def execute(
 
 @hw_func
 def reverse_bits(x: uint32_t) -> uint32_t:
-    """x with its bit order reversed: bit 0 moves to bit 31 and bit 31 to bit 0."""
+    """x with its bit order reversed: bit 0 moves to bit 31 and bit 31 to bit 0.
+
+    The slice x[0:31] would say this, but it builds as x[31:0] (#405).
+    """
     bits: uint1_t[32] = uint_to_array_le(x, 1)
     reversed_bits: uint1_t[32]
     for i in range(32):
@@ -359,7 +365,12 @@ def execute_shared_units(
     and one shifter. Their second operand, SrcB, is rs2 for OP and BRANCH and
     the immediate for the rest. The subtractor's sign answers every less-than,
     signed or unsigned, so only BEQ and BNE compare for equality on their own.
+    A left shift is a right shift of the bit-reversed value, so SLL, SRL and SRA
+    share one shifter: the reversal is wiring, and only its muxes cost cells.
+
     `execute` computes the same results with an operator for each instruction.
+    Sharing the units is the larger of the two cuts that let both multi-cycle
+    cores fit the pico-ice (pypeline_riscv_guide.md#the-datapath).
     """
     result: uint32_t = 0
     imm_bits: uint32_t = imm

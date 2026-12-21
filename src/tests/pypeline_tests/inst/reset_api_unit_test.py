@@ -10,7 +10,7 @@
 - MAIN(reset=, reset_registers=) argument checks, and the reset rules both
   elaboration and native sim use (_resolve_main_reset,
   _global_inst_main_reset);
-- _sanitize_vhdl_name renaming `reset`, which VHDL reads as the RESET port.
+- sanitize_vhdl_name renaming `reset`, which VHDL reads as the RESET port.
 """
 
 import os
@@ -120,10 +120,10 @@ def test_resolve_main_reset():
 
 
 def test_reset_name_renamed():
-    assert pypeline._sanitize_vhdl_name("reset") == "reset_v"
-    assert pypeline._sanitize_vhdl_name("RESET") == "RESET_v"
-    assert pypeline._sanitize_vhdl_name("reset_n") == "reset_n"
-    assert pypeline._sanitize_vhdl_name("rst") == "rst"
+    assert pypeline.sanitize_vhdl_name("reset") == "reset_v"
+    assert pypeline.sanitize_vhdl_name("RESET") == "RESET_v"
+    assert pypeline.sanitize_vhdl_name("reset_n") == "reset_n"
+    assert pypeline.sanitize_vhdl_name("rst") == "rst"
     print("test_reset_name_renamed PASS")
 
 

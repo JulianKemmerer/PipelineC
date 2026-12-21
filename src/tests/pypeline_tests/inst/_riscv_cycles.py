@@ -1,15 +1,18 @@
-"""Instruction timing from docs/cpu_planning.md#where-the-clock-edges-fall."""
+"""Instruction timing from a core's configuration.
+
+See include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations.
+"""
 
 from typing import NamedTuple
 
-# The memory-map adapter answers one cycle after it accepts a request.
-MAP_ANSWER_CYCLES = 1
+# The default memory-map adapter responds one cycle after it accepts a request.
+MAP_RESPONSE_CYCLES = 1
 
 
 class InstructionSchedule(NamedTuple):
     fetch: int
     request: int | None
-    resolve: int
+    completion: int
 
 
 def line_cycles(table, access):
@@ -22,9 +25,9 @@ def line_cycles(table, access):
     if access == "ram":
         return table.memory_cycles
     if access == "device":
-        return table.other_cycles + table.mem_front_bar + MAP_ANSWER_CYCLES
+        return table.other_cycles + table.mem_input_reg + MAP_RESPONSE_CYCLES
     if access == "no_request":
-        return table.other_cycles + table.mem_front_bar
+        return table.other_cycles + table.mem_input_reg
 
 
 def schedule(table, accesses, first_fetch):
@@ -35,26 +38,30 @@ def schedule(table, accesses, first_fetch):
         duration = line_cycles(table, access)
         if table is None:
             request = fetch if access not in (None, "no_request") else None
-            resolve = fetch
+            completion = fetch
             next_fetch = fetch + 1
         else:
             request = None
             if access not in (None, "no_request"):
                 request = (
-                    fetch + table.other_cycles - table.pc_register + table.mem_front_bar
+                    fetch
+                    + table.other_cycles
+                    - table.imem_addr_from_pc_reg
+                    - table.write_back_reg
+                    + table.mem_input_reg
                 )
-            resolve = fetch + duration - table.pc_register
-            next_fetch = resolve + table.pc_register
-        result.append(InstructionSchedule(fetch, request, resolve))
+            completion = fetch + duration - table.imem_addr_from_pc_reg
+            next_fetch = completion + table.imem_addr_from_pc_reg
+        result.append(InstructionSchedule(fetch, request, completion))
         fetch = next_fetch
     return result
 
 
 def execute_reset_cycle(table, load_request):
-    """Reset after the load enters an execute pipeline with at least two bars."""
+    """Reset after the load enters an execute pipeline with at least two registers."""
     latency = table.exe_input_reg + table.exe_latency + table.exe_output_reg
     if latency < 2:
         raise ValueError(
             f"{table.name}: execute reset requires at least two pipeline cycles"
         )
-    return load_request - table.mem_front_bar - latency + 1
+    return load_request - table.mem_input_reg - latency + 1

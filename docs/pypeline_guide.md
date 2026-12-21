@@ -820,6 +820,10 @@ several clock cycles).
 Calling a hardware function from another hardware function **instantiates** it as a
 submodule.
 Each call site in the source corresponds to a distinct hardware instance.
+The docs say it this way: a function use instantiates a module, and a use inside an `if`
+clock-enables that instance for the cycles the condition holds
+([Clock enable via `if` around a call](#clock-enable-via-if-around-a-call)). Nothing is
+called at run time: every instance is built once and is always there.
 
 ```python
 def add(a: uint32_t, b: uint32_t) -> uint32_t:
@@ -1022,19 +1026,19 @@ supplies its type.
 
 ### Tuple and list unpacking
 
-Compile-time values support nested tuple/list unpacking. Hardware expressions support a
-flat tuple or list on each side, including swaps; all right-hand expressions are evaluated
-before any target is written:
+Compile-time values support nested tuple/list unpacking. Hardware expressions support a flat tuple or list on each side, including swaps and
+struct-field or array-element targets; all right-hand expressions are evaluated before any
+target is written:
 
 ```python
 a, b = b, a
 lo, hi = x[7:0], x[15:8]
+o.out_if.stream, o.in_if.ready = in_if.stream, out_if.ready
 ```
 
 For a hardware-valued right side, nested targets, starred targets, and unpacking a
 non-literal tuple/list expression are not supported ([#345](https://github.com/JulianKemmerer/PipelineC/discussions/345)). Assign fields or elements
-explicitly
-in those cases.
+explicitly in those cases.
 
 ---
 
@@ -1918,7 +1922,7 @@ factories. Struct and enum factories return the type itself; they do not need a
 | Stream AUTO_PIPELINE, MCP, AUTO_FSM, and combinational-optimization wrappers | `.in_if_t`, `.out_if_t` and all four directional halves; AUTO_PIPELINE adds `.auto_pipeline`, `.max_in_flight`; automatic MCP adds `.mcp`; AUTO_FSM adds `.fsm` |
 | Stream FIFO and skid buffers, including probed variants | `.stream_if_t`, `.fwd_t`, `.fb_t`; FIFO sizing uses `.depth`, `.capacity_beats`; skid sizing uses `.n_slots`, `.mode`, `.latency`; probed variants add `.tap_name`, `.capacity_beats` |
 | AXIS width converters | Widening: `.narrow_in_if_t`, `.wide_out_if_t`; narrowing: `.wide_in_if_t`, `.narrow_out_if_t`; each interface exposes `.fwd_t` and `.fb_t` |
-| Raw and stream RAM | Element/address/port metadata and timing; raw `.p{i}_in_t`/`.p{i}_out_t`, stream `.p{i}_req_if_t`/`.p{i}_resp_if_t`; `.return_t` is the whole multi-port result |
+| Raw and stream RAM | Element/address/port metadata and timing; raw `.<name>.in_t`/`.<name>.out_t`, stream `.<name>.req_if_t`/`.<name>.resp_if_t` for each port name; `.return_t` is the whole multi-port result |
 | DSP blocks | Payload, arithmetic, and timing metadata described in the DSP guide; `.out_t` is distinct from `.return_t`; FIR core additionally exposes `.accum_t` |
 | `make_fixed_t`, `make_float_t` | The numeric type, including `.as_const`; fixed-point types also expose `.int_bits`, `.frac_bits`, `.signed` |
 | `register_fixed_ops`, `register_float_ops` | One operations object with `.operand_t`, `.add`, `.subtract`, `.multiply`, plus fixed `.negate` or float `.divide`; each operation has its own `.return_t` |
@@ -2656,7 +2660,7 @@ the function.
 |---|---|---|
 | argument `a` | `alu0.a` | your functions |
 | the return value | `alu0.out` | the instance |
-| an [interface port](#bidirectional-ports-interface) `x_if`: a `.fwd_t` or `.fb_t` argument plus the return field of the same name | `alu0.x_if`, one field holding both halves (`.stream` and `.ready` for a stream; a field that is itself an interface holds both of its halves too, `alu0.x_if.wr_req.ready`) | an input port: your functions drive the feedforward half and the instance the reverse half (`.ready`), leaf by leaf through nested interfaces; an output port the other way round |
+| an [interface port](#bidirectional-ports-interface) `x_if`: a `.fwd_t` or `.fb_t` argument plus the return field of the same name | `alu0.x_if`, one field holding both halves (`.stream` and `.ready` for a stream; a field that is itself an interface holds both of its halves too, `alu0.x_if.wr_req_if.ready`) | an input port: your functions drive the feedforward half and the instance the reverse half (`.ready`), leaf by leaf through nested interfaces; an output port the other way round |
 | a plain field of a returned port bundle, such as an `idle` flag next to stream ports | `alu0.idle` | the instance |
 
 A stream module is an instance with its stream ports as fields:
@@ -2751,14 +2755,15 @@ def parser():
 def executor():
     slow: Reg[uint1_t]
     cmds.rd.ready = slow                  # the read end: take a word every other cycle
-    if cmds.rd.stream.valid & slow:
+    if hs_xfer(cmds.rd):
         run(cmds.rd.stream.data)
     slow = ~slow
 ```
 
 A global FIFO is always a valid/ready stream. `T` is the data type, and the FIFO supplies
 the handshake, so each end is a
-[valid/ready stream](#the-stream-interface-validready-handshaking) of `T`. The producer uses
+[valid/ready stream](#the-stream-interface-validready-handshaking) of `T` (so `hs_xfer`,
+`hs_stall`, `hs_waiting`, `hs_idle`, `hs_wave`, and `INTRF_ASSIGN` accept `.wr`/`.rd` ends directly). The producer uses
 the write end `.wr`, and the consumer the read end `.rd`:
 
 | End | It is the FIFO's | The function using it drives | and reads |
@@ -2767,8 +2772,10 @@ the write end `.wr`, and the consumer the read end `.rd`:
 | `cmds.rd` | output port | `.ready` | `.stream` (`.data` and `.valid`) |
 
 An end's halves are the ones a stream module's ports carry: `.stream` is a
-`make_stream_t(T)` value and `.ready` a `uint1_t`. Connecting a stream module's output port
-to the write end therefore takes one assignment in each direction:
+`make_stream_t(T)` value and `.ready` a `uint1_t`. Two `Fifo[T]` ends, or a
+`Wire[stream_if_t]` and a `Fifo[T]` end, connect directly with `INTRF_ASSIGN(dst, src)`;
+connecting an instance call's output port to a FIFO end passes `ready` in and writes
+`.stream`:
 
 ```python
 cmd_if_t = make_stream_interface(cmd_t)
@@ -3086,6 +3093,11 @@ around the call count separately. `func` must be a `@hw_func`. In simulation, `M
 runs `func(x)` delayed by `.latency` cycles, so with `.latency` 0 it behaves as an untagged
 call.
 
+`make_auto_pipeline_with_io_regs(func, has_input_reg, has_output_reg)` builds the tag with an
+optional register before and after the call, and returns a function to call in its
+place. Its `.auto_pipeline` is the tag, whose `.latency` leaves out those two registers.
+It takes the tag's latency arguments and `name=`, described below.
+
 #### Controlling the latency: `latency=`, `start_latency=`, `max_latency=`
 
 By default timing-driven implementation decides how many registers a call site gets,
@@ -3322,8 +3334,8 @@ response `.valid` and data describe the request from `.latency` enabled clocks a
 
 ```python
 addr_t = ram.addr_t
-write_t = ram.p0_in_t
-read_t = ram.p1_in_t
+write_t = ram.w.in_t
+read_t = ram.r.in_t
 
 @hw_func
 def access_ram(write_addr: addr_t, write_data: uint32_t,
@@ -3338,28 +3350,29 @@ def access_ram(write_addr: addr_t, write_data: uint32_t,
     read.addr = read_addr
     read.valid = 1
 
-    return ram(write, read)  # caller uses .p1.valid and .p1.rd_data
+    return ram(w=write, r=read)  # caller uses .r.valid and .r.rd_data
 ```
 
 The stream factory takes the request-forward and response-feedback halves for every
-port. A request transfers on `request.stream.valid & result.*_req_if.ready`; a response
-transfers on `result.*_resp_if.stream.valid & response_ready`:
+port. A request transfers on `hs_xfer(request, result.*_req_if)`
+(`request.stream.valid & result.*_req_if.ready`); a response transfers on
+`hs_xfer(result.*_resp_if.stream, response_ready)`:
 
 ```python
-write_req_fwd_t = stream_ram.p0_req_if_t.fwd_t
-write_resp_fb_t = stream_ram.p0_resp_if_t.fb_t
-read_req_fwd_t = stream_ram.p1_req_if_t.fwd_t
-read_resp_fb_t = stream_ram.p1_resp_if_t.fb_t
+write_req_fwd_t = stream_ram.w.req_if_t.fwd_t
+write_resp_fb_t = stream_ram.w.resp_if_t.fb_t
+read_req_fwd_t = stream_ram.r.req_if_t.fwd_t
+read_resp_fb_t = stream_ram.r.resp_if_t.fb_t
 
 @hw_func
-def access_stream_ram(write_req: write_req_fwd_t, write_response_ready: uint1_t,
-                      read_req: read_req_fwd_t, read_response_ready: uint1_t
+def access_stream_ram(w_req_if: write_req_fwd_t, w_response_ready: uint1_t,
+                      r_req_if: read_req_fwd_t, r_response_ready: uint1_t
                       ) -> stream_ram.return_t:
     return stream_ram(
-        write_req,
-        write_resp_fb_t(ready=write_response_ready),
-        read_req,
-        read_resp_fb_t(ready=read_response_ready),
+        w_req_if,
+        write_resp_fb_t(ready=w_response_ready),
+        r_req_if,
+        read_resp_fb_t(ready=r_response_ready),
     )
 ```
 
@@ -3789,13 +3802,17 @@ bus_if_t.fb_t      # reverse half: {credit, halt}, with the Feedback fields' inn
 bus_if_t.stream_t  # stream-shaped interfaces only: the plain {data, valid} (else None)
 ```
 
-Messages and generated VHDL name the halves `bus_if_fwd_t` and `bus_if_fb_t`. Write
-`bus_if_t.fwd_t` at each use instead of binding it to a shorter name: an alias looks like
-a plain struct, to readers and to the compiler, and loses the pairing.
+Messages and generated VHDL name the halves `bus_if_fwd_t` and `bus_if_fb_t`. An alias
+of a half (`bus_fwd_t = bus_if_t.fwd_t`, or a factory's `.in_fwd_t`) is the same type:
+it pairs as a port, and is
+[refused where a half is](#where-fwd_tfb_t-may-appear--and-where-it-may-not).
 
 **Naming convention.** An interface type ends in `_if_t` (`bus_if_t`), and a port, the
 argument or field holding one of its halves, ends in `_if` (`x_if`, `stream_in_if`). A
-lint warns about a paired port whose name doesn't end in `_if`.
+lint warns about a name holding an interface or one of its halves (in an array of any
+depth too) that doesn't end in `_if`: a `@hw_func` argument, a `@struct` field, an
+`@interface` field, an interface function's parameter and a global `Wire`, `Input` or
+`Output` (when the design is elaborated; native simulation doesn't check globals).
 
 ### Ports: two halves under one name
 
@@ -3821,7 +3838,9 @@ def x_to_y(x_if: bus_if_t.fwd_t, y_if: bus_if_t.fb_t) -> x_to_y_t:
 ```
 
 Declaring only one half of a port is an `InterfacePortError` when the function is
-decorated, since a lone half would be wired wrong without notice. A port with no reverse
+decorated, since a lone half would be wired wrong without notice. So are an argument and a
+return field of one name that aren't the two halves of one interface with the same array
+dimensions. A port with no reverse
 direction at all is a plain [valid-only stream](#streams-stream_t) (`make_stream_t`,
 `make_axis_t`), not the `.fwd_t` of an interface with its `.fb_t` left out.
 
@@ -3865,10 +3884,26 @@ def relay(
     stream_in_if: uint32_stream_if_t.fwd_t, stream_out_if: uint32_stream_if_t.fb_t
 ) -> relay_t:
     o: relay_t
-    o.stream_out_if = stream_in_if               # data and valid downstream
-    o.stream_in_if.ready = stream_out_if.ready   # backpressure upstream
+    INTRF_ASSIGN(o.stream_out_if, stream_in_if)   # forward stream + reverse ready
     return o
 ```
+
+When connecting modules, prefer writing an
+[interface function](#interface-functions-write-feedforward-get-the-reverse-wired)
+annotated with whole `@interface` types whenever possible, so reverse wiring is generated
+automatically without manual feedback plumbing. When writing explicit port-half or global
+`Wire`/`Fifo` connections instead, prefer `INTRF_ASSIGN(dst, src)` over manual field assignments
+or tuple unpacking (`o.out_if.stream, o.in_if.ready = in_if.stream, out_if.ready`), falling
+back to tuple unpacking only when `INTRF_ASSIGN` cannot connect separate interfaces or fields.
+
+Built-in handshake and interface helpers work across single wires, `Fifo[T]` ends,
+split stream+ready variables, paired port halves (`o.X_if, X_if` or shorter `o, X_if`), and raw 1-bit pairs:
+
+- `hs_xfer(...)` (`valid & ready`), `hs_stall(...)` (`valid & ~ready`),
+  `hs_waiting(...)` (`~valid & ready`), `hs_idle(...)` (`~valid & ~ready`)
+- `hs_wave(prefix, ...)` records `<prefix>_valid` and `<prefix>_ready` waveforms in native simulation
+- `INTRF_ASSIGN(dst, src)` connects any `@interface` (including nested interfaces, array elements,
+  `Wire[if_t]`, `Fifo[T]` ends, and forward-only interfaces) forward `src -> dst` and feedback `dst -> src`
 
 The reverse channel can be wider than a ready bit: `make_stream_interface(data_t,
 feedback_t=...)` carries a credit count or a struct of flags. Every streaming block in the
@@ -3920,7 +3955,10 @@ hand-written module          two_series (interface func)
 
 - **Plain values pass through:** non-interface arguments and fields (configuration, keys,
   flags) are ordinary wires and may fan out, and statements that touch no interface are
-  kept as written.
+  kept as written. A plain value used before the call that produces it isn't fed back
+  yet ([#454](issues_inventory.md#issue-454)): the generated function
+  reads it before it exists. Make it a port instead, an `@interface` whose one field is
+  a plain stream, such as `stream: make_stream_t(T)`.
 - **Several output ports:** return an `@interface` bundle whose fields are interfaces
   (plain fields may be mixed in, and every field must be assigned). A bare interface
   return is one port named `out_port`.
@@ -3990,8 +4028,12 @@ def gate(
 
 So not as a local variable (annotated or not), a `Feedback[T]`, a `Reg[T]`, a global
 `Wire[T]`/`Input[T]`/`Output[T]`, or the return value of a plain Python function: each of
-these is an `ElaborationError`. Carry the value as a `.stream_t` (or a `uint1_t` for a
-lone ready or valid) and wrap it at the port:
+these is an `ElaborationError`, for an array of halves of any depth and for an alias of a
+half (a factory's `.in_fwd_t`) too. A copy of a port's half, `x = stream_in_if` or
+`x = inst.out_if`, is such a local: copy its `.stream` or `.ready` instead. So is a call
+that returns a bare half (`-> some_if_t.fwd_t`) bound to a name: return the half as a field
+of a struct instead, or pass the call straight to a port. Carry the value
+as a `.stream_t` (or a `uint1_t` for a lone ready or valid) and wrap it at the port:
 
 ```python
 # Wrong -- ElaborationError
@@ -4025,12 +4067,12 @@ def drive_ready():
     encrypt_pipeline_in_if.ready = ...    # written by another
 ```
 
-An array of an interface works the same way: `chans: Wire[chan_if_t[2]]` is two such
-wires, `chans[0].stream` and `chans[0].ready` and so on, at any number of dimensions.
+An array of an interface works the same way: `chans_if: Wire[chan_if_t[2]]` is two such
+wires, `chans_if[0].stream` and `chans_if[0].ready` and so on, at any number of dimensions.
 So does an interface whose fields are interfaces: each nested field holds both of its
-halves. With `bus_if_t` holding `wr_req: req_if_t` and `chans: req_if_t[2]`, a
-`bus: Wire[bus_if_t]` has `bus.wr_req.stream`, `bus.wr_req.ready`, `bus.chans[1].ready`
-and so on, and each can have its own writer.
+halves. With `bus_if_t` holding `wr_req_if: req_if_t` and `chans_if: req_if_t[2]`, a
+`bus_if: Wire[bus_if_t]` has `bus_if.wr_req_if.stream`, `bus_if.wr_req_if.ready`,
+`bus_if.chans_if[1].ready` and so on, and each can have its own writer.
 
 ### Array ports: fan-out
 
@@ -4060,6 +4102,22 @@ Array ports are for outputs; an array input port is an error.
   interface handed to two calls.
 - **Plain stream to port half and back:** `o.axis_out_if.stream = value`,
   `value = axis_in_if.stream`.
+- **A ready only where it is honored:** a module that accepts every input takes a plain
+  [`stream_t`](#streams-stream_t), and one that can't hold an output until it is taken
+  returns one. Give a port a ready only when the module waits on it.
+- **Gate the valid bit, not the data:** drive `.data` every cycle and compute the valid
+  bit as its own local. A reader ignores the data while valid is 0, so an `if` around the
+  data only adds a mux on every data bit:
+
+  ```python
+  sending = (state == SEND) & ~waiting   # the valid bit, computed apart
+  req.data.addr = next_addr              # data every cycle
+  req.valid = sending
+  ```
+
+- **Handshake conditions on the ports:** write a transfer as
+  `hs_xfer(o, req_if)` or `hs_xfer(o.req_if, req_if)` (`o.req_if.stream.valid & req_if.ready`),
+  naming the interface rather than a local copy of the valid bit.
 
 ---
 
@@ -4421,36 +4479,52 @@ from pypeline import uint32_t, MAIN
 from ram import make_ram
 
 ram = make_ram(uint32_t, 1024, ports=("w", "r"), read_latency=1)
-ram_wr_t = ram.p0_in_t
-ram_rd_t = ram.p1_in_t
+ram_wr_t = ram.w.in_t
+ram_rd_t = ram.r.in_t
 
 @MAIN
-def memory(wr: ram_wr_t, rd: ram_rd_t) -> ram.return_t:
-    return ram(wr, rd)
+def memory(w: ram_wr_t, r: ram_rd_t) -> ram.return_t:
+    return ram(w, r)
 ```
 
-Inside a design, pass one struct per port and read the output struct per port:
+Inside a design, pass one struct per named role and read the output struct by role:
 
 ```python
-o = ram(ram.p0_in_t(addr=wa, wr_data=wd, wr_en=we, valid=1),
-        ram.p1_in_t(addr=ra, valid=1))
-x = o.p1.rd_data      # answers the request made ram.latency clocks earlier
+o = ram(w=ram.w.in_t(addr=wa, wr_data=wd, wr_en=we, valid=1),
+        r=ram.r.in_t(addr=ra, valid=1))
+x = o.r.rd_data      # the response to the request made ram.latency clocks earlier
 ```
 
 ### Ports
 
 `make_ram(elem_t, size, ports=("rw",), read_latency=1, in_regs=0, out_regs=0, init=None,
-byte_write_enables=False)` returns `ram`, with its complete return type at `ram.return_t`. `ram` takes one struct argument per
-entry of `ports` (`p0`, `p1`, ...) and returns `ram_out_t`, which has one field per port.
+byte_write_enables=False)` returns `ram`, with its complete return type at `ram.return_t`.
+`ports` can be a mapping from role names to kinds, or a sequence of kinds. A mapping keeps
+each named role separate, even when two roles have the same kind. A sequence groups repeated
+kinds into arrays; `ports=("r", "r", "w")` takes `r: ram.r.in_t[2]` and `w: ram.w.in_t`,
+then returns `.r[0]`, `.r[1]`, and `.w`. Array lane order follows the occurrence order of that
+kind in the sequence. The underlying physical port order remains the sequence order.
+For example, with `ports=("r", "w", "r")`, pass `ram(r=[a, b], w=write)`. The first
+and last physical ports return `out.r[0]` and `out.r[1]`. The descriptor `ram.r`
+gives the element types and `ram.r.count` gives the number of lanes.
 
-| Port kind | Input: `ram.p{i}_in_t` | Output: `ram_out_t.p{i}` (`ram.p{i}_out_t`) |
+A role name is an ASCII Python identifier starting with a letter. The factory rejects
+two roles that become one VHDL name, since VHDL ignores case and Pypeline collapses
+repeated underscores, drops trailing underscores and adds `_v` to reserved words: `report`
+works as a role, but `report` and `report_v` cannot share a RAM. It also rejects a role
+named like a factory attribute (`latency`, `ports`, ...) or a name in the generated VHDL
+(`clk`, `ram_mem`, ...).
+
+| Port kind | Input: `ram.<name>.in_t` | Output: `ram_out_t.<name>` (`ram.<name>.out_t`) |
 |---|---|---|
 | `"rw"` | `addr`, `wr_data`, `wr_en`, `valid` | `addr`, `wr_data`, `wr_en`, `valid`, `rd_data` |
 | `"w"` | `addr`, `wr_data`, `wr_en`, `valid` | `addr`, `wr_data`, `wr_en`, `valid` |
 | `"r"` | `addr`, `valid` | `addr`, `valid`, `rd_data` |
 
-`("rw",)` is a single-port RAM, `("w", "r")` a simple dual-port RAM, `("rw", "rw")` a true
-dual-port RAM, and `("r", "r", "w")` a register file.
+`ports=("rw",)` is a single-port RAM whose field is `.rw`. `ports=("w", "r")` gives
+`.w` and `.r`. `ports=("rw", "rw")` groups the two read/write ports as `.rw[0]` and
+`.rw[1]`. For separate roles, use `ports={"rs1": "r", "rs2": "r", "rd": "w"}`; the
+result fields are `.rs1`, `.rs2`, and `.rd`.
 
 - `addr` is `ram.addr_t`, a `uintN_t` just wide enough for `size`.
 - A write happens when `wr_en & valid`.
@@ -4458,7 +4532,7 @@ dual-port RAM, and `("r", "r", "w")` a register file.
   it arrives on the same clock as that request's `rd_data`. Use these instead of delaying
   your own copies. Fields you don't use cost nothing after synthesis.
 - Constructing a port struct needs every field, as for any `@struct`. If you build one field
-  by field instead (`req: ram.p0_in_t`, then `req.addr = ...`), set `valid`: an unassigned
+  by field instead (`req: ram.w.in_t`, then `req.addr = ...`), set `valid`: an unassigned
   field is zero, so that port would neither write nor mark its output valid.
 
 ### Latency: `read_latency`, `in_regs`, `out_regs`
@@ -4475,10 +4549,10 @@ function is declared [`@pipeline_latency(ram.latency)`](#fixed-user-pipelines). 
 means for your code:
 
 - **Pure caller** (no `Reg`/`Feedback`): the compiler delays your other signals to meet the
-  RAM's outputs. With `o = ram(...)`, `o.p0.rd_data + x` adds the `x` from `ram.latency`
+  RAM's outputs. With `o = ram(...)`, `o.rw.rd_data + x` adds the `x` from `ram.latency`
   clocks ago.
 - **Stateful caller**: you get the RAM's physical outputs in the current clock. `rd_data`
-  answers the request made `ram.latency` clocks earlier, and the piped-through `addr`/`valid`
+  responds to the request made `ram.latency` clocks earlier, and the piped-through `addr`/`valid`
   fields tell you which request that was.
 
 The caller's clock enable gates the whole RAM, writes included: `if en:` around the call
@@ -4490,8 +4564,9 @@ holds it. There is no per-port read enable. For a port that must stall on its ow
 - **Read-first.** A read sees the memory as it was at the start of the cycle. A write and a
   read of the same address on the same edge, from one port or two, read the old value.
 - **Write collisions.** When several ports write the same address in one cycle, the
-  highest-numbered port wins (bit by bit, with byte write enables). Vendor block RAM leaves
-  this undefined, so don't rely on it in hardware.
+  highest physical port index in declaration order wins (bit by bit, with byte write enables).
+  For repeated shorthand kinds, logical array order is separate from physical order.
+  Vendor block RAM leaves this undefined, so don't rely on it in hardware.
 - **Out-of-range addresses.** If `size` is not a power of two, an `addr` value can exceed
   `size - 1`. Simulation wraps it modulo `size`. Hardware behaviour is undefined.
 - **Byte write enables.** `byte_write_enables=True` makes `wr_en` a `uint1_t[N // 8]` for a
@@ -4541,18 +4616,26 @@ from stream.stream_ram import make_stream_ram
 sram = make_stream_ram(uint32_t, 1024, ports=("w", "r"), read_latency=1)
 
 @MAIN
-def memory(p0_req_if: sram.p0_req_if_t.fwd_t, p0_resp_if: sram.p0_resp_if_t.fb_t,
-           p1_req_if: sram.p1_req_if_t.fwd_t, p1_resp_if: sram.p1_resp_if_t.fb_t) -> sram.return_t:
-    return sram(p0_req_if, p0_resp_if, p1_req_if, p1_resp_if)
+def memory(w_req_if: sram.w.req_if_t.fwd_t, w_resp_if: sram.w.resp_if_t.fb_t,
+           r_req_if: sram.r.req_if_t.fwd_t, r_resp_if: sram.r.resp_if_t.fb_t) -> sram.return_t:
+    return sram(w_req_if, w_resp_if, r_req_if, r_resp_if)
 ```
 
 `make_stream_ram` takes the same arguments and has the same memory semantics as `make_ram`.
-Each port `i` gets a request stream `p{i}_req_if` and a response stream `p{i}_resp_if`:
+Each named role gets a request stream argument `<name>_req_if` and a response feedback
+argument `<name>_resp_if`. The returned struct has flat `<name>_resp_if` and `<name>_req_if`
+fields, while each descriptor groups the interface and payload types:
 
 | Stream | Payload type | Fields |
 |---|---|---|
-| request | `sram.p{i}_req_t` | `addr`, plus `wr_data` and `wr_en` for writable ports |
-| response | `sram.p{i}_resp_t` | the request's fields, plus `rd_data` for readable ports |
+| request | `sram.<name>.req_t` | `addr`, plus `wr_data` and `wr_en` for writable ports |
+| response | `sram.<name>.resp_t` | the request's fields, plus `rd_data` for readable ports |
+
+Repeated kinds in a sequence become arrays of interface halves and flat result signals. For
+example, `ports=("r", "r", "w")` takes `r_req_if: sram.r.req_if_t.fwd_t[2]` and
+`r_resp_if: sram.r.resp_if_t.fb_t[2]`; responses are `out.r_resp_if[0]` and
+`out.r_resp_if[1]`. A mapping such as `{"rs1": "r", "rs2": "r"}` keeps two separately
+named read roles and returns `out.rs1_resp_if` and `out.rs2_resp_if`.
 
 Backpressure uses **ready as a clock enable**, not a skid FIFO:
 
@@ -4560,7 +4643,7 @@ Backpressure uses **ready as a clock enable**, not a skid FIFO:
   `req_ready = resp_ready | ~last_valid`.
 - While a response waits, every stage of that port holds, including the block RAM's own read
   register, so the response's `rd_data` stays stable.
-- With `ready` held high, a port answers one request per cycle, `sram.latency` clocks after
+- With `ready` held high, a port responds to one request per cycle, `sram.latency` clocks after
   it. A bubble in the last stage is filled on the next edge.
 - A write happens exactly once, when its request advances through the RAM stage. A stalled
   request doesn't write until it moves, and a refused request never writes.
@@ -4630,9 +4713,10 @@ matched by the interface object itself, not just its shape.
 
 Cutting both directions at full throughput takes two slots: one presents a beat
 downstream while the other catches the beat already accepted when the consumer stalls.
-`"bypass"` lets a design parameterize the slice away without an `if` at each call. The
-returned function has `.n_slots`, `.latency`, `.mode`, `.data_t` and the interface
-(`.stream_if_t`, `.fwd_t`, `.fb_t`).
+`"bypass"` lets a design parameterize the slice away without an `if` at each call. A
+`"reverse"` slice whose consumer's `ready` is tied to 1 never loads its slot, and
+synthesis removes it. The returned function has `.n_slots`, `.latency`, `.mode`,
+`.data_t` and the interface (`.stream_if_t`, `.fwd_t`, `.fb_t`).
 
 A `"full"` slice also makes it safe to force a downstream `ready` (say `ready | drain`, to
 empty a serializer): the OR then feeds the slice's registered ready instead of the
@@ -4949,7 +5033,7 @@ def app():
     sync[1] = sync[0]
     sync[0] = link_up
     rx.rd.ready = up                             # the read end
-    if up & rx.rd.stream.valid:
+    if hs_xfer(rx.rd):
         handle_byte(rx.rd.stream.data)           # some hardware function of yours
 ```
 
@@ -5914,6 +5998,16 @@ def port_waves():
     axis_wave("/s_axis", axis_ports.axis_in_if)  # top/s_axis_tdata, ...
 ```
 
+`hs_wave(prefix, ...)` records just `<prefix>_valid` and `<prefix>_ready` from any valid/ready
+form (`Wire[stream_if_t]`, `Fifo[T]` `.wr`/`.rd`, split `stream_t` + `uint1_t`, paired ports
+`o.X_if, X_if` / `o, X_if`, or 1-bit `(valid, ready)`). Like `sim_wave`, elaboration deletes
+it (`@sim_output` semantics) so it emits no hardware:
+
+```python
+hs_wave("/req", w_req_if)         # top/req_valid, top/req_ready
+hs_wave("stage0", s, next_ready)  # top/<MAIN>/stage0_valid, top/<MAIN>/stage0_ready
+```
+
 ### `@sim_model` — Python simulation models for hardware functions
 
 `sim_model(target)` attaches a Python model to a `@hw_func` or `@MAIN`: native simulation
@@ -5996,8 +6090,13 @@ and instances are converted to legal VHDL basic identifiers. Leading/trailing
 underscores are normalized, repeated underscores collapse, and reserved words gain a
 suffix. VHDL identifiers are case-insensitive, so choose source names that remain
 distinct after conversion. Pypeline rejects function parameters that would share a
-VHDL port name. A keyword argument uses the exact Python name from the function
-declaration, including when Pypeline renames the port.
+VHDL port name. Not yet rejected ([known issue #456](issues_inventory.md#issue-456)):
+two fields of one struct (a `MemoryMap`'s device names included), or two global `Wire`s,
+that differ only in case, whose VHDL does not analyze; and two locals, fields or global
+`Wire`s that are equal once converted (`x` and `x_`), which become one signal with only
+an "auto-mangled" warning, so the hardware no longer matches native simulation. A
+keyword argument uses the exact Python name from the function declaration, including
+when Pypeline renames the port.
 
 `Input[T]` and `Output[T]` are different: their bare source names become top-level
 ports exactly, without a module prefix or silent normalization, so they must already be
@@ -6079,7 +6178,7 @@ a feature discussion, or a reproducer.
 | Simulation | **`@sim_input` called with different arguments, or a stateful one from several places, in one cycle** | Wrong in native simulation | The once-per-cycle cache ignores arguments and call sites, so every call in a cycle returns the first call's value, and only that call advances its `Reg[T]` state. Use one function per value, and call a stateful one from one place | [#355](https://github.com/JulianKemmerer/PipelineC/issues/355) |
 | Simulation | **A `@sim_input` result stored in a local, or used inside an expression** | Rejected | `x = stim()` and `stim() + 1` raise a clear error in native sim (at import) and in elaboration. Declare a module-level `Input[T]` and assign the call to it as its own statement (`in0 = stim()`); it becomes a real top-level port (see [`@sim_input`](#sim_input--driving-simulation-inputs)) | — |
 | Simulation | **`sim_print`/`sim_assert` in a function whose result is unused, or in two calls with the same inputs** | Wrong in VHDL simulation | The generated VHDL leaves out a call whose result nothing reads, with its prints and checks, and keeps one of two calls with the same inputs, so a failing check there can pass in GHDL. Use the result (printing it is enough) and give each call its own inputs | [#410](https://github.com/JulianKemmerer/PipelineC/issues/410) |
-| Simulation | **`sim_wave` signals in HDL simulation** | Not supported | `sim_wave` and the stream perf probes record in native simulation only. Elaboration deletes them, so GHDL's `--wave` dump has the generated VHDL's own signals instead | — |
+| Simulation | **`sim_wave` / `hs_wave` signals in HDL simulation** | Not supported | `sim_wave`, `hs_wave`, and the stream perf probes record in native simulation only. Elaboration deletes them, so GHDL's `--wave` dump has the generated VHDL's own signals instead | — |
 | Simulation | **Records and arrays in GHDL's VCD and FST** | Not supported by GHDL | GHDL's VCD and FST writers skip records and arrays of vectors, which hold most Pypeline data. Write `--wave FILE.ghw`, GHDL's own format, which keeps every VHDL type, or record the native simulation | — |
 | Simulation | **`@initial`/`@final` under `sim_call`** | Not run | Hooks run in clocked simulation runs (`pypelinec --sim`, `pypeline_sim.py`) only. A plain Python script that drives `sim_call` itself has no run start/end for the tools to hook — call its setup/teardown code directly | — |
 

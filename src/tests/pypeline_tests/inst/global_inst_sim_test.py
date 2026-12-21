@@ -28,6 +28,8 @@ from pypeline import (
     Inst,
     Reg,
     Wire,
+    hs_stall,
+    hs_xfer,
     hw_func,
     sim_assert,
     sim_finish,
@@ -106,9 +108,9 @@ def producer():
     valid: uint1_t = (t[0] | t[1]) & (n < N_WORDS)
     sb.stream_in_if.stream.data = n + 40
     sb.stream_in_if.stream.valid = valid
-    if valid & sb.stream_in_if.ready:
+    if hs_xfer(sb.stream_in_if):
         n += 1
-    if valid & ~sb.stream_in_if.ready:
+    if hs_stall(sb.stream_in_if):
         stalled = 1
     pushed_back = stalled
     t += 1
@@ -120,7 +122,7 @@ def consumer():
     n: Reg[uint8_t]
     ready: uint1_t = t[1] & t[2]
     sb.stream_out_if.ready = ready
-    if ready & sb.stream_out_if.stream.valid:
+    if hs_xfer(sb.stream_out_if):
         sim_assert(
             sb.stream_out_if.stream.data == n + 40,
             f"sb: got {sb.stream_out_if.stream.data}, expected {n + 40}",

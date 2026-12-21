@@ -1,0 +1,8 @@
+{
+  "combinational_delay_ns": 3.368943,
+  "launch_clock_to_q_ns": 0.684449,
+  "path_delay_ns": 4.184517,
+  "planner_weight": "combinational_delay_ns",
+  "schema_version": 1,
+  "setup_ns": 0.131124
+}

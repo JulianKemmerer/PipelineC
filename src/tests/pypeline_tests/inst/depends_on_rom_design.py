@@ -13,5 +13,5 @@ rom = make_ram(uint8_t, 4, ports=("r",), read_latency=0, init=words)
 
 @MAIN(10.0, name="rom_reader")
 def read_word(index: uint2_t) -> uint8_t:
-    result = rom(rom.p0_in_t(addr=index, valid=1))
-    return result.p0.rd_data
+    result = rom(rom.r.in_t(addr=index, valid=1))
+    return result.r.rd_data

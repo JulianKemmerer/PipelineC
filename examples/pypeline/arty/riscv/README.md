@@ -9,7 +9,7 @@ the core, its devices and the VGA output all run on it.
 Each program is its own bitstream, because the firmware is in the memories' contents.
 After a program halts, the board shows its
 [run report](../../../../include/pypeline/cpu/run_report.py) on RGB LED 0 and a monitor
-([VGA display](../../../../include/pypeline/cpu/run_report_vga.py)):
+([VGA display](../../../../include/pypeline/cpu/run_report.py)):
 
 - **RGB LED 0** is blue while the CPU runs, green after a pass (exit code 1) and red after
   any other halt.
@@ -51,7 +51,7 @@ program, as on the simulation top:
 | Loads and stores in every byte lane | `-D ISA_TEST=rv32ui/ld_st` |
 
 Replace `--comb --no_synth` with `--sim --comb --run all` to run the same build in native
-simulation. A program with an exit code prints its run report at the halt, which the
+simulation. A program with an exit code prints its run report one cycle after the halt, which the
 board must show. For the checksum demo:
 
 ```
@@ -65,20 +65,27 @@ through every value, one step every 64 cycles.
 
 ## Measurement top
 
-[`measure_top.py`](measure_top.py) gives the [M6 searches](../../../../docs/cpu_planning.md#configurations-tried)
-one set of conditions for comparing cores. `CLK100MHZ` clocks the SoC directly
+[`measure_top.py`](measure_top.py) builds each core under one set of conditions, for
+comparing cores and configurations. `CLK100MHZ` clocks the SoC directly
 at 100 MHz, and a two-register power-on reset holds it in reset for the first
 two cycles. The top builds `software/capacity.c` with traps, 64 KiB of IMEM and
 32 KiB of DMEM. Other values for the program, traps or sizes stop the build with
 an error. Select a multi-cycle core with `-D CORE=fsm` or `-D CORE=staged`.
 Select its [configuration](../../../../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations)
-with `-D CORE_CONFIG=NAME`.
+with `-D CORE_CONFIG=NAME`. The multi-cycle SoC registers map requests, adding one
+cycle to an MMIO access.
 
-RGB LED 0 shows the run state. Displaying the counts and signature on VGA at
-this clock is [deferred](../../../../docs/cpu_planning.md#deferred). The console
-uses the same USB-UART pins as the board top. The bench Arty's USB-UART does not
-work. Use this top for simulation and synthesis estimates. Pin-clock bench
-bitstreams come with [M7](../../../../docs/cpu_planning.md#m7-one-command-board-bitstreams).
+The FSM configuration `MOST_REGISTERS_WB_REG` and the staged configuration
+`MOST_REGISTERS_WB_REG_EXE3` meet the 100 MHz pin-clock constraint after routing
+the capacity design with the Arty board pins.
+The shortest configurations found that meet the pin-clock goal in the standard
+compiler estimates are `WB_REG_MEM_IN_PC_BYPASS` for FSM and
+`WB_REG_EXE_INPUT_MEM_IN_PC_BYPASS` for staged.
+
+RGB LED 0 shows the run state; this top doesn't show the counts and signature on
+VGA. The console uses the same USB-UART pins as the board top. The bench Arty's
+USB-UART does not work. Use this top for simulation and synthesis estimates: it has no
+bench bitstream flow yet.
 
 ```sh
 ./src/pypelinec examples/pypeline/arty/riscv/measure_top.py --sim --comb --run all \

@@ -50,6 +50,7 @@ from pypeline import (
     Feedback,
     NamedTuple,
     Reg,
+    hs_xfer,
     hw_func,
     make_uint_t,
     struct,
@@ -134,7 +135,7 @@ def make_axis_max_len_limiter(axis_if_t, n, max_bytes):
         if below:
             o.axis_in_if.ready = axis_out_if.ready
 
-        if axis_in_if.stream.valid & o.axis_in_if.ready:
+        if hs_xfer(axis_in_if, o.axis_in_if):
             counter = counter + n_kept
             # Reset ONLY at the real end of the frame, never on the forced eod:
             # once the limit is hit the counter must STAY at/above max_bytes so
@@ -241,8 +242,7 @@ def make_axis_to_type(
         ) -> axis_to_type_t:
             o: axis_to_type_t
             r = rx(axis_in_if, stream_out_if)
-            o.stream_out_if = r.stream_out_if
-            o.axis_in_if.ready = r.stream_in_if.ready
+            o.stream_out_if, o.axis_in_if.ready = r.stream_out_if, r.stream_in_if.ready
             o.runt = r.runt
             return o
 
@@ -324,11 +324,10 @@ def make_type_to_axis(
                 tx_in.data.eod[0] = stream_in_if.stream.data.eod[0]
 
         r = tx(tx.in_if_t.fwd_t(tx_in), axis_out_if)
-        o.axis_out_if = r.stream_out_if
-        o.stream_in_if.ready = r.stream_in_if.ready
+        o.axis_out_if, o.stream_in_if.ready = r.stream_out_if, r.stream_in_if.ready
 
         if counted:
-            if stream_in_if.stream.valid & r.stream_in_if.ready:
+            if hs_xfer(stream_in_if, r.stream_in_if):
                 if n_in_packet == (structs_per_packet - 1):
                     n_in_packet = 0
                 else:

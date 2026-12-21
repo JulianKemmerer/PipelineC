@@ -1,4 +1,4 @@
-"""Registers shared by the population-count device and the CPU firmware."""
+"""Registers shared by the byte-swap device and the CPU firmware."""
 
 from typing import NamedTuple
 
@@ -12,4 +12,4 @@ class compute_ctrl_regs_t(NamedTuple):
 
 @struct
 class compute_status_regs_t(NamedTuple):
-    popcount: uint32_t  # the number of 1 bits in operand
+    swapped: uint32_t  # operand with its four bytes in reverse order

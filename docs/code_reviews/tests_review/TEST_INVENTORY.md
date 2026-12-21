@@ -8,6 +8,32 @@ Companion: [TEST_REVIEW.md](TEST_REVIEW.md). Reference: [docs/pypeline_TESTS.md]
 
 Snapshot commit: `ddd87701a255e8e9de9383f94cf7814e4b0055b7`. Worktree status at refresh: contains local changes.
 
+## Table of Contents
+
+- [Scope and reading the inventory](#scope-and-reading-the-inventory)
+- [Category totals](#category-totals)
+- [native_sim](#native_sim)
+- [native_vs_vhdl_sim](#native_vs_vhdl_sim)
+- [elab](#elab)
+- [elab_introspect](#elab_introspect)
+- [unit](#unit)
+- [multi_clock](#multi_clock)
+- [synth_device_models](#synth_device_models)
+- [synth_vivado](#synth_vivado)
+- [synth_open_tools](#synth_open_tools)
+- [synth_pyrtl](#synth_pyrtl)
+- [synth_quartus](#synth_quartus)
+- [synth_efinity](#synth_efinity)
+- [build_report_open_tools](#build_report_open_tools)
+- [build_report_vivado](#build_report_vivado)
+- [build_report_device_models](#build_report_device_models)
+- [build_report_pyrtl](#build_report_pyrtl)
+- [known_issues](#known_issues)
+- [Supporting files and manual tests](#supporting-files-and-manual-tests)
+- [Test-case declaration index](#test-case-declaration-index)
+- [History](#history)
+  - [Registry changes after the snapshot](#registry-changes-after-the-snapshot)
+
 ## Scope and reading the inventory
 
 - **454 registered invocations**, including **20 opt-in known issues**; the default set contains **434**. Each category table has one row per `(category, name)` identity, including parameter/backend variants and registered examples outside this directory.
@@ -795,7 +821,7 @@ Python entry registered; module auto-discovery. Registration(s): `unit:area_mode
 | [test_get_estimated_combinational_area_sums_across_hierarchy](../../../src/tests/pypeline_tests/inst/area_model_test.py#L289) | Get estimated combinational area sums across hierarchy. |
 | [test_get_estimated_combinational_area_reports_missing_leaf](../../../src/tests/pypeline_tests/inst/area_model_test.py#L328) | Get estimated combinational area reports missing leaf. |
 | [test_get_estimated_combinational_area_zero_delay_leaf_not_counted_missing](../../../src/tests/pypeline_tests/inst/area_model_test.py#L354) | Get estimated combinational area zero delay leaf not counted missing. |
-| [test_committed_cache_excludes_sta_harness_registers](../../../src/tests/pypeline_tests/inst/area_model_test.py#L386) | Regression guard for AREA_MODEL_VERSION 1 -> 2 (SYN.py's ADD_PATH_DELAY_TO_LOOKUP now caches combinational_cell_area, not total_cell_area): a 1-bit AND is where a harness regression would be loudest, since three 1-bit dont_touch registers on the isolated-leaf STA harness (VHDL.WRITE_LOGIC_TOP: two input ports, one output port) would cost 3*48.84 = 146.52 um2, dwarfing the and2_1 gate itself (13.6752 um2) if ever included again -- the v1-cached value for this exact leaf was 160.1952 um2, 11.7x the real gate. |
+| [test_committed_cache_excludes_sta_harness_registers](../../../src/tests/pypeline_tests/inst/area_model_test.py#L386) | Regression guard for the area model version 1 -> 2 (SYN.py's ADD_PATH_DELAY_TO_LOOKUP now caches combinational_cell_area, not total_cell_area): a 1-bit AND is where a harness regression would be loudest, since three 1-bit dont_touch registers on the isolated-leaf STA harness (VHDL.WRITE_LOGIC_TOP: two input ports, one output port) would cost 3*48.84 = 146.52 um2, dwarfing the and2_1 gate itself (13.6752 um2) if ever included again -- the v1-cached value for this exact leaf was 160.1952 um2, 11.7x the real gate. |
 | [test_um2_per_abstract_area_unit_matches_committed_cache](../../../src/tests/pypeline_tests/inst/area_model_test.py#L415) | Refits AUTO.UM2_PER_ABSTRACT_AREA_UNIT the same way it was measured: least-squares area-vs-width, through the origin, jointly across every BIN_OP_PLUS_uintA_t_uintB_t and BIN_OP_MINUS_uintA_t_uintB_t entry in the committed cache/area, width = max(A, B) -- both operators cost AREA_PER_BIT_ADD per _leaf_area, so one fit covers both, and this repo's own qor/multiplier and qor/divider designs between them exercise enough distinct widths for a meaningful slope (PLUS from the multiplier's soft-adder tree, MINUS… |
 
 ### inst/array_2d_order_test.py
@@ -1392,19 +1418,20 @@ Python entry registered; module auto-discovery. Registration(s): `unit:device_mo
 | [test_path_from_an_input_names_its_port](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L143) | A path from a top-level input names its input port bit (`start_port_name`); a register path names none. |
 | [test_zero_logic_path_has_explicit_empty_diagnostics](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L181) | Zero logic path has explicit empty diagnostics. |
 | [test_fixed_recipe_commands_and_cache_identity](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L199) | Fixed recipe commands and cache identity. |
-| [test_artifact_paths_fit_filename_limit](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L262) | Artifact paths fit filename limit. |
-| [test_syn_disk_caches_are_recipe_scoped](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L311) | Syn disk caches are recipe scoped. |
-| [test_mux_cache_keys_canonicalize_packed_types_by_width](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L352) | Mux cache keys canonicalize packed types by width. |
-| [test_struct_mux_reads_plain_uint_cache_entry](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L412) | Struct mux reads plain uint cache entry. |
-| [test_planner_component_weight_is_optional_and_deepcopied](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L437) | Planner component weight is optional and deepcopied. |
-| [test_component_cache_sidecar_round_trip_and_validation](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L471) | Component cache sidecar round trip and validation. |
-| [test_log_and_structured_report_round_trip](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L504) | Log and structured report round trip. |
-| [test_cached_timing_requires_exact_inputs_model_and_mapped_json_hash](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L563) | Cached timing requires exact inputs model and mapped json hash. |
-| [test_cached_timing_mismatch_reason_names_changed_input](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L619) | Cached timing mismatch reason names changed input. |
-| [test_synthesis_identity_survives_copying_the_output_directory](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L684) | Synthesis identity survives copying the output directory. |
-| [test_durable_qor_evidence_matrices_are_self_consistent](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L748) | Durable qor evidence matrices are self consistent. |
-| [test_max_capacitance_violations_are_parsed](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L939) | Max capacitance violations are parsed. |
-| [test_max_capacitance_violations_default_none_when_absent](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L954) | Max capacitance violations default none when absent. |
+| [test_abc_script_picks_model_version_and_cache_identity](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L263) | `abc -fast` is probed from the Yosys help; the delay and area model versions (4 and 2 with it, 5 and 3 without) and the recipe command follow, so plain `abc` never uses the committed caches. |
+| [test_artifact_paths_fit_filename_limit](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L306) | Artifact paths fit filename limit. |
+| [test_syn_disk_caches_are_recipe_scoped](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L355) | Syn disk caches are recipe scoped. |
+| [test_mux_cache_keys_canonicalize_packed_types_by_width](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L396) | Mux cache keys canonicalize packed types by width. |
+| [test_struct_mux_reads_plain_uint_cache_entry](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L456) | Struct mux reads plain uint cache entry. |
+| [test_planner_component_weight_is_optional_and_deepcopied](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L481) | Planner component weight is optional and deepcopied. |
+| [test_component_cache_sidecar_round_trip_and_validation](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L515) | Component cache sidecar round trip and validation. |
+| [test_log_and_structured_report_round_trip](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L548) | Log and structured report round trip. |
+| [test_cached_timing_requires_exact_inputs_model_and_mapped_json_hash](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L607) | Cached timing requires exact inputs model and mapped json hash. |
+| [test_cached_timing_mismatch_reason_names_changed_input](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L663) | Cached timing mismatch reason names changed input. |
+| [test_synthesis_identity_survives_copying_the_output_directory](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L728) | Synthesis identity survives copying the output directory. |
+| [test_durable_qor_evidence_matrices_are_self_consistent](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L792) | Durable qor evidence matrices are self consistent. |
+| [test_max_capacitance_violations_are_parsed](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L983) | Max capacitance violations are parsed. |
+| [test_max_capacitance_violations_default_none_when_absent](../../../src/tests/pypeline_tests/inst/device_models_sta_test.py#L998) | Max capacitance violations default none when absent. |
 
 ### inst/diagram_build_test.py
 
@@ -2633,7 +2660,7 @@ number formatting. GHDL prints no console text;
 
 Python helpers shared by the core fixtures and records wrapper. The first
 computes line lengths, instruction schedules and the execute-reset cycle; the
-second parses and compares traces and checks resolve distances. Their synthetic
+second parses and compares traces and checks completion distances. Their synthetic
 cases run in `unit:riscv_records_test`.
 
 ### inst/riscv_console_print_test.py
@@ -2650,7 +2677,7 @@ Python wrapper registered in `native_vs_vhdl_sim` as `riscv_fsm_ld_st_records`,
 Each compares the selected core's native and GHDL traces cycle by cycle, then
 compares the finished instructions with a native single-cycle reference. The
 cycle-distance and last-record checks cover early or late fetch and a
-simulation ending before the exit store resolves.
+simulation ending before the exit store completes.
 The cycles and lw_sw registrations also use `riscv_cycles_design.py` and its
 two assembly programs to check named tables and run reports. The shortest and
 most-registered tables run in both simulators; the other tables run natively.
@@ -2659,8 +2686,9 @@ the ordered LED lines over a bounded run. The wrapper selects the core and table
 
 ### inst/riscv_configurations_test.py
 
-Python entry registered as `unit:riscv_configurations_test`. It checks each
-named table's counts and the error for coincident execute and memory bars.
+Python entry registered as `unit:riscv_configurations_test`. It checks the
+parser's diagnostics with their quoted lines, two named tables field by field, every
+named table's counts and round trip, and the build log's text.
 
 ### inst/riscv_cycles_design.py
 
@@ -2676,7 +2704,7 @@ the single-cycle and both multi-cycle implementations.
 
 ### inst/riscv_mailbox_design.py
 
-Shared hardware fixture wiring the mailbox's resolve input to each core.
+Shared hardware fixture wiring the mailbox's completed input to each core.
 
 ### inst/riscv_mmio_fields_test.py
 
@@ -2692,27 +2720,22 @@ Each board run selects a core and checks the successful exit, retirement count a
 to the last IMEM word and the last DMEM word and its half-size alias. The
 parameter check requires the Arty top to report its required and supplied IMEM
 sizes, rejects a non-default configuration on the single-cycle core, and
-rejects a configuration with bars inside execute on the pico-ice top (#446).
+rejects a configuration with registers inside execute on the pico-ice top (#446).
 
 ### inst/riscv_mem_map_stream_test.py
 
 Python wrapper registered as `native_vs_vhdl_sim:riscv_mem_map_stream_test`.
-The CPU-free `riscv_mem_map_stream_design.py` fixture holds answers and checks
+The CPU-free `riscv_mem_map_stream_design.py` fixture holds responses and checks
 request acceptance, a volatile read, a handshake store and an unmapped address.
 The wrapper compares native and GHDL logs and checks that the mailbox exit and
-the exit answer's acceptance share the last debug cycle.
-
-### inst/riscv_pipelined_unit_late_take_test.py
-
-Python wrapper registered as `native_sim:riscv_pipelined_unit_late_take_test`.
-It runs `riscv_pipelined_unit_test.py` with `LATE_TAKE=1` and checks that the
-simulation stops with the unit's result-ready assertion.
+the exit response's acceptance share the last debug cycle.
 
 ### inst/riscv_pipelined_unit_test.py
 
 Hardware fixture registered as `native_vs_vhdl_sim:riscv_pipelined_unit_test`.
-It checks request readiness and answer timing for three latencies and every
-combination of boundary registers. The same fixture supplies the late-take test.
+It checks the one-in-flight unit at latencies 0 to 2, with and without its output
+register, against a consumer that stalls: request readiness, response timing from
+acceptance until the response is taken, and the data in order.
 
 ### inst/riscv_records_test.py
 
@@ -2738,15 +2761,15 @@ is the cycle count minus the trap entry.
 ### inst/riscv_report_uart_test.py
 
 Hardware fixture registered as `native_vs_vhdl_sim:riscv_report_uart_test`. A
-stand-in core calls the board tops' run report with scripted resolved and retired
+stand-in core calls the board tops' run report with scripted completed and retired
 flags to model waits and trap entries. A UART checker reads two of
-`cpu/run_report_uart.py`'s repeated lines back and compares all five fields
+`cpu/run_report.py`'s repeated lines back and compares all five fields
 with the text computed from the report's rule.
 
 ### inst/riscv_report_vga_test.py
 
 Python wrapper registered as `native_sim:riscv_report_vga_test`. It calls
-`cpu/run_report_vga.py`'s `report_pixel` with `sim_call` to check every font
+`cpu/run_report.py`'s `report_pixel` with `sim_call` to check every font
 pixel of 40 digits across five rows, the backgrounds and blanking, and writes one
 frame as a PNG.
 It supplies report records directly and runs without firmware or a RISC-V
@@ -2758,10 +2781,12 @@ Hardware fixture registered in `native_vs_vhdl_sim` as `riscv_stalled_load_test`
 for the FSM and `riscv_stalled_load_staged` for the staged core; the other
 named tables run in the `native_sim:riscv_stalled_load_<core>_<table>` registrations.
 `riscv_stalled_load_design.S` reads a device that stalls acceptance and delays
-its answer. The fixture checks the load PC, held request, single acceptance,
-answer-cycle resolve and the exit store's value. Reset registrations interrupt
-a request, answer or execute pipeline and repeat the checks after restart; the
-fixture watches the quiet port and running device after halt.
+its response. The fixture checks the load PC, held request, single acceptance,
+completion at the configured write-back delay after the response, and the exit
+store's value and completion timing. Reset registrations interrupt a request, a
+response or execute's pipeline and repeat the checks after restart. The execute
+reset timing includes the request and response register edges. The fixture watches
+the quiet port and running device after halt.
 
 ### inst/riscv_trap_test.py
 
@@ -3541,15 +3566,20 @@ Added:
 - `example_riscv_compute_tb_sim` (`native_sim`; the example's standalone compute device testbench, without a CPU or firmware)
 - `example_riscv_top_blinky_comb` (`native_vs_vhdl_sim`; the example's blinky trace for a fixed 160 cycles)
 - `example_riscv_top_loopback_<core>_sim` (`native_sim`)
+- `func_source_test` (`unit`)
 - `global_wire_access_test` (`elab_introspect`)
 - `global_wire_bit_select_test_comb` (`native_vs_vhdl_sim`)
 - `global_wire_nested_split_test_comb` (`native_vs_vhdl_sim`)
 - `global_wire_unshared_readback_test_comb` (`native_vs_vhdl_sim`)
+- `handshake_syntax_error_test` (`elab_introspect`)
+- `handshake_syntax_test` (`native_sim`, `elab`, `native_vs_vhdl_sim`)
 - `hw_func_default_arg` (`elab`)
 - `hw_func_default_arg_error_test` (`elab_introspect`)
 - `ice40_wide_operator_ports_known_issue` (`known_issues`; `open_tools`; issue #446)
 - `if_branch_const_<form>_known_issue` (`known_issues`; forms `if` and `ternary`)
 - `inferred_cmp_pin_known_issue` (`known_issues`; issue #445)
+- `interface_func_plain_loop_known_issue` (`known_issues`; issue #454)
+- `interface_func_twin_interface_known_issue` (`known_issues`; issue #455)
 - `invert_comparison_known_issue` (`known_issues`; issue #444)
 - `keyword_call_error_test` (`elab_introspect`)
 - `keyword_call_test_comb` (`native_vs_vhdl_sim`)
@@ -3557,6 +3587,7 @@ Added:
 - `local_one_type_<form>_known_issue` (`known_issues`; forms `fresh_struct` and `wider_value`)
 - `local_one_type_errors_known_issue` (`known_issues`)
 - `local_scalar_zero_test_comb` (`native_vs_vhdl_sim`)
+- `mem_map_registered_stream_synth_top` (`synth_device_models`)
 - `mem_map_stream_synth_top` (`synth_device_models`)
 - `module_prefix_build_test` (`build_report_device_models`)
 - `module_prefix_unit_test` (`unit`)
@@ -3575,24 +3606,25 @@ Added:
 - `riscv_<core>_{checksum,compute,blinky}_regfile_bram` (`native_sim`)
 - `riscv_<core>_cycles_<table>` (`native_sim` and `native_vs_vhdl_sim`)
 - `riscv_<core>_lw_sw_report` (`native_sim`)
-- `riscv_<core>_{trap_test,mmio_fields}_{regfile_bram,most_bars}` (`native_sim`, `native_vs_vhdl_sim`)
+- `riscv_<core>_{trap_test,mmio_fields}_{regfile_bram,most_registers}` (`native_sim`, `native_vs_vhdl_sim`)
 - `riscv_fsm_ld_st_records` (`native_vs_vhdl_sim`)
 - `riscv_fsm_traps_records` (`native_vs_vhdl_sim`)
-- `riscv_halt_<core>_{regfile_bram,most_bars}` (`native_sim`, `native_vs_vhdl_sim`)
+- `riscv_halt_<core>_{regfile_bram,most_registers}` (`native_sim`, `native_vs_vhdl_sim`)
 - `riscv_measure_arty` (`synth_vivado`)
 - `riscv_measure_arty_sim` (`native_sim`)
-- `riscv_measure_pico_ice_fsm` (`synth_open_tools`; recorded packed logic exceeds UP5K capacity and placement fails, see [Configurations tried](../../cpu_planning.md#configurations-tried))
+- `riscv_measure_pico_ice_fsm` (`synth_open_tools`; places and routes on the UP5K at `REGFILE_BRAM`)
 - `riscv_measure_pico_ice_fsm_sim` (`native_sim`)
 - `riscv_measure_pico_ice_sim` (`native_sim`)
-- `riscv_measure_pico_ice_staged` (`synth_open_tools`; recorded packed logic exceeds UP5K capacity and placement fails, see [Configurations tried](../../cpu_planning.md#configurations-tried))
+- `riscv_measure_pico_ice_staged` (`synth_open_tools`; places and routes on the UP5K at `REGFILE_BRAM`)
 - `riscv_measure_pico_ice_staged_sim` (`native_sim`)
 - `riscv_measure_top_params_test` (`native_sim`)
+- `riscv_<core>_cycles_most_registers_wb_reg` (`native_vs_vhdl_sim`)
 - `riscv_mem_map_stream_test` (`native_vs_vhdl_sim`)
-- `riscv_pipelined_unit_late_take_test` (`native_sim`)
 - `riscv_pipelined_unit_test` (`native_vs_vhdl_sim`)
 - `riscv_records_test` (`unit`)
 - `riscv_reset_<core>_regfile_bram` (`native_vs_vhdl_sim`)
 - `riscv_report_retired_test` (`native_sim`)
+- `riscv_report_uart_min_repeat_test` (`native_vs_vhdl_sim`)
 - `riscv_report_uart_test` (`native_vs_vhdl_sim`)
 - `riscv_report_vga_test` (`native_sim`)
 - `riscv_staged_ld_st_records` (`native_vs_vhdl_sim`)
@@ -3601,6 +3633,7 @@ Added:
 - `riscv_stalled_load_staged` (`native_vs_vhdl_sim`)
 - `riscv_stalled_load_test` (`native_vs_vhdl_sim`)
 - `riscv_stalled_load_reset_<point>_<core>_<table>` (`native_sim`, `native_vs_vhdl_sim`)
+- `runner_selection_test` (`unit`; repeated `-t` and `-k`, `--list` marking tests that would skip for a missing tool)
 - `scoped_registration_id_reuse_known_issue` (`known_issues`; #436)
 - `sim_assert_fail_print_test` (`build_report_device_models`)
 - `sim_finish_print_test_comb` (`native_vs_vhdl_sim`)
@@ -3609,6 +3642,8 @@ Added:
 - `sim_print_decimal_test_comb` (`native_vs_vhdl_sim`)
 - `sim_print_hex_signed_test_comb` (`native_vs_vhdl_sim`)
 - `sim_statement_call_trim_known_issue` (`known_issues`)
+- `space_in_path_default_out_dir_known_issue` (`known_issues`; #451)
+- `space_in_path_out_dir_known_issue` (`known_issues`; #451)
 - `stateful_operator_known_issue` (`known_issues`)
 - `stateless_caller_sim_state_loose_test` (`native_sim`)
 - `stateless_caller_sim_state_test_comb` (`native_vs_vhdl_sim`)
@@ -3619,6 +3654,7 @@ Added:
 - `top_level_reader_order_test` (`build_report_device_models`)
 - `variable_shift_amount_width_<form>_known_issue` (`known_issues`; forms `narrow_right`, `wide_right` and `narrow_left`; issue #443)
 - `verilator_run_all_known_issue` (`known_issues`)
+- `vhdl_name_collision_<form>_known_issue` (`known_issues`; issue #456, forms `case_fields`, `case_wires`, `sanitized_locals`, `sanitized_fields` and `sanitized_wires`)
 
 Fixed and promoted out of `known_issues`:
 
@@ -3628,6 +3664,7 @@ Fixed and promoted out of `known_issues`:
 - `global_wire_unshared_readback_known_issue` (its row says where)
 - `hex_negative_known_issue` (added after the snapshot), now `native_vs_vhdl_sim:sim_print_hex_signed_test_comb`
 - `hw_func_default_arg_known_issue` (its row says where)
+- `indented_func_string_<form>_known_issue` (four registrations, added after the snapshot; #421, forms `if_block`, `factory`, `docstring` and `stateful_native`), now `elab:indented_func_string_<form>` and `native_sim:indented_func_string_stateful_native` (their design was renamed to `inst/indented_func_string_test.py`)
 - `interface_array_wire_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `native_vs_vhdl_sim:interface_array_wire_test_comb` (its design was renamed to `inst/interface_array_wire_test.py`)
 - `keyword_renamed_param_<form>_known_issue` (two registrations, added after the snapshot; #423, forms `reserved` and `underscore`), now covered by `native_vs_vhdl_sim:keyword_call_test_comb` and `elab_introspect:keyword_call_error_test`
 - `library_factory_array_elem_known_issue` (its row says where; its design was renamed to `inst/library_factory_array_elem_test.py`)
@@ -3638,6 +3675,7 @@ Fixed and promoted out of `known_issues`:
 - `native_struct_replace_cast_known_issue` (added after the snapshot; #401), now `native_sim:native_struct_replace_cast_test`, which also checks that `_make` and `_replace` keep `NamedTuple`'s errors and that a field write does not rebuild the other fields
 - `nested_interface_wire_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `unit:nested_interface_wire_test`
 - `reserved_module_name_<form>_known_issue` (two registrations, added after the snapshot, shared-bus spike reproducers), now `native_vs_vhdl_sim:reserved_module_name_<form>_comb` (their design was renamed to `inst/reserved_module_name_test.py`)
+- `sim_control_hyphen_known_issue` (added after the snapshot; #440), now `native_vs_vhdl_sim:_sim-control_test_comb` (its design was renamed to `inst/_sim-control_test.py`)
 - `sim_finish_debug_print_race_test` (its row says where)
 - `stateless_caller_sim_state_known_issue` (its row says where; its design was renamed to `inst/stateless_caller_sim_state_test.py`)
 - `struct_signed_prefix_known_issue` (its row says where; its design was renamed to `inst/struct_signed_prefix_test.py`)
@@ -3650,19 +3688,43 @@ Moved to another category:
 
 Gained cases:
 
+- `auto_pipeline_ram_test`: the memory contract with interleaved ports `("r", "w", "r")`, whose two readers share one array argument
 - `cocotb_verdict_test`: a `sim_assert` failing on the `sim_finish()` cycle
+- `device_models_sta_test`: the abc script (`-fast` or plain) selecting model versions and recipe
 - `diagram_render_test`: its feedback-data case draws the wire `diagram_test`'s second new case adds
 - `diagram_test`: two cases, the second a wire of an interface nesting an interface, whose forward data is not feedback
-- `double_parse_file_test`: two (a factory that holds a module, and a factory's struct and interface specialized on closures)
+- `doc_links_test`: a complete `## Table of Contents` in every Markdown file of 400 or more lines, not only the design docs
+- `double_parse_file_test`: three (a factory that holds a module, a factory's struct and interface specialized on closures, and RAM role names that change spelling in VHDL)
+- `example_riscv_compute_tb_sim`: the byte-swap device and firmware operand values
 - `factory_closure_naming_test`: two (struct keys for callable and object factory arguments that differ, and for closures that match)
+- `global_inst_api_unit_test`: an interface port whose halves come from two `make_stream_interface` calls with one payload
 - `global_wire_errors_test`: two (a module picked by a runtime `if` or ternary, and a write the pre-scan missed)
-- `interface_type_error_test`: a global wire of a 2-D array of `.fwd_t`
+- `interface_func_test`: a nested interface function whose docstring continues at column 0
+- `interface_hw_func_pairing_error_test`: six (halves of two interfaces, halves of two same-payload interfaces pairing, one half on both sides, array ports of different dimensions, a lone half of a 2-D array port, and the `_if` naming lint on arguments, struct fields, `@interface` fields and interface function parameters)
+- `interface_test`: a `.stream_t` names its interface only when it is a struct, not when a scalar or array type every user shares
+- `interface_type_error_test`: a global wire of a 2-D array of `.fwd_t`; a `Reg`, `Feedback` and local of a 2-D array of halves, a local typed by an alias of a half, a copy of a port's half (an argument, an instance's return, an unpacking) and a call returning a bare half bound to a name, next to copies of its fields that elaborate; the `_if` naming lint on global wires holding an interface
 - `module_compound_const_known_issue`: its design gained a fifth form (a struct taken from a module-level table by a loop)
+- `openxc7_unit_test`: `PATH` vs `OSS_CAD_SUITE` resolution precedence and `PYPELINEC_YOSYS_GHDL_PLUGIN` fallback to `-m ghdl`; `GHDL_PREFIX` for OSS CAD Suite's and Debian's GHDL library layouts
+- `ram_test`: named RAM role mappings, repeated-kind arrays, interleaved physical port ordering, model keyword binding and hardware (signal, loop parameter and predefined VHDL) and metadata name conflicts; init contents kept out of the name descriptions of all four RAM factories
+- `raw_mode_compound_local_known_issue`: unpacking onto struct fields, the port form of `INTRF_ASSIGN` and the shorter `hs_xfer(o, in_if)` form (#415)
 - `reset_sim_timeline_test`: the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset
 - `reset_sweep_path_test`: one case
+- `riscv_configurations_test`: write-back register cycle count, round trip and stage limit, PC register and bypass notation, and execute input notation and limits
+- `riscv_mem_map_stream_test`: both adapter modes preserve handshake-cycle status reads, live custom-device events, autonomous progress, held responses and the two-cycle finish delay
+- `riscv_mem_map_test`: registered-adapter custom input modes and diagnostics; a handshake device's fields named like ports, and a field name matching another device's
+- `riscv_pipelined_unit_test`: input-register cases with combinational and pipelined functions under response backpressure
+- `riscv_records_test`: the extra device cycle in the SoC's registered map
+- `riscv_report_uart_test`: the report's held values appear two cycles after halt
 - `scoped_operator_registration_known_issue`: a third design, `scoped_operator_memo_design.py` (a scoped comparator flavor shadowed by an earlier unscoped lookup of the same types; #385)
+- `self_check_auto_pipeline_ram_target_test`: a reserved VHDL word as a read role
+- `self_check_auto_pipeline_ram_test`: two repeated read streams connected through one array port
 - `self_check_global_inst_test` (both registrations): an instance whose interface port nests interfaces
+- `self_check_ram_test`: VHDL spelling of raw and stream roles
 - `sim_print_test` (`native_sim`): one case
+- `src_module_import_test`: two (`SYN_TOOL is None` cache helpers returning `None`, and default `--comb` fallback without `pyrtl` or synthesis tools installed)
+- `stream_ram_test`: repeated read request/response interface arrays
+- `valid_join_test`: homogeneous branch arrays, equivalent factory types and reserved or colliding branch-name validation
+- `waves_native_vcd`, `waves_native_fst`: the `hs_wave` signals of a wire of a stream interface and of a 1-bit valid and ready
 
 ### Review provenance
 

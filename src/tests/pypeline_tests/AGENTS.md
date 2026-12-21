@@ -1,0 +1,177 @@
+# AGENTS.md: the test suite
+
+Adds to the [root AGENTS.md](../../../AGENTS.md) for choosing, running and writing tests.
+First read [`docs/pypeline_TESTS.md`](../../../docs/pypeline_TESTS.md), especially
+[Categories](../../../docs/pypeline_TESTS.md#categories),
+[Running](../../../docs/pypeline_TESTS.md#running) and
+[Adding a test](../../../docs/pypeline_TESTS.md#adding-a-test). Reference material about
+the suite belongs there.
+
+## Set up the tools
+
+Install the open-source tools (GHDL, cocotb, Yosys with the GHDL plugin, `nextpnr`,
+Verilator, a RISC-V gcc) before you choose what to run: "the tool wasn't installed" is not
+a reason a relevant test didn't run. Only a vendor tool (Vivado, Quartus, ...) you can't
+get may be absent, and the report says so
+([Before you report](../../../AGENTS.md#before-you-report)). `run_all.py --list` marks
+each test that would skip for a missing tool.
+
+- **Nix, the easiest:** `nix-shell nix/dev-shell.nix` provides all of them.
+- **Any other Linux, an Ubuntu virtual machine included: the OSS CAD Suite,** one download
+  with current GHDL, Yosys + plugin, `nextpnr` and Verilator. Put its `bin/` on `PATH`,
+  then `pip install cocotb pyrtl numpy matplotlib pytest` (in a virtual environment where
+  the system Python is externally managed) and install a RISC-V gcc.
+- **Distribution packages are the last resort:** they are old, and Ubuntu 26.04 has no
+  `yosys-plugin-ghdl` for Yosys to load GHDL with.
+
+[Running](../../../docs/pypeline_TESTS.md#running) lists each package, how the tools are
+found and what each category needs.
+
+## Run the existing suite
+
+```sh
+python3 src/tests/pypeline_tests/run_all.py --category unit --list                 # names only, runs nothing
+python3 src/tests/pypeline_tests/run_all.py --category CATEGORY -t NAME -j 1       # one test
+python3 src/tests/pypeline_tests/run_all.py --category CATEGORY -k SUBSTRING -j 2  # names containing SUBSTRING
+python3 src/tests/pypeline_tests/run_all.py --category elab --category unit -j 4   # whole categories
+python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1   # opt-in, even by name
+```
+
+- **Select a test by category and exact name:** names repeat across categories, and a
+  bare `-t NAME` picks one of them. No numeric `-t` indices (their order can differ from
+  `--list`'s); `--list` ignores `-t` and `-k`.
+- **Repeat `-t` or `-k` to run several:** repeated `-t` runs each named test once;
+  repeated `-k` substrings select the tests matching any of them (plain substrings, not
+  regexes), and each must match something. Don't assume a substring selects every mode of
+  a feature
+  ([selection review](../../../docs/code_reviews/tests_review/TEST_REVIEW.md#4-fix-targeting-before-changing-coverage)).
+- **Run new or changed tests through the runner:** a direct run skips the category
+  checks (such as the synthesis log naming the expected tool). Run directly only to
+  diagnose (passing `--out_dir` outside the repo).
+- **Read the logs of failures:** the runner makes a fresh output root and prints each
+  test's log path. Fit `-j` to the machine (some tests run parallel work of their own)
+  and keep timeouts on unless the workload calls for an override.
+
+## Choose what to run
+
+- **Find tests for what you changed with `rg`:** grep `src/tests/pypeline_tests/inst/`,
+  `native_sim_tests.py`, and `native_vs_vhdl_sim_tests.py` for the library module, helper,
+  or feature name instead of reading `TEST_INVENTORY.md` linearly.
+- **Test what changed:** the reproducer, the new regression test, the categories whose
+  code paths the change touches (`elab`, `elab_introspect`, `native_sim`, `unit`, ...)
+  and the affected example's own test. Watch the category long poles: `native_sim`
+  includes `pdw_tb` (`timeout=NO_TIMEOUT_S`, ~9,000 s under load, which you may stop once
+  the rest of the category passed), `unit` includes `auto_fsm_unit_test` (~360–500 s), and
+  `--category native_vs_vhdl_sim -k _comb` isolates the fast combinational passthrough
+  GHDL diffs from multi-minute synthesis sweeps.
+  Shared planner or sweep policy changes also need that policy's categories. A full
+  default `run_all.py` starts hours of vendor synthesis: only for broad compiler or
+  backend changes.
+- **Run the reporter's command too:** when a downstream script reported the bug (a CI
+  lint reading `vhdl_files.txt`, say), also run its command from frozen copies before and
+  after the fix: a small regression test proves the mechanism, not the consumer.
+- **Native simulation is usually enough.** Use the GHDL comparison (`native_vs_vhdl_sim`)
+  for VHDL-specific work: raw `vhdl()`, generated HDL or the code writing it, a new
+  hardware block's own registration, a reported native/GHDL difference. It includes the
+  native run, so for a test registered both ways, run one of them.
+- **Sample the designs a library change reaches:** a change with no `src/` edit runs the
+  tests of the changed files, its new tests, and one or two tests of each design that
+  imports them, not every registration of those designs.
+- **Run each test once per change,** again only if code it covers changed since
+  ([Scope the design](../../../AGENTS.md#scope-the-design)). Don't run tests to time them:
+  the runner prints each test's time.
+- **The per-tool sweep matrix** (`-k sweep_float32`) needs only the backends whose code or
+  shared timing parsing changed; restrict it with `--category synth_<tool>`.
+- **Match the execution mode to the claim:** an `elab` pass doesn't prove the VHDL
+  compiles, and a native pass doesn't prove the hardware. Check the registered command
+  and assertions; a category name proves neither cost nor coverage.
+
+## Write tests
+
+- **Check existing coverage first** ([test inventory](../../../docs/code_reviews/tests_review/TEST_INVENTORY.md),
+  a grep of `test_*` names); extend or cite what exists, and say what each new test adds.
+- **Test the general case:** the condition the code branches on and every code path that
+  produces the behavior ([general case](../../../AGENTS.md#bugs-find-the-general-case)).
+- **Pick the test by the bug's failure mode and the intended behavior:** an elaboration
+  failure can be a plain design in `elab_tests.py`; a GHDL or synthesis rejection needs a
+  run of that tool; a silent bug needs assertions on the behavior
+  (`PY_TO_LOGIC.PARSE_FILE` state for structural contracts, HDL simulation for hardware
+  behavior). The test checks the behavior the issue states, not only the reported
+  failure: a fix to generated VHDL text or names runs GHDL (`native_vs_vhdl_sim`) even
+  when the report was the compiler's own check failing, since a `--no_synth` build
+  checks only that entity references resolve. Don't copy the nearest test's plumbing
+  without checking what it proves.
+- **Prove the test catches the bug:** revert the fix by hand, see it fail, restore. The
+  exact construction often decides whether the buggy path is reached.
+- **Guard source the formatter would rewrite:** when a test's point is its layout (a
+  docstring continued at column 0), wrap that code in `# fmt: off` / `# fmt: on` with a
+  comment saying why. `ruff format` re-indents docstrings, and the test would then pass
+  with the bug present.
+- **Assert only intended behavior:** the next contributor reads every value a test
+  asserts as intended. A test that a fast path skips work checks what the path leaves
+  untouched (an unchanged field is the same object), not a value the hardware never
+  holds (a `uint8_t` field holding 300), which a harmless later fix would break.
+- **Test each new error:** a case that triggers it and checks that the message names
+  what the user wrote. Assert the exception type and the message of the check you added:
+  a case that accepts `(TypeError, RuntimeError)` and matches a word of the call passes
+  when another check, or a crash, raises instead. An error both native simulation and
+  elaboration raise gets a case in each.
+- **Test what must still fail:** a change that makes elaboration accept more (a call
+  form, a name, a type) keeps rejecting what Python rejects. Test the near misses next to
+  the newly accepted form: a misspelled keyword, a duplicate argument.
+- **Test every block the fix reaches:** a fix that lets library blocks take a new kind of
+  input (an array element type) tests each block it changes with that input, through the
+  tool that would reject it (GHDL for VHDL), not only the block the issue names. Paired
+  blocks (a serializer and its deserializer) get the same fix and the same test.
+- **A failing existing test is evidence:** find out why before editing it. Delete it or
+  invert its assertion only if the human agreed to drop that behavior, and say so.
+- **One behavior per test,** named after it. Keep header comments and registration
+  docstrings in step with the real build counts, scenarios and run times.
+
+## Register tests
+
+- **Reuse a related test file when its execution mode and setup fit,** without mixing
+  unrelated cases or cheap assertions into expensive integration builds, and without
+  merging or deleting tests just to cut file counts. Check that the registered invocation
+  runs a new `test_*` function: a `pypelinec` import skips the design's `__main__`, and a
+  file whose `__main__` calls cases by name (`double_parse_file_test.py`) needs the new
+  call added. Find the case's output in the registered run's log.
+- **Layout in `inst/`:** `*_test.py` files are registered tests (`registration_audit_test`
+  enforces it), `*_design.py` files are fixtures; regression cases and known-issue
+  reproducers live there, not in category drivers. Register each new file in the right
+  runner module with a comment saying what it checks; a new case in an existing file uses
+  that file's registration when it exercises the case.
+- **Describe a new registration** in a row of its feature's `## ... coverage` table in
+  `docs/pypeline_TESTS.md` (add the section if none fits; not prose under Categories),
+  and list its name in the [inventory's History](../../../docs/code_reviews/tests_review/TEST_INVENTORY.md#registry-changes-after-the-snapshot)
+  (a new case in an existing file goes under "Gained cases"). The inventory's per-file
+  sections are a snapshot, so don't add or extend them, line anchors included.
+- **Register a test in the category of what it runs:** `synth_<tool>` and
+  `build_report_<tool>` tests run that tool; one that only builds firmware and simulates
+  natively is `native_sim`. The runner rejects only a visibly wrong tool, not a test that
+  synthesizes nothing.
+- **Synthesizing tests use `device_models` (sky130) by default,** one tool per test;
+  Vivado only for Vivado-specific behavior, on a part with a committed cache
+  ([Choosing a synthesis tool](../../../docs/pypeline_TESTS.md#choosing-a-synthesis-tool)).
+
+## Known-issue reproducers
+
+- **An unfixed bug's reproducer goes in `known_issues_tests.py`,** which the default run
+  excludes, with `expect_fail=True` when the command fails while the bug is present. An
+  XFAIL records that failure, not correct behavior. If the exit status can't capture the
+  bug, use explicit assertions and document the verdict.
+- **It asserts the intended behavior** ([general case](../../../AGENTS.md#bugs-find-the-general-case)).
+  When the fix is a new or clearer error, assert the message, since the exit status fails
+  both before and after the fix.
+- **One registration per form** when the first failure stops the run (an elaboration
+  error), selected by a `-D` parameter.
+- **Read each XFAIL log for the issue's error:** an unrelated setup failure is not a
+  reproduction.
+- **A test of your own work that a known bug makes fail** goes here too, not into the
+  default run.
+- **Promote the reproducer your fix makes pass,** and investigate any other XPASS. Once
+  the fix is verified, move it to the category that checks the issue's intended behavior
+  ([Write tests](#write-tests)) as a `*_test.py` file (rename a `*_design.py` one).
+  Rewrite only the comments that describe the bug as present: keep what each form
+  catches and why the forms run separately. List it under the inventory History's
+  "Fixed and promoted out of `known_issues`", not "Added".

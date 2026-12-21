@@ -289,7 +289,8 @@ tag).
 input stream -> elastic input register -> optimized core -> elastic output register -> output stream
 ```
 
-Both data/valid boundaries are registered: unstalled latency is **two cycles**,
+Both data/valid boundaries are registered, each by a forward-mode
+[skid buffer](../include/pypeline/stream/skid_buffer.py): unstalled latency is **two cycles**,
 initiation interval is **one**, with two storage slots. Downstream stalls hold
 output data/valid and eventually deassert input ready. The ready path is
 combinational occupancy logic and never traverses the computation. Output transfer,

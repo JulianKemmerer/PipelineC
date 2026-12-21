@@ -10,7 +10,7 @@ where the two must agree exactly:
      a struct holding an enum and a uint1_t, a 2-D array, char_t[8], fixed and
      float point -- each generated from Python values -- at latencies 0 to 3,
      plus two same-shaped RAMs with different contents (distinct entities);
-  2. two read+write ports with input and output registers (latency 3):
+  2. one read/write and one read port with input and output registers (latency 3):
      pass-through fields, read-first reads, written data read back;
      and per-byte write enables;
   3. a PURE @MAIN reading a @pipeline_latency RAM: the compiler aligns the
@@ -47,6 +47,7 @@ from pypeline import (
     Wire,
     char_t,
     enum,
+    hs_xfer,
     int16_t,
     int64_t,
     make_int_t,
@@ -90,7 +91,8 @@ class flags_t(NamedTuple):
 
 # ── 1. ROMs generated from Python values ──
 
-bit_rom = make_ram(uint1_t, 4, ports=("r",), read_latency=0, init=[1, 0, 1, 1])
+# Exercise a Python keyword argument that VHDL spells report_v.
+bit_rom = make_ram(uint1_t, 4, ports={"report": "r"}, read_latency=0, init=[1, 0, 1, 1])
 
 sbit_rom = make_ram(int1_t, 4, ports=("r",), read_latency=1, init=[-1, 0, -1, 0])
 
@@ -142,17 +144,17 @@ twin_a = make_ram(uint8_t, 4, ports=("r",), read_latency=1, init=[10, 20, 30, 40
 twin_b = make_ram(uint8_t, 4, ports=("r",), read_latency=1, init=[40, 30, 20, 10])
 
 
-bit_rom_in_t = bit_rom.p0_in_t
-sbit_rom_in_t = sbit_rom.p0_in_t
-wide_rom_in_t = wide_rom.p0_in_t
-mode_rom_in_t = mode_rom.p0_in_t
-flags_rom_in_t = flags_rom.p0_in_t
-grid_rom_in_t = grid_rom.p0_in_t
-text_rom_in_t = text_rom.p0_in_t
-fix_rom_in_t = fix_rom.p0_in_t
-flt_rom_in_t = flt_rom.p0_in_t
-twin_a_in_t = twin_a.p0_in_t
-twin_b_in_t = twin_b.p0_in_t
+bit_rom_in_t = bit_rom.report.in_t
+sbit_rom_in_t = sbit_rom.r.in_t
+wide_rom_in_t = wide_rom.r.in_t
+mode_rom_in_t = mode_rom.r.in_t
+flags_rom_in_t = flags_rom.r.in_t
+grid_rom_in_t = grid_rom.r.in_t
+text_rom_in_t = text_rom.r.in_t
+fix_rom_in_t = fix_rom.r.in_t
+flt_rom_in_t = flt_rom.r.in_t
+twin_a_in_t = twin_a.r.in_t
+twin_b_in_t = twin_b.r.in_t
 
 # ── 2. Read/write traffic ──
 
@@ -166,11 +168,11 @@ tdp_ram = make_ram(
     init=[5, 6, 7, 8],
 )
 
-tdp_p0_in_t = tdp_ram.p0_in_t
-tdp_p1_in_t = tdp_ram.p1_in_t
+tdp_rw_in_t = tdp_ram.rw.in_t
+tdp_r_in_t = tdp_ram.r.in_t
 bwe_ram = make_ram(uint32_t, 4, ports=("rw",), read_latency=1, byte_write_enables=True)
 
-bwe_in_t = bwe_ram.p0_in_t
+bwe_rw_in_t = bwe_ram.rw.in_t
 
 # ── 3. A pure MAIN aligned around a fixed-latency RAM ──
 
@@ -183,7 +185,7 @@ square_rom = make_ram(
     init=[i * i for i in range(16)],
 )
 
-square_in_t = square_rom.p0_in_t
+square_in_t = square_rom.r.in_t
 
 
 @struct
@@ -212,20 +214,23 @@ def self_check_ram_lookup():
     result: lookup_t
     # The compiler delays lookup_addr/lookup_valid to meet the 2-clock read.
     result.addr = lookup_addr
-    result.square = resp.p0.rd_data
+    result.square = resp.r.rd_data
     result.valid = lookup_valid
     lookup_result = result
 
 
 # ── 4. Stream RAM ──
 
-sram = make_stream_ram(uint16_t, 16, ports=("rw",), read_latency=1, out_regs=1)
+# VHDL collapses the underscores in the complete request and response names.
+sram = make_stream_ram(
+    uint16_t, 16, ports={"data__bus": "rw"}, read_latency=1, out_regs=1
+)
 
-sram_req_payload_t = sram.p0_req_t
-sram_req_stream_t = sram.p0_req_if_t.stream_t
-sram_req_fwd_t = sram.p0_req_if_t.fwd_t
-sram_resp_fb_t = sram.p0_resp_if_t.fb_t
-sram_resp_stream_t = sram.p0_resp_if_t.stream_t
+sram_req_payload_t = sram.data__bus.req_t
+sram_req_stream_t = sram.data__bus.req_if_t.stream_t
+sram_req_fwd_t = sram.data__bus.req_if_t.fwd_t
+sram_resp_fb_t = sram.data__bus.resp_if_t.fb_t
+sram_resp_stream_t = sram.data__bus.resp_if_t.stream_t
 
 
 @MAIN(reset=rst, reset_registers="all")
@@ -245,7 +250,7 @@ def self_check_ram_checker() -> lookup_t:
     bit_req: bit_rom_in_t
     bit_req.addr = a
     bit_req.valid = 1
-    bit_resp: bit_rom.return_t = bit_rom(bit_req)
+    bit_resp: bit_rom.return_t = bit_rom(report=bit_req)
     sbit_req: sbit_rom_in_t
     sbit_req.addr = a
     sbit_req.valid = 1
@@ -304,45 +309,49 @@ def self_check_ram_checker() -> lookup_t:
     twin_a_exp: uint8_t[4] = [10, 20, 30, 40]
     twin_b_exp: uint8_t[4] = [40, 30, 20, 10]
 
-    wide: int64_t = wide_resp.p0.rd_data
+    wide: int64_t = wide_resp.r.rd_data
     wide_hi: uint16_t = wide[63:48]
     wide_mid: uint16_t = wide[47:32]
     wide_lo: uint16_t = wide[15:0]
-    mode_val: uint2_t = mode_resp.p0.rd_data
-    flags_mode: uint2_t = flags_resp.p0.rd_data.mode
-    grid: uint8_t[4][2] = grid_resp.p0.rd_data
-    text: char_t[8] = text_resp.p0.rd_data
-    fix_val: int16_t = fix_resp.p0.rd_data.val
+    mode_val: uint2_t = mode_resp.r.rd_data
+    flags_mode: uint2_t = flags_resp.r.rd_data.mode
+    grid: uint8_t[4][2] = grid_resp.r.rd_data
+    text: char_t[8] = text_resp.r.rd_data
+    fix_val: int16_t = fix_resp.r.rd_data.val
     text0: uint8_t = text[0]
 
     if (c >= 3) & (c < 16) & ~rom_done:
-        sim_assert(bit_resp.p0.rd_data == bit_exp[a], "uint1_t ROM")
+        sim_assert(bit_resp.report.rd_data == bit_exp[a], "uint1_t ROM")
         sim_assert(mode_val == mode_exp[a], "@enum ROM")
         grid_sum: uint16_t = grid[0][0] + grid[1][1] + grid[3][0] + grid[3][1]
         if a == 0:
             sim_assert(grid_sum == 1 + 4 + 7 + 8, "2-D array ROM")
         else:
             sim_assert(grid_sum == 0, "2-D array ROM zero tail")
-        sim_assert(sbit_resp.p0.rd_data == sbit_exp[a1], "int1_t ROM")
+        sim_assert(sbit_resp.r.rd_data == sbit_exp[a1], "int1_t ROM")
         sim_assert(flags_mode == flags_mode_exp[a1], "struct enum field")
-        sim_assert(flags_resp.p0.rd_data.armed == flags_armed_exp[a1], "struct uint1_t field")
-        sim_assert(flags_resp.p0.rd_data.count == flags_count_exp[a1], "struct uint4_t field")
+        sim_assert(
+            flags_resp.r.rd_data.armed == flags_armed_exp[a1], "struct uint1_t field"
+        )
+        sim_assert(
+            flags_resp.r.rd_data.count == flags_count_exp[a1], "struct uint4_t field"
+        )
         sim_assert(text[0] == text_c0_exp[a1], "char_t[8] ROM")
         sim_assert(text[2] == text_c2_exp[a1], "char_t[8] ROM")
         sim_assert(fix_val == fix_exp[a1], "fixed point ROM")
         if a1 == 0:
-            sim_assert(flt_resp.p0.rd_data.sign == 1, "float sign")
-            sim_assert(flt_resp.p0.rd_data.exp == 17, "float exp")
-            sim_assert(flt_resp.p0.rd_data.man == 513, "float man")
-        sim_assert(twin_a_resp.p0.rd_data == twin_a_exp[a1], "twin a")
-        sim_assert(twin_b_resp.p0.rd_data == twin_b_exp[a1], "twin b")
+            sim_assert(flt_resp.r.rd_data.sign == 1, "float sign")
+            sim_assert(flt_resp.r.rd_data.exp == 17, "float exp")
+            sim_assert(flt_resp.r.rd_data.man == 513, "float man")
+        sim_assert(twin_a_resp.r.rd_data == twin_a_exp[a1], "twin a")
+        sim_assert(twin_b_resp.r.rd_data == twin_b_exp[a1], "twin b")
         sim_assert(wide_hi == wide_hi_exp[a3], "int64 ROM high bits")
         sim_assert(wide_mid == wide_mid_exp[a3], "int64 ROM middle bits")
         sim_assert(wide_lo == wide_lo_exp[a3], "int64 ROM low bits")
         sim_print(
-            f"rom c={c} bit={bit_resp.p0.rd_data} mode={mode_val} grid={grid_sum} "
-            f"flags={flags_mode} cnt={flags_resp.p0.rd_data.count} text0={text0} "
-            f"twins={twin_a_resp.p0.rd_data},{twin_b_resp.p0.rd_data} "
+            f"rom c={c} bit={bit_resp.report.rd_data} mode={mode_val} grid={grid_sum} "
+            f"flags={flags_mode} cnt={flags_resp.r.rd_data.count} text0={text0} "
+            f"twins={twin_a_resp.r.rd_data},{twin_b_resp.r.rd_data} "
             f"wide={wide_hi},{wide_mid},{wide_lo}",
             debug=True,
         )
@@ -351,36 +360,36 @@ def self_check_ram_checker() -> lookup_t:
 
     # ── 2. Traffic on a latency-3 rw+r RAM, and byte write enables ──
     t: uint8_t = c - 16
-    p0: tdp_p0_in_t
-    p0.addr = t
-    p0.wr_data = t + 100
-    p0.wr_en = 1
-    p0.valid = (c >= 16) & (t < 8)
-    p1: tdp_p1_in_t
-    p1.addr = t
+    write_req: tdp_rw_in_t
+    write_req.addr = t
+    write_req.wr_data = t + 100
+    write_req.wr_en = 1
+    write_req.valid = (c >= 16) & (t < 8)
+    read_req: tdp_r_in_t
+    read_req.addr = t
     if t >= 8:
-        p1.addr = t - 8
-    p1.valid = (c >= 16) & (t < 16)
-    tdp: tdp_ram.return_t = tdp_ram(p0, p1)
+        read_req.addr = t - 8
+    read_req.valid = (c >= 16) & (t < 16)
+    tdp: tdp_ram.return_t = tdp_ram(rw=write_req, r=read_req)
     init_vals: uint16_t[8] = [5, 6, 7, 8, 0, 0, 0, 0]
     if (c >= 19) & (c < 35) & ~traffic_done:
         r: uint8_t = c - 19
         if r < 8:
-            sim_assert(tdp.p0.valid == 1, "p0 valid")
-            sim_assert(tdp.p0.addr == r, "p0 addr echo")
-            sim_assert(tdp.p0.wr_data == r + 100, "p0 wr_data echo")
-            sim_assert(tdp.p0.rd_data == init_vals[r], "p0 read-first")
-            sim_assert(tdp.p1.rd_data == init_vals[r], "p1 same-edge read-first")
+            sim_assert(tdp.rw.valid == 1, "write valid")
+            sim_assert(tdp.rw.addr == r, "write addr echo")
+            sim_assert(tdp.rw.wr_data == r + 100, "write data echo")
+            sim_assert(tdp.rw.rd_data == init_vals[r], "write read-first")
+            sim_assert(tdp.r.rd_data == init_vals[r], "read same-edge read-first")
         else:
-            sim_assert(tdp.p0.valid == 0, "p0 idle")
-            sim_assert(tdp.p1.rd_data == r - 8 + 100, "p1 reads written data")
+            sim_assert(tdp.rw.valid == 0, "write idle")
+            sim_assert(tdp.r.rd_data == r - 8 + 100, "read port sees written data")
         sim_print(
-            f"tdp c={c} p0v={tdp.p0.valid} p0a={tdp.p0.addr} p0rd={tdp.p0.rd_data} "
-            f"p1v={tdp.p1.valid} p1a={tdp.p1.addr} p1rd={tdp.p1.rd_data}",
+            f"tdp c={c} write_v={tdp.rw.valid} write_a={tdp.rw.addr} write_rd={tdp.rw.rd_data} "
+            f"read_v={tdp.r.valid} read_a={tdp.r.addr} read_rd={tdp.r.rd_data}",
             debug=True,
         )
 
-    bw: bwe_in_t
+    bw: bwe_rw_in_t
     bw.addr = 1
     bw.valid = 1
     bw.wr_data = 0
@@ -393,8 +402,8 @@ def self_check_ram_checker() -> lookup_t:
         bw.wr_en = [1, 0, 0, 1]
     bwe: bwe_ram.return_t = bwe_ram(bw)
     if (c == 19) & ~traffic_done:
-        sim_assert(bwe.p0.rd_data == 0x11BBCC44, "byte write enables")
-        sim_print(f"bwe c={c} rd={bwe.p0.rd_data}", debug=True)
+        sim_assert(bwe.rw.rd_data == 0x11BBCC44, "byte write enables")
+        sim_print(f"bwe c={c} rd={bwe.rw.rd_data}", debug=True)
     if c == 34:
         traffic_done = 1
 
@@ -420,12 +429,13 @@ def self_check_ram_checker() -> lookup_t:
     req_s.data.wr_en = req_idx < 8
     resp_ready: uint1_t = (c % 3) != 0
     sr: sram.return_t = sram(
-        sram_req_fwd_t(stream=req_s), sram_resp_fb_t(ready=resp_ready)
+        data__bus_req_if=sram_req_fwd_t(stream=req_s),
+        data__bus_resp_if=sram_resp_fb_t(ready=resp_ready),
     )
-    resp_s: sram_resp_stream_t = sr.p0_resp_if.stream
-    if req_s.valid & sr.p0_req_if.ready:
+    resp_s: sram_resp_stream_t = sr.data__bus_resp_if.stream
+    if hs_xfer(req_s, sr.data__bus_req_if):
         req_idx += 1
-    if resp_s.valid & resp_ready & ~done:
+    if hs_xfer(resp_s, resp_ready) & ~done:
         k: uint4_t = resp_idx
         if resp_idx < 8:
             sim_assert(resp_s.data.addr == k, "stream write response order")

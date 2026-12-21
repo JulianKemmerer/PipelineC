@@ -11,6 +11,7 @@ from cpu.mem_map import AddressMap, MemoryMap
 from riscv import firmware
 from riscv.configurations import TABLES
 from riscv.cores import CORES, make_rv32i_core
+from riscv.tohost import FINISH_DELAY_CYCLES
 from riscv_mailbox_design import make_fixture_mailbox, make_mailbox_core
 
 # A global CORE shadows the stream RAM's generated callable during elaboration
@@ -22,7 +23,7 @@ table = TABLES[CORE_CONFIG]
 cycles_per_instruction = (
     1 if CORE_STYLE == "single_cycle" else table.cycles_per_instruction
 )
-MAX_CYCLES = param("MAX_CYCLES", 4096 * cycles_per_instruction)
+MAX_CYCLES = param("MAX_CYCLES", 4096 * cycles_per_instruction + FINISH_DELAY_CYCLES)
 
 
 @struct
@@ -80,7 +81,7 @@ def check() -> uint1_t:
     inputs: mem_map.inputs_t
     inputs.status = status
     cpu = mailbox_core(inputs)
-    if cpu.halt & cpu.resolved:
+    if cpu.halt & cpu.completed:
         got = cpu.mem_map_outputs.ctrl
         sim_assert(got.first_byte == status.first_byte, "first_byte")
         sim_assert(got.second_byte == status.second_byte, "second_byte")

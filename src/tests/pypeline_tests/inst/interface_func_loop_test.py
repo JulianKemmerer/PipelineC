@@ -31,6 +31,7 @@ sys.path.insert(
     ),
 )
 from pypeline import (
+    INTRF_ASSIGN,
     MAIN,
     Reg,
     hw_func,
@@ -68,12 +69,8 @@ def fsm(
 ) -> fsm_t:
     """Routes input out to the pipeline and the pipeline's result to the output."""
     o: fsm_t
-    o.to_pipe_if.data = axis_in_if.data
-    o.to_pipe_if.valid = axis_in_if.valid
-    o.axis_out_if.data = from_pipe_if.data
-    o.axis_out_if.valid = from_pipe_if.valid
-    o.axis_in_if.ready = to_pipe_if.ready
-    o.from_pipe_if.ready = axis_out_if.ready
+    INTRF_ASSIGN(o.to_pipe_if, axis_in_if)
+    INTRF_ASSIGN(o.axis_out_if, from_pipe_if)
     return o
 
 

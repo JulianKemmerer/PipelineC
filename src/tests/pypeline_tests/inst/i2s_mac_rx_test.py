@@ -44,7 +44,7 @@ from pypeline import (
 )
 
 from i2s.i2s_mac import i2s_mac, i2s_to_app_t
-from i2s.i2s_samples import i2s_samples_stream_t
+from i2s.i2s_samples import i2s_samples_if_t, i2s_samples_stream_t
 
 L_SAMPLE = 0x123456
 R_SAMPLE = 0xA5C3F1  # negative as an int24
@@ -89,7 +89,12 @@ def i2s_mac_rx_test():
     # reset_n is an ordinary signal: held low for the first cycles
     reset_n: uint1_t = cycles > 3
     tx_in: i2s_samples_stream_t
-    mac = i2s_mac(reset_n, 1, tx_in, i2s_to_app_t(rx_data=adc_data))
+    mac = i2s_mac(
+        reset_n,
+        i2s_samples_if_t.fb_t(ready=1),
+        i2s_samples_if_t.fwd_t(tx_in),
+        i2s_to_app_t(rx_data=adc_data),
+    )
     sclk_w = mac.to_i2s.rx_sclk
     lr_w = mac.to_i2s.rx_lrck
 
@@ -114,14 +119,13 @@ def i2s_mac_rx_test():
     last_lr = lr_w
     cycles += 1
 
-    count_pair(mac.rx.samples.valid)
-    if mac.rx.samples.valid:
-        sim_assert(mac.rx.samples.data.l_data.qmn == L_SAMPLE, "left sample mismatch")
-        sim_assert(mac.rx.samples.data.r_data.qmn == R_SIGNED, "right sample mismatch")
-        sim_assert(mac.rx.overflow == 0, "overflow")
-        sim_print(
-            f"rx pair l={mac.rx.samples.data.l_data.qmn} r={mac.rx.samples.data.r_data.qmn}"
-        )
+    samples = mac.rx_samples_if.stream
+    count_pair(samples.valid)
+    if samples.valid:
+        sim_assert(samples.data.l_data.qmn == L_SAMPLE, "left sample mismatch")
+        sim_assert(samples.data.r_data.qmn == R_SIGNED, "right sample mismatch")
+        sim_assert(mac.rx_overflow == 0, "overflow")
+        sim_print(f"rx pair l={samples.data.l_data.qmn} r={samples.data.r_data.qmn}")
         got += 1
         if got == PAIRS_TO_CHECK:
             sim_finish()

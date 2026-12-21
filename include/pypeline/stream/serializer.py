@@ -41,6 +41,7 @@ deserializer (which lacked it) was not.
 from pypeline import (
     NamedTuple,
     Reg,
+    hs_xfer,
     hw_func,
     make_array_t,
     struct,
@@ -55,7 +56,7 @@ from stream.serdes_common import (
     check_choice,
     check_padding,
     check_sizes,
-    counter_t,
+    make_counter_t,
 )
 from stream import make_stream_interface
 
@@ -92,7 +93,7 @@ def make_serializer(elem_t, in_n, out_n, align="beat", padding="pad"):
 
     buf_n = buffer_len(in_n, out_n)
     buf_t = make_array_t(elem_t, buf_n)
-    count_t = counter_t(in_n, out_n)
+    count_t = make_counter_t(in_n, out_n)
     per_value_eod = align == "beat"
 
     @struct
@@ -127,7 +128,7 @@ def make_serializer(elem_t, in_n, out_n, align="beat", padding="pad"):
         outw.valid = (cur_fill >= out_n) | (flush & (cur_fill > 0))
         o.stream_out_if.stream = outw
 
-        accepted_out: uint1_t = outw.valid & stream_out_if.ready
+        accepted_out: uint1_t = hs_xfer(outw, stream_out_if)
         nfill: count_t = cur_fill
         if accepted_out:
             for i in range(buf_n - out_n):
@@ -142,7 +143,7 @@ def make_serializer(elem_t, in_n, out_n, align="beat", padding="pad"):
         # the module docstring. `& ~flush` stops a value being appended to a
         # packet that has already been told to end.
         o.stream_in_if.ready = (nfill < out_n) & ~flush
-        if stream_in_if.stream.valid & o.stream_in_if.ready:
+        if hs_xfer(stream_in_if, o.stream_in_if):
             for i in range(in_n):
                 buf[nfill + i] = stream_in_if.stream.data.frag[i]
             nfill = nfill + in_n

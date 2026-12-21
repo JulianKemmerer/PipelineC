@@ -1,7 +1,8 @@
 """The SoC: an RV32I core with its memory map, devices and firmware.
 
-Every top imports this module. CORE selects the single-cycle, FSM or staged core;
-CORE_CONFIG selects the multi-cycle core's configuration.
+Every top imports this module and instantiates soc(), the SoC's hardware function, in
+one of its MAINs. CORE selects the single-cycle, FSM or staged core; CORE_CONFIG selects
+the multi-cycle core's configuration.
 The example's README.md describes its files
 (README.md#the-examples-files), how to add a device (README.md#adding-a-device) and
 the programs that PROGRAM, ISA_TEST and FIRMWARE select (README.md#programs).
@@ -13,10 +14,11 @@ from typing import NamedTuple
 from pypeline import *
 
 # Pypeline libraries
-from cpu.mem_map import AddressMap, MemoryMap
+from cpu.mem_map import AddressMap, MemoryMap, make_mem_map_stream
 from riscv import firmware
 from riscv.configurations import TABLES
 from riscv.cores import CORES, make_rv32i_core
+from riscv.multi_cycle import make_mapped_core
 from riscv.isa_tests import (
     INCLUDES,
     ISA_TESTS,
@@ -58,9 +60,8 @@ CORE_CONFIG = param(
     choices=tuple(TABLES),
     help="Multi-cycle core configuration",
 )
-# The selected table and the longest instruction's fixed-latency count.
+# The selected table for a multi-cycle core.
 table = TABLES[CORE_CONFIG]
-cycles_per_instruction = 1 if CORE == "single_cycle" else table.cycles_per_instruction
 # Default instruction memory bytes: the C demo's, or an ISA test's, which the
 # physical test environment's prologue and trap vector make longer.
 default_imem_size = 1024
@@ -112,9 +113,13 @@ layout = AddressMap(
 # order (include/pypeline/riscv/pypeline_riscv_guide.md#memory-map). The firmware's
 # mem_map.h is generated from it. A program reports its result to tohost.
 mm = MemoryMap(layout)
-# A multi-cycle core finishes the exit store at its answer.
-# See docs/cpu_planning.md#when-an-instruction-finishes.
-mm.add("tohost", make_tohost_device(layout.tohost, end_at_resolve=CORE != "single_cycle"))
+# A multi-cycle core completes the exit store when its response arrives, after the
+# mailbox takes the store, so the mailbox gives its verdict at the core's completed
+# event and ends the simulation two cycles later (include/pypeline/riscv/pypeline_riscv_guide.md#core-and-device-port).
+mm.add(
+    "tohost",
+    make_tohost_device(layout.tohost, end_at_completion=CORE != "single_cycle"),
+)
 clock.add_to_mem_map(mm)
 gpio.add_to_mem_map(mm)
 compute.add_to_mem_map(mm)
@@ -142,9 +147,24 @@ else:
     fw = firmware.build((program_source,), layout, with_traps=WITH_TRAPS, mem_map=mm)
 
 # The CPU: one single-cycle or two multi-cycle styles, with the same firmware and map.
-core = make_rv32i_core(
-    CORE, fw.imem_init, fw.dmem_init, table, layout, WITH_TRAPS, mem_map
-)
+if CORE == "single_cycle":
+    cycles_per_instruction = 1
+    core = make_rv32i_core(
+        CORE, fw.imem_init, fw.dmem_init, table, layout, WITH_TRAPS, mem_map
+    )
+else:
+    core = make_rv32i_core(CORE, fw.imem_init, fw.dmem_init, table, layout, WITH_TRAPS)
+    # Completion is an independent simulation event, not an input to a mailbox read.
+    map_stream = make_mem_map_stream(
+        mem_map, register_request=True, custom_input_modes={"tohost": "live"}
+    )
+    core = make_mapped_core(core, mem_map, map_stream)
+    # The bound includes an MMIO response that can outlast the data RAM.
+    cycles_per_instruction = max(
+        table.cycles_per_instruction,
+        table.other_cycles + table.mem_input_reg + map_stream.latency,
+    )
+    print("MMIO: one registered request cycle, then one response cycle", flush=True)
 
 
 @struct
@@ -152,50 +172,51 @@ class cpu_status_t(NamedTuple):
     halt: uint1_t  # the core has halted, or halts at the end of this cycle
     pc: uint32_t  # the PC of the instruction in flight
     exit_code: uint32_t  # the last full-word store to tohost, 0 before it
-    resolved: uint1_t  # this cycle's instruction finished, with or without a trap
+    completed: uint1_t  # this cycle's instruction finished, with or without a trap
     retired: uint1_t  # this cycle's instruction finished without entering a trap
 
 
-# From core_main to the tops' passed pin and run reports.
-cpu_status: Wire[cpu_status_t]
+@hw_func
+def soc() -> cpu_status_t:
+    """The SoC: the CPU with its memory map, joined to the devices' wires.
 
-
-@MAIN(reset_registers="all")
-def core_main():
+    Each top instantiates it once, in a MAIN on the top's clock with
+    reset_registers="all", and reads the CPU's status from its result.
+    """
     # Memory map inputs, from the devices: their status registers, and the half of
     # each handshake register's stream that the device drives.
     mem_map_inputs: mem_map.inputs_t
     mem_map_inputs.clock = clock.status
     mem_map_inputs.gpio = gpio.status
     mem_map_inputs.compute = compute.status
-    mem_map_inputs.fifo_in = fifo_loopback.stream_if_t.fb_t(fifo_loopback.in_if.ready)
-    mem_map_inputs.fifo_out = fifo_loopback.stream_if_t.fwd_t(fifo_loopback.out_if.stream)
-    mem_map_inputs.uart_tx = console.stream_if_t.fb_t(console.tx_if.ready)
-    mem_map_inputs.uart_rx = console.stream_if_t.fwd_t(console.rx_if.stream)
+    mem_map_inputs.fifo_in_if.ready = fifo_loopback.in_if.ready
+    mem_map_inputs.fifo_out_if.stream = fifo_loopback.out_if.stream
+    mem_map_inputs.uart_tx_if.ready = console.tx_if.ready
+    mem_map_inputs.uart_rx_if.stream = console.rx_if.stream
     # Native simulation discovers Feedback declarations at function scope.
-    resolved: Feedback[uint1_t]
+    completed: Feedback[uint1_t]
     if CORE != "single_cycle":
-        mem_map_inputs.tohost.resolved = resolved
+        mem_map_inputs.tohost.completed = completed
 
     # The single-cycle core runs one instruction per cycle, with any MMIO access
-    # in that cycle. A multi-cycle core waits for the map adapter's answer.
+    # in that cycle. A multi-cycle core waits for the map adapter's response.
     cpu = core(mem_map_inputs)
     if CORE != "single_cycle":
-        resolved = cpu.resolved
+        completed = cpu.completed
     else:
-        resolved = 0
+        completed = 0
 
     # Memory map outputs, to the devices: their control registers, and the other
     # half of each handshake register's stream.
     mem_map_outputs = cpu.mem_map_outputs
     gpio.control = mem_map_outputs.gpio
     compute.control = mem_map_outputs.compute
-    fifo_loopback.in_if.stream = mem_map_outputs.fifo_in.stream
-    fifo_loopback.out_if.ready = mem_map_outputs.fifo_out.ready
-    console.tx_if.stream = mem_map_outputs.uart_tx.stream
-    console.rx_if.ready = mem_map_outputs.uart_rx.ready
+    fifo_loopback.in_if.stream = mem_map_outputs.fifo_in_if.stream
+    fifo_loopback.out_if.ready = mem_map_outputs.fifo_out_if.ready
+    console.tx_if.stream = mem_map_outputs.uart_tx_if.stream
+    console.rx_if.ready = mem_map_outputs.uart_rx_if.ready
 
-    # The CPU's state, for the tops.
-    cpu_status = cpu_status_t(
-        cpu.halt, cpu.pc, mem_map_outputs.tohost.exit_code, cpu.resolved, cpu.retired
+    # The CPU's state, for the top.
+    return cpu_status_t(
+        cpu.halt, cpu.pc, mem_map_outputs.tohost.exit_code, cpu.completed, cpu.retired
     )

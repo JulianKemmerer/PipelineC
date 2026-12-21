@@ -461,7 +461,7 @@ equivalent hierarchy. Source hierarchy is retained as metadata and a
 coherence tie-break; it is not a requirement that the user predict one
 clock's worth of logic per helper.
 
-`PIPELINEC_INTERNAL_PLACEMENT_FILE` is an intentionally internal experiment
+`PYPELINEC_INTERNAL_PLACEMENT_FILE` is an intentionally internal experiment
 hook, not a command-line or source interface. Schema version 1 accepts generic
 selectors (`candidate_id`, kind, function, ancestor, instance path/regex,
 main/subtree, hierarchy depth, coherent-boundary flag, axis bounds, `all`, and
@@ -1403,7 +1403,7 @@ memory is ignored with a NOTE. Applied depths/counts print one line naming sourc
 and recorded goal; locks also print depth and whether they are locks or hints.
 
 **Disable.** `--no_latency_memory` (or the test harness's
-`PIPELINEC_INTERNAL_NO_LATENCY_MEMORY=1`) skips reading/writing memory but keeps the
+`PYPELINEC_INTERNAL_NO_LATENCY_MEMORY=1`) skips reading/writing memory but keeps the
 profile and explicit hints. Builds with no usable cache work normally.
 
 ### Untimed regions
@@ -1472,7 +1472,7 @@ wrappers that assert on build output in `build_report_tests.py`:
 |---|---|
 | `sweep_comb_test.py` | pure comb MAIN: planner places cuts, meets timing |
 | `sweep_two_mains_test.py` | two MAINs: per-main plans, no-attribution fallback |
-| `sweep_fsm_auto_pipeline_test.py` | Reg-FSM main + AUTO_PIPELINE region (via `_auto_pipeline_with_io_regs`): cut subtree is the tagged child, FSM latency stays 0 |
+| `sweep_fsm_auto_pipeline_test.py` | Reg-FSM main + AUTO_PIPELINE region (via `make_auto_pipeline_with_io_regs`): cut subtree is the tagged child, FSM latency stays 0 |
 | `sweep_stateful_boundary_test.py` | comb→stateful→comb: cuts stop at the stateful boundary |
 | `sweep_floor_detect_test.py` (build_report_device_models, sky130, 100 MHz; its unregistered `--syn_tool pyrtl` mode uses 50 MHz) | unreachable goal: floor predicted & blamed up front, sweep stops within 6 syn runs with `plateau` (sky130, prediction off) / `empirical_floor` (PyRTL, prediction matches) in `sweep_history.json`, results written, then `TIMING NOT MET` + non-zero exit |
 | `async_fifo_path_unit_test.py` (unit) | a parsed async FIFO design with fake path reports: a path inside `clk_cross_rx_FIFO` goes to the side MAIN of its path group (both without one), a path with one end in the instance and the other on a net to the FIFO, a side→consumer path to the consumer; `GLOBAL_INST_MAINS` over the side MAINs; `VHDL.CLK_CROSS_USES_XPM` |

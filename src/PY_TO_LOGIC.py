@@ -14,7 +14,6 @@ import os
 import re
 import sys
 import sysconfig
-import textwrap
 import tokenize
 import types as _types
 import weakref
@@ -693,8 +692,7 @@ def _parsed_func_def(func_for_source):
     """Parse func_for_source's own source into its ast.FunctionDef node, or
     None if source isn't available (builtins, C extensions, etc.)."""
     try:
-        source = textwrap.dedent(inspect.getsource(func_for_source))
-        tree = ast.parse(source)
+        tree = _pypeline_mod.parse_func_source(inspect.getsource(func_for_source))
     except (OSError, TypeError, SyntaxError):
         return None
     for node in ast.walk(tree):
@@ -1085,7 +1083,7 @@ def _canonical_func_name(
 
 
 def _loc_str(src_file, node):
-    file_base = os.path.basename(src_file).replace(".", "_")
+    file_base = LOGIC.SRC_FILE_NAME_PART(src_file)
     end_lineno = getattr(node, "end_lineno", None)
     # Single-line nodes (the common case) omit "_elN" -- it's always equal to
     # "_lN" and was pure repetition (e.g. "_py_l108_c13_el108_ec44" repeats
@@ -1175,7 +1173,7 @@ def _bin_func_name(op_name, l_type, r_type, parser_state=None):
 # The set and the two name functions below live in pypeline.py, which
 # validates user names= and names @MAINs without the compiler.
 _VHDL_RESERVED_WORDS = _pypeline_mod._VHDL_RESERVED_WORDS
-_sanitize_vhdl_name = _pypeline_mod._sanitize_vhdl_name
+_sanitize_vhdl_name = _pypeline_mod.sanitize_vhdl_name
 HW_FUNC_NAME = _pypeline_mod._hw_func_name
 
 
@@ -2639,6 +2637,28 @@ class FuncElaborator:
                     # An augmented target both writes and reads the wire.
                     visit_target(node.target, written)
                     visit_target(node.target, read)
+                elif (
+                    isinstance(node, ast.Expr)
+                    and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Name)
+                    and self.module_globals.get(node.value.func.id)
+                    is _pypeline_mod.INTRF_ASSIGN
+                    and len(node.value.args) == 2
+                ):
+                    dst_arg, src_arg = node.value.args
+                    visit_target(dst_arg, written)
+                    visit_target(dst_arg, read)
+                    src_key = resolve(src_arg)
+                    src_fb_none = False
+                    if src_key and src_key in self.parser_state.global_vars:
+                        src_tname = self.parser_state.global_vars[src_key].type_name
+                        src_t = _pypeline_mod._struct_by_ctype_name.get(src_tname)
+                        src_iface = getattr(src_t, "_pypeline_interface", None)
+                        if src_iface is not None and src_iface.fb_t is None:
+                            src_fb_none = True
+                    if not src_fb_none:
+                        visit_target(src_arg, written)
+                    visit_target(src_arg, read)
                 elif isinstance(node, ast.AnnAssign) and node.value is not None:
                     visit_target(node.target, written)
 
@@ -2946,6 +2966,9 @@ class FuncElaborator:
             pass  # docstring or bare string expression — skip
         elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
             callee = self._try_eval_const(stmt.value.func)
+            if callee is _pypeline_mod.INTRF_ASSIGN:
+                self._elab_INTRF_ASSIGN(stmt.value)
+                return
             self._reject_hook_call(callee, stmt.value)
             if getattr(callee, "_is_sim_output", False):
                 pass  # @sim_output call — sim-only side effect, skip in hardware
@@ -3411,24 +3434,10 @@ class FuncElaborator:
                     # a real port crossing, e.g. as a call argument) but which is
                     # not sanctioned when the whole point is to stash it in a
                     # plain local instead.
-                    elem = _array_elem_ctype(const_val) or const_val
-                    owning_if_t = (
-                        getattr(elem, "_pypeline_interface", None)
-                        if getattr(elem, "_pypeline_interface_role", None) is not None
-                        else None
-                    )
+                    owning_if_t = _interface_half_owner(const_val)
                     if owning_if_t is not None:
-                        raise ElaborationError(
-                            f"'{python_name}': a local variable cannot be declared "
-                            f"with an @interface's .fwd_t/.fb_t port-pairing type -- "
-                            f"that type is reserved for hw_func signature args/return "
-                            f"fields and inline constructor-call expressions at a "
-                            f"real port crossing (e.g. 'f(port=some_if_t.fwd_t(stream=x))'). "
-                            f"Use '{owning_if_t.__name__}.stream_t' instead (or the "
-                            f"plain make_stream_t(...) type your data actually is), "
-                            f"and construct the '.fwd_t'/'.fb_t' value inline only at "
-                            f"the point it meets a real port.",
-                            stmt.value,
+                        raise _interface_half_local_error(
+                            python_name, owning_if_t, stmt.value
                         )
                     # An arm of a runtime `if` (or ternary) binding a module
                     # would leave the name holding the module of whichever arm
@@ -3503,17 +3512,9 @@ class FuncElaborator:
                     and hw_name not in self.env
                     and getattr(callee, "_pypeline_interface_role", None) is not None
                 ):
-                    owning_if_t = getattr(callee, "_pypeline_interface", None)
-                    raise ElaborationError(
-                        f"'{python_name}': a local variable cannot be declared "
-                        f"with an @interface's .fwd_t/.fb_t port-pairing type -- "
-                        f"that type is reserved for hw_func signature args/return "
-                        f"fields and inline constructor-call expressions at a real "
-                        f"port crossing (e.g. 'f(port=some_if_t.fwd_t(stream=x))'). Use "
-                        f"'{owning_if_t.__name__}.stream_t' instead (or the plain "
-                        f"make_stream_t(...) type your data actually is), and "
-                        f"construct the '.fwd_t'/'.fb_t' value inline only at the "
-                        f"point it meets a real port.",
+                    raise _interface_half_local_error(
+                        python_name,
+                        getattr(callee, "_pypeline_interface", None),
                         stmt.value,
                     )
                 if not self._is_cast_call(stmt.value):
@@ -3618,6 +3619,13 @@ class FuncElaborator:
         if wire_key is not None:
             self._check_prescanned_write(base_var, target)
         elif len(ref_toks) == 1 and base_var not in self.env:
+            # `x = stream_in_if` or `x = inst.out_if`: a copy of a port half is
+            # a local of its type, as banned as the annotated form. An unpacking
+            # temporary passes the value on to the target the user wrote.
+            if not getattr(stmt, "pypeline_unpack_temp", False) and (
+                _is_interface_half_ctype(rhs_type, self.parser_state)
+            ):
+                raise _interface_half_local_error(target.id, None, stmt.value)
             base_var = self._hw_name(
                 base_var
             )  # register in _vhdl_names_lower; base_var already sanitized by _parse_ref_toks
@@ -3650,15 +3658,16 @@ class FuncElaborator:
         compound init, global wires, bit-slice assign, existing-hardware
         widening, ...) instead of duplicating it here.
         """
-        target_names = _const_target_names(target)
         loc = _loc_str(self.src_file, stmt)
         const_val = None
-        if all(
-            _sanitize_vhdl_name(n) not in self.env
-            and self._resolve_global_wire(n) is None
-            for n in target_names
-        ):
-            const_val = self._try_eval_const(stmt.value)
+        if all(isinstance(elt, (ast.Name, ast.Tuple, ast.List)) for elt in target.elts):
+            target_names = _const_target_names(target)
+            if all(
+                _sanitize_vhdl_name(n) not in self.env
+                and self._resolve_global_wire(n) is None
+                for n in target_names
+            ):
+                const_val = self._try_eval_const(stmt.value)
         if const_val is not None:
             self._bind_const_target(target, const_val, stmt)
             return
@@ -3668,7 +3677,10 @@ class FuncElaborator:
                 f"RHS or a literal tuple/list RHS of hardware expressions "
                 f"(at {loc}): {ast.dump(stmt.value)}"
             )
-        if not all(isinstance(elt, ast.Name) for elt in target.elts):
+        if not all(
+            isinstance(elt, (ast.Name, ast.Attribute, ast.Subscript))
+            for elt in target.elts
+        ):
             raise NotImplementedError(
                 f"a hardware-valued unpacking RHS only supports a flat "
                 f"(non-nested) target -- e.g. 'a, b = b, a' (at {loc})"
@@ -3685,6 +3697,9 @@ class FuncElaborator:
             tmp_assign = ast.Assign(targets=[tmp_target], value=elt)
             ast.copy_location(tmp_assign, elt)
             ast.fix_missing_locations(tmp_assign)
+            # The value reaches its real target next, which _elab_assign checks
+            # as it would `target = value` (a port half into a new local)
+            tmp_assign.pypeline_unpack_temp = True
             self._elab_assign(tmp_assign)
             temps.append(tmp_target.id)
         for leaf_target, tmp_name in zip(target.elts, temps):
@@ -3709,16 +3724,7 @@ class FuncElaborator:
         # hardware local cannot be what `Reg[T]`/`uint8_t[N]` refers to.
         ann_val = self._try_eval_const(stmt.annotation, allow_hw_shadow=True)
         if isinstance(ann_val, _RegType):
-            elem = _array_elem_ctype(ann_val.inner_ctype) or ann_val.inner_ctype
-            # _pypeline_interface_role (set only on .fwd_t/.fb_t, by @interface's
-            # _derive) distinguishes a real port-pairing half from .stream_t, which
-            # also carries a _pypeline_interface back-reference (so interface_of()
-            # answers for it) but is never itself a paired port type.
-            owning_if_t = (
-                getattr(elem, "_pypeline_interface", None)
-                if getattr(elem, "_pypeline_interface_role", None) is not None
-                else None
-            )
+            owning_if_t = _interface_half_owner(ann_val.inner_ctype)
             if owning_if_t is not None:
                 raise ElaborationError(
                     f"'{var_name}': Reg[T] cannot use an @interface's .fwd_t/.fb_t "
@@ -3795,12 +3801,7 @@ class FuncElaborator:
             # scalar/stream value instead (e.g. Feedback[uint1_t] for a ready
             # signal, or Feedback[some_if_t.stream_t] for a stream), and construct
             # '.fwd_t'/'.fb_t' inline only at the point it meets a real port.
-            elem = _array_elem_ctype(ann_val.inner_ctype) or ann_val.inner_ctype
-            owning_if_t = (
-                getattr(elem, "_pypeline_interface", None)
-                if getattr(elem, "_pypeline_interface_role", None) is not None
-                else None
-            )
+            owning_if_t = _interface_half_owner(ann_val.inner_ctype)
             if owning_if_t is not None:
                 raise ElaborationError(
                     f"'{var_name}': Feedback[T] cannot use an @interface's "
@@ -3821,30 +3822,13 @@ class FuncElaborator:
         # either -- same reasoning as the Reg[T] restriction above, generalized: a
         # plain local is not a port, so it never needs (or should imply) pairing.
         # Only hw_func signature args/return-struct fields (parsed elsewhere, not via
-        # this AnnAssign path), Feedback[T] (handled above, itself now similarly
-        # restricted), and an inline
+        # this AnnAssign path) and an inline
         # `some_if_t.fwd_t(...)`/`some_if_t.fb_t(...)` constructor-call expression at a real
         # port crossing (handled by _elab_call's synthetic-var path, never reaching
         # this AnnAssign code at all) may use .fwd_t/.fb_t.
-        elem = _array_elem_ctype(ann_val) or ann_val
-        owning_if_t = (
-            getattr(elem, "_pypeline_interface", None)
-            if getattr(elem, "_pypeline_interface_role", None) is not None
-            else None
-        )
+        owning_if_t = _interface_half_owner(ann_val)
         if owning_if_t is not None:
-            raise ElaborationError(
-                f"'{var_name}': a local variable cannot be declared with an "
-                f"@interface's .fwd_t/.fb_t port-pairing type -- that type is "
-                f"reserved for hw_func signature args/return fields, Feedback[T], "
-                f"and inline constructor-call expressions at a real port crossing "
-                f"(e.g. 'f(port=some_if_t.fwd_t(stream=x))'). Use "
-                f"'{owning_if_t.__name__}.stream_t' instead (or the plain "
-                f"make_stream_t(...) type your data actually is), and construct the "
-                f"'.fwd_t'/'.fb_t' value inline only at the point it meets a real "
-                f"port.",
-                stmt.annotation,
-            )
+            raise _interface_half_local_error(var_name, owning_if_t, stmt.annotation)
         # Normal local variable
         typ = _annotation_to_ctype(
             stmt.annotation, self._make_eval_ns(), self.parser_state
@@ -5509,6 +5493,11 @@ class FuncElaborator:
                 ),
                 expr,
             )
+        if tag_probe is _pypeline_mod.INTRF_ASSIGN:
+            raise ElaborationError(
+                "INTRF_ASSIGN() must be called as a standalone statement (it has no return value)",
+                expr,
+            )
         if getattr(tag_probe, "_is_auto_pipeline_pragma", False):
             auto_pipeline_call = tag_probe
             callee_name = getattr(auto_pipeline_call.func, "__name__", "auto_pipelined")
@@ -5590,6 +5579,13 @@ class FuncElaborator:
             # own `step` would otherwise resolve to the top file's same-named
             # `step` (a stub at that point, or the wrong hardware).
             bound = self.module_globals.get(callee_name)
+            if bound in (
+                _pypeline_mod.hs_xfer,
+                _pypeline_mod.hs_stall,
+                _pypeline_mod.hs_waiting,
+                _pypeline_mod.hs_idle,
+            ):
+                return self._elab_hs_call(expr, bound)
 
             def _bound_entry(key):
                 entry = self.parser_state.FuncLogicLookupTable.get(key)
@@ -5994,6 +5990,384 @@ class FuncElaborator:
         _add_wire(self.logic, const_wire, out_type)
         return const_wire, out_type
 
+    def _hs_valid_ready_asts(self, args, call_expr):
+        """Extract (valid_ast, ready_ast) from 1 or 2 handshake operands.
+
+        Each operand is elaborated once and bound to a scratch name (hs_tmp_*)
+        that the returned reads go through, so an operand with hardware of its
+        own (a call) isn't built twice. The name's type also goes in
+        wire_to_c_type, where _read_ref looks up a compound name's type; a
+        later binding of the name (an unrolled loop) replaces both."""
+        loc = _loc_str(self.src_file, call_expr)
+
+        def _attr(obj, name):
+            return ast.Attribute(value=obj, attr=name, ctx=ast.Load())
+
+        def _cls(t):
+            return _pypeline_mod._struct_by_ctype_name.get(t, t)
+
+        def _bind(suffix, wire, typ):
+            name = f"hs_tmp_{loc}_{suffix}"
+            hw = self._hw_name(name)
+            self.env[hw] = (wire, typ)
+            self.logic.wire_to_c_type[hw] = typ
+            return ast.Name(id=name, ctx=ast.Load())
+
+        if len(args) == 1:
+            w0, t0 = self._elab_expr(args[0])
+            if _pypeline_mod._hs_classify_type(t0) != "wire":
+                raise ElaborationError(
+                    f"single-argument handshake helper expects a Wire[stream_if_t], got {t0!r}",
+                    call_expr,
+                )
+            c0 = _cls(t0)
+            if not (
+                hasattr(c0, "_fields")
+                and "stream" in c0._fields
+                and "ready" in c0._fields
+            ):
+                raise ElaborationError(
+                    f"handshake helper requires a stream interface with .stream and .ready, got {t0!r}",
+                    call_expr,
+                )
+            if not _pypeline_mod._hs_is_1bit_type(c0.__annotations__["ready"]):
+                raise ElaborationError(
+                    f"handshake ready field must be 1-bit (uint1_t), got {c0.__annotations__['ready']!r}",
+                    call_expr,
+                )
+            n0 = _bind("0", w0, t0)
+            return _attr(_attr(n0, "stream"), "valid"), _attr(n0, "ready")
+        if len(args) != 2:
+            raise ElaborationError(
+                f"handshake helper expects 1 or 2 arguments, got {len(args)}",
+                call_expr,
+            )
+        a, b = args
+        wa, ta = self._elab_expr(a)
+        wb, tb = self._elab_expr(b)
+        ca = _pypeline_mod._hs_classify_type(ta)
+        cb = _pypeline_mod._hs_classify_type(tb)
+        # Shorter port syntax: hs_xfer(o, my_if) -> hs_xfer(o.my_if, my_if)
+        if (
+            ca == "struct"
+            and cb in ("fwd", "fb")
+            and isinstance(b, (ast.Name, ast.Attribute))
+        ):
+            pname = b.id if isinstance(b, ast.Name) else b.attr
+            ca_cls = _cls(ta)
+            if not (hasattr(ca_cls, "_fields") and pname in ca_cls._fields):
+                raise ElaborationError(
+                    f"shorter port syntax: struct {ta!r} has no port field {pname!r}",
+                    call_expr,
+                )
+            a = ast.copy_location(_attr(_bind("s", wa, ta), pname), call_expr)
+            wa, ta = self._elab_expr(a)
+            ca = _pypeline_mod._hs_classify_type(ta)
+        elif (
+            cb == "struct"
+            and ca in ("fwd", "fb")
+            and isinstance(a, (ast.Name, ast.Attribute))
+        ):
+            pname = a.id if isinstance(a, ast.Name) else a.attr
+            cb_cls = _cls(tb)
+            if not (hasattr(cb_cls, "_fields") and pname in cb_cls._fields):
+                raise ElaborationError(
+                    f"shorter port syntax: struct {tb!r} has no port field {pname!r}",
+                    call_expr,
+                )
+            b = ast.copy_location(_attr(_bind("s", wb, tb), pname), call_expr)
+            wb, tb = self._elab_expr(b)
+            cb = _pypeline_mod._hs_classify_type(tb)
+
+        if ca == "wire" or cb == "wire":
+            raise ElaborationError(
+                "Wire[stream_if_t] takes 1 argument, not 2", call_expr
+            )
+        if ca == "bit" and cb == "bit":
+            if not _pypeline_mod._hs_is_1bit_type(
+                ta
+            ) or not _pypeline_mod._hs_is_1bit_type(tb):
+                raise ElaborationError(
+                    f"handshake bit operands must be 1-bit (uint1_t), got {ta!r} and {tb!r}",
+                    call_expr,
+                )
+            return _bind("a", wa, ta), _bind("b", wb, tb)
+
+        if ca in ("fwd", "stream") and cb in ("fb", "bit"):
+            cf, cr = ca, cb
+            wf, tf, wr, tr = wa, ta, wb, tb
+        elif cb in ("fwd", "stream") and ca in ("fb", "bit"):
+            cf, cr = cb, ca
+            wf, tf, wr, tr = wb, tb, wa, ta
+        else:
+            raise ElaborationError(
+                f"incompatible handshake operands: {ta!r} ({ca}) and {tb!r} ({cb})",
+                call_expr,
+            )
+
+        cf_cls, cr_cls = _cls(tf), _cls(tr)
+        if cf == "fwd":
+            if not (hasattr(cf_cls, "_fields") and "stream" in cf_cls._fields):
+                raise ElaborationError(
+                    f"expected stream forward half, got {tf!r}", call_expr
+                )
+            st_cls = cf_cls.typeof("stream")
+            if not (hasattr(st_cls, "_fields") and "valid" in st_cls._fields):
+                raise ElaborationError(
+                    f"expected stream forward half, got {tf!r}", call_expr
+                )
+        else:
+            if not _pypeline_mod._hs_is_1bit_type(cf_cls.__annotations__["valid"]):
+                raise ElaborationError(
+                    f"handshake valid field must be 1-bit, got {tf!r}", call_expr
+                )
+        if cr == "fb":
+            if not (hasattr(cr_cls, "_fields") and "ready" in cr_cls._fields):
+                raise ElaborationError(
+                    f"expected stream feedback half with .ready, got {tr!r}", call_expr
+                )
+            if not _pypeline_mod._hs_is_1bit_type(cr_cls.__annotations__["ready"]):
+                raise ElaborationError(
+                    f"handshake ready field must be 1-bit (uint1_t), got {cr_cls.__annotations__['ready']!r}",
+                    call_expr,
+                )
+        elif not _pypeline_mod._hs_is_1bit_type(tr):
+            raise ElaborationError(
+                f"handshake ready bit must be 1-bit (uint1_t), got {tr!r}", call_expr
+            )
+
+        nf, nr = _bind("f", wf, tf), _bind("r", wr, tr)
+        v = _attr(_attr(nf, "stream"), "valid") if cf == "fwd" else _attr(nf, "valid")
+        r = _attr(nr, "ready") if cr == "fb" else nr
+        return v, r
+
+    def _elab_hs_call(self, expr, fn):
+        """Lower hs_xfer/hs_stall/hs_waiting/hs_idle to plain bit expressions."""
+        v_ast, r_ast = self._hs_valid_ready_asts(expr.args, expr)
+
+        def _inv(node, col_off=0):
+            u = ast.UnaryOp(op=ast.Invert(), operand=node)
+            ast.copy_location(u, expr)
+            u.col_offset = (expr.col_offset or 0) + col_off
+            return u
+
+        if fn is _pypeline_mod.hs_xfer:
+            new_expr = ast.BinOp(left=v_ast, op=ast.BitAnd(), right=r_ast)
+        elif fn is _pypeline_mod.hs_stall:
+            new_expr = ast.BinOp(left=v_ast, op=ast.BitAnd(), right=_inv(r_ast))
+        elif fn is _pypeline_mod.hs_waiting:
+            new_expr = ast.BinOp(left=_inv(v_ast), op=ast.BitAnd(), right=r_ast)
+        else:  # hs_idle
+            new_expr = ast.BinOp(
+                left=_inv(v_ast, 0), op=ast.BitAnd(), right=_inv(r_ast, 1)
+            )
+        ast.copy_location(new_expr, expr)
+        ast.fix_missing_locations(new_expr)
+        return self._elab_expr(new_expr)
+
+    def _peek_target_ctype(self, node):
+        """Resolve the Pypeline type/type-name of an INTRF_ASSIGN operand without emitting reads."""
+        if isinstance(node, ast.Name):
+            hw = self._hw_name(node.id)
+            if hw in self.env:
+                return self.env[hw][1]
+            gkey = self._resolve_global_wire(node.id)
+            if gkey is not None and gkey in self.parser_state.global_vars:
+                return self.parser_state.global_vars[gkey].type_name
+            return None
+        if isinstance(node, ast.Attribute):
+            mkey = self._module_wire_key(node.value, node.attr)
+            if mkey is not None and mkey in self.parser_state.global_vars:
+                return self.parser_state.global_vars[mkey].type_name
+            pt = self._peek_target_ctype(node.value)
+            if pt is None:
+                return None
+            pcls = _pypeline_mod._struct_by_ctype_name.get(pt, pt)
+            if hasattr(pcls, "_fields") and node.attr in pcls._fields:
+                ft = pcls.__annotations__[node.attr]
+                return (
+                    _inner_ctype_to_str(ft, self.parser_state)
+                    if isinstance(ft, type)
+                    else ft
+                )
+            return None
+        if isinstance(node, ast.Subscript):
+            pt = self._peek_target_ctype(node.value)
+            if pt is None:
+                return None
+            if isinstance(pt, str) and _is_array(pt):
+                return pt[: pt.rfind("[")]
+            return _array_elem_ctype(pt)
+        return None
+
+    def _elab_INTRF_ASSIGN(self, call):
+        """Lower INTRF_ASSIGN(dst, src) into forward (src->dst) and feedback (dst->src) assignments."""
+        if len(call.args) != 2 or call.keywords:
+            raise ElaborationError(
+                "INTRF_ASSIGN(dst, src) expects exactly 2 positional arguments", call
+            )
+        dst, src = call.args
+        td = self._peek_target_ctype(dst)
+        ts = self._peek_target_ctype(src)
+        if td is None:
+            _, td = self._elab_expr(dst)
+        if ts is None:
+            ws, ts = self._elab_expr(src)
+            src_tmp = f"intrf_src_{_loc_str(self.src_file, call)}"
+            hw_src = self._hw_name(src_tmp)
+            # Bound like _hs_valid_ready_asts' scratch names
+            self.env[hw_src] = (ws, ts)
+            self.logic.wire_to_c_type[hw_src] = ts
+            src = ast.Name(id=src_tmp, ctx=ast.Load())
+        cd = _pypeline_mod._hs_classify_type(td)
+        cs = _pypeline_mod._hs_classify_type(ts)
+        if cd not in ("fwd", "wire") or cs not in ("fwd", "wire"):
+            raise ElaborationError(
+                f"INTRF_ASSIGN(dst, src) expects forward halves or Wire[if_t]s, got {td!r} ({cd}) and {ts!r} ({cs})",
+                call,
+            )
+        iface_d = getattr(
+            _pypeline_mod._struct_by_ctype_name.get(td, td), "_pypeline_interface", None
+        )
+        iface_s = getattr(
+            _pypeline_mod._struct_by_ctype_name.get(ts, ts), "_pypeline_interface", None
+        )
+        if not _pypeline_mod._same_interface(iface_d, iface_s):
+            raise ElaborationError(
+                f"INTRF_ASSIGN(dst, src) operands must belong to the same @interface (got {td!r} and {ts!r})",
+                call,
+            )
+
+        def _to_store(node):
+            c = copy.deepcopy(node)
+            if isinstance(c, ast.Attribute):
+                c.ctx = ast.Store()
+            elif isinstance(c, ast.Subscript):
+                c.ctx = ast.Store()
+            elif isinstance(c, ast.Name):
+                c.ctx = ast.Store()
+            return c
+
+        step_col = [0]
+
+        def _emit_assign(target, value):
+            stmt = ast.Assign(targets=[_to_store(target)], value=copy.deepcopy(value))
+            ast.copy_location(stmt, call)
+            stmt.col_offset = (call.col_offset or 0) + step_col[0]
+            step_col[0] += 1
+            ast.fix_missing_locations(stmt)
+            self._elab_assign(stmt)
+
+        def _walk_fields(cur_iface, d_f, s_f, d_b, s_b):
+            for fname in cur_iface._fields:
+                ann = cur_iface.__annotations__[fname]
+                is_fb = isinstance(ann, _pypeline_mod._FeedbackType)
+                inner = ann.inner_ctype if is_fb else ann
+                dims, leaf = _pypeline_mod._array_dims_and_leaf(inner)
+                if getattr(leaf, "_pypeline_is_interface", False):
+
+                    def _step(base, idx_list, fname=fname):
+                        if base is None:
+                            return None
+                        n = ast.Attribute(
+                            value=copy.deepcopy(base), attr=fname, ctx=ast.Load()
+                        )
+                        for k in idx_list:
+                            n = ast.Subscript(
+                                value=n, slice=ast.Constant(value=k), ctx=ast.Load()
+                            )
+                        return n
+
+                    ranges = [()]
+                    for d in dims:
+                        ranges = [r + (i,) for r in ranges for i in range(d)]
+                    for idx_tuple in ranges:
+                        _walk_fields(
+                            leaf,
+                            _step(d_f, idx_tuple),
+                            _step(s_f, idx_tuple),
+                            _step(d_b, idx_tuple),
+                            _step(s_b, idx_tuple),
+                        )
+                elif is_fb:
+                    if s_b is not None and d_b is not None:
+                        _emit_assign(
+                            ast.Attribute(
+                                value=copy.deepcopy(s_b), attr=fname, ctx=ast.Load()
+                            ),
+                            ast.Attribute(
+                                value=copy.deepcopy(d_b), attr=fname, ctx=ast.Load()
+                            ),
+                        )
+                else:
+                    if d_f is not None and s_f is not None:
+                        _emit_assign(
+                            ast.Attribute(
+                                value=copy.deepcopy(d_f), attr=fname, ctx=ast.Load()
+                            ),
+                            ast.Attribute(
+                                value=copy.deepcopy(s_f), attr=fname, ctx=ast.Load()
+                            ),
+                        )
+
+        def _port_ref(expr):
+            if isinstance(expr, ast.Name):
+                return None, expr.id, None
+            if isinstance(expr, ast.Attribute):
+                return expr.value, expr.attr, None
+            if isinstance(expr, ast.Subscript) and isinstance(
+                expr.value, ast.Attribute
+            ):
+                return expr.value.value, expr.value.attr, expr.slice
+            return None, None, None
+
+        # Forward: src -> dst
+        if cd == "fwd" and cs == "fwd":
+            _emit_assign(dst, src)
+        else:
+            _walk_fields(iface_d, dst, src, None, None)
+
+        # Feedback: dst -> src
+        if iface_d.fb_t is None:
+            return
+        ret_obj = None
+        if cd == "wire":
+            fb_dst = dst
+        else:
+            ret_obj, out_port, out_idx = _port_ref(dst)
+            if ret_obj is None:
+                raise ElaborationError(
+                    "INTRF_ASSIGN dst forward half must be a return struct field (e.g. o.out_if)",
+                    call,
+                )
+            fb_dst = ast.Name(id=out_port, ctx=ast.Load())
+            if out_idx is not None:
+                fb_dst = ast.Subscript(
+                    value=fb_dst, slice=copy.deepcopy(out_idx), ctx=ast.Load()
+                )
+
+        if cs == "wire":
+            fb_src = src
+        elif isinstance(src, ast.Name):
+            if ret_obj is None:
+                raise ElaborationError(
+                    "INTRF_ASSIGN(wire, in_if) cannot infer return struct for feedback; write wire.stream, o.in_if.ready = in_if.stream, wire.ready",
+                    call,
+                )
+            fb_src = ast.Attribute(
+                value=copy.deepcopy(ret_obj), attr=src.id, ctx=ast.Load()
+            )
+        else:
+            raise ElaborationError(
+                "INTRF_ASSIGN src forward half must be an input port argument (e.g. in_if), not an instance output field",
+                call,
+            )
+
+        if cd == "fwd" and cs == "fwd":
+            _emit_assign(fb_src, fb_dst)
+        else:
+            _walk_fields(iface_d, None, None, fb_dst, fb_src)
+
     def _elab_bit_manip_call(self, expr):
         """Elaborate a call to a bit manipulation primitive function.
         Builds the canonical C function name from argument types and constant parameters,
@@ -6228,7 +6602,7 @@ class FuncElaborator:
         closures) or the function's own module-qualified identity (plain
         top-level functions, via _top_level_func_key) -- never under
         module_level_name, which is just the call-site alias text (e.g. "func"
-        for every make_stream_multi_cycle / make_stream_auto_pipeline / _auto_pipeline_with_io_regs
+        for every make_stream_multi_cycle / make_stream_auto_pipeline / make_auto_pipeline_with_io_regs
         wrapper) and must not be used as a table key: two different top-level
         functions reached through two differently-wrapped factories would
         otherwise collide on that shared alias.
@@ -6253,7 +6627,7 @@ class FuncElaborator:
 
         # True defining file/line of the closure itself (not the enclosing
         # elaboration context's self.src_file, and not relative to the
-        # dedented/re-parsed snippet below) -- consumed via Logic.ast_meta by
+        # re-parsed snippet below) -- consumed via Logic.ast_meta by
         # e.g. SYN.GET_OUTPUT_DIRECTORY to place generated VHDL output
         # mirroring the real source layout. Mirrors _top_level_func_key's
         # os.path.abspath(inspect.getsourcefile(...)) pattern.
@@ -6275,8 +6649,7 @@ class FuncElaborator:
                 "cast takes exactly one positional argument and no keywords."
             )
 
-        source = textwrap.dedent(inspect.getsource(func_for_source))
-        tree = ast.parse(source)
+        tree = _pypeline_mod.parse_func_source(inspect.getsource(func_for_source))
         ast.increment_lineno(tree, true_start_line - 1)
 
         func_nodes = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]
@@ -7217,6 +7590,50 @@ class FuncElaborator:
         # print(f"  struct: {node.name} -> {fields}")
 
 
+def _interface_half_owner(t):
+    """The @interface whose .fwd_t/.fb_t port half `t` is, or holds as an
+    array at any depth (any alias of the type is the same class); None for
+    any other type, .stream_t included: it has the back-reference to its
+    interface but no role."""
+    shape = _pypeline_mod._nested_interface_half(t)
+    return None if shape is None else getattr(shape[1], "_pypeline_interface", None)
+
+
+def _is_interface_half_ctype(c_type, parser_state):
+    """True when the C type `c_type` is an @interface's .fwd_t/.fb_t port
+    half, or an array of one at any depth, by the kind of the description
+    _register_struct_recursive recorded for it: for a local whose value's
+    Python type isn't known, only its C type."""
+    while _is_array(c_type):
+        c_type = _array_elem_type(c_type)
+    return any(
+        info.kind in ("interface_fwd", "interface_fb")
+        for info in parser_state.pypeline_name_descriptions.get(c_type, ())
+    )
+
+
+def _interface_half_local_error(name, owner, node):
+    """The ElaborationError for local `name` declared with, or given the
+    value of, a port half of @interface `owner` (None when only the value's
+    C type is known): a half belongs to a real port only
+    (pypeline_guide.md#where-fwd_tfb_t-may-appear--and-where-it-may-not)."""
+    use = (
+        f"'{owner.__name__}.stream_t'"
+        if owner is not None
+        else "the half's fields: its '.stream' (a .stream_t) or '.ready'"
+    )
+    return ElaborationError(
+        f"'{name}': a local variable cannot be declared with, or hold, an "
+        f"@interface's .fwd_t/.fb_t port-pairing type, at any array depth -- that "
+        f"type is reserved for hw_func signature args/return fields and inline "
+        f"constructor-call expressions at a real port crossing (e.g. "
+        f"'f(port=some_if_t.fwd_t(stream=x))'). Use {use} instead (or the plain "
+        f"make_stream_t(...) type your data actually is), and construct the "
+        f"'.fwd_t'/'.fb_t' value inline only at the point it meets a real port.",
+        node,
+    )
+
+
 def _register_struct_recursive(obj, parser_state, visited=None):
     """Register a NamedTuple struct class and any struct-typed fields, recursively.
     Uses canonical _pypeline_ctype_name as the dict key.
@@ -7872,12 +8289,7 @@ def _discover_global_wires(tree, module_globals, parser_state, name_prefix=None)
         # a separate ready/valid Wire/Input/Output, and construct
         # '.fwd_t'/'.fb_t' inline only at a real port crossing. An array's leaf
         # element, at any depth.
-        elem = _pypeline_mod._array_dims_and_leaf(ann_val.inner_ctype)[1]
-        owning_if_t = (
-            getattr(elem, "_pypeline_interface", None)
-            if getattr(elem, "_pypeline_interface_role", None) is not None
-            else None
-        )
+        owning_if_t = _interface_half_owner(ann_val.inner_ctype)
         if owning_if_t is not None:
             raise ElaborationError(
                 f"Global {kind} '{node.target.id}' cannot use an @interface's "
@@ -7887,6 +8299,11 @@ def _discover_global_wires(tree, module_globals, parser_state, name_prefix=None)
                 f"instead (plus a separate {kind}[uint1_t] for the ready/valid "
                 f"half you actually need), and construct the '.fwd_t'/'.fb_t' "
                 f"value inline only at the point it meets a real port."
+            )
+        # A global holding a whole interface is named like a port
+        if kind in ("Wire", "Input", "Output"):
+            _pypeline_mod.lint_global_interface_name(
+                kind, node.target.id, ann_val.inner_ctype, module_globals, node.lineno
             )
         bare_name = node.target.id
         safe_name = _sanitize_vhdl_name(bare_name)
@@ -10180,7 +10597,7 @@ def _elaborate_live_roots(roots):
         if generated:
             # Generated factories keep source in linecache, not on disk.
             # Their globals already contain the reachable type/callable graph.
-            tree = ast.parse(textwrap.dedent(inspect.getsource(source)), filename)
+            tree = _pypeline_mod.parse_func_source(inspect.getsource(source), filename)
         else:
             tree = ast.parse(READ_SOURCE_TEXT(filename), filename)
         _discover_structs_from_module(module, parser_state)
@@ -10415,7 +10832,7 @@ def _PARSE_FILE_ONCE(py_file, resolved_part=None):
     # Absolute source file -> module_prefix, so _elaborate_live_func can compute
     # the same FuncLogicLookupTable key for a top-level function reached via a
     # closure alias (e.g. the `func` parameter inside make_stream_multi_cycle /
-    # make_stream_auto_pipeline / _auto_pipeline_with_io_regs) as Step 6/7 below use for that
+    # make_stream_auto_pipeline / make_auto_pipeline_with_io_regs) as Step 6/7 below use for that
     # same function reached directly, and the design diagram's file list
     # (declared in LOGIC.ParserState.__init__).
     parser_state.file_to_module_prefix = {

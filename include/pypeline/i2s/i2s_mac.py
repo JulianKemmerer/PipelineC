@@ -1,6 +1,8 @@
 # pyright: reportInvalidTypeForm=none
 """I2S MAC: send and receive I2S stereo samples as streams. Ported
-statement for statement from old PipelineC's `include/i2s/i2s_mac.c`.
+statement for statement from old PipelineC's `include/i2s/i2s_mac.c`, except
+the sample ports: each is a stream interface port (`i2s_samples_if_t`), where
+the C passes a stream one way and its ready the other.
 
 Old PipelineC's wiki page on I2S audio:
 https://github.com/JulianKemmerer/PipelineC/wiki/Example:-I2S-Audio
@@ -43,6 +45,7 @@ from pypeline import (
 
 from i2s.i2s_samples import (
     SAMPLE_BITWIDTH,
+    i2s_samples_if_t,
     i2s_samples_stream_t,
     q0_23_t,
 )
@@ -81,7 +84,7 @@ class app_to_i2s_t(NamedTuple):
 # Logic to receive I2S stereo samples
 @struct
 class i2s_rx_t(NamedTuple):
-    samples: i2s_samples_stream_t
+    samples_if: i2s_samples_if_t.fwd_t
     overflow: uint1_t
 
 
@@ -90,7 +93,7 @@ def i2s_rx(
     data: uint1_t,
     lr: uint1_t,
     sclk_rising_edge: uint1_t,
-    samples_ready: uint1_t,
+    samples_if: i2s_samples_if_t.fb_t,
     reset_n: uint1_t,
 ) -> i2s_rx_t:
     # Registers
@@ -105,10 +108,10 @@ def i2s_rx(
     # Output signal
     rv: i2s_rx_t
     # Defaults
-    rv.samples = output_reg  # Output reg directly drives return value
+    rv.samples_if.stream = output_reg  # Output reg directly drives return value
     rv.overflow = 0  # Not overflowing
     # Output reg cleared if was ready for samples
-    if samples_ready:
+    if samples_if.ready:
         output_reg.valid = 0
 
     # FSM Logic:
@@ -183,13 +186,13 @@ def i2s_rx(
 # Logic to transmit I2S samples
 @struct
 class i2s_tx_t(NamedTuple):
-    samples_ready: uint1_t
+    samples_if: i2s_samples_if_t.fb_t
     data: uint1_t
 
 
 @hw_func
 def i2s_tx(
-    samples: i2s_samples_stream_t,
+    samples_if: i2s_samples_if_t.fwd_t,
     lr: uint1_t,
     sclk_falling_edge: uint1_t,
     reset_n: uint1_t,
@@ -207,7 +210,7 @@ def i2s_tx(
     # Defaults
     rv: i2s_tx_t
     rv.data = output_data_reg
-    rv.samples_ready = ~input_reg.valid  # Ready for new samples if have none
+    rv.samples_if.ready = ~input_reg.valid  # Ready for new samples if have none
 
     # FSM Logic:
 
@@ -278,8 +281,8 @@ def i2s_tx(
         last_lr = lr
 
     # Data into input reg when ready
-    if rv.samples_ready:
-        input_reg = samples
+    if rv.samples_if.ready:
+        input_reg = samples_if.stream
 
     # Resets
     if reset_n == 0:
@@ -294,18 +297,21 @@ def i2s_tx(
     return rv
 
 
+# The sample ports and the I2S signals (the C returns i2s_rx_t and i2s_tx_t
+# whole, whose tx data is also to_i2s.tx_data)
 @struct
 class i2s_mac_t(NamedTuple):
-    rx: i2s_rx_t
-    tx: i2s_tx_t
+    rx_samples_if: i2s_samples_if_t.fwd_t
+    rx_overflow: uint1_t
+    tx_samples_if: i2s_samples_if_t.fb_t
     to_i2s: app_to_i2s_t
 
 
 @hw_func
 def i2s_mac(
     reset_n: uint1_t,
-    rx_samples_ready: uint1_t,
-    tx_samples: i2s_samples_stream_t,
+    rx_samples_if: i2s_samples_if_t.fb_t,
+    tx_samples_if: i2s_samples_if_t.fwd_t,
     from_i2s: i2s_to_app_t,
 ) -> i2s_mac_t:
     # Registers to produce clocking common to RX and TX
@@ -329,13 +335,14 @@ def i2s_mac(
     sclk_falling_edge: uint1_t = sclk_half_toggle & (sclk == 1)
 
     # Receive I2S samples
-    rx = i2s_rx(from_i2s.rx_data, lr, sclk_rising_edge, rx_samples_ready, reset_n)
-    rv.rx = rx
+    rx = i2s_rx(from_i2s.rx_data, lr, sclk_rising_edge, rx_samples_if, reset_n)
+    rv.rx_samples_if = rx.samples_if
+    rv.rx_overflow = rx.overflow
 
     # Transmit I2S samples
-    tx = i2s_tx(tx_samples, lr, sclk_falling_edge, reset_n)
+    tx = i2s_tx(tx_samples_if, lr, sclk_falling_edge, reset_n)
     rv.to_i2s.tx_data = tx.data
-    rv.tx = tx
+    rv.tx_samples_if = tx.samples_if
 
     # Drive I2S clocking derived from current MCLK domain
     if sclk_half_toggle:

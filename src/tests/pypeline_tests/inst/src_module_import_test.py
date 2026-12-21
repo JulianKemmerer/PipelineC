@@ -210,6 +210,69 @@ def test_no_syn_tool_fallback_re_elaborates_start_latency():
     assert 0 <= first < reelab < second, out[-3000:]
 
 
+def test_syn_cache_helpers_handle_none_syn_tool():
+    code = (
+        "import types\n"
+        "import SYN\n"
+        "SYN.SYN_TOOL = None\n"
+        "parser_state = types.SimpleNamespace(part=None)\n"
+        "logic = types.SimpleNamespace(func_name='f', inputs=[], outputs=[], is_c_built_in=True, wire_to_c_type={})\n"
+        "assert SYN.GET_PATH_DELAY_CACHE_DIR(parser_state=parser_state) is None\n"
+        "assert SYN.GET_CACHED_PATH_DELAY_FILE_PATH(logic, parser_state=parser_state) is None\n"
+        "assert SYN.GET_CACHED_PATH_DELAY_COMPONENTS_FILE_PATH(logic, parser_state=parser_state) is None\n"
+        "assert SYN.GET_CACHED_PATH_DELAY(logic, parser_state=parser_state) is None\n"
+        "assert SYN.GET_CACHED_PATH_DELAY_COMPONENTS(logic, parser_state) is None\n"
+    )
+    p = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=SRC_DIR,
+        env=dict(os.environ, PYTHONPATH=SRC_DIR, PYTHONDONTWRITEBYTECODE="1"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    assert p.returncode == 0, p.stdout
+
+
+def test_default_build_without_pyrtl_falls_back_cleanly():
+    with tempfile.TemporaryDirectory() as tmp:
+        env = _no_cpp_env(tmp)
+        env["OSS_CAD_SUITE"] = os.path.join(tmp, "no_oss_cad_suite")
+        env["XILINX_VIVADO"] = os.path.join(tmp, "no_vivado")
+        # Hide pyrtl without breaking stdlib/pyparsing imports on the host interpreter.
+        fake_site = Path(tmp) / "fake_site"
+        fake_site.mkdir()
+        (fake_site / "sitecustomize.py").write_text(
+            "import importlib.util\n"
+            "_orig_find_spec = importlib.util.find_spec\n"
+            "def _find_spec(name, package=None):\n"
+            "    if name == 'pyrtl' or name.startswith('pyrtl.'):\n"
+            "        return None\n"
+            "    return _orig_find_spec(name, package)\n"
+            "importlib.util.find_spec = _find_spec\n"
+        )
+        env["PYTHONPATH"] = str(fake_site)
+        out_dir = os.path.join(tmp, "out")
+        p = subprocess.run(
+            [
+                sys.executable,
+                PIPELINEC,
+                os.path.join(INST_DIR, "no_syn_tool_fallback_design.py"),
+                "--out_dir",
+                out_dir,
+            ],
+            cwd=tmp,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=30,
+        )
+        assert p.returncode == 0, p.stdout[-3000:]
+        assert _NO_SYN_TOOL_WARNING in p.stdout, p.stdout[-3000:]
+        assert os.path.isfile(os.path.join(out_dir, "vhdl_files.txt")), p.stdout[-3000:]
+
+
 if __name__ == "__main__":
     from _test_main import run_module_tests
 

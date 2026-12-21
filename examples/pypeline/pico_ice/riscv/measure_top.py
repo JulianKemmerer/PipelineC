@@ -1,7 +1,7 @@
 """pico-ice pin-clock SoC for comparing RISC-V core configurations.
 
-The fixed firmware, memory sizes and pins are in README.md#measurement-top.
-M7 builds the pin-clock bitstreams for the bench.
+The fixed firmware, memory sizes and pins are in README.md#measurement-top. It is for
+simulation and synthesis estimates: it has no bench bitstream flow yet.
 """
 
 import sys
@@ -11,8 +11,7 @@ from pypeline import *
 
 import board.pico_ice.rgb_led as led_pins
 import board.pico_ice.uart as uart_pins
-from cpu.run_report import run_report
-from cpu.run_report_uart import make_report_uart
+from cpu.run_report import make_report_uart, run_report
 from uart.uart_mac import uart_clks_per_bit
 
 # This example's modules, from the shared RISC-V example directory.
@@ -26,8 +25,8 @@ import hardware.soc as soc
 # iCE40 UltraPlus 5K, on both the pico-ice and pico2-ice.
 PART("ICE40UP5K-SG48")
 
-# The capacity program at the searches' memory sizes, without traps
-# (docs/cpu_planning.md#memories).
+# The capacity program, without traps, at the memory sizes every pico-ice measurement
+# uses.
 MEASURED = {
     "PROGRAM": "software/capacity.c",
     "WITH_TRAPS": False,
@@ -50,9 +49,10 @@ if mismatches:
 # pins than the SG48 has (docs/issues_inventory.md#issue-446).
 if soc.table.exe_latency:
     raise ValueError(
-        f"CORE_CONFIG={soc.CORE_CONFIG} has bars between EXE$start and EXE$end, "
-        "which the pico-ice measurement top can't build yet (#446). Choose a "
-        "configuration without them, such as MOST_BARS_EXE_LATENCY_0"
+        f"CORE_CONFIG={soc.CORE_CONFIG} has registers inside execute, between "
+        "EXE$start and EXE$end, which the pico-ice measurement top can't build yet "
+        "(#446). Choose a configuration with a combinational execute, such as "
+        "MOST_REGISTERS_COMB_EXE"
     )
 
 # The console and run report share the RP2040's UART bridge at 115200 baud.
@@ -84,23 +84,23 @@ def console_main():
     uart_console()
 
 
-# The report shares TX and takes over the RGB LED, so this MAIN connects both
-# devices in place of their pin files.
+# The SoC and its run report. The report shares TX and takes over the RGB LED, so
+# this MAIN connects both devices in place of their pin files.
 @MAIN(clk, reset_registers="all")
-def report_pins():
+def soc_main():
     # The console's RX pin. The pico-ice has no buttons or switches.
     console.uart_rxd = uart_pins.rx
     gpio.buttons = 0
     gpio.switches = 0
 
-    # The run report and its text line.
-    cpu = soc.cpu_status
+    # The SoC, the run report and its text line.
+    cpu = soc.soc()
     results = run_report(
-        rst, cpu.halt, cpu.pc, cpu.exit_code, cpu.resolved, cpu.retired
+        rst, cpu.halt, cpu.pc, cpu.exit_code, cpu.completed, cpu.retired
     )
     line_tx = report_tx(results)
 
-    # TX carries the console until the halt, then the report's line.
+    # TX carries the console until the report registers the halt, then its line.
     uart_pins.tx = console.uart_txd
     if results.halted:
         uart_pins.tx = line_tx

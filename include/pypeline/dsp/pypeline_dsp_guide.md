@@ -23,6 +23,22 @@ without resets; with automatic reset, pass `rst=0` explicitly.
 mid-traffic gives the same outputs as one held in reset until then, in native and GHDL
 simulation.
 
+## Table of Contents
+
+- [`make_fir` — single-rate filter](#make_fir--single-rate-filter)
+- [`make_fir_decim` / `make_fir_interp` — integer rate change](#make_fir_decim--make_fir_interp--integer-rate-change)
+- [`dsp/fir_tb.py` — testbench library](#dspfir_tbpy--testbench-library)
+- [`make_magnitude` — complex-sample power (I²+Q²)](#make_magnitude--complex-sample-power-i²q²)
+- [`make_dc_block` — leaky-integrator DC removal](#make_dc_block--leaky-integrator-dc-removal)
+- [`make_moving_avg` — boxcar smoother](#make_moving_avg--boxcar-smoother)
+- [`make_cordic_atan2` / `make_cordic_rotate` — angles without a multiplier or a ROM](#make_cordic_atan2--make_cordic_rotate--angles-without-a-multiplier-or-a-rom)
+- [`make_lut_atan2` — an angle from reciprocal and arctangent ROMs](#make_lut_atan2--an-angle-from-reciprocal-and-arctangent-roms)
+- [`make_lut_nco` — an NCO from a sine ROM](#make_lut_nco--an-nco-from-a-sine-rom)
+- [`make_log2_db` — linear power to dBFS](#make_log2_db--linear-power-to-dbfs)
+- [`dsp/dsp_tb.py` — testbench library for magnitude/dc_block/moving_avg](#dspdsp_tbpy--testbench-library-for-magnitudedc_blockmoving_avg)
+- [Worked examples](#worked-examples)
+- [Roadmap (not yet implemented)](#roadmap-not-yet-implemented)
+
 ## `make_fir` — single-rate filter
 
 DSP factories return one callable. Its `.return_t` is the complete call result;

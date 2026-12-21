@@ -219,9 +219,10 @@ def test_fixed_recipe_commands_and_cache_identity():
     }
     assert len(set(identities.values())) == len(expected), identities
     assert identities[default_recipe].endswith(
-        f"_v{DEVICE_MODELS.MODEL_VERSION}"
+        f"_v{DEVICE_MODELS.GET_MODEL_VERSION()}"
     )
 
+    abc_flag = " -fast" if DEVICE_MODELS.ABC_SUPPORTS_FAST() else ""
     commands = {
         name: DEVICE_MODELS._get_synthesis_recipe_commands(
             "frozen_top", "/tmp/sky130.lib", name
@@ -229,7 +230,7 @@ def test_fixed_recipe_commands_and_cache_identity():
         for name in expected
     }
     for command in commands.values():
-        assert command.count("abc -liberty /tmp/sky130.lib -fast") == 1, command
+        assert command.count(f"abc -liberty /tmp/sky130.lib{abc_flag};") == 1, command
         assert command.endswith("flatten; "), command
     assert "synth -top frozen_top -flatten;" in commands["synth_flatten"]
     assert (
@@ -257,6 +258,49 @@ def test_fixed_recipe_commands_and_cache_identity():
         pass
     else:
         raise AssertionError("empty explicit recipe did not fail closed")
+
+
+def test_abc_script_picks_model_version_and_cache_identity():
+    # `abc -fast` is used only where Yosys still lists it; the delay and area
+    # model versions follow, so a Yosys without it never replays (or writes
+    # into) the committed `-fast` caches.
+    fast_help = "    -fast\n        use different default scripts\n"
+    plain_help = "    -nocleanup\n        do not clean up temporary files\n"
+    assert DEVICE_MODELS._abc_help_lists_fast(fast_help)
+    assert not DEVICE_MODELS._abc_help_lists_fast(plain_help)
+    assert not DEVICE_MODELS._abc_help_lists_fast("see also: abc9 -fast\n")
+
+    old = DEVICE_MODELS._ABC_SUPPORTS_FAST
+    try:
+        results = {}
+        for fast in (True, False):
+            DEVICE_MODELS._ABC_SUPPORTS_FAST = fast
+            command = DEVICE_MODELS._get_synthesis_recipe_commands(
+                "frozen_top", "/tmp/sky130.lib"
+            )
+            results[fast] = (
+                DEVICE_MODELS.GET_MODEL_VERSION(),
+                DEVICE_MODELS.GET_AREA_MODEL_VERSION(),
+                DEVICE_MODELS.GET_MODEL_CACHE_IDENTITY(),
+                command,
+            )
+        fast_result, plain_result = results[True], results[False]
+        assert fast_result[:2] == (
+            DEVICE_MODELS.FAST_ABC_MODEL_VERSION,
+            DEVICE_MODELS.FAST_ABC_AREA_MODEL_VERSION,
+        )
+        assert plain_result[:2] == (
+            DEVICE_MODELS.PLAIN_ABC_MODEL_VERSION,
+            DEVICE_MODELS.PLAIN_ABC_AREA_MODEL_VERSION,
+        )
+        # The committed caches are the `-fast` ones: model 4, area 2.
+        assert fast_result[:2] == (4, 2)
+        assert fast_result[2] != plain_result[2]
+        assert "abc -liberty /tmp/sky130.lib -fast;" in fast_result[3]
+        assert "abc -liberty /tmp/sky130.lib;" in plain_result[3]
+        assert "-fast" not in plain_result[3]
+    finally:
+        DEVICE_MODELS._ABC_SUPPORTS_FAST = old
 
 
 def test_artifact_paths_fit_filename_limit():
@@ -545,7 +589,7 @@ def test_log_and_structured_report_round_trip():
     assert report.critical_path_arc_count == 1
     assert structured["synthesis_recipe"] == "synth_flatten"
     assert structured["fmax_mhz"] == 1000.0 / structured["worst_period_ns"]
-    assert structured["model_version"] == DEVICE_MODELS.MODEL_VERSION
+    assert structured["model_version"] == DEVICE_MODELS.GET_MODEL_VERSION()
     assert structured["model_cache_identity"] == (
         DEVICE_MODELS.GET_MODEL_CACHE_IDENTITY(recipe_name="synth_flatten")
     )
@@ -786,7 +830,7 @@ def test_durable_qor_evidence_matrices_are_self_consistent():
     # matrix below, whose policy is to predict latchup's number, not beat it.
     former = full["selected_production_recipe"]
     assert former in DEVICE_MODELS._SYNTHESIS_RECIPE_CACHE_TAGS
-    assert full["promoted_model_version"] < DEVICE_MODELS.MODEL_VERSION
+    assert full["promoted_model_version"] < DEVICE_MODELS.GET_MODEL_VERSION()
     winner = full["recipes"][former]
     assert winner["fmax_mhz"] == max(
         result["fmax_mhz"] for result in full["recipes"].values()
@@ -807,8 +851,8 @@ def test_durable_qor_evidence_matrices_are_self_consistent():
     )
     selected = match["selected_production_recipe"]
     assert selected == DEVICE_MODELS._DEFAULT_SYNTHESIS_RECIPE
-    assert match["promoted_model_version"] == DEVICE_MODELS.MODEL_VERSION
-    assert match["previous_model_version"] < DEVICE_MODELS.MODEL_VERSION
+    assert match["promoted_model_version"] == DEVICE_MODELS.FAST_ABC_MODEL_VERSION
+    assert match["previous_model_version"] < DEVICE_MODELS.FAST_ABC_MODEL_VERSION
     # The promoted recipe must be the most accurate one on BOTH scores, or the
     # selection policy quoted in the file is not what actually chose it.
     scores = {
@@ -841,7 +885,7 @@ def test_durable_qor_evidence_matrices_are_self_consistent():
     # promotion, which was selected purely on latchup-match evidence. So this
     # file legitimately describes an earlier production configuration; assert
     # exactly that, rather than pretending it tracks the current default.
-    assert acceptance["production"]["model_version"] < DEVICE_MODELS.MODEL_VERSION
+    assert acceptance["production"]["model_version"] < DEVICE_MODELS.FAST_ABC_MODEL_VERSION
     assert acceptance["production"]["synthesis_recipe"] in (
         DEVICE_MODELS._SYNTHESIS_RECIPE_CACHE_TAGS
     )

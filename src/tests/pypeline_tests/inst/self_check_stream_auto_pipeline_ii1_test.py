@@ -32,7 +32,7 @@ sys.path.insert(
     ),
 )
 
-from pypeline import hw_func, Input, MAIN, make_reset, Reg, sim_assert, sim_finish, sim_print, uint1_t
+from pypeline import hw_func, Input, MAIN, make_reset, Reg, hs_xfer, sim_assert, sim_finish, sim_print, uint1_t
 from pypeline import uint1_t, uint8_t, uint16_t
 
 from stream.stream_auto_pipeline import make_stream_auto_pipeline
@@ -79,7 +79,7 @@ def self_check_stream_auto_pipeline_ii1() -> uint8_t:
     o0: sap0.return_t = sap0(sap0.in_fwd_t(stream=in0), sap0.out_fb_t(ready=1))
     if (sent0 > 0) & in0.valid:
         sim_assert(o0.stream_in_if.ready, f"latency 0: input stalled after {sent0} words")
-    if in0.valid & o0.stream_in_if.ready:
+    if hs_xfer(in0, o0.stream_in_if):
         if sent0 == 0:
             first0 = cycle
         sent0 += 1
@@ -100,7 +100,7 @@ def self_check_stream_auto_pipeline_ii1() -> uint8_t:
     o3: sap3.return_t = sap3(sap3.in_fwd_t(stream=in3), sap3.out_fb_t(ready=1))
     if (sent3 > 0) & in3.valid:
         sim_assert(o3.stream_in_if.ready, f"latency 3: input stalled after {sent3} words")
-    if in3.valid & o3.stream_in_if.ready:
+    if hs_xfer(in3, o3.stream_in_if):
         if sent3 == 0:
             first3 = cycle
         sent3 += 1

@@ -5024,6 +5024,7 @@ if """
   write(output, """
         + vhdl_format_string
         + """);
+  flush(output);
   --report """
         + vhdl_format_string
         + """;

@@ -26,16 +26,18 @@ Because the halves travel opposite ways, an *input* interface puts its
 feedforward half in an arg and its feedback half in a return field, and an
 *output* interface does the reverse. Both halves of one port share the same name,
 which is how they are paired (see `interface_func`) -- by convention that name
-ends in `_if` (enforced by a lint in `interface_func.callee_ports` and
-`pypeline._check_partial_interface_ports`).
+ends in `_if` (enforced by a lint in `interface_func.callee_ports`,
+`pypeline._check_partial_interface_ports`, `pypeline._struct` for a struct
+field holding a half, `interface` for a field holding an interface or a
+half, and `make_hw_func_from_interface_func` for an interface function's
+parameter).
 
 Naming convention, two distinct suffixes:
   - `_if_t`: the `@interface` class itself (a type, hence the `_t`), e.g.
-    `axis_if_t` -- always accessed directly (`axis_if_t.fwd_t`,
-    `axis_if_t.stream_t`), never re-aliased to a shorter local name. A short
-    alias reintroduces the exact ambiguity `.fwd_t`/`.fb_t` exist to remove:
-    a reader can no longer tell from the name alone whether a type is a
-    paired port half or a standalone struct.
+    `axis_if_t`. An alias of a half (`axis_fwd_t = axis_if_t.fwd_t`, or a
+    factory's `.in_fwd_t`) is the same class: it pairs as a port, and the
+    elaborator refuses it wherever it refuses the half
+    (`PY_TO_LOGIC._interface_half_owner`).
   - `_if`: an argument/field name holding an *instance* of one port half
     (typed `some_if_t.fwd_t` or `some_if_t.fb_t`).
 
@@ -84,6 +86,8 @@ from pypeline import (
     _describe,
     _derived_type,
     _interface_half_symbol,
+    _struct_by_ctype_name,
+    warn_interface_field_name,
 )
 
 FWD = "fwd"
@@ -194,10 +198,15 @@ def _derive(iface, role, params):
     if not fields:
         return None
     name = _interface_half_symbol(iface.__name__, role) + params
-    cls = struct(NamedTuple(name, fields))
+    half = NamedTuple(name, fields)
+    # Stamped before struct() reads it: the @interface's fields name a half's
+    # fields, and interface() lints them, so pypeline._struct doesn't.
+    half._pypeline_named_by_interface = True
+    cls = struct(half)
     cls._pypeline_name_info = _derived_type(iface, role, fields)
     cls._pypeline_interface = iface
     cls._pypeline_interface_role = role
+    _struct_by_ctype_name[cls._pypeline_ctype_name] = cls
     memo[role] = cls
     return cls
 
@@ -231,8 +240,13 @@ def _derive_wire(iface, params):
         (fname, _wire_field(iface.__annotations__[fname])) for fname in iface._fields
     ]
     name = _interface_half_symbol(iface.__name__, "wire") + params
-    cls = struct(NamedTuple(name, fields))
+    wire = NamedTuple(name, fields)
+    wire._pypeline_named_by_interface = True  # as for the halves (_derive)
+    cls = struct(wire)
     cls._pypeline_name_info = _derived_type(iface, "wire", fields)
+    cls._pypeline_interface = iface
+    cls._pypeline_is_wire = True
+    _struct_by_ctype_name[cls._pypeline_ctype_name] = cls
     memo["wire"] = cls
     return cls
 
@@ -257,6 +271,19 @@ def interface(cls):
         )
     if not cls._fields:
         raise InterfaceError(f"@interface {_tname(cls)!r} has no fields")
+    # A field holding an interface or a port half (in a Feedback[...], an
+    # array at any depth, or both) is named like a port. The halves and the
+    # .wire_t derived below take their field names from here, so they lint
+    # nothing.
+    for fname in cls._fields:
+        held = cls.__annotations__[fname]
+        if isinstance(held, _FeedbackType):
+            held = held.inner_ctype
+        leaf = _array_dims_and_leaf(held)[1]
+        if not fname.endswith("_if") and (
+            is_interface(leaf) or interface_role(leaf) is not None
+        ):
+            warn_interface_field_name(f"@interface {_tname(cls)!r}", "field", fname, 2)
 
     cls.__class_getitem__ = classmethod(_struct_class_getitem)
     cls._pypeline_is_interface = True
@@ -288,8 +315,10 @@ def interface(cls):
     # .fwd_t/.fb_t already carry a _pypeline_interface back-reference (set by
     # _derive, above). Stamp .stream_t the same way, so interface_of() answers
     # for it too. It gets no _pypeline_interface_role: it is a plain type, not
-    # one half of a port.
-    if cls.stream_t is not None:
+    # one half of a port. A scalar or array `stream` field is left unstamped:
+    # that type is one object for every user (`uint8_t[4] is uint8_t[4]`), so a
+    # stamp would tie them all to this interface.
+    if cls.stream_t is not None and hasattr(cls.stream_t, "_fields"):
         cls.stream_t._pypeline_interface = cls
     cls.wire_t = _derive_wire(cls, params)
     return cls

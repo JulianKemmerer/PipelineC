@@ -279,7 +279,10 @@ they differ from the new.
 
 It then runs `make` in that directory, prints stdout only (`pypeline_sim_debug.py`'s cycle
 diff parses the interleaved `Clock: N` and `[SIM DEBUG PRINT: ...]` lines in order), and
-fails the build on a nonzero exit.
+fails the build on a nonzero exit. `VHDL.GET_PRINTF_MODULE_TEXT` calls VHDL-2008's
+`flush(output);` (`std.textio`) after each `write(output, ...);`, so GHDL flushes each
+`sim_print` line through the pipe as it runs alongside the testbench's `Clock: N` prints
+even on hosts or GHDL versions that otherwise buffer `output` until exit.
 
 - **cocotb's own pass/fail verdict, not `make`'s exit code.** `std.env.finish` (from
   `sim_finish()`) terminates GHDL out from under cocotb's still-awaiting test coroutine;
@@ -297,7 +300,7 @@ fails the build on a nonzero exit.
   `src/tests/pypeline_tests/inst/cocotb_verdict_test.py`, the regression guard for both
   halves.
 - **`VHDL_SOURCES` is a GHDL `@file` response file, not an inlined list.**
-  `COCOTB.GET_MAKEFILE_TEXT` sets `VHDL_SOURCES += @$(PIPELINEC_VHDL_FILES_TXT)` rather
+  `COCOTB.GET_MAKEFILE_TEXT` sets `VHDL_SOURCES += @$(PYPELINEC_VHDL_FILES_TXT)` rather
   than the more obvious `$(shell cat vhdl_files.txt)`. cocotb's `Makefile.ghdl` writes its
   `analyse` target as one backslash-continued logical recipe line, so `make` hands the
   whole thing to the shell as a *single* argv string; Linux caps any one argv/envp string

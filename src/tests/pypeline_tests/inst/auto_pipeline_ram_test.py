@@ -399,49 +399,61 @@ def memory_contract(latency, byte_enables=False, ports=("w", "r"), elem_t=py.uin
     addresses = [0, 511, 512, 1023, 1024, 2048]
     # Deliberate banks/byte-lane boundaries, followed by reads after visibility.
     for cycle in range(180 + latency):
-        args, responses = [], []
+        # Grouping can put nonadjacent physical ports in the same argument.
+        # Record each expectation in the physical order checked below.
+        logical_args, responses = {}, [None] * len(ram.ports)
         writing = cycle < 60
         reading = 80 <= cycle < 160
-        for i, kind in enumerate(ports):
-            addr = addresses[(cycle + i) % len(addresses)]
-            wr = writing and kind != "r"
-            valid = wr or (reading and kind != "w")
-            # Distinct simultaneous writers use distinct addresses.
-            value = rng.getrandbits(32)
-            if str(elem_t) == "uint8_t[4]":
-                value = [(value >> (8 * j)) & 255 for j in range(4)]
-            mask = (
-                [int((cycle + j) % 3 != 0) for j in range(4)]
-                if byte_enables and wr
-                else ([0] * 4 if byte_enables else int(wr))
-            )
-            fields = dict(addr=addr, valid=int(valid))
-            if kind != "r":
-                fields.update(wr_data=value, wr_en=mask)
-            args.append(ram.in_ts[i](**fields))
-            responses.append((valid, addr, memory[addr] if reading else None))
-            if wr:
-                flat = ram_flatten(elem_t, py._sim_cast_deep(value, elem_t))
-                bits = (
-                    sum(255 << (8 * j) for j, enabled in enumerate(mask) if enabled)
-                    if byte_enables
-                    else (1 << 32) - 1
+        for name, kind, count, indices in ram.logical_ports:
+            lane_args = []
+            for physical_index in indices:
+                addr = addresses[(cycle + physical_index) % len(addresses)]
+                wr = writing and kind != "r"
+                valid = wr or (reading and kind != "w")
+                # Distinct simultaneous writers use distinct addresses.
+                value = rng.getrandbits(32)
+                if str(elem_t) == "uint8_t[4]":
+                    value = [(value >> (8 * j)) & 255 for j in range(4)]
+                mask = (
+                    [int((cycle + j) % 3 != 0) for j in range(4)]
+                    if byte_enables and wr
+                    else ([0] * 4 if byte_enables else int(wr))
                 )
-                memory[addr] = (memory[addr] & ~bits) | (flat & bits)
+                fields = dict(addr=addr, valid=int(valid))
+                if kind != "r":
+                    fields.update(wr_data=value, wr_en=mask)
+                lane_args.append(ram.in_ts[physical_index](**fields))
+                responses[physical_index] = (
+                    valid,
+                    addr,
+                    memory[addr] if reading else None,
+                )
+                if wr:
+                    flat = ram_flatten(elem_t, py._sim_cast_deep(value, elem_t))
+                    bits = (
+                        sum(255 << (8 * j) for j, enabled in enumerate(mask) if enabled)
+                        if byte_enables
+                        else (1 << 32) - 1
+                    )
+                    memory[addr] = (memory[addr] & ~bits) | (flat & bits)
+            logical_args[name] = lane_args if count > 1 else lane_args[0]
         expected.append(responses)
-        out = py.sim_call(ram, *args)
+        out = py.sim_call(ram, **logical_args)
         if cycle >= latency:
             exp = expected.popleft()
-            for i, (valid, addr, data) in enumerate(exp):
-                actual = getattr(out, f"p{i}")
-                assert int(actual.valid) == int(valid), (latency, cycle, i)
+            for physical_index, (valid, addr, data) in enumerate(exp):
+                group_index, lane = ram.physical_ports[physical_index]
+                name, _, count, _ = ram.logical_ports[group_index]
+                group_result = getattr(out, name)
+                actual = group_result[lane] if count > 1 else group_result
+                assert int(actual.valid) == int(valid), (latency, cycle, physical_index)
                 if valid:
                     assert int(actual.addr) == addr
                     if data is not None:
                         assert ram_flatten(elem_t, actual.rd_data) == data, (
                             latency,
                             cycle,
-                            i,
+                            physical_index,
                             actual,
                             data,
                         )
@@ -450,16 +462,20 @@ def memory_contract(latency, byte_enables=False, ports=("w", "r"), elem_t=py.uin
 def hazards_and_isolation():
     ram = make_auto_pipeline_ram(py.uint32_t, 32, latency=3)
     py.sim_reset()
-    py.sim_call(ram, ram.p0_in_t(addr=5, wr_data=19, wr_en=1, valid=1))
+    py.sim_call(ram, rw=ram.rw.in_t(addr=5, wr_data=19, wr_en=1, valid=1))
     raises(
-        lambda: py.sim_call(ram, ram.p0_in_t(addr=5, wr_data=0, wr_en=0, valid=1)),
+        lambda: py.sim_call(ram, rw=ram.rw.in_t(addr=5, wr_data=0, wr_en=0, valid=1)),
         "read_after_write_gap",
     )
     tdp = make_auto_pipeline_ram(py.uint32_t, 32, ports=("rw", "rw"))
     py.sim_reset()
     raises(
         lambda: py.sim_call(
-            tdp, *(t(addr=2, wr_data=7, wr_en=1, valid=1) for t in tdp.in_ts)
+            tdp,
+            rw=[
+                tdp.rw.in_t(addr=2, wr_data=7, wr_en=1, valid=1),
+                tdp.rw.in_t(addr=2, wr_data=7, wr_en=1, valid=1),
+            ],
         ),
         "overlapping writes",
     )
@@ -479,16 +495,17 @@ def initialization_and_roms():
     addresses = [0, 1, 511, 512, 1023, 2048, 5002]
     for cycle in range(60 + rom.latency):
         reqs = [
-            (addresses[(cycle + port) % len(addresses)], cycle < 60)
-            for port in range(4)
+            (addresses[(cycle + lane) % len(addresses)], cycle < 60)
+            for lane in range(4)
         ]
         pending.append(reqs)
         result = py.sim_call(
-            rom, *(t(addr=a, valid=v) for t, (a, v) in zip(rom.in_ts, reqs))
+            rom,
+            r=[t(addr=a, valid=v) for t, (a, v) in zip(rom.in_ts, reqs)],
         )
         if cycle >= rom.latency:
-            for port, (addr, valid) in enumerate(pending.popleft()):
-                response = getattr(result, f"p{port}")
+            for lane, (addr, valid) in enumerate(pending.popleft()):
+                response = result.r[lane]
                 assert bool(response.valid) == valid
                 if valid:
                     assert int(response.addr) == addr and int(
@@ -502,16 +519,20 @@ def initialization_and_roms():
     py.sim_reset()
     py.sim_call(
         dual,
-        dual.p0_in_t(addr=7, valid=1, wr_data=0x11223344, wr_en=[1, 0, 1, 0]),
-        dual.p1_in_t(addr=7, valid=1, wr_data=0xAABBCCDD, wr_en=[0, 1, 0, 1]),
+        rw=[
+            dual.rw.in_t(addr=7, valid=1, wr_data=0x11223344, wr_en=[1, 0, 1, 0]),
+            dual.rw.in_t(addr=7, valid=1, wr_data=0xAABBCCDD, wr_en=[0, 1, 0, 1]),
+        ],
     )
     py.sim_call(
-        dual, *(t(addr=7, valid=1, wr_data=0, wr_en=[0] * 4) for t in dual.in_ts)
+        dual,
+        rw=[t(addr=7, valid=1, wr_data=0, wr_en=[0] * 4) for t in dual.in_ts],
     )
     result = py.sim_call(
-        dual, *(t(addr=0, valid=0, wr_data=0, wr_en=[0] * 4) for t in dual.in_ts)
+        dual,
+        rw=[t(addr=0, valid=0, wr_data=0, wr_en=[0] * 4) for t in dual.in_ts],
     )
-    assert result.p0.rd_data == result.p1.rd_data == 0xAA22CC44
+    assert result.rw[0].rd_data == result.rw[1].rd_data == 0xAA22CC44
 
 
 def convergence():
@@ -523,8 +544,8 @@ def convergence():
         for address, value in ((1, 99), (2, 123)):
             py.sim_call(
                 ram,
-                ram.p0_in_t(addr=address, wr_data=value, wr_en=1, valid=1),
-                ram.p1_in_t(addr=0, valid=0),
+                w=ram.w.in_t(addr=address, wr_data=value, wr_en=1, valid=1),
+                r=ram.r.in_t(addr=0, valid=0),
             )
     finally:
         py._sim_reg_flush_buffer()
@@ -537,14 +558,14 @@ def convergence():
         expected.append((valid, addr))
         out = py.sim_call(
             ram,
-            ram.p0_in_t(addr=0, wr_data=0, wr_en=0, valid=0),
-            ram.p1_in_t(addr=addr, valid=int(valid)),
+            w=ram.w.in_t(addr=0, wr_data=0, wr_en=0, valid=0),
+            r=ram.r.in_t(addr=addr, valid=int(valid)),
         )
         if cycle >= ram.latency:
             valid, addr = expected.popleft()
-            assert bool(out.p1.valid) == valid
+            assert bool(out.r.valid) == valid
             if valid:
-                checked.append(int(out.p1.rd_data))
+                checked.append(int(out.r.rd_data))
     assert checked == [0, 123], checked  # discarded write never commits
 
 
@@ -562,52 +583,54 @@ def streaming(latency, stalled):
     pending = [deque(), deque()]
     held = [None, None]
     accepted_cycles = []
+    groups = ram.logical_ports
     for cycle in range(1400):
-        args, ready_values = [], []
-        for i in range(2):
+        call_args, ready_values = {}, []
+        for group_index, (name, kind, count, indices) in enumerate(groups):
+            port = getattr(ram, name)
             # Writes avoid the read port's address range; echo acknowledgements
             # check that accepted writes are neither dropped nor duplicated.
-            addr = (sent[i] % 64) + (128 if i == 0 else 0)
+            addr = (sent[group_index] % 64) + (128 if kind == "w" else 0)
             fields = dict(addr=addr)
-            if i == 0:
-                fields.update(wr_data=sent[i] + 200, wr_en=1)
-            valid = int(sent[i] < 250)
+            if kind == "w":
+                fields.update(wr_data=sent[group_index] + 200, wr_en=1)
+            valid = int(sent[group_index] < 250)
             ready = int(not stalled or (cycle > 150 and rng.random() > 0.4))
             ready_values.append(ready)
-            args += [
-                ram.req_if_ts[i].fwd_t(
-                    stream=ram.req_if_ts[i].stream_t(
-                        data=ram.req_ts[i](**fields), valid=valid
-                    )
-                ),
-                ram.resp_if_ts[i].fb_t(ready=ready),
-            ]
-        out = py.sim_call(ram, *args)
-        for i in range(2):
-            req, resp = (
-                getattr(out, f"p{i}_req_if"),
-                getattr(out, f"p{i}_resp_if").stream,
+            req_if_t = port.req_if_t
+            resp_if_t = port.resp_if_t
+            req = req_if_t.fwd_t(
+                stream=req_if_t.stream_t(data=port.req_t(**fields), valid=valid)
             )
-            if sent[i] < 250 and int(req.ready):
-                pending[i].append(sent[i])
-                sent[i] += 1
-                if i == 1:
+            call_args[f"{name}_req_if"] = req
+            call_args[f"{name}_resp_if"] = resp_if_t.fb_t(ready=ready)
+        out = py.sim_call(ram, **call_args)
+        for group_index, (name, _, _, _) in enumerate(groups):
+            req = getattr(out, f"{name}_req_if")
+            resp = getattr(out, f"{name}_resp_if").stream
+            if sent[group_index] < 250 and int(req.ready):
+                pending[group_index].append(sent[group_index])
+                sent[group_index] += 1
+                if group_index == 1:
                     accepted_cycles.append(cycle)
-            if held[i] is not None:
-                assert int(resp.valid) and resp.data == held[i], (
+            if held[group_index] is not None:
+                assert int(resp.valid) and resp.data == held[group_index], (
                     cycle,
-                    i,
+                    group_index,
                     "stalled response changed",
                 )
-            held[i] = resp.data if int(resp.valid) and not ready_values[i] else None
-            if int(resp.valid) and ready_values[i]:
-                sequence = pending[i].popleft()
-                assert int(resp.data.addr) == sequence % 64 + (128 if i == 0 else 0)
-                if i == 0:
+            held[group_index] = (
+                resp.data if int(resp.valid) and not ready_values[group_index] else None
+            )
+            if int(resp.valid) and ready_values[group_index]:
+                sequence = pending[group_index].popleft()
+                addr = sequence % 64 + (128 if group_index == 0 else 0)
+                assert int(resp.data.addr) == addr
+                if group_index == 0:
                     assert int(resp.data.wr_data) == sequence + 200
                 else:
                     assert int(resp.data.rd_data) == (sequence % 64) * 3 + 1
-                received[i] += 1
+                received[group_index] += 1
         if received == [250, 250]:
             break
     assert sent == received == [250, 250], (latency, sent, received)
@@ -632,6 +655,7 @@ if __name__ == "__main__":
     memory_contract(5, ports=("rw", "rw"))
     memory_contract(5, True, ports=("rw", "rw"))
     memory_contract(5, ports=("w", "r", "r", "r"))
+    memory_contract(5, ports=("r", "w", "r"))
     memory_contract(5, elem_t=py.uint8_t[4])
     hazards_and_isolation()
     initialization_and_roms()

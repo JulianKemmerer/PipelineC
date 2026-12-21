@@ -67,6 +67,7 @@ from pypeline import (
     NamedTuple,
     Reg,
     enum,
+    hs_xfer,
     hw_func,
     sim_assert,
     struct,
@@ -478,7 +479,7 @@ def make_packet_store(
                 if pdw_out_if.ready:
                     state = store_state_t.SEND_PKT
             case store_state_t.SEND_PKT:
-                if df.data_out_valid & pkt_out_if.ready:
+                if hs_xfer(o.pkt_out_if, pkt_out_if):
                     if remaining == 1:
                         state = store_state_t.IDLE
                     else:
@@ -575,7 +576,8 @@ def make_pulse_extract(pulse_detect, depth=16384, n_pkts=16, *, join_depth=32):
         noise: pulse_detect.noise_t
 
     input_join = make_valid_join(
-        (candidate_meta_t, pulse_detect.freq_accum_t), join_depth
+        {"metadata": candidate_meta_t, "frequency": pulse_detect.freq_accum_t},
+        join_depth,
     )
 
     @struct
@@ -634,25 +636,24 @@ def make_pulse_extract(pulse_detect, depth=16384, n_pkts=16, *, join_depth=32):
         # descriptor stays immediate; the measurement waits for both queue
         # heads. The noise estimate belongs to candidate completion too.
         j = input_join(
-            candidate_meta_t(
+            metadata=candidate_meta_t(
                 peak=candidate.peak_power,
                 toa=candidate.toa,
                 accept=v.accept,
                 noise=noise_est,
             ),
-            pdw_in_if.stream.valid,
-            freq_acc,
-            freq_acc.valid,
-            0,
+            frequency=freq_acc,
+            valids=[pdw_in_if.stream.valid, freq_acc.valid],
+            rst=0,
         )
 
         m = pulse_measure(
-            freq_acc=j.p1,
-            noise_est=j.p0.noise,
-            peak_power=j.p0.peak,
-            toa=j.p0.toa,
+            freq_acc=j.frequency,
+            noise_est=j.metadata.noise,
+            peak_power=j.metadata.peak,
+            toa=j.metadata.toa,
             valid_in=j.valid,
-            count_pri=j.p0.accept,
+            count_pri=j.metadata.accept,
         )
 
         ps = packet_store(

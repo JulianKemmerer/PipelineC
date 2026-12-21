@@ -41,6 +41,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+import DEVICE_MODELS  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 COMPILER = HERE.parents[2] / "pypelinec"
 FIXTURES = (
@@ -84,7 +87,9 @@ def test_testbench_runs_on_the_built_latencies(designs, hw):
     record = json.loads((hw / "built_hardware.json").read_text())
     body = record["auto_pipeline_latencies"]["built_hardware_body"]
     (fsm,) = record["auto_fsm_schedules"].values()
-    assert body > 0, "the 100 MHz goal should cut the divide on sky130"
+    # Plain `abc` (no -fast) times the divide inside the 10 ns budget, so it needs no slices
+    if DEVICE_MODELS.ABC_SUPPORTS_FAST():
+        assert body > 0, "the 100 MHz goal should cut the divide on sky130"
     before = snapshot(hw)
     log = simulate_tb(designs, hw)
     assert "Native sim: simulating the hardware built from" in log

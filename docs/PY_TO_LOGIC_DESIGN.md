@@ -529,9 +529,9 @@ unrelated Python-global operation bundle.
 ### Bare (Void) Call Statements
 
 `_elab_stmt`'s `ast.Expr(ast.Call(...))` branch recognizes a fixed whitelist of special
-markers (`_is_sim_output`, `_is_sim_input`, `_is_sim_print`, `sim_assert`,
-`sim_finish` and bare-name `vhdl`) and, for
-everything else, falls through to `self._elab_call(stmt.value)`, discarding the result:
+markers (`INTRF_ASSIGN` via `_elab_INTRF_ASSIGN`, `_is_sim_output` including `sim_wave`/`hs_wave`,
+`_is_sim_input`, `_is_sim_print`, `_is_sim_assert`, `_is_sim_finish`, and bare-name `vhdl`)
+and, for everything else, falls through to `self._elab_call(stmt.value)`, discarding the result:
 
 ```python
 else:
@@ -1327,7 +1327,11 @@ When a call to `concat_3_4` is first encountered in a hardware function body, `_
 finds it in `module_globals`, sees it is callable but not in `FuncLogicLookupTable`, and
 invokes `_elaborate_live_func`:
 
-1. `inspect.getsource` + `textwrap.dedent` recovers the inner function's source text
+1. [`pypeline.parse_func_source`](pypeline_DESIGN.md#reference-pypelinepy-public-api)
+   parses the source from `inspect.getsource`, and `ast.increment_lineno` moves its
+   snippet-relative lines to the file's. Its columns are the file's, so the names inside
+   an indented function ([Source Location String](#source-location-string)) carry the
+   column the user sees.
 2. Closure variables are extracted with `pypeline._closure_values` (`_closure_cells_ns`)
    — e.g. `{"LO_SIZE": 3, "HI_SIZE": 4, "OUT_SIZE": 7}`. On Python 3.14+ that includes
    the factory variables the function uses only in local annotations, recorded when it
@@ -1370,7 +1374,7 @@ name) — not the Python alias — to `_add_submodule_instance`, so all referenc
 canonical name when the callable itself is a factory-produced closure (`.<locals>.` in its
 `__qualname__`). Several factories instead take an *ordinary top-level function* as an
 argument and call it internally through their own closure variable — `make_stream_multi_cycle`,
-`make_stream_auto_pipeline`, and `_auto_pipeline_with_io_regs` all name that variable `func`:
+`make_stream_auto_pipeline`, and `make_auto_pipeline_with_io_regs` all name that variable `func`:
 
 ```python
 divider_mcp = make_stream_multi_cycle(divider, 16)   # divider: a plain top-level func
@@ -1549,7 +1553,7 @@ checking for that attribute would emit an invalid empty VHDL record. Registratio
 handled by `_register_struct_recursive`, which recursively registers nested struct field
 types (e.g. `vga_pos_t` inside `vga_timing_signals_t`) so that the backend can look up
 every field type at any depth. The `@struct`
-decorator adds `__class_getitem__` so `point_t[10]` produces `_make_ctype("point_t[10]")`
+decorator adds `__class_getitem__` so `point_t[10]` produces the array C type `point_t[10]`
 — a valid array C type object usable in further annotations.
 
 **Factory struct canonical naming (`_pypeline_ctype_name`):**
@@ -1839,13 +1843,15 @@ types outright — a **hard error**, checked in `_elab_ann_assign` right where t
 branch is detected, before `_inner_ctype_to_str` is even called. A register is internal
 state, never a port, so it never needs (or should imply) `.fwd_t`/`.fb_t`'s port-pairing
 signal; `.stream_t` (or a bare `make_stream_t(...)`) is always the correct type for register
-state that happens to look like stream data. The check unwraps one array dimension first
-(`_array_elem_ctype`, so `Reg[some_if_t.fwd_t[n]]` is caught too), then looks for
-`_pypeline_interface_role` on the (possibly-unwrapped) type — set only by `@interface`'s
-`_derive` on `.fwd_t`/`.fb_t`, deliberately *not* on `.stream_t` even though `.stream_t` also
-carries a `_pypeline_interface` back-reference (so `interface_of()` answers for it) —
-`_pypeline_interface_role` is what distinguishes "a real paired half" from "the plain type
-that happens to know which interface it came from."
+state that happens to look like stream data. The check (`_interface_half_owner`, shared by
+every site below) takes an array's leaf at any depth (`pypeline._nested_interface_half`, so
+`Reg[some_if_t.fwd_t[n][m]]` is caught too), then looks for `_pypeline_interface_role` on it —
+set only by `@interface`'s `_derive` on `.fwd_t`/`.fb_t`, deliberately *not* on `.stream_t` even
+though a struct `.stream_t` also carries a `_pypeline_interface` back-reference (so
+`interface_of()` answers for it; a scalar or array one is shared by every user and isn't
+stamped) — `_pypeline_interface_role` is what distinguishes "a real paired half" from
+"the plain type that happens to know which interface it came from." An alias of a half (a
+factory's `.in_fwd_t`) is the same class, so it is caught alike.
 
 **`Feedback[T]` is banned the same way, not exempt.** `Feedback[some_if_t.fwd_t]` might look
 legitimate — a `Feedback` wire stands in for a real, forward-referenced port value rather than
@@ -1853,8 +1859,8 @@ internal state — but exempting it would just relocate the same problem: a `Fee
 not itself a port either (nothing else ever binds to it as a port), so allowing the paired
 type there would let `.fwd_t`/`.fb_t` values sit in a named variable across statements —
 exactly what the rest of this restriction exists to prevent. `_elab_ann_assign`'s
-`_FeedbackType` branch runs the identical `_pypeline_interface_role` check (right after
-computing `inner_ctype`'s array-unwrapped element) and raises the same shape of
+`_FeedbackType` branch runs the identical `_pypeline_interface_role` check (on the leaf of
+`inner_ctype` at any array depth) and raises the same shape of
 `ElaborationError` naming `Feedback[uint1_t]` (for a bare ready/valid signal) or
 `Feedback[some_if_t.stream_t]` (for a stream) as the replacement. A design that would
 otherwise declare `foo_ready: Feedback[some_if_t.fb_t]` instead declares
@@ -1900,7 +1906,15 @@ Python constant via `_try_eval_const` and gets cached into `const_env` (the comm
 directly-constructed `.fwd_t`/`.fb_t` value, since its inner fields are themselves usually
 constants), and again in the struct-constructor-call branch that declares a brand-new hardware
 variable, for the same RHS shape when it does *not* fold to a pure constant (e.g. it closes
-over a live wire). Both raise the same `ElaborationError` as the annotated form.
+over a live wire). A third check covers a copy of a half that is already hardware
+(`x = stream_in_if`, `x = inst.out_if`, or `x = f(...)` for an `f` returning a bare half),
+where a new local is declared from the RHS's wire:
+only its C type is known there, so `_is_interface_half_ctype` looks for an `interface_fwd`/
+`interface_fb` kind among the descriptions `_register_struct_recursive` recorded for it
+(`parser_state.pypeline_name_descriptions`), at any array depth. An unpacking temporary
+(`a, b = x_if, y`, marked `pypeline_unpack_temp` by `_elab_unpack_assign`) is skipped there,
+so the error names the target the user wrote. All of them raise the same `ElaborationError`
+as the annotated form (`_interface_half_local_error`).
 
 **A plain (non-hw_func) Python function may not return a `.fwd_t`/`.fb_t` value either**,
 even though nothing stores it in a local *inside that function*. A helper like
@@ -1985,7 +1999,11 @@ That error fires at *composition* (`callee_ports`, reached only when an interfac
 instantiates the module). A complementary, earlier signal lives in `pypeline.py`'s `@hw_func`
 itself: `_check_partial_interface_ports` raises `InterfacePortError` at decoration time for a
 signature that declares one half of a port without the other, catching it even for a module no
-interface function has composed yet -- also a **hard error**, not a warning. The identical shape
+interface function has composed yet -- also a **hard error**, not a warning. It also rejects an
+argument and a return field of one name that don't pair: one half on both sides, halves of two
+interfaces, or array ports of different dimensions. Halves compare by type name
+(`_is_other_half`), so two `make_stream_interface(T)` calls with the same `T` pair, and arrays of
+halves count at any depth (`_nested_interface_half`). The identical shape
 is legitimate for a valid-only stream, but that case does not overlap with the check at all:
 a valid-only signal is built with `make_stream_t`/`axi.make_axis_t` (`dsp/fir.py`'s
 `handshake="valid_only"`, the dwidth chunk helpers), which is a genuinely one-directional plain
@@ -1994,7 +2012,22 @@ struct with no `@interface` and no reverse half to omit, so the check's own
 -- there is no suppressible-warning escape hatch to reach for. Both checks (`callee_ports` here
 and `_check_partial_interface_ports`) also warn -- non-fatally -- when a paired port name doesn't
 end in `_if`, the codebase-wide naming convention for a port that shares a name between an arg
-and a return field.
+and a return field. `pypeline._struct` warns the same for any struct field holding a half: a
+return field, or a field of a struct that carries ports, such as a memory map's inputs.
+`interface()` warns for an `@interface` field holding an interface or a half (in a
+`Feedback[...]`, an array of any depth, or both), and `make_hw_func_from_interface_func` for an
+interface function's interface parameter. `_discover_global_wires` has
+`pypeline.lint_global_interface_name` warn for a global `Wire`, `Input` or `Output` holding a
+whole interface (its `.wire_t` or the `@interface`, or an array of one; a half is an error
+there): it reads the declaration from source, so the warning names the declaration's line
+itself, through the module's warning registry, and a second scan of one loaded module doesn't
+repeat it (a design `PARSE_FILE` executes again for another pass warns again, as its field
+lints do). Native simulation doesn't scan the declarations' source and doesn't lint globals. Each
+name warns once, where it is written: the
+structs an `@interface` derives (its halves and `.wire_t`, stamped
+`_pypeline_named_by_interface` before `struct()` sees them) take their field names from the
+`@interface`, and the module an interface function generates is built with the lint silenced,
+since its port names are the parameters, `@interface` fields and callee ports linted already.
 
 **Array ports (fan-out).** A port may be `T[n]` where `T` is a derived half, paired with the
 other half's `T'[n]` under the same name. Each element is an independent interface: producers
@@ -2041,8 +2074,9 @@ The generated module's own instantiation function is named directly —
 guarantees global uniqueness; there is exactly one such function per generated module), and the
 synthetic module filename registered in `linecache`/`sys.modules` is
 `ifgen_{orig_module}_{orig_name}_if{tag}.py` rather than the older
-`pypeline_interface_func_gen_{fname}.py`. This filename is embedded verbatim (via
-`PY_TO_LOGIC._loc_str`) into every instance name inside the generated module, so shortening it
+`pypeline_interface_func_gen_{fname}.py`. This filename is embedded (via
+`PY_TO_LOGIC._loc_str`, see [Source Location String](#source-location-string)) into every
+instance name inside the generated module, so shortening it
 directly shortens every hierarchy path under that interface function — e.g.
 `if8040c842_decrypt_dataflow_core_077e07da383ed36e_inst18` (hash-first, a stale `_inst18`
 gensym-counter suffix, `pypeline_interface_func_gen_` boilerplate) becomes
@@ -3473,11 +3507,11 @@ indexed and bit accesses also resolve correctly.
 All hardware functions in sub-files — both `@MAIN` entry points and plain hardware
 helper functions (`def adder_extra(a: T, b: T) -> T`) — are elaborated under a
 module-prefixed name, via the single source of truth `HW_FUNC_NAME(mod_prefix, name)`
-(defined in `pypeline.py` as `_hw_func_name`, with `_sanitize_vhdl_name`, so native sim
+(defined in `pypeline.py` as `_hw_func_name`, with `sanitize_vhdl_name`, so native sim
 names @MAINs the same way without the compiler):
 
 ```python
-safe_name = _sanitize_vhdl_name(name)
+safe_name = sanitize_vhdl_name(name)
 hw_name = safe_name if not mod_prefix else (
     safe_name if safe_name == mod_prefix or safe_name.startswith(mod_prefix + "_")
     else f"{mod_prefix}_{safe_name}"
@@ -4085,17 +4119,39 @@ each field separately (`plan[m][0]`, `plan[m][1]`, ...) — the elaborator previ
 to build the whole RHS tuple as one hardware value before ever reaching the target.
 
 **Case B — literal Tuple/List RHS of hardware expressions, flat target.** `a, b = b, a`
-(a swap) lowers to synthetic single-target assignments through per-element temporaries
-(`UNPACK_<i>_<loc_str>`, evaluated in RHS order before any real target is written, so swap
-semantics match Python's), each run back through the ordinary `_elab_assign` machinery —
-struct ctors, compound init, global wires, bit-slice assign, existing-hardware widening,
-all reused rather than duplicated. A nested target under a hardware-valued RHS is not
-supported (`NotImplementedError`); a non-literal-Tuple/List RHS that also isn't fully
-constant-foldable is an `ElaborationError` naming both shapes.
+(a swap) or `o.out_if.stream, o.in_if.ready = in_if.stream, out_if.ready` lowers to
+synthetic single-target assignments through per-element temporaries (`UNPACK_<i>_<loc_str>`,
+evaluated in RHS order before any real target is written, so swap semantics match Python's),
+each run back through the ordinary `_elab_assign` machinery — `Name`, `Attribute`, and
+`Subscript` targets, struct ctors, compound init, global wires, bit-slice assign, and
+existing-hardware widening, all reused rather than duplicated. A nested tuple/list target
+under a hardware-valued RHS is not supported (`NotImplementedError`); a non-literal-Tuple/List
+RHS that also isn't fully constant-foldable is an `ElaborationError` naming both shapes.
 
 Anything else (arity mismatch, a starred target, a non-iterable constant RHS) raises a
 precise `ElaborationError`/`NotImplementedError` — see `loop_iter_naming_test.py`'s error-
 path coverage.
+
+**Handshake & interface assignment builtins (`hs_*` and `INTRF_ASSIGN`).**
+- `_elab_hs_call` (dispatched from `_elab_call` for `hs_xfer`, `hs_stall`, `hs_waiting`,
+  and `hs_idle`) resolves `valid` and `ready` ASTs directly from 1-arg `Wire[stream_if_t]`
+  or `Fifo[T]` ends, 2-arg split `stream_t`+`uint1_t`, paired ports (`o.X_if, X_if`),
+  shorter paired ports (`o, X_if`), or 1-bit `(valid, ready)` pairs, and elaborates
+  `valid & ready` (or its inversions) as an ordinary expression, instantiating no submodule.
+  `_hs_valid_ready_asts` elaborates each operand once and binds it to a scratch name
+  (`hs_tmp_<loc_str>_<role>`, with no leading underscore for `_hw_name` to mangle) in
+  `env`, with its type in `wire_to_c_type`, where `_read_ref` looks up a compound name's
+  type; the `.stream.valid`/`.ready` reads go through that name, so an operand with
+  hardware of its own (a call) is built once. The shorter form reads `o.X_if` through `o`'s
+  scratch name the same way. Native simulation applies the shorter form at run time
+  (`pypeline._hs_short_ports`,
+  [Handshake and interface helpers](pypeline_sim_DESIGN.md#_typedannassignrewriter--truncation-at-every-typed-assignment)).
+- `_elab_INTRF_ASSIGN` (dispatched from `_elab_stmt` for standalone `INTRF_ASSIGN(dst, src)`
+  calls, and rejected as a value in `_elab_call`) validates that both operands share the
+  same `@interface` (`_same_interface` compares the halves' C type names, so two calls of
+  one factory, such as independent `make_stream_interface(T)` or `Fifo[T]` ends, match)
+  and lowers to ordered forward (`src -> dst`) and feedback (`dst -> src`) leaf assignments
+  via synthetic temporaries (`intrf_src_*`), skipping feedback when `fb_t is None`.
 
 ---
 
@@ -6310,9 +6366,9 @@ elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
 ```
 
 `_try_eval_const` evaluates the callee expression against `{**module_globals, **const_env}`.
-If it resolves to a Python callable with `_is_sim_output = True` (the attribute set by the
-`@sim_output` decorator) or `_is_sim_input = True` (`@sim_input`), the statement is silently
-skipped. This lets simulation-only calls like `capture_pixel(sig, px)` and `in_global()`
+If it resolves to a Python callable with `_is_sim_output = True` (set by `@sim_output`,
+`sim_wave`, and `hs_wave`) or `_is_sim_input = True` (`@sim_input`), the statement is silently
+skipped. This lets simulation-only calls like `capture_pixel(sig, px)`, `hs_wave(...)`, and `in_global()`
 live in `@MAIN` bodies without any conditional guard:
 
 ```python
@@ -6543,8 +6599,11 @@ Many logical instance and alias-wire names embed the originating AST location:
 ```
 
 The end-column term is present when the AST supplies it; end-line is included only
-for a multiline span. `file_base` replaces
-filename punctuation with underscores; line numbers are 1-based and columns 0-based.
+for a multiline span. `file_base` is `LOGIC.SRC_FILE_NAME_PART(src_file)`: the source
+file's basename with each run of characters other than letters and digits replaced by one
+`_`, and none left at either end, so it is legal anywhere in a VHDL identifier. The same
+helper builds the basename part of `ASTMeta.coord_str()` and of a merged instance's name
+(`TRIM_COLLAPSE_FUNC_DEFS_RECURSIVE`). Line numbers are 1-based and columns 0-based.
 A call in `my_design.py` at line 42, column 8 starts with `my_design_py_l42_c8`.
 The source index also records the complete location without requiring name parsing.
 
@@ -6619,7 +6678,8 @@ calls' AUTO_PIPELINE key and constraint and AUTO_FSM key are part of what must m
 Two latency groups, or a tagged and an untagged call, are never merged. A collapsed
 instance keeps its group's tags (`Logic.COPY_SUBMODULE_INFO`).
 
-`<loc_str>` (`_loc_str`) is `<file_base>_l<line>_c<col>`, plus `_el<end_line>` only when
+`<loc_str>` (`_loc_str`) is `<file_base>_l<line>_c<col>` (`<file_base>` as in
+[Source Location String](#source-location-string)), plus `_el<end_line>` only when
 the node spans more than one line (omitted for the common single-line case, since it would
 otherwise always equal `l<line>` — pure repetition), plus `_ec<end_col>` unconditionally.
 
@@ -6755,7 +6815,8 @@ VHDL basic identifiers are more restrictive than Python identifiers:
 - Case-insensitive (`foo` and `FOO` are the same identifier)
 - Reserved words cannot be used as identifiers (`signal`, `process`, `begin`, etc.)
 
-`_sanitize_vhdl_name(name)` transforms a Python name into a legal VHDL identifier:
+`sanitize_vhdl_name(name)` (in `pypeline.py`, which `PY_TO_LOGIC.py` imports as
+`_sanitize_vhdl_name`) transforms a Python name into a legal VHDL identifier:
 
 1. Strip leading underscores; prepend `v_` if any were removed (e.g. `_foo` → `v_foo`, `__init__` → `v_init`).
 2. Strip trailing underscores (e.g. `foo_` → `foo`, `class_` → `class`).
@@ -6784,7 +6845,7 @@ VHDL basic identifiers are more restrictive than Python identifiers:
   `_inst`/`_inst_name` already passes a compiler-synthesized, already-legal tag
   (e.g. `UNARY_OP_...`, `mux_tag`), so this is a no-op for them.
 - **VHDL entity names / `FuncLogicLookupTable` keys** (`HW_FUNC_NAME(mod_prefix, name)`):
-  a single helper, defined next to `_sanitize_vhdl_name` in `pypeline.py`
+  a single helper, defined next to `sanitize_vhdl_name` in `pypeline.py`
   (`_hw_func_name`), that sanitizes `name` and applies the `<mod_prefix>_` convention.
   It is the sole source of truth for this name — called identically from **eight**
   places that must all resolve to the same

@@ -6,6 +6,10 @@ share a module and qualname and differ only in their captured offset. Each
 factory's two types must get two canonical names: before #437 was fixed, each
 pair got one name with two identities and elaboration stopped with
 "Conflicting definitions for canonical type".
+
+The port's forward half reaches main as a field of source's return struct,
+since a half can't be a local; the interface has no reverse fields, so that
+lone half is a complete port.
 """
 
 from typing import NamedTuple
@@ -39,11 +43,14 @@ def make_port(transform):
     @interface
     class port_if_t(NamedTuple):
         data: uint8_t
-        ready: Feedback[uint1_t]
+
+    @struct
+    class source_t(NamedTuple):
+        out_if: port_if_t.fwd_t
 
     @hw_func
-    def source(x: uint8_t) -> port_if_t.fwd_t:
-        return port_if_t.fwd_t(transform(x))
+    def source(x: uint8_t) -> source_t:
+        return source_t(port_if_t.fwd_t(transform(x)))
 
     return source
 
@@ -63,4 +70,4 @@ def main(x: uint8_t) -> uint8_t:
     b = second(x)
     c = first_port(x)
     d = second_port(x)
-    return a.value + b.value + c.data + d.data
+    return a.value + b.value + c.out_if.data + d.out_if.data

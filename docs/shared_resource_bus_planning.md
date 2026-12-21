@@ -95,7 +95,7 @@ needs only a generic channel; a library device for it waits for a user
 ## Principles
 
 - **Library first.** The bus is Pypeline library code in `include/pypeline/` and needs no
-  compiler change ([layering rules](../AGENTS.md#layering-rules)). A compiler feature
+  compiler change ([layering rules](../src/AGENTS.md#where-a-change-belongs)). A compiler feature
   comes in only where [Compiler features](#compiler-features) names what it removes.
 - **Blocks compose through arguments and returns.** The library supplies types,
   `@hw_func`s and factories. The design declares the wires and FIFOs and writes the
@@ -117,7 +117,7 @@ needs only a generic channel; a library device for it waits for a user
   after their hosts (`gpu.ddr_port`, `from_hosts.gpu`), and channels after AXI's.
 - **Tested like other libraries:** native simulation, GHDL for the generated VHDL, and a
   synthesis test for each reusable block and for the composed top
-  ([AGENTS.md](../AGENTS.md#writing-pypeline-designs-and-libraries)).
+  ([AGENTS.md](../include/pypeline/AGENTS.md#writing-pypeline-designs-and-libraries)).
 
 ## How the PipelineC bus works
 

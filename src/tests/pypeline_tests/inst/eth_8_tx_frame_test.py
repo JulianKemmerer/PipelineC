@@ -42,6 +42,7 @@ from pypeline import (
     Feedback,
     Reg,
     final,
+    hs_xfer,
     sim_finish,
     sim_output,
     uint1_t,
@@ -52,7 +53,7 @@ from pypeline import (
 from axi.type_axis import make_type_to_axis
 from i2s.i2s_32b import i2s_sample_in_mem_t
 from net.eth import eth_header_t
-from net.eth_8 import eth8_frame_stream_t, eth_8_tx
+from net.eth_8 import axis8_if_t, eth8_frame_if_t, eth_8_tx
 from net.rmii_eth_mac import rmii_tx_mac
 
 FPGA_MAC = 0xA0B1C2D3E4F5
@@ -127,20 +128,20 @@ def eth_8_tx_frame_test():
     in_stream.valid = sent < len(SAMPLES)
 
     ax = to_axis(to_axis.in_if_t.fwd_t(in_stream), to_axis.axis_fb_t(axis_ready))
-    if in_stream.valid & ax.stream_in_if.ready:
+    if hs_xfer(in_stream, ax.stream_in_if):
         sent += 1
 
     # Frame: constant header, payload bytes from the serializer
-    frame: eth8_frame_stream_t
+    frame: eth8_frame_if_t.stream_t
     frame.data.header = eth_header_t(src_mac=0, dst_mac=FPGA_MAC, ethertype=0xFFFF)
     frame.data.payload = ax.axis_out_if.stream.data
     frame.valid = ax.axis_out_if.stream.valid
-    eth = eth_8_tx(frame, mac_ready)
-    axis_ready = eth.frame_ready
+    eth = eth_8_tx(eth8_frame_if_t.fwd_t(frame), axis8_if_t.fb_t(mac_ready))
+    axis_ready = eth.frame_if.ready
 
-    mac = rmii_tx_mac(eth.mac_axis)
-    mac_ready = mac.tx_mac_input_ready
-    capture(mac.tx_mac_output_valid, mac.tx_mac_output_data)
+    mac = rmii_tx_mac(eth.mac_axis_if)
+    mac_ready = mac.axis_in_if.ready
+    capture(mac.rmii_tx.valid, mac.rmii_tx.data)
 
     cycles += 1
     if cycles == 1800:

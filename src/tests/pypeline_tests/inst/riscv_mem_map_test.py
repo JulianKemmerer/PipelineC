@@ -11,7 +11,7 @@ from unittest import TestCase
 ROOT = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "include/pypeline")]
 
-from cpu.mem_map import AddressMap, MemoryMap
+from cpu.mem_map import AddressMap, MemoryMap, make_mem_map_stream
 from pypeline import (
     NamedTuple,
     hw_arg_types,
@@ -76,6 +76,31 @@ def test_build_requires_both_map_port_directions():
         mm.build()
 
 
+def test_registered_stream_requires_explicit_custom_input_modes():
+    mm = MemoryMap()
+    mm.add("tohost", make_tohost_device(end_at_completion=True))
+    mm.add("ctrl", ctrl_regs_t=word_t)
+    mem_map = mm.build()
+    assert make_mem_map_stream(mem_map).latency == 1
+    with TestCase().assertRaisesRegex(ValueError, "missing=.*tohost"):
+        make_mem_map_stream(mem_map, register_request=True)
+    with TestCase().assertRaisesRegex(ValueError, "invalid=.*wrong"):
+        make_mem_map_stream(
+            mem_map, register_request=True, custom_input_modes={"tohost": "wrong"}
+        )
+    with TestCase().assertRaisesRegex(ValueError, "extra=.*missing"):
+        make_mem_map_stream(
+            mem_map, register_request=True,
+            custom_input_modes={"tohost": "live", "missing": "sample"},
+        )
+    with TestCase().assertRaisesRegex(ValueError, "requires register_request"):
+        make_mem_map_stream(mem_map, custom_input_modes={"tohost": "live"})
+    assert make_mem_map_stream(
+        mem_map, register_request=True, custom_input_modes={"tohost": "live"}
+    ).latency == 2
+    make_mem_map_stream(mem_map, register_request=True, custom_input_modes={"tohost": "sample"})
+
+
 def test_core_exposes_both_map_ports():
     layout = AddressMap(imem_size=4, dmem_size=4)
     mm = MemoryMap(layout=layout)
@@ -90,7 +115,7 @@ def test_core_exposes_both_map_ports():
         "halt",
         "illegal_instruction",
         "mem_out_of_range",
-        "resolved",
+        "completed",
         "retired",
         "mem_map_outputs",
     }
@@ -116,14 +141,37 @@ def test_invalid_windows_are_named():
             mm.build()
 
 
-def test_device_names_are_c_identifiers_and_case_insensitive():
+def test_device_names_are_unique_c_identifiers():
     mm = MemoryMap()
-    for name in ("1bad", "n-o", "volatile", "rsp", "Halt", "mem_map_outputs"):
+    for name in ("1bad", "n-o", "volatile", "rsp", "halt", "mem_map_outputs"):
         with TestCase().assertRaisesRegex(ValueError, "invalid memory map device name"):
             mm.add(name, ctrl_regs_t=registers_t)
     mm.add("value", ctrl_regs_t=registers_t)
-    with TestCase().assertRaisesRegex(ValueError, "duplicate.*VALUE"):
-        mm.add("VALUE", ctrl_regs_t=registers_t)
+    with TestCase().assertRaisesRegex(ValueError, "duplicate.*'value'"):
+        mm.add("value", ctrl_regs_t=registers_t)
+    # Names are case-sensitive, as in Python; a map holding both doesn't build
+    # valid VHDL until #456 is fixed
+    mm.add("VALUE", ctrl_regs_t=registers_t)
+
+
+def test_handshake_fields_are_named_like_ports():
+    """A handshake device's field holds a stream port half, named <name>_if, so
+    another device's field of that name is rejected either way round."""
+    mm = MemoryMap()
+    mm.add("rx", handshake_mm_read=uint32_t)
+    mm.add("tx", handshake_mm_write=uint32_t)
+    mm.add("status", status_regs_t=word_t)
+    with TestCase().assertRaisesRegex(ValueError, "rx_if: .*'rx_if'.*device 'rx'"):
+        mm.add("rx_if", ctrl_regs_t=word_t)
+    mm.add("other_if", ctrl_regs_t=word_t)
+    with TestCase().assertRaisesRegex(ValueError, "other: .*'other_if'.*'other_if'"):
+        mm.add("other", handshake_mm_write=uint8_t)
+    built = mm.build()
+    assert tuple(built.inputs_t._fields) == ("rx_if", "tx_if", "status")
+    assert tuple(built.outputs_t._fields) == ("rx_if", "tx_if", "other_if")
+    rx_half = built.inputs_t.typeof("rx_if")
+    assert rx_half._pypeline_interface_role == "fwd"
+    assert built.outputs_t.typeof("rx_if") is rx_half._pypeline_interface.fb_t
 
 
 def test_c_layout_rejects_unaligned_fields_with_padding_suggestion():

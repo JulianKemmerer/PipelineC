@@ -1,6 +1,6 @@
-"""The run report's VGA digits: run_report_vga.report_pixel in native simulation.
+"""The run report's VGA digits: run_report.report_pixel in native simulation.
 
-include/pypeline/cpu/run_report_vga.py draws the run report as five rows of
+include/pypeline/cpu/run_report.py draws the run report as five rows of
 eight hex digits. This test calls its pure pixel function with sim_call:
 
 - every font pixel of all 40 digits of a report holding all 16 hex digits,
@@ -27,14 +27,14 @@ sys.path[:0] = [
 ]
 from pypeline import sim_call
 from vga.types import vga_pos_t
-import cpu.run_report_vga as run_report_vga
+import cpu.run_report as run_report
 from cpu.run_report import run_report_t
 
 # A report whose rows hold every hex digit, in the order exit code, cycles,
 # signature, PC and retired count, for a total of 40 digits.
 VALUES = (0x01234567, 0x89ABCDEF, 0xFEDCBA98, 0x76543210, 0x13579BDF)
 WHITE = (15, 15, 15)
-BLUE = (0, 0, run_report_vga.RUN_BLUE)
+BLUE = (0, 0, run_report.RUN_BLUE)
 
 
 def report(halted=0, exit_code=VALUES[0]):
@@ -51,7 +51,7 @@ def report(halted=0, exit_code=VALUES[0]):
 
 def pixel(x, y, rep, active=1):
     rv = sim_call(
-        run_report_vga.report_pixel,
+        run_report.report_pixel,
         pos=vga_pos_t(x=x, y=y),
         active=active,
         values=rep,
@@ -62,16 +62,16 @@ def pixel(x, y, rep, active=1):
 def test_digits_match_font():
     rep = report()
     for row, value in enumerate(VALUES):
-        for digit in range(run_report_vga.DIGITS):
+        for digit in range(run_report.DIGITS):
             nibble = (value >> (28 - 4 * digit)) & 15
-            glyph = run_report_vga.FONT[nibble]
+            glyph = run_report.FONT[nibble]
             for glyph_row in range(8):
                 for glyph_col in range(8):
                     # The middle of the 4x4 screen block of this font pixel.
-                    x = run_report_vga.TEXT_X + digit * run_report_vga.DIGIT_W
-                    x += glyph_col * run_report_vga.SCALE + 1
-                    y = run_report_vga.TEXT_Y + row * run_report_vga.ROW_PITCH
-                    y += glyph_row * run_report_vga.SCALE + 2
+                    x = run_report.TEXT_X + digit * run_report.DIGIT_W
+                    x += glyph_col * run_report.SCALE + 1
+                    y = run_report.TEXT_Y + row * run_report.ROW_PITCH
+                    y += glyph_row * run_report.SCALE + 2
                     lit = (glyph >> (8 * glyph_row + glyph_col)) & 1
                     expected = WHITE if lit else BLUE
                     got = pixel(x, y, rep)
@@ -81,23 +81,23 @@ def test_digits_match_font():
                         f"expected {expected}"
                     )
     # Each glyph has some lit and some dark pixels.
-    assert all(0 < bin(glyph).count("1") < 64 for glyph in run_report_vga.FONT)
-    print(f"All {len(VALUES) * run_report_vga.DIGITS} digits match the font")
+    assert all(0 < bin(glyph).count("1") < 64 for glyph in run_report.FONT)
+    print(f"All {len(VALUES) * run_report.DIGITS} digits match the font")
 
 
 def test_background_and_blanking():
     pass_rep = report(halted=1, exit_code=1)
     fail_rep = report(halted=1, exit_code=3)
     # The corner is outside the text block; the gap below a row of digits too.
-    gap_y = run_report_vga.TEXT_Y + run_report_vga.DIGIT_W + 4
-    for x, y in ((0, 0), (run_report_vga.TEXT_X + 2, gap_y)):
+    gap_y = run_report.TEXT_Y + run_report.DIGIT_W + 4
+    for x, y in ((0, 0), (run_report.TEXT_X + 2, gap_y)):
         assert pixel(x, y, report()) == BLUE
-        assert pixel(x, y, pass_rep) == (0, run_report_vga.PASS_GREEN, 0)
-        assert pixel(x, y, fail_rep) == (run_report_vga.FAIL_RED, 0, 0)
+        assert pixel(x, y, pass_rep) == (0, run_report.PASS_GREEN, 0)
+        assert pixel(x, y, fail_rep) == (run_report.FAIL_RED, 0, 0)
     # A lit pixel of the first digit (0) and the blanking interval.
     lit_x, lit_y = (
-        run_report_vga.TEXT_X + 2 * run_report_vga.SCALE,
-        run_report_vga.TEXT_Y + 1,
+        run_report.TEXT_X + 2 * run_report.SCALE,
+        run_report.TEXT_Y + 1,
     )
     assert pixel(lit_x, lit_y, pass_rep) == WHITE
     for rep in (report(), pass_rep, fail_rep):

@@ -25,7 +25,7 @@ def build(out_dir, *extra, design=DESIGN, fails=False):
     cmd = [sys.executable, PYPELINEC, design, "--syn_tool", "device_models", "-j", "1",
            "--out_dir", out_dir] + list(extra)
     print("Running:", " ".join(cmd), flush=True)
-    env = dict(os.environ, PIPELINEC_INTERNAL_NO_LATENCY_MEMORY="0")
+    env = dict(os.environ, PYPELINEC_INTERNAL_NO_LATENCY_MEMORY="0")
     result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
     with open(out_dir + ".log", "w") as f:
         f.write(result.stdout)

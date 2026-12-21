@@ -310,9 +310,9 @@ def GET_TAGS(parser_state) -> dict:
 
 def _mux_sel_type(n):
     """Live type of an n-way mux's select input."""
-    from operators.auto_fsm_mux import mux_sel_t
+    from operators.auto_fsm_mux import make_mux_sel_t
 
-    return mux_sel_t(n)
+    return make_mux_sel_t(n)
 
 
 # ─────────────────────────────────────────────

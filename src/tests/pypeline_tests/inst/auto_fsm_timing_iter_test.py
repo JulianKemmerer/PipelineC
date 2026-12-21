@@ -130,11 +130,12 @@ def main():
     # The point of the whole exercise: the first attempt missed the clock and a
     # later one made it, without the user changing anything.
     # Planless MAINs use the full-design report; no isolated MAIN run is needed.
+    # A final pass that succeeds via local AUTO_PIPELINE repair records action "met".
     with open(os.path.join(out_dir, "top", "sweep_history.json")) as f:
         iterations = json.load(f)["mains"]["auto_fsm_timing_iter_top"]["iterations"]
     checks = [
         (r["achieved_mhz"], r["goal_mhz"], r["met"])
-        for r in iterations if r["action"] == "as_written"
+        for r in iterations if r["action"] in ("as_written", "met")
     ]
     if len(checks) < 2:
         fail(f"expected a timing check per pass, got {checks!r}")

@@ -104,14 +104,6 @@ def get_tests() -> list:
             needs_out_dir=True,
             expect_fail=True,
         ),
-        # Issue #440. A hyphen survives in the sim-control entity's generated name.
-        Test(
-            "sim_control_hyphen_known_issue",
-            "known_issues",
-            [PYPELINEC, INST_DIR / "sim-control_design.py", "--comb", "--no_synth"],
-            needs_out_dir=True,
-            expect_fail=True,
-        ),
         # Issue #438. A plain binding of a struct is inferred by the elaborator, but
         # the native AST rewriter only supports field stores on typed locals.
         Test(
@@ -356,6 +348,28 @@ def get_tests() -> list:
                 needs_out_dir=True,
                 expect_fail=True,
                 requires=["ghdl"],
+            )
+        )
+    # Two names of one scope that become one VHDL name are accepted. Struct
+    # fields or global wires that differ only in case: GHDL rejects the record
+    # holding both (VHDL names ignore case). Locals, struct fields or global
+    # wires equal once made legal VHDL (x and x_): merged into one, so the
+    # hardware disagrees with native simulation. Each form parses in process
+    # and asserts the elaboration error case-only locals already get. One
+    # registration per form, so fixing one shows up as an XPASS. Issue #456.
+    for form in (
+        "case_fields",
+        "case_wires",
+        "sanitized_locals",
+        "sanitized_fields",
+        "sanitized_wires",
+    ):
+        tests.append(
+            Test(
+                name=f"vhdl_name_collision_{form}_known_issue",
+                category="known_issues",
+                cmd=[INST_DIR / "vhdl_name_collision_test.py", "--form", form],
+                expect_fail=True,
             )
         )
     # @pipeline_latency(N >= 1) (C: FUNC_LATENCY) on a wire-only body renders a
@@ -684,51 +698,23 @@ def get_tests() -> list:
             syn_tool="efinity",
         )
     )
-    # A called function defined at an indented level (under a module-level
-    # if, or inside a factory) stops elaboration with "IndentationError:
-    # unexpected indent" when a multi-line string in its body (raw vhdl()
-    # text, a docstring) has lines further left than its def: the
-    # textwrap.dedent in _elaborate_live_func cannot remove the def's
-    # indentation. One registration per form: elaboration stops at the first
-    # error.
-    for form in ("if_block", "factory", "docstring"):
+    # A space in the output directory path: the VHDL file list is one string
+    # of paths separated by spaces, so its readers name files that don't exist
+    # ("vhdl_files.txt references a missing file"). One registration per way
+    # the space gets there: --out_dir (built and simulated through GHDL, about
+    # 10 s) and, without --out_dir, a design file name with a space, which
+    # names the default output directory. Issue #451.
+    for form, requires in (("out_dir", ["ghdl"]), ("default_out_dir", [])):
         tests.append(
             Test(
-                name=f"indented_func_string_{form}_known_issue",
+                name=f"space_in_path_{form}_known_issue",
                 category="known_issues",
-                cmd=[
-                    PYPELINEC,
-                    INST_DIR / "indented_func_string_design.py",
-                    "--comb",
-                    "--no_synth",
-                    "-D",
-                    f"FORM={form}",
-                ],
+                cmd=[INST_DIR / "space_in_path_test.py", "--form", form],
                 needs_out_dir=True,
                 expect_fail=True,
+                requires=requires,
             )
         )
-    # The same function with Reg state in native simulation: the Reg rewrite's
-    # re-parse fails the same way, is skipped, and the untransformed body
-    # stops with an UnboundLocalError on its first register read.
-    tests.append(
-        Test(
-            name="indented_func_string_stateful_native_known_issue",
-            category="known_issues",
-            cmd=[
-                PYPELINEC,
-                INST_DIR / "indented_func_string_design.py",
-                "--sim",
-                "--comb",
-                "--run",
-                "3",
-                "-D",
-                "FORM=stateful",
-            ],
-            needs_out_dir=True,
-            expect_fail=True,
-        )
-    )
     # (native_bit_store_known_issue was here while native sim raised on a
     # bit-slice assignment, x[hi:lo] = v (#408). Fixed: it is
     # native_vs_vhdl_sim's bit_store_test.py, which also covers the
@@ -860,6 +846,40 @@ def get_tests() -> list:
             "auto_comb_delay_opt_known_issue",
             "known_issues",
             [INST_DIR / "auto_comb_delay_opt_test.py"],
+            expect_fail=True,
+        )
+    )
+    # An interface function copies a plain argument unchanged, so a plain value
+    # used before the call that produces it is read before it exists: native
+    # simulation stops with an UnboundLocalError. The design asserts the running
+    # sum that feeding the value back gives. Issue #454.
+    tests.append(
+        Test(
+            "interface_func_plain_loop_known_issue",
+            "known_issues",
+            [
+                PYPELINEC,
+                INST_DIR / "interface_func_plain_loop_design.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+            ],
+            needs_out_dir=True,
+            expect_fail=True,
+        )
+    )
+    # A module whose port halves come from two make_stream_interface(T) calls
+    # with one T pairs at decoration and in Inst[f] (by type name), but an
+    # interface function instantiating it rejects it ("mixes two different
+    # interfaces"): callee_ports compares the interfaces by identity. The test
+    # asserts one rule: rejected at decoration, or composed and simulated.
+    # Issue #455.
+    tests.append(
+        Test(
+            name="interface_func_twin_interface_known_issue",
+            category="known_issues",
+            cmd=[INST_DIR / "interface_func_twin_interface_test.py"],
             expect_fail=True,
         )
     )

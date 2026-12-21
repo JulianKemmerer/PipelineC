@@ -15,8 +15,7 @@ from pypeline import *
 # Pypeline libraries
 import board.pico_ice.rgb_led as led_pins
 import board.pico_ice.uart as uart_pins
-from cpu.run_report import run_report
-from cpu.run_report_uart import make_report_uart
+from cpu.run_report import make_report_uart, run_report
 from uart.uart_mac import uart_clks_per_bit
 
 # This example's modules, from the shared RISC-V example directory.
@@ -75,23 +74,30 @@ def console_main():
     uart_console()
 
 
-if RUN_REPORT:
-    # The report shares the console's TX pin and takes over the gpio device's
-    # RGB LED, so this MAIN connects both devices' pins in place of their pin
-    # files.
-    @MAIN(pll_clk, reset_registers="all")
-    def report_pins():
+if not RUN_REPORT:
+    # The device pin files for the pico-ice: each connects its device's wires
+    # to the board's pins.
+    import console.hardware.console_pico_ice_pins as console_pico_ice_pins
+    import gpio.hardware.gpio_pico_ice_pins as gpio_pico_ice_pins
+
+
+# The SoC, and with RUN_REPORT its run report. The report shares the console's TX pin
+# and takes over the gpio device's RGB LED, so this MAIN then connects both devices'
+# pins in place of their pin files.
+@MAIN(pll_clk, reset_registers="all")
+def soc_main():
+    cpu = soc.soc()
+    if RUN_REPORT:
         # The console's RX pin. The pico-ice has no buttons or switches.
         console.uart_rxd = uart_pins.rx
         gpio.buttons = 0
         gpio.switches = 0
         # The run report and its text line.
-        cpu = soc.cpu_status
         results = run_report(
-            rst, cpu.halt, cpu.pc, cpu.exit_code, cpu.resolved, cpu.retired
+            rst, cpu.halt, cpu.pc, cpu.exit_code, cpu.completed, cpu.retired
         )
         line_tx = report_tx(results)
-        # TX carries the console until the halt, then the report's line.
+        # TX carries the console until the report registers the halt, then its line.
         uart_pins.tx = console.uart_txd
         if results.halted:
             uart_pins.tx = line_tx
@@ -99,12 +105,6 @@ if RUN_REPORT:
         led_pins.led_r = ~(results.halted & (results.exit_code != 1))
         led_pins.led_g = ~(results.halted & (results.exit_code == 1))
         led_pins.led_b = ~results.running
-
-else:
-    # The device pin files for the pico-ice: each connects its device's wires
-    # to the board's pins.
-    import console.hardware.console_pico_ice_pins as console_pico_ice_pins
-    import gpio.hardware.gpio_pico_ice_pins as gpio_pico_ice_pins
 
 
 # Simulation only: the PLL is locked from the start, and the RX pin idles.

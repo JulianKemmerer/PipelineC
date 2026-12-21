@@ -247,23 +247,29 @@ the example's local imports and programs come with the copy. Running the example
 in place does not exercise the copy.
 
 The RISC-V trace comparisons depend on call order at the bus join (working
-tree based on `e02b624e`). The default `make_tohost_device` ends both
-simulations at the end of the exit-store cycle. The single-cycle core's datapath prints
+tree based on `d2003a61`). The default `make_tohost_device` gives its verdict in the exit-store cycle and ends both
+simulations two cycles later. The single-cycle core's datapath prints
 the instruction and CSR trace
 before the core's memory map, or a top that joins its own device, invokes the
 device. Any additional tagged prints from the top must account for the exit
 cycle. The comparison harness checks both simulator exit codes and compares
 tagged lines within each cycle.
-Both multi-cycle cores print their records in the resolve cycle, after the
-device access. The resolve-timed mailbox prints its exit in that same cycle.
+Both multi-cycle cores print their records in the completion cycle, after the
+device access. The completion-timed mailbox prints its exit in that same cycle.
 For `traps.c` on either core, native prints the instruction first and GHDL prints
 the mailbox first. The cycle comparator sorts the tagged lines before comparing
 them.
 `_riscv_records.py` compares only instruction records across cores, and omits
 device messages, whose cycles can move with the access.
-With `end_at_resolve=True`, cycle-by-cycle agreement alone would also pass if
-both simulators finished too early. `riscv_mem_map_stream_test` checks that the
-exit line and the answer-taken line both appear in the last cycle.
+With `end_at_completion=True`, cycle-by-cycle agreement alone would also pass if
+both simulators finished too early. `riscv_mem_map_stream_test` checks that the exit line and the answer-taken line share
+the verdict cycle and that the run ends two cycles later.
+
+The stream-map fixture exercises both transaction inputs and independent device
+events (working tree based on `d2003a61`). A status-bank read alone does not check
+an arbitrary custom device: a request register can return a later live value or hide
+an event while the request is processed. The fixture checks a sampled custom read and
+a separately live event at the request boundary, in both adapter modes.
 
 The register-write trace in `single_cycle_core` observes the final write from
 WB or `trap_unit` (working tree based on `f3a28a8b`). On a trap, the trace

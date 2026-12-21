@@ -684,9 +684,9 @@ my_ram_outputs_t o = my_ram(wr_addr, wr_data, wr_en, 1, 1, rd_addr, 1, 1);
 from ram import make_ram
 
 my_ram = make_ram(uint32_t, 1024, ports=("rw", "r"), read_latency=1)
-o = my_ram(my_ram.p0_in_t(addr=wr_addr, wr_data=wr_data, wr_en=wr_en, valid=1),
-           my_ram.p1_in_t(addr=rd_addr, valid=1))
-# o.p0 / o.p1: addr, wr_data, wr_en, valid piped through, plus rd_data
+o = my_ram(my_ram.rw.in_t(addr=wr_addr, wr_data=wr_data, wr_en=wr_en, valid=1),
+           my_ram.r.in_t(addr=rd_addr, valid=1))
+# o.rw / o.r: addr, wr_data, wr_en, valid piped through, plus rd_data
 ```
 
 Every old shape is one `make_ram` configuration:
@@ -707,6 +707,13 @@ Every old shape is one `make_ram` configuration:
 | `static T mem[N]` + `mem_RAM_SP_RF_0/1/2(addr, wd, we)` | `make_ram(T, N, ports=("rw",), read_latency=0` / `1` / `1, in_regs=1)` |
 | `mem_RAM_DP_RF_0/1/2(addr_r, addr_w, wd, we)` | `ports=("r", "w")`, same latencies |
 | `BUILT_IN_RAM_FUNC_LATENCY(caller, mem, N)` | not needed: `make_ram` is always `@pipeline_latency(latency)` |
+
+The old macros number their ports by position; `make_ram` names them. A sequence names
+each port by its kind and groups repeated kinds into an array: `ports=("r", "r", "w")`
+takes `r=[read0, read1]` and returns `o.r[0]`, `o.r[1]` and `o.w`. A mapping names each
+port by its role instead, such as `ports={"rs1": "r", "rs2": "r", "rd": "w"}`. A stream
+RAM's arguments and result fields take the same names (`rs1_req_if`, `rs1_resp_if`),
+and its port types are at `stream_ram.rs1.req_if_t` and `.resp_if_t`.
 
 Differences to know when porting:
 
@@ -813,13 +820,17 @@ if (my_stream_in.valid & downstream_ready) {
 }
 ```
 ```python
-# pypeline — same logic
-if my_stream_in.valid & downstream_ready:
+# pypeline — same logic (using hs_xfer)
+if hs_xfer(my_stream_in, downstream_ready):
     my_stream_in_ready = uint1_t(1)
     # process my_stream_in.data
 ```
 
-See [pypeline_guide.md: Bidirectional Ports: `@interface`](pypeline_guide.md#bidirectional-ports-interface) and
+On `@interface` ports, wires, and global `Fifo[T]` ends, `hs_xfer`/`hs_stall`/`hs_waiting`/`hs_idle`
+take the single wire/end or paired halves, and `INTRF_ASSIGN(dst, src)` wires both forward
+and reverse directions at once. Prefer whole-`@interface` functions whenever possible so
+reverse wiring is generated automatically; see
+[pypeline_guide.md: Bidirectional Ports: `@interface`](pypeline_guide.md#bidirectional-ports-interface) and
 [AXI-Stream: `axis_t`](pypeline_guide.md#axi-stream-axis_t).
 
 ### Serializers and structs on AXI-Stream

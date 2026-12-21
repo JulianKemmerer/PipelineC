@@ -111,16 +111,16 @@ cpu_mem = make_ram(
 rom = make_ram(char_t[8], 3, ports=("r",), read_latency=1, init=["boot", "run", "halt"])
 
 
-sp_ram_p0_in_t = sp_ram.p0_in_t
-lut_ram_p0_in_t = lut_ram.p0_in_t
-lut_ram_p1_in_t = lut_ram.p1_in_t
-tdp_ram_p0_in_t = tdp_ram.p0_in_t
-tdp_ram_p1_in_t = tdp_ram.p1_in_t
-regfile_p0_in_t = regfile.p0_in_t
-regfile_p1_in_t = regfile.p1_in_t
-regfile_p2_in_t = regfile.p2_in_t
-cpu_mem_p0_in_t = cpu_mem.p0_in_t
-rom_p0_in_t = rom.p0_in_t
+sp_ram_rw_in_t = sp_ram.rw.in_t
+lut_ram_w_in_t = lut_ram.w.in_t
+lut_ram_r_in_t = lut_ram.r.in_t
+tdp_ram_rw_in_t = tdp_ram.rw.in_t
+tdp_ram_rw_inputs_t = tdp_ram.rw.in_t[2]
+regfile_r_in_t = regfile.r.in_t
+regfile_r_inputs_t = regfile.r.in_t[2]
+regfile_w_in_t = regfile.w.in_t
+cpu_mem_rw_in_t = cpu_mem.rw.in_t
+rom_r_in_t = rom.r.in_t
 
 
 # ── Synthesis tops (synth_tests.py builds this file with --comb) ──
@@ -132,55 +132,53 @@ rst: Input[uint1_t] = make_reset()
 
 
 @MAIN(reset=rst, reset_registers="all")
-def ram_test_sp(p0: sp_ram_p0_in_t) -> sp_ram.return_t:
-    return sp_ram(p0)
+def ram_test_sp(rw: sp_ram_rw_in_t) -> sp_ram.return_t:
+    return sp_ram(rw)
 
 
 @MAIN(reset=rst, reset_registers="all")
-def ram_test_lut(p0: lut_ram_p0_in_t, p1: lut_ram_p1_in_t) -> lut_ram.return_t:
-    return lut_ram(p0, p1)
+def ram_test_lut(w: lut_ram_w_in_t, r: lut_ram_r_in_t) -> lut_ram.return_t:
+    return lut_ram(w, r)
 
 
 @MAIN(reset=rst, reset_registers="all")
-def ram_test_tdp(p0: tdp_ram_p0_in_t, p1: tdp_ram_p1_in_t) -> tdp_ram.return_t:
-    return tdp_ram(p0, p1)
+def ram_test_tdp(rw: tdp_ram_rw_inputs_t) -> tdp_ram.return_t:
+    return tdp_ram(rw)
 
 
 @MAIN(reset=rst, reset_registers="all")
-def ram_test_regfile(
-    p0: regfile_p0_in_t, p1: regfile_p1_in_t, p2: regfile_p2_in_t
-) -> regfile.return_t:
-    return regfile(p0, p1, p2)
+def ram_test_regfile(r: regfile_r_inputs_t, w: regfile_w_in_t) -> regfile.return_t:
+    return regfile(r, w)
 
 
 @MAIN(reset=rst, reset_registers="all")
-def ram_test_cpu_mem(p0: cpu_mem_p0_in_t) -> cpu_mem.return_t:
-    return cpu_mem(p0)
+def ram_test_cpu_mem(rw: cpu_mem_rw_in_t) -> cpu_mem.return_t:
+    return cpu_mem(rw)
 
 
 @MAIN(reset=rst, reset_registers="all")
-def ram_test_rom(p0: rom_p0_in_t) -> rom.return_t:
-    return rom(p0)
+def ram_test_rom(r: rom_r_in_t) -> rom.return_t:
+    return rom(r)
 
 
 # ── Callers: a stateful one (uses the physical output) and a pure one (aligned) ──
 
 counter_ram = make_ram(uint8_t, 4, ports=("rw",), read_latency=1, out_regs=1)
 
-counter_ram_p0_in_t = counter_ram.p0_in_t
+counter_ram_rw_in_t = counter_ram.rw.in_t
 
 
 @hw_func
 def stateful_writer(x: uint8_t) -> uint8_t:
     n: Reg[uint8_t]
-    req: counter_ram_p0_in_t
+    req: counter_ram_rw_in_t
     req.addr = n
     req.wr_data = x
     req.wr_en = 1
     req.valid = 1
     resp: counter_ram.return_t = counter_ram(req)
     n = n + 1
-    return resp.p0.wr_data
+    return resp.rw.wr_data
 
 
 table_rom = make_ram(
@@ -192,33 +190,33 @@ table_rom = make_ram(
     init=[i * 10 for i in range(8)],
 )
 
-table_rom_p0_in_t = table_rom.p0_in_t
+table_rom_r_in_t = table_rom.r.in_t
 
 
 @hw_func
 def pure_lookup_plus(x: uint8_t) -> uint16_t:
-    req: table_rom_p0_in_t
+    req: table_rom_r_in_t
     req.addr = x
     req.valid = 1
     resp: table_rom.return_t = table_rom(req)
-    return resp.p0.rd_data + x
+    return resp.r.rd_data + x
 
 
 @hw_func
 def two_instances(x: uint32_t) -> uint32_t:
     toggle: Reg[uint1_t]
-    wr: sp_ram_p0_in_t
+    wr: sp_ram_rw_in_t
     wr.addr = 5
     wr.wr_data = x
     wr.wr_en = 1
     wr.valid = 1
     first: sp_ram.return_t = sp_ram(wr)
-    rd: sp_ram_p0_in_t
+    rd: sp_ram_rw_in_t
     rd.addr = 5
     rd.valid = 1
     second: sp_ram.return_t = sp_ram(rd)
     toggle = ~toggle
-    return (first.p0.rd_data << 16) | second.p0.rd_data
+    return (first.rw.rd_data << 16) | second.rw.rd_data
 
 
 # ── Helpers ──
@@ -249,15 +247,14 @@ def test_attributes():
     assert (sp_ram._pipeline_latency, lut_ram._pipeline_latency, tdp_ram._pipeline_latency) == (1, 0, 3)
     assert sp_ram.addr_t.width == 4 and lut_ram.addr_t.width == 4 and rom.addr_t.width == 2
     assert tdp_ram.ports == ("rw", "rw") and tdp_ram.in_regs == 1 and tdp_ram.out_regs == 1
-    assert sp_ram.p0_in_t._fields == ("addr", "wr_data", "wr_en", "valid")
-    assert sp_ram.p0_out_t._fields == ("addr", "wr_data", "wr_en", "valid", "rd_data")
-    assert regfile.p0_in_t._fields == ("addr", "valid")
-    assert regfile.p0_out_t._fields == ("addr", "valid", "rd_data")
-    assert regfile.p2_out_t._fields == ("addr", "wr_data", "wr_en", "valid")
-    assert sp_ram.return_t._fields == ("p0",) and regfile.return_t._fields == (
-        "p0",
-        "p1",
-        "p2",
+    assert sp_ram.rw.in_t._fields == ("addr", "wr_data", "wr_en", "valid")
+    assert sp_ram.rw.out_t._fields == ("addr", "wr_data", "wr_en", "valid", "rd_data")
+    assert regfile.r.in_t._fields == ("addr", "valid")
+    assert regfile.r.out_t._fields == ("addr", "valid", "rd_data")
+    assert regfile.w.out_t._fields == ("addr", "wr_data", "wr_en", "valid")
+    assert sp_ram.return_t._fields == ("rw",) and regfile.return_t._fields == (
+        "r",
+        "w",
     )
     assert str(cpu_mem.we_t) == "uint1_t[4]" and cpu_mem.byte_write_enables
     # Same configuration and contents -> the same function (one entity).
@@ -276,16 +273,16 @@ def test_distinct_contents_distinct_functions():
     assert zeros is empty, "an all-zero init is the same RAM as no init"
     assert a is not b and a.__name__ != b.__name__
     sim_reset()
-    assert int(sim_call(a, a.p0_in_t(addr=1, valid=1)).p0.rd_data) == 2
-    assert int(sim_call(b, b.p0_in_t(addr=1, valid=1)).p0.rd_data) == 3
+    assert int(sim_call(a, a.r.in_t(addr=1, valid=1)).r.rd_data) == 2
+    assert int(sim_call(b, b.r.in_t(addr=1, valid=1)).r.rd_data) == 3
 
 
 def test_sp_bram_read_first_and_passthrough():
     sim_reset()
     got = []
     for addr, data, we in [(0, 0, 0), (1, 5, 0), (2, 99, 1), (2, 0, 0), (2, 0, 0)]:
-        o = sim_call(sp_ram, sp_ram.p0_in_t(addr=addr, wr_data=data, wr_en=we, valid=1))
-        got.append(plain(o.p0))
+        o = sim_call(sp_ram, sp_ram.rw.in_t(addr=addr, wr_data=data, wr_en=we, valid=1))
+        got.append(plain(o.rw))
     # (addr, wr_data, wr_en, valid, rd_data), one cycle after each request
     assert got == [
         (0, 0, 0, 0, 0),
@@ -298,10 +295,10 @@ def test_sp_bram_read_first_and_passthrough():
 
 def test_valid_gates_writes():
     sim_reset()
-    sim_call(sp_ram, sp_ram.p0_in_t(addr=7, wr_data=1234, wr_en=1, valid=0))
-    sim_call(sp_ram, sp_ram.p0_in_t(addr=7, wr_data=0, wr_en=0, valid=1))
-    o = sim_call(sp_ram, sp_ram.p0_in_t(addr=0, wr_data=0, wr_en=0, valid=1))
-    assert int(o.p0.rd_data) == 0 and int(o.p0.valid) == 1, plain(o.p0)
+    sim_call(sp_ram, sp_ram.rw.in_t(addr=7, wr_data=1234, wr_en=1, valid=0))
+    sim_call(sp_ram, sp_ram.rw.in_t(addr=7, wr_data=0, wr_en=0, valid=1))
+    o = sim_call(sp_ram, sp_ram.rw.in_t(addr=0, wr_data=0, wr_en=0, valid=1))
+    assert int(o.rw.rd_data) == 0 and int(o.rw.valid) == 1, plain(o.rw)
 
 
 def test_comb_read_struct_elements_and_wrap():
@@ -310,19 +307,21 @@ def test_comb_read_struct_elements_and_wrap():
     green = pixel_t(color=color_t.GREEN, level=4, lit=0)
     o = sim_call(
         lut_ram,
-        lut_ram.p0_in_t(addr=3, wr_data=green, wr_en=1, valid=1),
-        lut_ram.p1_in_t(addr=3, valid=1),
+        w=lut_ram.w.in_t(addr=3, wr_data=green, wr_en=1, valid=1),
+        r=lut_ram.r.in_t(addr=3, valid=1),
     )
-    assert plain(o.p1.rd_data) == plain(blue), "combinational read sees the pre-edge value"
-    assert plain(o.p0.wr_data) == plain(green) and int(o.p1.addr) == 3
+    assert plain(o.r.rd_data) == plain(
+        blue
+    ), "combinational read sees the pre-edge value"
+    assert plain(o.w.wr_data) == plain(green) and int(o.r.addr) == 3
     # Address 13 is out of range for a 10-entry RAM: simulation wraps it to 3,
     # while the echoed addr stays 13.
     o = sim_call(
         lut_ram,
-        lut_ram.p0_in_t(addr=0, wr_data=blue, wr_en=0, valid=1),
-        lut_ram.p1_in_t(addr=13, valid=1),
+        w=lut_ram.w.in_t(addr=0, wr_data=blue, wr_en=0, valid=1),
+        r=lut_ram.r.in_t(addr=13, valid=1),
     )
-    assert plain(o.p1.rd_data) == plain(green) and int(o.p1.addr) == 13
+    assert plain(o.r.rd_data) == plain(green) and int(o.r.addr) == 13
 
 
 def test_latency3_ports_and_write_collision():
@@ -331,10 +330,12 @@ def test_latency3_ports_and_write_collision():
     def step(a0=0, d0=0, w0=0, v0=0, a1=0, d1=0, w1=0, v1=0):
         o = sim_call(
             tdp_ram,
-            tdp_ram.p0_in_t(addr=a0, wr_data=d0, wr_en=w0, valid=v0),
-            tdp_ram.p1_in_t(addr=a1, wr_data=d1, wr_en=w1, valid=v1),
+            rw=[
+                tdp_ram.rw.in_t(addr=a0, wr_data=d0, wr_en=w0, valid=v0),
+                tdp_ram.rw.in_t(addr=a1, wr_data=d1, wr_en=w1, valid=v1),
+            ],
         )
-        return plain(o.p0), plain(o.p1)
+        return plain(o.rw[0]), plain(o.rw[1])
 
     outs = [
         # c0: both ports write address 1: the higher port index wins
@@ -361,11 +362,13 @@ def test_regfile_array_elements():
     def step(r0, r1, w_addr, w_data, we):
         o = sim_call(
             regfile,
-            regfile.p0_in_t(addr=r0, valid=1),
-            regfile.p1_in_t(addr=r1, valid=1),
-            regfile.p2_in_t(addr=w_addr, wr_data=w_data, wr_en=we, valid=1),
+            r=[
+                regfile.r.in_t(addr=r0, valid=1),
+                regfile.r.in_t(addr=r1, valid=1),
+            ],
+            w=regfile.w.in_t(addr=w_addr, wr_data=w_data, wr_en=we, valid=1),
         )
-        return plain(o.p0.rd_data), plain(o.p1.rd_data), plain(o.p2.wr_data)
+        return plain(o.r[0].rd_data), plain(o.r[1].rd_data), plain(o.w.wr_data)
 
     assert step(3, 0, 3, [1, 2, 3, 4], 1) == ([0, 0, 0, 0], [0, 0, 0, 0], [1, 2, 3, 4])
     assert step(3, 2, 2, [9, 9, 9, 9], 1) == ([1, 2, 3, 4], [0, 0, 0, 0], [9, 9, 9, 9])
@@ -376,24 +379,26 @@ def test_byte_write_enables():
     sim_reset()
 
     def step(addr, data, en):
-        return sim_call(cpu_mem, cpu_mem.p0_in_t(addr=addr, wr_data=data, wr_en=en, valid=1))
+        return sim_call(
+            cpu_mem, cpu_mem.rw.in_t(addr=addr, wr_data=data, wr_en=en, valid=1)
+        )
 
     step(0, 0xAABBCCDD, [1, 0, 1, 0])  # bytes 0 and 2
     step(0, 0, [0, 0, 0, 0])
     o = step(1, 0xFFFFFFFF, [0, 0, 0, 1])  # read address 0; write only byte 3 of address 1
-    assert int(o.p0.rd_data) == 0x11BB33DD, hex(int(o.p0.rd_data))
+    assert int(o.rw.rd_data) == 0x11BB33DD, hex(int(o.rw.rd_data))
     step(1, 0, [0, 0, 0, 0])
     o = step(0, 0, [0, 0, 0, 0])
-    assert int(o.p0.rd_data) == 0xFF000000, hex(int(o.p0.rd_data))
-    assert plain(o.p0.wr_en) == [0, 0, 0, 0]
+    assert int(o.rw.rd_data) == 0xFF000000, hex(int(o.rw.rd_data))
+    assert plain(o.rw.wr_en) == [0, 0, 0, 0]
 
 
 def test_rom_of_strings():
     sim_reset()
     got = []
     for addr in (0, 1, 2, 0):
-        o = sim_call(rom, rom.p0_in_t(addr=addr, valid=1))
-        got.append(str(o.p0.rd_data))
+        o = sim_call(rom, rom.r.in_t(addr=addr, valid=1))
+        got.append(str(o.r.rd_data))
     assert got[1:] == ["boot", "run", "halt"], got
 
 
@@ -406,19 +411,109 @@ def test_init_forms():
         read_latency=0,
         init=[{"level": 3}, (color_t.GREEN, 5, 1)],
     )
-    assert plain(sim_call(r, r.p0_in_t(addr=0, valid=1)).p0.rd_data) == (0, 3, 0)
-    assert plain(sim_call(r, r.p0_in_t(addr=1, valid=1)).p0.rd_data) == (1, 5, 1)
-    assert plain(sim_call(r, r.p0_in_t(addr=2, valid=1)).p0.rd_data) == (0, 0, 0)
+    assert plain(sim_call(r, r.r.in_t(addr=0, valid=1)).r.rd_data) == (0, 3, 0)
+    assert plain(sim_call(r, r.r.in_t(addr=1, valid=1)).r.rd_data) == (1, 5, 1)
+    assert plain(sim_call(r, r.r.in_t(addr=2, valid=1)).r.rd_data) == (0, 0, 0)
     wrapped = make_ram(uint8_t, 4, ports=("r",), read_latency=0, init=range(250, 254))
-    assert int(sim_call(wrapped, wrapped.p0_in_t(addr=3, valid=1)).p0.rd_data) == 253
+    assert int(sim_call(wrapped, wrapped.r.in_t(addr=3, valid=1)).r.rd_data) == 253
     masked = make_ram(uint4_t, 2, ports=("r",), read_latency=0, init=[0x1F])
-    assert int(sim_call(masked, masked.p0_in_t(addr=0, valid=1)).p0.rd_data) == 0xF
+    assert int(sim_call(masked, masked.r.in_t(addr=0, valid=1)).r.rd_data) == 0xF
+
+
+def test_named_ports_and_interleaved_physical_order():
+    named = make_ram(
+        uint8_t,
+        4,
+        ports={"rs1": "r", "rs2": "r", "rd": "w"},
+        read_latency=0,
+        init=[11, 22],
+    )
+    assert named.port_names == ("rs1", "rs2", "rd")
+    assert named.return_t._fields == ("rs1", "rs2", "rd")
+    result = sim_call(
+        named,
+        rs1=named.rs1.in_t(addr=0, valid=1),
+        rs2=named.rs2.in_t(addr=1, valid=1),
+        rd=named.rd.in_t(addr=0, wr_data=33, wr_en=1, valid=0),
+    )
+    assert int(result.rs1.rd_data) == 11 and int(result.rs2.rd_data) == 22
+
+    interleaved = make_ram(uint8_t, 4, ports=("w", "rw", "w"), read_latency=0)
+    assert interleaved.ports == ("w", "rw", "w")
+    sim_reset()
+    sim_call(
+        interleaved,
+        w=[
+            interleaved.w.in_t(addr=1, wr_data=10, wr_en=1, valid=1),
+            interleaved.w.in_t(addr=1, wr_data=30, wr_en=1, valid=1),
+        ],
+        rw=interleaved.rw.in_t(addr=1, wr_data=20, wr_en=1, valid=1),
+    )
+    result = sim_call(
+        interleaved,
+        w=[
+            interleaved.w.in_t(addr=0, wr_data=0, wr_en=0, valid=0),
+            interleaved.w.in_t(addr=0, wr_data=0, wr_en=0, valid=0),
+        ],
+        rw=interleaved.rw.in_t(addr=1, wr_data=0, wr_en=0, valid=1),
+    )
+    assert int(result.rw.rd_data) == 30
+
+
+def test_role_names():
+    # A public keyword can match the model method's positional-only receiver.
+    ram = make_ram(uint8_t, 4, ports={"self": "r"}, read_latency=0, init=[19])
+    assert sim_call(ram, self=ram.self.in_t(addr=0, valid=1)).self.rd_data == 19
+    for name, reason in (
+        ("physical_ports", "factory metadata"),
+        ("read_after_write_gap", "factory metadata"),
+        ("min_response_latency", "factory metadata"),
+        ("fifo_depth", "factory metadata"),
+        ("CLK", "RAM hardware"),
+        ("return_output", "RAM hardware"),
+        ("ram_mem", "RAM hardware"),
+        ("ram__p0_b0", "RAM hardware"),
+        ("rq_p0_d0_n0", "RAM hardware"),
+        ("rd_p0_d1_n0_memory_v", "RAM hardware"),
+        ("boolean", "RAM hardware"),
+        ("age", "RAM hardware"),
+    ):
+        try:
+            make_ram(uint8_t, 4, ports={name: "r"})
+        except ValueError as exc:
+            assert f"RAM port name {name!r} conflicts with {reason}" in str(exc)
+        else:
+            raise AssertionError(f"accepted reserved role {name!r}")
+
+
+def test_init_contents_stay_out_of_names():
+    # _exec_generated_func describes a generated function by its caller's
+    # argument values, so every RAM factory rebinds `init` to a digest before
+    # it: the contents (a 64K-entry list, say) never reach a name description.
+    from ram import make_auto_pipeline_ram
+    from stream.stream_ram import make_stream_auto_pipeline_ram, make_stream_ram
+
+    init = [70001 + i for i in range(16)]
+    rams = [
+        make_ram(uint32_t, 16, ports=("r",), init=init),
+        make_stream_ram(uint32_t, 16, ports=("r",), init=init),
+        make_auto_pipeline_ram(uint32_t, 16, ports=("r",), init=init, latency=2),
+        make_stream_auto_pipeline_ram(uint32_t, 16, ports=("r",), init=init, latency=2),
+    ]
+    for ram in rams:
+        for fn in (ram, getattr(ram, "core", ram)):
+            assert "70001_70002" not in repr(fn._pypeline_name_info), fn.__name__
 
 
 def test_factory_validation():
     expect_raises(ValueError, make_ram, uint8_t, 0)
     expect_raises(ValueError, make_ram, uint8_t, 4, ports=())
     expect_raises(ValueError, make_ram, uint8_t, 4, ports=("rx",))
+    expect_raises(ValueError, make_ram, uint8_t, 4, ports={"bad-name": "r"})
+    expect_raises(ValueError, make_ram, uint8_t, 4, ports={"_read": "r"})
+    expect_raises(
+        ValueError, make_ram, uint8_t, 4, ports={"foo__bar": "r", "foo_bar": "r"}
+    )
     expect_raises(ValueError, make_ram, uint8_t, 4, read_latency=2)
     expect_raises(ValueError, make_ram, uint8_t, 4, in_regs=-1)
     expect_raises(ValueError, make_ram, uint8_t, 4, out_regs=True)
@@ -439,11 +534,11 @@ def test_two_call_sites_are_two_rams_and_reset_restores_init():
     # The first call site writes address 5 every cycle and reads it back;
     # the second only reads address 5 of ITS OWN memory, which stays zero.
     assert got == [0, 0, 7 << 16, 8 << 16], [hex(g) for g in got]
-    sim_call(sp_ram, sp_ram.p0_in_t(addr=0, wr_data=1, wr_en=1, valid=1))
+    sim_call(sp_ram, sp_ram.rw.in_t(addr=0, wr_data=1, wr_en=1, valid=1))
     sim_reset()
-    sim_call(sp_ram, sp_ram.p0_in_t(addr=0, wr_data=0, wr_en=0, valid=1))
-    o = sim_call(sp_ram, sp_ram.p0_in_t(addr=0, wr_data=0, wr_en=0, valid=0))
-    assert int(o.p0.rd_data) == 10, "sim_reset restores the initial contents"
+    sim_call(sp_ram, sp_ram.rw.in_t(addr=0, wr_data=0, wr_en=0, valid=1))
+    o = sim_call(sp_ram, sp_ram.rw.in_t(addr=0, wr_data=0, wr_en=0, valid=0))
+    assert int(o.rw.rd_data) == 10, "sim_reset restores the initial contents"
 
 
 def test_reevaluation_commits_only_the_final_writes():
@@ -457,15 +552,35 @@ def test_reevaluation_commits_only_the_final_writes():
     p._sim_active = True
     p._sim_reg_begin_buffer()
     try:
-        sim_call(lut_ram, lut_ram.p0_in_t(addr=1, wr_data=stale, wr_en=1, valid=1), lut_ram.p1_in_t(addr=0, valid=1))
-        sim_call(lut_ram, lut_ram.p0_in_t(addr=2, wr_data=final, wr_en=1, valid=1), lut_ram.p1_in_t(addr=0, valid=1))
+        sim_call(
+            lut_ram,
+            w=lut_ram.w.in_t(addr=1, wr_data=stale, wr_en=1, valid=1),
+            r=lut_ram.r.in_t(addr=0, valid=1),
+        )
+        sim_call(
+            lut_ram,
+            w=lut_ram.w.in_t(addr=2, wr_data=final, wr_en=1, valid=1),
+            r=lut_ram.r.in_t(addr=0, valid=1),
+        )
     finally:
         p._sim_reg_flush_buffer()
         p._sim_active = False
-    o = sim_call(lut_ram, lut_ram.p0_in_t(addr=0, wr_data=stale, wr_en=0, valid=1), lut_ram.p1_in_t(addr=1, valid=1))
-    assert plain(o.p1.rd_data) == (0, 0, 0), "the discarded evaluation's write must not land"
-    o = sim_call(lut_ram, lut_ram.p0_in_t(addr=0, wr_data=stale, wr_en=0, valid=1), lut_ram.p1_in_t(addr=2, valid=1))
-    assert plain(o.p1.rd_data) == plain(final)
+    o = sim_call(
+        lut_ram,
+        w=lut_ram.w.in_t(addr=0, wr_data=stale, wr_en=0, valid=1),
+        r=lut_ram.r.in_t(addr=1, valid=1),
+    )
+    assert plain(o.r.rd_data) == (
+        0,
+        0,
+        0,
+    ), "the discarded evaluation's write must not land"
+    o = sim_call(
+        lut_ram,
+        w=lut_ram.w.in_t(addr=0, wr_data=stale, wr_en=0, valid=1),
+        r=lut_ram.r.in_t(addr=2, valid=1),
+    )
+    assert plain(o.r.rd_data) == plain(final)
 
 
 def test_stateful_caller_uses_physical_output():
@@ -485,7 +600,6 @@ def _reference_soak(ram, size, steps, make_request, apply_write, seed):
     """Drive `ram` with random requests and compare every output field against
     the contract, computed without any stage bookkeeping."""
     rng = random.Random(seed)
-    n = len(ram.ports)
     latency = ram.latency
     requests = [[make_request(rng, kind) for kind in ram.ports] for _ in range(steps)]
     mem_before = []
@@ -498,10 +612,18 @@ def _reference_soak(ram, size, steps, make_request, apply_write, seed):
                 apply_write(mem, req["addr"] % size, req)
     sim_reset()
     for cycle in range(steps):
-        args = [ram.in_ts[i](**requests[cycle][i]) for i in range(n)]
-        out = sim_call(ram, *args)
+        args = {}
+        for name, _, count, indices in ram.logical_ports:
+            lane_args = [ram.in_ts[i](**requests[cycle][i]) for i in indices]
+            args[name] = lane_args if count > 1 else lane_args[0]
+        out = sim_call(ram, **args)
         for i, kind in enumerate(ram.ports):
-            got = plain(getattr(out, f"p{i}"))
+            group, lane = ram.physical_ports[i]
+            name, _, count, _ = ram.logical_ports[group]
+            port_out = getattr(out, name)
+            if count > 1:
+                port_out = port_out[lane]
+            got = plain(port_out)
             if cycle < latency:
                 # Warm-up: the stage registers still hold their zero power-on value.
                 assert got[ram.out_ts[i]._fields.index("valid")] == 0, (cycle, i, got)

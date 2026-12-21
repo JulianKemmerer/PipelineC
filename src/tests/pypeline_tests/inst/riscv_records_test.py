@@ -78,18 +78,18 @@ def test_distances():
     check_distances(
         read_records(f"{store}\n{misaligned}"),
         [4],
-        TABLES["DMEM_FRONT_REG"],
+        TABLES["MEM_INPUT_REG"],
         1,
         range(0),
     )
     invalid = TRAP.replace("cause=11", "cause=5")
     check_distances(
-        read_records(f"{LOAD}\n{invalid}"), [4], TABLES["DMEM_FRONT_REG"], 1, range(0)
+        read_records(f"{LOAD}\n{invalid}"), [4], TABLES["MEM_INPUT_REG"], 1, range(0)
     )
 
 
 def test_device_response_latency():
-    # RAM uses its output register; the mapped mailbox answers in one cycle.
+    # RAM uses its output register; the mapped mailbox responds in one cycle.
     check_distances(
         read_records(LOAD),
         [7],
@@ -113,7 +113,7 @@ def test_schedules():
         (3, 5, 6),
         (6, 8, 9),
     ]
-    assert schedule(TABLES["MOST_BARS"], [None, "ram", "device"], 1) == [
+    assert schedule(TABLES["MOST_REGISTERS"], [None, "ram", "device"], 1) == [
         (1, None, 9),
         (10, 18, 20),
         (21, 29, 30),
@@ -131,23 +131,32 @@ def test_device_and_access_fault_distances():
     device_store = store.replace("40000000", "80000000")
     gap_store = store.replace("40000000", "20000000")
     access_fault = TRAP.replace("cause=11", "cause=7")
-    # The device answers one cycle before the RAM's output register.
-    check_distances(read_records(device_store), [10], TABLES["MOST_BARS"], 1, mmio)
-    check_distances(read_records(store), [11], TABLES["MOST_BARS"], 1, mmio)
+    # The device responds one cycle before the RAM's output register.
+    check_distances(read_records(device_store), [10], TABLES["MOST_REGISTERS"], 1, mmio)
+    check_distances(read_records(store), [11], TABLES["MOST_REGISTERS"], 1, mmio)
+    check_distances(
+        read_records(device_store), [11], TABLES["MOST_REGISTERS"], 1, mmio,
+        extra_device_cycles=1,
+    )
     check_distances(
         read_records(f"{device_store}\n{access_fault}"),
         [10],
-        TABLES["MOST_BARS"],
+        TABLES["MOST_REGISTERS"],
         1,
         mmio,
     )
     check_distances(
-        read_records(f"{gap_store}\n{access_fault}"), [9], TABLES["MOST_BARS"], 1, mmio
+        read_records(f"{gap_store}\n{access_fault}"),
+        [9],
+        TABLES["MOST_REGISTERS"],
+        1,
+        mmio,
     )
 
 
 def test_execute_reset_requires_pipeline():
-    assert execute_reset_cycle(TABLES["MOST_BARS"], 30) == 27
+    assert execute_reset_cycle(TABLES["MOST_REGISTERS"], 30) == 28
+    assert execute_reset_cycle(TABLES["WB_REG_EXE_IO_DM0_PC_BYPASS"], 30) == 29
     try:
         execute_reset_cycle(TABLES["REGFILE_BRAM"], 10)
     except ValueError as exc:

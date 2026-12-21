@@ -20,8 +20,7 @@ import board.arty.rgb_led0 as rgb_led_pins
 import board.arty.switches as switch_pins
 import board.arty.usb_uart as usb_uart
 import board.arty.vga_pmod_ja_jb as vga_pins
-from cpu.run_report import run_report
-from cpu.run_report_vga import PIXEL_CLK_MHZ, report_vga
+from cpu.run_report import PIXEL_CLK_MHZ, report_vga, run_report
 from uart.uart_mac import uart_clks_per_bit
 
 # This example's modules, from the shared RISC-V example directory.
@@ -77,12 +76,12 @@ def console_main():
     uart_console()
 
 
-# The run report on RGB LED 0 and the VGA monitor.
+# The SoC, with its run report on RGB LED 0 and the VGA monitor.
 @MAIN(clk, reset_registers="all")
-def report_pins():
-    cpu = soc.cpu_status
+def soc_main():
+    cpu = soc.soc()
     results = run_report(
-        rst, cpu.halt, cpu.pc, cpu.exit_code, cpu.resolved, cpu.retired
+        rst, cpu.halt, cpu.pc, cpu.exit_code, cpu.completed, cpu.retired
     )
     vga_pins.vga_pmod = report_vga(results)
     rgb_led_pins.led_r = results.halted & (results.exit_code != 1)

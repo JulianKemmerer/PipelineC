@@ -32,6 +32,7 @@ sys.path.insert(
     ),
 )
 from pypeline import (
+    INTRF_ASSIGN,
     MAIN,
     hw_func,
     struct,
@@ -135,8 +136,7 @@ class pass_t(NamedTuple):
 @hw_func
 def passthru(stream_in_if: chan_if_t.fwd_t, stream_out_if: chan_if_t.fb_t) -> pass_t:
     o: pass_t
-    o.stream_out_if = stream_in_if
-    o.stream_in_if = stream_out_if
+    INTRF_ASSIGN(o.stream_out_if, stream_in_if)
     o.tag = stream_in_if.data
     return o
 

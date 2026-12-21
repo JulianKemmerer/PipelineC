@@ -39,6 +39,7 @@ from pypeline import (
     Feedback,
     Input,
     Reg,
+    hs_xfer,
     make_reset,
     sim_assert,
     sim_finish,
@@ -124,11 +125,11 @@ def library_factory_array_elem_top() -> uint2_t:
     beat = ser_o.stream_out_if.stream
     deser_o = DESER(DESER.in_if_t.fwd_t(beat), DESER.out_fb_t(1))
     bus_ready = deser_o.stream_in_if.ready
-    if in_stream.valid & ser_o.stream_in_if.ready:
+    if hs_xfer(in_stream, ser_o.stream_in_if):
         sent += 1
 
     lanes = beat.data.frag
-    if beat.valid & bus_ready:
+    if hs_xfer(beat, bus_ready):
         sim_print(
             f"beat {lanes.data[0][0]} {lanes.data[0][1]} {lanes.data[0][2]} "
             f"{lanes.data[1][0]} {lanes.data[1][1]} {lanes.data[1][2]} "
@@ -176,7 +177,7 @@ def library_factory_array_elem_top() -> uint2_t:
     pad_u8_o = PAD_DESER_U8(
         PAD_DESER_U8.in_if_t.fwd_t(pad_beat_u8), PAD_DESER_U8.out_fb_t(1)
     )
-    pad_accept: uint1_t = pad_beat.valid & pad_o.stream_in_if.ready
+    pad_accept: uint1_t = hs_xfer(pad_beat, pad_o.stream_in_if)
     sim_assert(
         pad_u8_o.stream_in_if.ready == pad_o.stream_in_if.ready,
         "zero_pad controls disagree on ready",

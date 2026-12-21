@@ -56,12 +56,7 @@ CLOCK_MHZ = 4.0
 class sincos_t(NamedTuple):
     """Minimax polynomial coefficients (same shape as float_sine.py's)."""
 
-    c0: float64_t
-    c1: float64_t
-    c2: float64_t
-    c3: float64_t
-    c4: float64_t
-    c5: float64_t
+    coeffs: float64_t[6]
 
 
 @struct
@@ -87,8 +82,13 @@ def sinf_poly(i: poly_in_t) -> float32_t:
     sharing is nearly free.
     """
     x2: float64_t = i.x * i.x
-    poly: float64_t = i.p.c0 + x2 * (
-        i.p.c1 + x2 * (i.p.c2 + x2 * (i.p.c3 + x2 * (i.p.c4 + x2 * i.p.c5)))
+    poly: float64_t = i.p.coeffs[0] + x2 * (
+        i.p.coeffs[1]
+        + x2
+        * (
+            i.p.coeffs[2]
+            + x2 * (i.p.coeffs[3] + x2 * (i.p.coeffs[4] + x2 * i.p.coeffs[5]))
+        )
     )
 
     result_f64: float64_t

@@ -2,7 +2,7 @@
 
 Vivado synthesis/report adapter. [SYN's backend contract](../../SYN_DESIGN.md#3-the-backend-contract) describes the base report and optional path/coverage data used by the Python compiler.
 
-Source: [VIVADO.py](../../../src/VIVADO.py). Reviewed on the working tree based on `9eafa7d8`, including concurrent multi-clock changes. Potential failures are not reproduced defects unless stated.
+Source: [VIVADO.py](../../../src/VIVADO.py). The timing-evidence paths were rechecked on the working tree based on `f5f07d17`; line counts and unrelated findings remain from the review snapshot based on `9eafa7d8`. Failure scenarios are hypotheses unless explicitly confirmed.
 
 ## Table of Contents
 

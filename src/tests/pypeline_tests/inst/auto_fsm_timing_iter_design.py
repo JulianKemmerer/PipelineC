@@ -76,7 +76,7 @@ CHAIN_FSM = AUTO_FSM(grow_chain)
 rst: Input[uint1_t] = make_reset()
 
 
-@MAIN(120.0, reset=rst, reset_registers="all")
+@MAIN(95.0, reset=rst, reset_registers="all")
 def auto_fsm_timing_iter_top(start: uint1_t, x: chain_in_t) -> uint27_t:
     s: CHAIN_FSM.in_stream_t
     s.data = x

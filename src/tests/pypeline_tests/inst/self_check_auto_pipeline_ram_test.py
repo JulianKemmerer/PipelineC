@@ -11,6 +11,7 @@ from pypeline import (
     param,
     Reg,
     NamedTuple,
+    hs_xfer,
     hw_func,
     struct,
     uint1_t,
@@ -38,15 +39,18 @@ dual = make_auto_pipeline_ram(
     uint32_t, 4096, ports=("rw", "rw"), byte_write_enables=True, **constraints
 )
 
-dual_in_t = dual.p0_in_t
+dual_in_t = dual.rw.in_t
 stream = make_stream_auto_pipeline_ram(uint32_t, 4096, ports=("w", "r"), **constraints)
 stream_t = stream.return_t
 addr_t = raw.addr_t
-wr_t, rd_t = raw.p0_in_t, raw.p1_in_t
-wreq_t, rreq_t = stream.p0_req_t, stream.p1_req_t
-wif_t, rif_t = stream.p0_req_if_t.fwd_t, stream.p1_req_if_t.fwd_t
-wfb_t, rfb_t = stream.p0_resp_if_t.fb_t, stream.p1_resp_if_t.fb_t
-wstream_t, rstream_t = stream.p0_req_if_t.stream_t, stream.p1_req_if_t.stream_t
+wr_t, rd_t = raw.w.in_t, raw.r.in_t
+wreq_t, rreq_t = stream.w.req_t, stream.r.req_t
+wif_t, rif_t = stream.w.req_if_t.fwd_t, stream.r.req_if_t.fwd_t
+wfb_t, rfb_t = stream.w.resp_if_t.fb_t, stream.r.resp_if_t.fb_t
+wstream_t, rstream_t = stream.w.req_if_t.stream_t, stream.r.req_if_t.stream_t
+stream_array = make_stream_auto_pipeline_ram(
+    uint8_t, 8, ports=("r", "r"), latency=1, init=[3, 7, 11, 13]
+)
 
 
 @struct
@@ -60,8 +64,8 @@ class aligned_t(NamedTuple):
 def aligned(w: wr_t, r: rd_t) -> aligned_t:
     result: raw.return_t = raw(w, r)
     out: aligned_t
-    out.data = result.p1.rd_data
-    out.valid = result.p1.valid
+    out.data = result.r.rd_data
+    out.valid = result.r.valid
     out.addr = r.addr  # compiler must align this bypass with the RAM response
     return out
 
@@ -107,18 +111,20 @@ def self_check_auto_pipeline_ram() -> uint32_t:
         d0.wr_en[2] = w.valid
         d1.wr_en[1] = w.valid
         d1.wr_en[3] = w.valid
-        two: dual.return_t = dual(d0, d1)
-        if two.p0.valid & (two.p0.wr_en[0] == 0):
-            sim_assert(two.p0.rd_data == 0x00220044, "dual port byte write p0")
-            sim_assert(two.p1.rd_data == 0xAA00CC00, "dual port byte write p1")
+        two: dual.return_t = dual(rw=[d0, d1])
+        if two.rw[0].valid & (two.rw[0].wr_en[0] == 0):
+            sim_assert(two.rw[0].rd_data == 0x00220044, "dual port byte write lane 0")
+            sim_assert(two.rw[1].rd_data == 0xAA00CC00, "dual port byte write lane 1")
             sim_assert(
-                two.p1.addr == (two.p0.addr ^ 1024), "dual port response address"
+                two.rw[1].addr == (two.rw[0].addr ^ 1024), "dual port response address"
             )
-            high: uint16_t = two.p1.rd_data[31:16]
-            low: uint16_t = two.p1.rd_data[15:0]
-            sim_print(f"dual {two.p0.addr} {two.p0.rd_data} {high} {low}", debug=True)
+            high: uint16_t = two.rw[1].rd_data[31:16]
+            low: uint16_t = two.rw[1].rd_data[15:0]
+            sim_print(
+                f"dual {two.rw[0].addr} {two.rw[0].rd_data} {high} {low}", debug=True
+            )
             dual_checked += 1
-        dual_data = two.p0.rd_data ^ two.p1.rd_data
+        dual_data = two.rw[0].rd_data ^ two.rw[1].rd_data
         plain: aligned_t = aligned(w, r)
         raw_data = plain.data
         if plain.valid:
@@ -141,25 +147,28 @@ def self_check_auto_pipeline_ram() -> uint32_t:
     wo: uint1_t = (tick > 40) & uint1_t(tick & 1)
     ro: uint1_t = uint1_t((tick >> 1) & 1)
     streamed: stream_t = stream(
-        wif_t(stream=wi), wfb_t(ready=wo), rif_t(stream=ri), rfb_t(ready=ro)
+        w_req_if=wif_t(stream=wi),
+        w_resp_if=wfb_t(ready=wo),
+        r_req_if=rif_t(stream=ri),
+        r_resp_if=rfb_t(ready=ro),
     )
-    if wi.valid & streamed.p0_req_if.ready:
+    if hs_xfer(wi, streamed.w_req_if):
         written += 1
-    if ri.valid & streamed.p1_req_if.ready:
+    if hs_xfer(ri, streamed.r_req_if):
         requested += 1
-    if streamed.p0_resp_if.stream.valid & wo:
+    if hs_xfer(streamed.w_resp_if, wo):
         sim_assert(
-            streamed.p0_resp_if.stream.data.wr_data == uint32_t(acks) + 100,
+            streamed.w_resp_if.stream.data.wr_data == uint32_t(acks) + 100,
             "write ack order",
         )
         acks += 1
-    if streamed.p1_resp_if.stream.valid & ro:
+    if hs_xfer(streamed.r_resp_if, ro):
         sim_assert(
-            streamed.p1_resp_if.stream.data.rd_data == uint32_t(received) + 100,
+            streamed.r_resp_if.stream.data.rd_data == uint32_t(received) + 100,
             "stream read order",
         )
         sim_print(
-            f"stream {received} {streamed.p1_resp_if.stream.data.rd_data}", debug=True
+            f"stream {received} {streamed.r_resp_if.stream.data.rd_data}", debug=True
         )
         received += 1
     if tick == 200:
@@ -170,4 +179,41 @@ def self_check_auto_pipeline_ram() -> uint32_t:
         sim_finish()
     tick += 1
     # Keep memory data observable during the synthesis-selected-plan test.
-    return raw_data ^ dual_data ^ streamed.p1_resp_if.stream.data.rd_data
+    return raw_data ^ dual_data ^ streamed.r_resp_if.stream.data.rd_data
+
+
+@MAIN(20.0)
+def self_check_auto_pipeline_ram_read_array() -> uint16_t:
+    tick: Reg[uint8_t]
+    req0: stream_array.r.req_if_t.stream_t
+    req0.data.addr = 1
+    req0.valid = 1
+    req1: stream_array.r.req_if_t.stream_t
+    req1.data.addr = 2
+    req1.valid = 1
+    result: stream_array.return_t = stream_array(
+        r_req_if=[
+            stream_array.r.req_if_t.fwd_t(stream=req0),
+            stream_array.r.req_if_t.fwd_t(stream=req1),
+        ],
+        r_resp_if=[
+            stream_array.r.resp_if_t.fb_t(ready=1),
+            stream_array.r.resp_if_t.fb_t(ready=1),
+        ],
+    )
+    if tick > 20:
+        sim_assert(result.r_resp_if[0].stream.valid, "array read lane 0 valid")
+        sim_assert(result.r_resp_if[1].stream.valid, "array read lane 1 valid")
+        sim_assert(result.r_resp_if[0].stream.data.rd_data == 7, "array read lane 0")
+        sim_assert(result.r_resp_if[1].stream.data.rd_data == 11, "array read lane 1")
+        sim_print(
+            f"stream array {result.r_resp_if[0].stream.data.rd_data} "
+            f"{result.r_resp_if[1].stream.data.rd_data}",
+            debug=True,
+        )
+    if tick == 200:
+        sim_finish()
+    tick += 1
+    return uint16_t(result.r_resp_if[0].stream.data.rd_data) ^ uint16_t(
+        result.r_resp_if[1].stream.data.rd_data
+    )

@@ -33,6 +33,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+import DEVICE_MODELS  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 COMPILER = HERE.parents[2] / "pypelinec"
 FIXTURES = ("built_hardware_core_design.py", "built_hardware_top_design.py")
@@ -99,9 +102,11 @@ def test_diagram_latencies_match_built_hardware(hw):
         "main_latencies"
     ]
     body = record["auto_pipeline_latencies"]["built_hardware_body"]
-    assert body > 0, "the 100 MHz goal should cut the divide on sky130"
+    # Plain `abc` (no -fast) times the divide inside the 10 ns budget, so it needs no slices
+    if DEVICE_MODELS.ABC_SUPPORTS_FAST():
+        assert body > 0, "the 100 MHz goal should cut the divide on sky130"
     _node, inst = body_site(data)
-    assert data["inst_latency"][inst] == body, (data["inst_latency"], body)
+    assert data["inst_latency"].get(inst, 0) == body, (data["inst_latency"], body)
     print("test_diagram_latencies_match_built_hardware PASS")
 
 
@@ -139,7 +144,9 @@ def test_operator_latencies_are_recorded(hw):
         if inst.startswith(site + "____")
         and data["funcs"][callee_of(data, inst)]["kind"] == "op"
     ]
-    assert ops, f"no operator among {len(data['inst_latency'])} instance latencies"
+    # Operator latencies exist only inside a pipelined divide (not built with plain `abc`)
+    if DEVICE_MODELS.ABC_SUPPORTS_FAST():
+        assert ops, f"no operator among {len(data['inst_latency'])} instance latencies"
     print("test_operator_latencies_are_recorded PASS")
 
 

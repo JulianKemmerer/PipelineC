@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "include/pypeline")]
-from pypeline import MAIN, param, make_uint_t
+from pypeline import MAIN, _exec_generated_func, make_array_t, param, make_uint_t
 from ram import make_auto_pipeline_ram
 
 
@@ -26,18 +26,21 @@ ram = make_auto_pipeline_ram(
         for i in range(SIZE)
     ],
 )
-out_t = ram.return_t
-p0_t, p1_t = ram.p0_in_t, ram.in_ts[-1]
-p2_t = p3_t = ram.in_ts[-1]
-N_PORTS = len(ram.ports)
 goal = param("AUTO_PIPELINE_RAM_MHZ", 80.0)
-
-
-@MAIN(goal)
-def auto_pipeline_ram_design(p0: p0_t, p1: p1_t, p2: p2_t, p3: p3_t) -> out_t:
-    if N_PORTS == 1:
-        return ram(p0)
-    elif N_PORTS == 4:
-        return ram(p0, p1, p2, p3)
-    else:
-        return ram(p0, p1)
+parameters = []
+call_arguments = []
+namespace = {"MAIN": MAIN, "RAM": ram, "OUT_T": ram.return_t, "GOAL": goal}
+for index, port_name in enumerate(ram.port_names):
+    port = getattr(ram, port_name)
+    input_t = make_array_t(port.in_t, port.count) if port.count > 1 else port.in_t
+    parameters.append(f"{port_name}: P{index}_IN_T")
+    call_arguments.append(f"{port_name}={port_name}")
+    namespace[f"P{index}_IN_T"] = input_t
+source = (
+    "@MAIN(GOAL)\n"
+    f"def auto_pipeline_ram_design({', '.join(parameters)}) -> OUT_T:\n"
+    f"    return RAM({', '.join(call_arguments)})\n"
+)
+auto_pipeline_ram_design = _exec_generated_func(
+    "auto_pipeline_ram_design", source, namespace, folder="ram_test"
+)

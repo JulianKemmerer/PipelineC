@@ -3,13 +3,18 @@ See docs/SIM_DESIGN.md, "Verilator".
 """
 
 import os
-import shutil
 import sys
 
 import OPEN_TOOLS
 import SIM
 import SYN
-from utilities import GET_SHELL_CMD_OUTPUT, GET_TOOL_PATH, REPO_ABS_DIR
+from utilities import (
+    DEFAULT_OSS_CAD_SUITE_PATH,
+    GET_SHELL_CMD_OUTPUT,
+    GET_TOOL_PATH,
+    OSS_CAD_SUITE_ENV_PATH,
+    REPO_ABS_DIR,
+)
 
 VERILATOR_EXE = "verilator"
 
@@ -17,12 +22,14 @@ VERILATOR_EXE = "verilator"
 # Directory holding the verilator executable. Resolved on use, not at import: OPEN_TOOLS
 # can still be mid-import (OPEN_TOOLS -> SYN/VHDL -> ... -> VERILATOR) when this loads.
 def GET_VERILATOR_BIN_PATH():
-    verilator_bin_path = OPEN_TOOLS.OSS_CAD_SUITE_PATH + "/bin"
-    if not os.path.exists(verilator_bin_path):
-        verilator_exe_path = GET_TOOL_PATH(VERILATOR_EXE)
-        if verilator_exe_path is not None:
-            verilator_bin_path = os.path.abspath(os.path.dirname(verilator_exe_path))
-    return verilator_bin_path
+    if OSS_CAD_SUITE_ENV_PATH:
+        env_bin = os.path.join(OSS_CAD_SUITE_ENV_PATH, "bin")
+        if os.path.exists(os.path.join(env_bin, VERILATOR_EXE)):
+            return env_bin
+    verilator_exe_path = GET_TOOL_PATH(VERILATOR_EXE)
+    if verilator_exe_path is not None:
+        return os.path.abspath(os.path.dirname(verilator_exe_path))
+    return os.path.join(DEFAULT_OSS_CAD_SUITE_PATH, "bin")
 
 
 def DO_SIM(multimain_timing_params, parser_state, args):

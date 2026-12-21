@@ -368,6 +368,112 @@ def test_openxc7_install_check_requires_xc7_specific_payload():
         OPEN_TOOLS.GET_XC7_CHIPDB_PATH = old_get_chipdb
 
 
+def test_open_tools_path_precedence_and_ghdl_plugin_fallback():
+    old_env_oss = OPEN_TOOLS.OSS_CAD_SUITE_ENV_PATH
+    old_def_oss = OPEN_TOOLS.DEFAULT_OSS_CAD_SUITE_PATH
+    old_get_tool = OPEN_TOOLS.GET_TOOL_PATH
+    old_built_in = OPEN_TOOLS.GHDL_PLUGIN_BUILT_IN
+    old_yosys_bin = OPEN_TOOLS.YOSYS_BIN_PATH
+    old_works = OPEN_TOOLS._YOSYS_PLUGIN_WORKS
+    old_env_plugin = os.environ.get("PYPELINEC_YOSYS_GHDL_PLUGIN")
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_bin = root / "env_oss" / "bin"
+            path_bin = root / "path_bin"
+            def_bin = root / "def_oss" / "bin"
+            for d in (env_bin, path_bin, def_bin):
+                d.mkdir(parents=True)
+                (d / "yosys").write_text("#!/bin/sh\n")
+                (d / "yosys").chmod(0o755)
+
+            OPEN_TOOLS.DEFAULT_OSS_CAD_SUITE_PATH = str(root / "def_oss")
+            OPEN_TOOLS.GET_TOOL_PATH = lambda exe: (
+                str(path_bin / exe) if exe == "yosys" else None
+            )
+
+            # Without explicit OSS_CAD_SUITE, a working PATH tool beats default fallback.
+            OPEN_TOOLS.OSS_CAD_SUITE_ENV_PATH = None
+            assert OPEN_TOOLS._RESOLVE_BIN_PATH(
+                "yosys", validator=lambda p: p == str(path_bin)
+            ) == str(path_bin)
+
+            # A PATH yosys failing validation falls back to default OSS CAD Suite.
+            assert OPEN_TOOLS._RESOLVE_BIN_PATH(
+                "yosys", validator=lambda p: p != str(path_bin)
+            ) == str(def_bin)
+
+            # Explicit OSS_CAD_SUITE takes priority over PATH.
+            OPEN_TOOLS.OSS_CAD_SUITE_ENV_PATH = str(root / "env_oss")
+            assert OPEN_TOOLS._RESOLVE_BIN_PATH(
+                "yosys", validator=lambda p: True
+            ) == str(env_bin)
+
+            # An incompatible PYPELINEC_YOSYS_GHDL_PLUGIN falls back to -m ghdl.
+            OPEN_TOOLS.GHDL_PLUGIN_BUILT_IN = False
+            OPEN_TOOLS.YOSYS_BIN_PATH = str(def_bin)
+            os.environ["PYPELINEC_YOSYS_GHDL_PLUGIN"] = "/nonexistent/ghdl.so"
+            OPEN_TOOLS._YOSYS_PLUGIN_WORKS = lambda _bin, plugin=None: plugin == "ghdl"
+            assert OPEN_TOOLS.GET_GHDL_PLUGIN_FLAGS() == "-m ghdl "
+    finally:
+        OPEN_TOOLS.OSS_CAD_SUITE_ENV_PATH = old_env_oss
+        OPEN_TOOLS.DEFAULT_OSS_CAD_SUITE_PATH = old_def_oss
+        OPEN_TOOLS.GET_TOOL_PATH = old_get_tool
+        OPEN_TOOLS.GHDL_PLUGIN_BUILT_IN = old_built_in
+        OPEN_TOOLS.YOSYS_BIN_PATH = old_yosys_bin
+        OPEN_TOOLS._YOSYS_PLUGIN_WORKS = old_works
+        if old_env_plugin is None:
+            os.environ.pop("PYPELINEC_YOSYS_GHDL_PLUGIN", None)
+        else:
+            os.environ["PYPELINEC_YOSYS_GHDL_PLUGIN"] = old_env_plugin
+
+
+def test_ghdl_prefix_finds_oss_cad_suite_and_debian_library_layouts():
+    """GHDL_PREFIX points at the directory holding `std` and `ieee`: OSS CAD
+    Suite's <bin>/../lib/ghdl without running ghdl, Debian/Ubuntu's
+    lib/ghdl/<backend>/vhdl from the ghdl's own `--disp-config`, not from an
+    inherited GHDL_PREFIX."""
+    old_env_prefix = os.environ.get("GHDL_PREFIX")
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def fake_ghdl(name, script):
+                bin_dir = root / name / "bin"
+                bin_dir.mkdir(parents=True)
+                (bin_dir / "ghdl").write_text("#!/bin/sh\n" + script)
+                (bin_dir / "ghdl").chmod(0o755)
+                return bin_dir
+
+            # OSS CAD Suite layout: found by directory, ghdl never started.
+            suite_bin = fake_ghdl("suite", "exit 1\n")
+            (root / "suite" / "lib" / "ghdl" / "std").mkdir(parents=True)
+            assert OPEN_TOOLS.GET_GHDL_PREFIX(str(suite_bin)) == str(
+                root / "suite" / "lib" / "ghdl"
+            )
+
+            # Debian layout: asks ghdl; an inherited GHDL_PREFIX is not what it reports.
+            debian_vhdl = root / "debian" / "lib" / "ghdl" / "mcode" / "vhdl"
+            (debian_vhdl / "std").mkdir(parents=True)
+            debian_bin = fake_ghdl(
+                "debian",
+                'echo "library prefix: ${GHDL_PREFIX:-%s}"\n' % debian_vhdl,
+            )
+            os.environ["GHDL_PREFIX"] = str(root / "not_ghdls_own")
+            assert OPEN_TOOLS.GET_GHDL_PREFIX(str(debian_bin)) == str(debian_vhdl)
+
+            # No usable answer: the old <bin>/../lib/ghdl guess.
+            silent_bin = fake_ghdl("silent", "exit 1\n")
+            assert OPEN_TOOLS.GET_GHDL_PREFIX(str(silent_bin)) == str(
+                root / "silent" / "lib" / "ghdl"
+            )
+    finally:
+        if old_env_prefix is None:
+            os.environ.pop("GHDL_PREFIX", None)
+        else:
+            os.environ["GHDL_PREFIX"] = old_env_prefix
+
+
 if __name__ == "__main__":
     from _test_main import run_module_tests
 

@@ -4,9 +4,10 @@
 Covers a two-stage chain against a hand-written explicit twin (proving the
 generated reverse wiring matches what a person would write by hand), multi-in/
 multi-out bundles, a multi-field non-bit reverse channel, plain (non-interface)
-pass-through and plain intermediate statements, nested bundles, composition +
-memoization, and every rejection. The feedforward-loop / multi-output-callee
-capability lives in interface_func_loop_test.py.
+pass-through and plain intermediate statements, plain streams (an interface's
+.stream_t, which callee_ports once took for a lone port half), nested bundles,
+composition + memoization, and every rejection. The feedforward-loop /
+multi-output-callee capability lives in interface_func_loop_test.py.
 """
 import sys, os
 
@@ -38,6 +39,7 @@ from pypeline import (
     sim_reset,
 )
 from interface import interface
+from stream import make_stream_interface
 from interface_func import (
     InterfaceError,
     callee_ports,
@@ -269,6 +271,86 @@ def test_plain_values_pass_through():
     assert int(r.a_if.ready) == 1
 
 
+# ── plain streams: an interface's .stream_t is a plain value, not a port half ──
+# offset_if_t.stream_t names its interface (interface_of) but has no role. As a
+# callee's param, return field or array param, and as a nested interface function's
+# param, it rides through like any plain value.
+offset_if_t = make_stream_interface(uint8_t)
+
+
+@struct
+class add_offset_t(NamedTuple):
+    stream_in_if: chan_if_t.fb_t
+    stream_out_if: chan_if_t.fwd_t
+    offset_used: offset_if_t.stream_t
+
+
+@hw_func
+def add_offset(
+    stream_in_if: chan_if_t.fwd_t,
+    offset: offset_if_t.stream_t,
+    stream_out_if: chan_if_t.fb_t,
+) -> add_offset_t:
+    o: add_offset_t
+    o.stream_out_if.data = stream_in_if.data + offset.data
+    o.stream_out_if.valid = stream_in_if.valid & offset.valid
+    o.stream_in_if.ready = stream_out_if.ready
+    o.offset_used = offset
+    return o
+
+
+@hw_func
+def pick_offset(
+    offsets: offset_if_t.stream_t[2], sel: uint1_t
+) -> offset_if_t.stream_t:
+    return offsets[sel]
+
+
+@interface
+class offset_out_if_t(NamedTuple):
+    out_if: chan_if_t
+    offset_used: offset_if_t.stream_t
+
+
+def with_plain_stream(
+    a_if: chan_if_t, offset: offset_if_t.stream_t
+) -> offset_out_if_t:
+    m = add_offset(a_if, offset)
+    return offset_out_if_t(out_if=m.stream_out_if, offset_used=m.offset_used)
+
+
+def nested_plain_stream(
+    a_if: chan_if_t, offset: offset_if_t.stream_t
+) -> offset_out_if_t:
+    n = with_plain_stream(a_if, offset)
+    return offset_out_if_t(out_if=n.out_if, offset_used=n.offset_used)
+
+
+plain_stream_inst = make_hw_func_from_interface_func(nested_plain_stream)
+
+
+@MAIN
+def top_plain_stream(
+    a_if: chan_if_t.fwd_t, offset: offset_if_t.stream_t, out_if: chan_if_t.fb_t
+) -> plain_stream_inst.return_t:
+    return plain_stream_inst(a_if, offset, out_if)
+
+
+def test_plain_streams_pass_through():
+    assert set(callee_ports(add_offset)[0]) == {"stream_in_if", "stream_out_if"}
+    assert callee_ports(pick_offset)[0] == {}
+    assert "offset" not in plain_stream_inst.return_t._fields
+    sim_reset()
+    r = sim_call(
+        top_plain_stream,
+        chan_if_t.fwd_t(data=10, valid=1),
+        offset_if_t.stream_t(data=3, valid=1),
+        chan_if_t.fb_t(ready=1),
+    )
+    assert int(r.out_if.data) == 13 and int(r.out_if.valid) == 1
+    assert int(r.offset_used.data) == 3 and int(r.a_if.ready) == 1
+
+
 # ── composition: an interface function calling another ──
 def inner(s_if: chan_if_t) -> chan_if_t:
     a = inc2(s_if)
@@ -300,6 +382,21 @@ def test_composition_and_memoization():
     assert int(r.out_port_if.data) == 8 and int(r.s_if.ready) == 1
 
 
+# ruff format would re-indent the docstring's column-0 line.
+# fmt: off
+def test_nested_interface_docstring():
+    def nested(s_if: chan_if_t) -> chan_if_t:
+        """A nested interface.
+Continued at column zero.
+        """
+        a = inc2(s_if)
+        return a.stream_out_if
+
+    inst = make_hw_func_from_interface_func(nested)
+    assert nested.__doc__ in inst.generated_source
+# fmt: on
+
+
 # ── rejections ──
 def _expect(fn, needle):
     try:
@@ -311,39 +408,39 @@ def _expect(fn, needle):
 
 
 def test_rejections():
-    def fan_out(a: chan_if_t) -> pair:
-        p = inc2(a)
+    def fan_out(a_if: chan_if_t) -> pair:
+        p = inc2(a_if)
         q = inc2(p.stream_out_if)
         r = inc5(p.stream_out_if)
         return pair(x=q.stream_out_if, y=r.stream_out_if)
 
-    def dangling(s: chan_if_t) -> chan_if_t:
-        f = fork_mod(s)
+    def dangling(s_if: chan_if_t) -> chan_if_t:
+        f = fork_mod(s_if)
         return f.a_if
 
-    def control_flow(a: chan_if_t) -> chan_if_t:
-        if a.valid:
+    def control_flow(a_if: chan_if_t) -> chan_if_t:
+        if a_if.valid:
             pass
-        p = inc2(a)
+        p = inc2(a_if)
         return p.stream_out_if
 
-    def match_flow(a: chan_if_t) -> chan_if_t:
-        match a.valid:
+    def match_flow(a_if: chan_if_t) -> chan_if_t:
+        match a_if.valid:
             case 1:
                 pass
-        p = inc2(a)
+        p = inc2(a_if)
         return p.stream_out_if
 
-    def ternary(a: chan_if_t) -> chan_if_t:
-        p = inc2(a if a.valid else a)
+    def ternary(a_if: chan_if_t) -> chan_if_t:
+        p = inc2(a_if if a_if.valid else a_if)
         return p.stream_out_if
 
-    def bypass(a: chan_if_t) -> chan_if_t:
-        return a
+    def bypass(a_if: chan_if_t) -> chan_if_t:
+        return a_if
 
-    def iface_in_plain_stmt(a: chan_if_t) -> chan_if_t:
-        z: uint8_t = a.data + 1
-        p = scale(a, z)
+    def iface_in_plain_stmt(a_if: chan_if_t) -> chan_if_t:
+        z: uint8_t = a_if.data + 1
+        p = scale(a_if, z)
         return p.stream_out_if
 
     _expect(
@@ -446,25 +543,26 @@ def test_mixed_positional_and_keyword():
 
 
 def test_keyword_rejections():
-    def unknown_kw(s: chan_if_t) -> chan_if_t:
-        a = inc2(stream_in_if=s, bogus=s)
+    def unknown_kw(s_if: chan_if_t) -> chan_if_t:
+        a = inc2(stream_in_if=s_if, bogus=s_if)
         return a.stream_out_if
 
-    def feedback_kw(s: chan_if_t) -> chan_if_t:
-        a = inc2(stream_in_if=s, stream_out_if=s)  # naming a synthesized reverse half
+    def feedback_kw(s_if: chan_if_t) -> chan_if_t:
+        # naming a synthesized reverse half
+        a = inc2(stream_in_if=s_if, stream_out_if=s_if)
         return a.stream_out_if
 
-    def duplicate_arg(s: chan_if_t) -> chan_if_t:
-        a = inc2(s, stream_in_if=s)  # positional + keyword for the same param
+    def duplicate_arg(s_if: chan_if_t) -> chan_if_t:
+        a = inc2(s_if, stream_in_if=s_if)  # positional + keyword for the same param
         return a.stream_out_if
 
-    def missing_arg(a: chan_if_t, k: uint8_t) -> chan_if_t:
+    def missing_arg(a_if: chan_if_t, k: uint8_t) -> chan_if_t:
         kk: uint8_t = k + 1
         m = scale(k=kk)  # stream_in_if never supplied
         return m.stream_out_if
 
-    def too_many_positional(s: chan_if_t) -> chan_if_t:
-        a = inc2(s, s, s)
+    def too_many_positional(s_if: chan_if_t) -> chan_if_t:
+        a = inc2(s_if, s_if, s_if)
         return a.stream_out_if
 
     _expect(
@@ -494,9 +592,14 @@ if __name__ == "__main__":
     test_multi_in_out_bundle()
     test_multi_field_non_bit_reverse()
     test_plain_values_pass_through()
+    test_plain_streams_pass_through()
     test_composition_and_memoization()
+    test_nested_interface_docstring()
     test_rejections()
     test_all_keyword_matches_positional_twin()
     test_mixed_positional_and_keyword()
     test_keyword_rejections()
-    print("OK: interface functions (chain, bundles, plain, compose, keywords, rejections)")
+    print(
+        "OK: interface functions (chain, bundles, plain, plain streams, compose, "
+        "keywords, rejections)"
+    )

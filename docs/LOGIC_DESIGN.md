@@ -217,6 +217,8 @@ site in `submodule_instance_to_ast_meta`: `src_file`, `line`, `col`, `end_col` (
 `hash_suffix` (C only: a few hex digits of a hash, from `C_TO_LOGIC.C_AST_NODE_TO_META`) and
 `raw`, the original node. `coord_str()` is the wire-name-safe location tag used in instance
 names (`blink_c_l20_c6_4a91` for C), and `location_text()` the human-readable `file:line:col`.
+The basename part comes from `SRC_FILE_NAME_PART`, which turns each run of characters other
+than letters and digits into one `_` and strips `_` from both ends.
 Equality and hashing go through `coord_str()`; that hash is salted per process, so passes
 that put `ASTMeta`s in a set sort them before using the order (see
 [VHDL_DESIGN.md](VHDL_DESIGN.md)).
@@ -239,7 +241,7 @@ Wire, instance and entity names follow conventions every stage parses back:
 `LEAF_NAME`, `GET_CONTAINER_INST` and `RECURSIVE_FIND_MAIN_FUNC_FROM_INST` take instance
 names apart. The sweep attributes timing paths by finding function names inside these
 strings, so a naming change can change sweep decisions (see
-[AGENTS.md](../AGENTS.md#names-caches-and-determinism)).
+[AGENTS.md](../src/AGENTS.md#names-caches-and-determinism)).
 
 Types are plain C type strings (`"uint32_t"`, `"uint32_t[4]"`, `"point_t"`, `"float"`) in
 `Logic.wire_to_c_type`. The `C_TYPE_IS_*` / `C_TYPES_ARE_*` predicates (including

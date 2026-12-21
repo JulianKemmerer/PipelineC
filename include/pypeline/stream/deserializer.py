@@ -57,6 +57,7 @@ above out_n -- outside the `buf[0:out_n]` output window. This is precisely why
 from pypeline import (
     NamedTuple,
     Reg,
+    hs_xfer,
     hw_func,
     make_array_t,
     sim_assert,
@@ -73,7 +74,7 @@ from stream.serdes_common import (
     check_choice,
     check_padding,
     check_sizes,
-    counter_t,
+    make_counter_t,
 )
 from stream import make_stream_interface
 
@@ -139,7 +140,7 @@ def make_deserializer(
 
     buf_n = buffer_len(in_n, out_n)
     buf_t = make_array_t(elem_t, buf_n)
-    count_t = counter_t(in_n, out_n)
+    count_t = make_counter_t(in_n, out_n)
     packed = align == "packed"
     # How far a completed value can leave the buffer filled, in packed mode.
     max_values_held = buf_n // out_n
@@ -175,7 +176,7 @@ def make_deserializer(
         o.stream_out_if.stream = outw
         o.runt = 0
 
-        drained: uint1_t = outw.valid & stream_out_if.ready
+        drained: uint1_t = hs_xfer(outw, stream_out_if)
         nbase: count_t = cur_fill
         if drained:
             if packed:
@@ -193,7 +194,7 @@ def make_deserializer(
         else:
             o.stream_in_if.ready = nbase < out_n
 
-        if stream_in_if.stream.valid & o.stream_in_if.ready:
+        if hs_xfer(stream_in_if, o.stream_in_if):
             n_kept: count_t = 0
             for i in range(in_n):
                 # Unconditional: contiguous-prefix keep puts kept lane i at

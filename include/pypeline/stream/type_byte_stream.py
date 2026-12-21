@@ -76,8 +76,7 @@ def make_type_to_byte_stream(
         ser_in.data.eod[0] = stream_in_if.stream.data.eod[0]
         ser_in.valid = stream_in_if.stream.valid
         r = ser(ser.in_if_t.fwd_t(ser_in), stream_out_if)
-        o.stream_out_if = r.stream_out_if
-        o.stream_in_if.ready = r.stream_in_if.ready
+        o.stream_out_if, o.stream_in_if.ready = r.stream_out_if, r.stream_in_if.ready
         return o
 
     type_to_byte_stream.in_if_t = in_if_t

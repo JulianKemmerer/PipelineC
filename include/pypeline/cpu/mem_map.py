@@ -1,4 +1,13 @@
-"""CPU address windows, register devices and firmware header generation."""
+"""A CPU's address map, its device bus and the memory map of devices on that bus.
+
+In file order: AddressMap places the instruction memory, data memory and MMIO
+windows. mem_map_req_t and mem_map_rsp_t are the device bus a core drives. MemoryMap
+places register and handshake devices in MMIO, builds the address decoder that routes
+the bus to them, and generates the firmware's C header. make_mem_map_stream gives the
+built map the stream ports of the multi-cycle cores.
+
+See include/pypeline/riscv/pypeline_riscv_guide.md#memory-map.
+"""
 
 from dataclasses import dataclass
 import inspect
@@ -9,9 +18,8 @@ from types import MappingProxyType
 from typing import NamedTuple
 
 from pypeline import *
-from pypeline_host import _is_c_identifier, c_typedefs, check_c_layout
+from pypeline_host import c_typedefs, check_c_layout, is_c_identifier
 
-from cpu.mem_map_port import address_in_range, mem_map_req_t, mem_map_rsp_t
 from stream import make_stream_interface
 
 # First byte of data RAM.
@@ -68,10 +76,46 @@ class AddressMap:
         return self.mmio_base + self.mmio_size - 1
 
 
+# The device bus. A core sends one mem_map_req_t per cycle to its memory map and
+# reads back one mem_map_rsp_t, in the same cycle for the single-cycle core. The
+# legacy PipelineC cores call these types riscv_mem_map_mod_in_t and
+# riscv_mem_map_mod_out_t.
+
+
+@struct
+class mem_map_req_t(NamedTuple):
+    """A device request. Every byte enable is 0 on an idle cycle."""
+
+    addr: uint32_t  # the accessed word's byte address, bits 1:0 zero
+    wr_data: uint32_t  # store data, shifted to its little-endian byte lanes
+    wr_byte_ens: uint1_t[4]  # the byte lanes a store writes
+    rd_byte_ens: uint1_t[4]  # the byte lanes a load reads
+
+
+@struct
+class mem_map_rsp_t(NamedTuple):
+    """A device response, both fields 0 when the device ignores the request."""
+
+    addr_is_mapped: uint1_t  # the device claims the access
+    rd_data: uint32_t  # the whole word for a load, read in the same cycle
+
+
+@hw_func
+def address_in_range(addr: uint32_t, base: uint32_t, last: uint32_t) -> uint1_t:
+    """1 when base <= addr <= last. An inclusive last reaches 0xffffffff."""
+    return (addr >= base) & (addr <= last)
+
+
+@hw_func
+def region_offset(addr: uint32_t, base: uint32_t) -> uint32_t:
+    """The byte offset of addr from a region's base."""
+    return addr - base
+
+
 # Polling helpers share the legacy argument order: destination, then source. The
 # macros assign the typed payload, while the size-based helpers copy bytes.
 # mm_handshake_try_write is the one macro without a legacy counterpart.
-_HANDSHAKE_HELPERS = r"""
+HANDSHAKE_HELPERS = r"""
 /* A handshake register is a data field <name> and a flag <name>_valid,
  * which reads as 0 or 1. Padding in the record reads as 0.
  * Writing waits for the flag to clear, writes the data, then sets the flag.
@@ -136,7 +180,7 @@ static inline int try_read_handshake(volatile void *data_out, int size,
 
 
 # What each kind of device is, by the MemoryMap.add keyword that makes it.
-_KIND_DESCRIPTIONS = {
+KIND_DESCRIPTIONS = {
     "device": "custom device",
     "ctrl_regs_t": "control registers, written by the CPU",
     "status_regs_t": "status registers, driven by the design",
@@ -146,7 +190,7 @@ _KIND_DESCRIPTIONS = {
 }
 
 
-class _Device(NamedTuple):
+class MappedDevice(NamedTuple):
     base: int  # first byte address
     size: int  # window size in bytes
     alignment: int  # required base alignment in bytes
@@ -155,12 +199,26 @@ class _Device(NamedTuple):
     inputs_t: object  # the device's inputs argument type, or None
     outputs_t: object  # the device's outputs result type, or None
     has_halt: bool  # the device returns a halt request
-    kind: str  # a key of _KIND_DESCRIPTIONS
+    kind: str  # a key of KIND_DESCRIPTIONS
 
     @property
     def stream_device(self):
         # Handshake devices carry one stream half in an inputs/outputs record.
         return self.kind in ("handshake_mm_write", "handshake_mm_read")
+
+    @property
+    def decodes_own_address(self):
+        # An opted-in device ignores requests outside its own window.
+        return getattr(self.hardware, "decodes_own_address", False)
+
+
+def design_port_name(name, dev):
+    """The field of the map's inputs and outputs structs for device `name`.
+
+    A handshake device's field holds one half of its stream port, so it is
+    named like a port, `<name>_if`; any other device's field is `name`.
+    """
+    return name + "_if" if dev.stream_device else name
 
 
 class MemoryMap:
@@ -185,7 +243,7 @@ class MemoryMap:
         """Register a named integer for firmware before the map is frozen."""
         if self._frozen:
             raise ValueError(f"cannot add constant {name!r} to a built memory map")
-        if not isinstance(name, str) or not _is_c_identifier(name):
+        if not isinstance(name, str) or not is_c_identifier(name):
             raise ValueError(f"invalid memory map constant name {name!r}")
         if name in self._constants:
             raise ValueError(f"duplicate memory map constant {name!r}")
@@ -237,14 +295,13 @@ class MemoryMap:
         """
         if self._frozen:
             raise ValueError(f"cannot add {name!r} to a built memory map")
-        folded = name.lower() if isinstance(name, str) else ""
         if (
-            not folded
-            or not _is_c_identifier(name)
-            or folded in ("rsp", "halt", "mem_map_inputs", "mem_map_outputs")
+            not isinstance(name, str)
+            or not is_c_identifier(name)
+            or name in ("rsp", "halt", "mem_map_inputs", "mem_map_outputs")
         ):
             raise ValueError(f"invalid memory map device name {name!r}")
-        if folded in (n.lower() for n in self._devices):
+        if name in self._devices:
             raise ValueError(f"duplicate memory map device name {name!r}")
         kinds = {
             "device": device,
@@ -272,13 +329,13 @@ class MemoryMap:
 
         regs_t = ctrl_regs_t if ctrl_regs_t is not None else status_regs_t
         if kind == "ctrl_and_status_regs_t":
-            regs_t = _ctrl_and_status_regs(name, ctrl_regs_t, status_regs_t)
+            regs_t = make_ctrl_and_status_regs_t(name, ctrl_regs_t, status_regs_t)
         data_t = (
             handshake_mm_write if handshake_mm_write is not None else handshake_mm_read
         )
         if data_t is not None:
-            _check_field_name(name)
-            regs_t = _handshake_regs(name, data_t)
+            check_field_name(name)
+            regs_t = make_handshake_regs_t(name, data_t)
         alignment = 4
         if device is not None:
             base = getattr(device, "base", None) if base is None else base
@@ -304,21 +361,21 @@ class MemoryMap:
         if ctrl_regs_t is not None and reset is None:
             reset = sim_zero(ctrl_regs_t)
         if kind == "ctrl_regs_t":
-            device = _make_control_device(ctrl_regs_t, reset, base)
+            device = make_control_device(ctrl_regs_t, reset, base)
         if kind == "status_regs_t":
-            device = _make_status_device(status_regs_t, base)
+            device = make_status_device(status_regs_t, base)
         if kind == "ctrl_and_status_regs_t":
-            device = _make_ctrl_and_status_device(
+            device = make_ctrl_and_status_device(
                 regs_t, ctrl_regs_t, status_regs_t, reset, base
             )
         if data_t is not None:
-            device = _make_handshake_device(
+            device = make_handshake_device(
                 name, data_t, regs_t, base, handshake_mm_write is not None
             )
-        inputs_t, outputs_t, has_halt = _device_ports(name, device)
+        inputs_t, outputs_t, has_halt = device_ports(name, device)
         if inputs_t is not None or outputs_t is not None:
-            _check_field_name(name)
-        self._devices[name] = _Device(
+            check_field_name(name)
+        entry = MappedDevice(
             base=base,
             size=size,
             alignment=alignment,
@@ -329,6 +386,16 @@ class MemoryMap:
             has_halt=has_halt,
             kind=kind,
         )
+        # A handshake device's field is <name>_if, which another device can be
+        # named.
+        port = design_port_name(name, entry)
+        for other, dev in self._devices.items():
+            if design_port_name(other, dev) == port:
+                raise ValueError(
+                    f"{name}: its field {port!r} of the map's inputs and outputs "
+                    f"has the name of device {other!r}'s field"
+                )
+        self._devices[name] = entry
 
     def _next_base(self, size, alignment):
         base = self.layout.mmio_base
@@ -398,23 +465,25 @@ class MemoryMap:
             c_type = "uint32_t" if dev.regs_t is None else dev.regs_t.__name__
             lines += [
                 "",
-                f"/* {name}: {_KIND_DESCRIPTIONS[dev.kind]} */",
+                f"/* {name}: {KIND_DESCRIPTIONS[dev.kind]} */",
                 f"#define {macro}_ADDR {dev.base:#x}u",
                 f"#define {macro}_END_ADDR {dev.base + dev.size:#x}ull",
                 f"static volatile {c_type}* const mm_{name} = "
                 f"(volatile {c_type}*)(uintptr_t){macro}_ADDR;",
             ]
-        lines += ["", _HANDSHAKE_HELPERS, "#endif", ""]
+        lines += ["", HANDSHAKE_HELPERS, "#endif", ""]
         return "\n".join(lines)
 
 
-def _check_field_name(name):
+def check_field_name(name):
+    """Reject a device name that can't be a field of the map's port structs."""
     # NamedTuple hardware fields must also be legal public Python attributes.
     if name.startswith("_") or keyword.iskeyword(name):
         raise ValueError(f"invalid Pypeline device field name {name!r}")
 
 
-def _device_ports(name, device):
+def device_ports(name, device):
+    """Check a device's signature; return its inputs and outputs types and halt flag."""
     if not is_hw_func(device):
         raise ValueError(f"{name}: expected a @hw_func device")
     args = tuple(inspect.signature(device).parameters)
@@ -437,7 +506,8 @@ def _device_ports(name, device):
     )
 
 
-def _make_register_access(regs_t, base):
+def make_register_access(regs_t, base):
+    """Build the CPU's word reads and byte-lane writes of a register struct."""
     words = byte_length(regs_t) // 4
     last = base + words * 4 - 1
     to_bytes = make_type_to_bytes(regs_t)
@@ -477,8 +547,9 @@ def _make_register_access(regs_t, base):
     return read_regs, write_regs
 
 
-def _make_control_device(regs_t, reset, base):
-    read_regs, write_regs = _make_register_access(regs_t, base)
+def make_control_device(regs_t, reset, base):
+    """Control registers: the CPU writes them, and the design reads them."""
+    read_regs, write_regs = make_register_access(regs_t, base)
     out_t = struct(
         NamedTuple(
             "ctrl_regs_out_t",
@@ -501,8 +572,9 @@ def _make_control_device(regs_t, reset, base):
     return ctrl_regs
 
 
-def _make_status_device(regs_t, base):
-    read_regs, _ = _make_register_access(regs_t, base)
+def make_status_device(regs_t, base):
+    """Status registers: the design drives them, and the CPU reads them."""
+    read_regs, _ = make_register_access(regs_t, base)
     out_t = struct(NamedTuple("status_regs_out_t", [("rsp", mem_map_rsp_t)]))
 
     @hw_func
@@ -514,14 +586,16 @@ def _make_status_device(regs_t, base):
     return status_regs
 
 
-def _ctrl_and_status_regs(name, ctrl_regs_t, status_regs_t):
+def make_ctrl_and_status_regs_t(name, ctrl_regs_t, status_regs_t):
+    """The record of a device with both banks: ctrl, then status."""
     # One window: the control bank, then the status bank at its C offset.
     fields = [("ctrl", ctrl_regs_t), ("status", status_regs_t)]
     return struct(NamedTuple(name + "_regs_t", fields))
 
 
-def _make_ctrl_and_status_device(regs_t, ctrl_regs_t, status_regs_t, reset, base):
-    read_regs, write_regs = _make_register_access(regs_t, base)
+def make_ctrl_and_status_device(regs_t, ctrl_regs_t, status_regs_t, reset, base):
+    """Control and status registers in one window."""
+    read_regs, write_regs = make_register_access(regs_t, base)
     out_t = struct(
         NamedTuple(
             "ctrl_and_status_regs_out_t",
@@ -547,7 +621,8 @@ def _make_ctrl_and_status_device(regs_t, ctrl_regs_t, status_regs_t, reset, base
     return ctrl_and_status_regs
 
 
-def _handshake_regs(name, data_t):
+def make_handshake_regs_t(name, data_t):
+    """The C record of a handshake register: the data, then a word-aligned flag."""
     alignment = max(4, check_c_layout(data_t))
     size = byte_length(data_t)
     padding = (-size - 4) % alignment
@@ -562,8 +637,9 @@ def _handshake_regs(name, data_t):
     return struct(NamedTuple(name + "_handshake_t", fields))
 
 
-def _make_handshake_device(name, data_t, regs_t, base, cpu_writes):
-    read_regs, write_regs = _make_register_access(regs_t, base)
+def make_handshake_device(name, data_t, regs_t, base, cpu_writes):
+    """A handshake register between the CPU and one side of a stream."""
+    read_regs, write_regs = make_register_access(regs_t, base)
     stream_if = make_stream_interface(data_t)
     input_half, output_half = stream_if.fwd_t, stream_if.fb_t
     if cpu_writes:
@@ -571,7 +647,7 @@ def _make_handshake_device(name, data_t, regs_t, base, cpu_writes):
     # Paired interface halves must share a port name when they appear as
     # direct hardware arguments and results. The device's inputs/outputs
     # names are fixed, so carry each half inside an ordinary struct here.
-    # The map wraps and unwraps the halves at the device call.
+    # The map wraps and unwraps the halves at the device's instance.
     inputs_t = struct(NamedTuple("handshake_inputs_t", [("stream_if", input_half)]))
     outputs_t = struct(NamedTuple("handshake_outputs_t", [("stream_if", output_half)]))
     out_t = struct(
@@ -639,24 +715,28 @@ def _make_handshake_device(name, data_t, regs_t, base, cpu_writes):
 
 
 def make_mem_map(devices):
-    """Build the map's hardware function from (name, _Device) pairs.
+    """Build the map's hardware function from (name, MappedDevice) pairs.
 
     The function decodes each device's window, passes the request to the
     device it hits and an idle request to the rest, takes the response from
-    the hit device and ORs the halt requests. Handshake devices exchange a
-    bare stream half with the design: the map unwraps it from their records.
+    the hit device and ORs the halt requests. A device that declares its own
+    address decoding receives the request directly. Handshake devices exchange
+    a bare stream half with the design, in a field named like a port
+    (design_port_name): the map unwraps it from their records.
     """
 
     def port_type(t, dev):
         return t.__annotations__["stream_if"] if dev.stream_device else t
 
+    # Each device's field of the inputs and outputs structs.
+    port_fields = {name: design_port_name(name, dev) for name, dev in devices}
     input_fields = [
-        (name, port_type(dev.inputs_t, dev))
+        (port_fields[name], port_type(dev.inputs_t, dev))
         for name, dev in devices
         if dev.inputs_t is not None
     ]
     output_fields = [
-        (name, port_type(dev.outputs_t, dev))
+        (port_fields[name], port_type(dev.outputs_t, dev))
         for name, dev in devices
         if dev.outputs_t is not None
     ]
@@ -701,21 +781,24 @@ def make_mem_map(devices):
         results: results_t
         for name, dev in devices:
             result_field = result_fields[name]
+            port = port_fields[name]
             hit: uint1_t = 0
             if active:
                 hit = address_in_range(req.addr, dev.base, last=dev.base + dev.size - 1)
             request = idle
-            if hit:
+            if dev.decodes_own_address:
+                request = req
+            elif hit:
                 request = req
 
             if dev.inputs_t is None:
                 results[result_field] = dev.hardware(request)
             elif dev.stream_device:
                 results[result_field] = dev.hardware(
-                    request, dev.inputs_t(mem_map_inputs[name])
+                    request, dev.inputs_t(mem_map_inputs[port])
                 )
             else:
-                results[result_field] = dev.hardware(request, mem_map_inputs[name])
+                results[result_field] = dev.hardware(request, mem_map_inputs[port])
 
             if hit:
                 rv.rsp.addr_is_mapped = results[result_field].rsp.addr_is_mapped
@@ -725,12 +808,162 @@ def make_mem_map(devices):
                 rv.halt = rv.halt | results[result_field].halt
             if dev.outputs_t is not None:
                 if dev.stream_device:
-                    rv.mem_map_outputs[name] = results[result_field].outputs.stream_if
+                    rv.mem_map_outputs[port] = results[result_field].outputs.stream_if
                 else:
-                    rv.mem_map_outputs[name] = results[result_field].outputs
+                    rv.mem_map_outputs[port] = results[result_field].outputs
         return rv
 
     mem_map.inputs_t = inputs_t
     mem_map.outputs_t = outputs_t
     mem_map.devices = MappingProxyType(dict(devices))
     return mem_map
+
+
+# Stream ports for the multi-cycle cores, which wait for the map's response.
+
+
+@struct
+class mem_map_stream_resp_t(NamedTuple):
+    rsp: mem_map_rsp_t  # the map's claim and read data
+    halt: uint1_t  # the access asked the core to halt
+
+
+# The request carries the address, store data and byte enables.
+mem_map_req_if_t = make_stream_interface(mem_map_req_t)
+# The response carries the claim, read data and halt together.
+mem_map_resp_if_t = make_stream_interface(mem_map_stream_resp_t)
+# Cycles from an accepted request to its response for each stream adapter mode.
+MEM_MAP_RESPONSE_CYCLES = 1
+REGISTERED_MEM_MAP_RESPONSE_CYCLES = 2
+
+
+def make_mem_map_stream(mem_map, register_request=False, custom_input_modes=None):
+    """Wrap a built map in stream ports, holding each response until taken.
+
+    The default responds one cycle after acceptance. With register_request=True,
+    it captures the request and its status inputs on the request handshake and
+    responds two cycles after acceptance. Independently handshaken devices keep
+    their live stream inputs; custom devices with inputs must declare a mode in
+    custom_input_modes: "sample" uses the handshake-cycle input when processing
+    the request, and requires the device not to use that input for an independent
+    event in that cycle. "live" keeps it live and requires request responses not
+    to depend on it. Other cycles always use live inputs.
+
+    The adapter accepts at most one access every two cycles by default, or every
+    three with a registered request. An unclaimed access responds with
+    addr_is_mapped 0 and writes nothing. A halt outside an accepted request raises a
+    simulation assertion and reaches no core. The caller's reset_registers="all"
+    resets the adapter's registers. See my_mem_map_module in
+    ../../../examples/stream_soc/cpu/hardware/devices.c for its START and END states.
+    """
+    inputs_t = mem_map.inputs_t
+    outputs_t = mem_map.outputs_t
+    devices = tuple(mem_map.devices.items())
+    modes = dict(custom_input_modes or {})
+    custom_names = {
+        name for name, dev in devices if dev.kind == "device" and dev.inputs_t is not None
+    }
+    if register_request:
+        missing = sorted(custom_names - set(modes))
+        extra = sorted(set(modes) - custom_names)
+        invalid = {name: mode for name, mode in modes.items() if mode not in ("sample", "live")}
+        if missing or extra or invalid:
+            raise ValueError(
+                "register_request needs sample or live input modes for custom devices: "
+                f"missing={missing}, extra={extra}, invalid={invalid}"
+            )
+    elif modes:
+        raise ValueError("custom_input_modes requires register_request=True")
+    status_names = tuple(
+        name for name, dev in devices
+        if dev.kind in ("status_regs_t", "ctrl_and_status_regs_t")
+    )
+    custom_sample_names = tuple(name for name, mode in modes.items() if mode == "sample")
+
+    @struct
+    class mem_map_stream_out_t(NamedTuple):
+        req_if: mem_map_req_if_t.fb_t
+        resp_if: mem_map_resp_if_t.fwd_t
+        mem_map_outputs: outputs_t
+
+    @hw_func
+    def mem_map_stream(
+        req_if: mem_map_req_if_t.fwd_t,
+        resp_if: mem_map_resp_if_t.fb_t,
+        mem_map_inputs: inputs_t,
+    ) -> mem_map_stream_out_t:
+        resp: Reg[mem_map_stream_resp_t]
+        resp_valid: Reg[uint1_t]
+        # Native simulation requires register declarations at function scope (#146).
+        pending: Reg[uint1_t]
+        saved_request: Reg[mem_map_req_t]
+        sampled_inputs: Reg[inputs_t]
+        rv: mem_map_stream_out_t
+        rv.req_if.ready = ~resp_valid
+        if register_request:
+            rv.req_if.ready = ~(resp_valid | pending)
+        rv.resp_if.stream.data = resp
+        rv.resp_if.stream.valid = resp_valid
+        accepted = hs_xfer(req_if, rv.req_if)
+
+        # Devices continue running on idle cycles; only a transfer enables the bus.
+        zero_ens: uint1_t[4]
+        incoming = req_if.stream.data
+        processing = accepted
+        request = mem_map_req_t(
+            incoming.addr, incoming.wr_data, wr_byte_ens=zero_ens, rd_byte_ens=zero_ens
+        )
+        if register_request:
+            # The saved byte enables already include acceptance, so pending does
+            # not pass through the map's address decoder and response muxes.
+            request = saved_request
+            processing = pending
+        elif accepted:
+            request = incoming
+        # The annotation keeps native struct field stores working (#438).
+        device_inputs: inputs_t = mem_map_inputs
+        if register_request:
+            for name in status_names:
+                device_inputs[name] = sampled_inputs[name]
+            if pending:
+                for name in custom_sample_names:
+                    device_inputs[name] = sampled_inputs[name]
+        mapped = mem_map(request, device_inputs)
+        rv.mem_map_outputs = mapped.mem_map_outputs
+        sim_assert(
+            processing | ~mapped.halt,
+            "device requested a halt outside an accepted access",
+        )
+
+        if hs_xfer(rv.resp_if, resp_if):
+            resp_valid = 0
+        if processing:
+            resp = mem_map_stream_resp_t(mapped.rsp, mapped.halt)
+            resp_valid = 1
+        if register_request:
+            if pending:
+                pending = 0
+            if accepted:
+                pending = 1
+            # The accepting edge samples data and status together. Each byte
+            # enable is gated by the transfer before entering its register.
+            write_ens: uint1_t[4]
+            read_ens: uint1_t[4]
+            for lane in range(4):
+                write_ens[lane] = req_if.stream.data.wr_byte_ens[lane] & accepted
+                read_ens[lane] = req_if.stream.data.rd_byte_ens[lane] & accepted
+            # Address and data change only on a transfer; idle cycles clear enables.
+            if accepted:
+                saved_request = mem_map_req_t(
+                    req_if.stream.data.addr, req_if.stream.data.wr_data, write_ens, read_ens
+                )
+            else:
+                saved_request.wr_byte_ens = zero_ens
+                saved_request.rd_byte_ens = zero_ens
+            sampled_inputs = mem_map_inputs
+        return rv
+
+    mem_map_stream.latency = (
+        REGISTERED_MEM_MAP_RESPONSE_CYCLES if register_request else MEM_MAP_RESPONSE_CYCLES
+    )
+    return mem_map_stream

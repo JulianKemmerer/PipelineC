@@ -39,7 +39,7 @@ from pypeline import hw_func, make_array_t, make_uint_t
 _MUX_CACHE = {}
 
 
-def mux_sel_t(n: int):
+def make_mux_sel_t(n: int):
     """Selector type for an n-way mux: just wide enough to index it."""
     return make_uint_t(max(1, (max(2, int(n)) - 1).bit_length()))
 
@@ -63,7 +63,7 @@ def make_operand_mux(t, n: int):
     # n complete values of `t`; `t[n]` would add an inner dimension when `t`
     # is itself an array.
     choices_t = make_array_t(t, n)
-    sel_t = mux_sel_t(n)
+    sel_t = make_mux_sel_t(n)
 
     @hw_func
     def auto_fsm_operand_mux(sel: sel_t, choices: choices_t) -> t:

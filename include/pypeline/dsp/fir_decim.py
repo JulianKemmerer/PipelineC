@@ -12,8 +12,9 @@ stream runs at 1/decim of the accepted-input rate.
 from pypeline import (
     NamedTuple,
     Reg,
-    _auto_pipeline_with_io_regs,
+    hs_xfer,
     hw_func,
+    make_auto_pipeline_with_io_regs,
     make_uint_t,
     struct,
     uint1_t,
@@ -105,7 +106,7 @@ def make_fir_decim(
             sp_in.valid = stream_in_if.stream.valid & (phase == LAST_PHASE)
             sp_o = sp_func(sp_func.in_if_t.fwd_t(sp_in), stream_out_if)
 
-            accepted: uint1_t = stream_in_if.stream.valid & sp_o.stream_in_if.ready
+            accepted: uint1_t = hs_xfer(stream_in_if, sp_o.stream_in_if)
             if accepted:
                 window = shifted
                 if phase == LAST_PHASE:
@@ -133,7 +134,7 @@ def make_fir_decim(
             rv.valid = x.valid
             return rv
 
-        fir_core_ap = _auto_pipeline_with_io_regs(
+        fir_core_ap = make_auto_pipeline_with_io_regs(
             fir_core_stream,
             has_input_reg=True,
             has_output_reg=True,

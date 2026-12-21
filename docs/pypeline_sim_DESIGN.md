@@ -89,6 +89,7 @@ For the shared pypeline.py type system and `SimVal` foundations, see
   - [Summary](#summary)
 - [Tests](#tests)
 - [History](#history)
+  - [Feedback convergence passes](#feedback-convergence-passes)
   - [A frame for stateless calls](#a-frame-for-stateless-calls)
   - [Bitwise operator ctype preservation and masking](#bitwise-operator-ctype-preservation-and-masking)
 
@@ -514,8 +515,10 @@ pattern to plain unsigned integers on both sides of the sim/elaborate boundary.
 The rewriter traverses the entire function body recursively; `_declared_types` is populated
 top-to-bottom so declarations always precede uses in well-structured hardware code.
 
-`__sim_ann_{lineno}_{col_offset}__` is a unique name per rewrite site; the ctype object is
-injected into the compiled function's `__globals__` at decoration time.
+`__sim_ann_{lineno}_{col_offset}_{serial}__` (incremented via `_ann_serial`, so
+expanded unpacking or `INTRF_ASSIGN` assignments sharing one source line never collide)
+is a unique name per rewrite site; the ctype object is injected into the compiled
+function's `__globals__` at decoration time.
 
 **Rule 3 — Bare local declarations** (`AnnAssign`, no value, scalar, struct or array type):
 
@@ -704,6 +707,30 @@ store, and elaboration rejects these forms too
 `ast.Slice` node in Rule 4's path list, so the rewritten body fails to compile and
 `_build_reg_sim_func` runs the function unrewritten, where the store raises `TypeError`.
 
+**Unpacking onto fields or elements** (`Assign` with a tuple/list target holding an
+`Attribute` or `Subscript`, and no starred target): `o.out_if.stream, o.in_if.ready = a, b`
+becomes `_sim_unpack_tmp_..._0, _sim_unpack_tmp_..._1 = a, b`, then one assignment per
+target, which `visit_Assign` rewrites like any other (Rule 2's cast, Rule 4's lens write). A
+struct value is an immutable `NamedTuple`, so Python's own unpacking onto `o.out_if.stream`
+raised `AttributeError`. Python still does the unpacking into the temporaries, so any iterable
+works and a count mismatch raises `ValueError`, which elaboration rejects too
+(`_elab_unpack_assign`).
+
+**Handshake and interface helpers.** `visit_Call` passes the two operands of an `hs_*(a, b)`
+or `hs_wave(prefix, a, b)` call that names one of them (a bare name, or an attribute's last
+name) through `_hs_short_ports(a, b, a_name, b_name)`. At run time it applies the shorter
+port form `hs_*(o, X_if)`, reading `o.X_if`, when one operand is a plain struct value and the
+other a port half, whatever the struct value is (a declared local, a parameter, an
+instance's result), as `PY_TO_LOGIC`'s `_hs_valid_ready_asts` does. `visit_Expr` lowers the
+port form of `INTRF_ASSIGN(o.X_if, src)` (and `o.X_if[i]`), the form `_GlobalWireRewriter`
+leaves: `o.X_if = src`, then, unless the interface is forward-only, the feedback
+`o.<src name> = X_if` by the `_if` pairing. `_declared_type` types both operands from the
+declared locals and parameters, and `_intrf_port_assigns` applies `_elab_INTRF_ASSIGN`'s
+checks with its messages; a rejected form becomes `raise TypeError(...)`
+(`_type_error_stmt`), which raises when the statement runs. A source it can't type (an
+instance's output) passes only for a forward-only interface, as elaboration requires a port
+argument there for the feedback.
+
 ### `_sim_cast_deep(value, ctype)` — Typed Casting Through Arrays
 
 ```python
@@ -742,7 +769,7 @@ matching C's `T x[A][B]` and `PY_TO_LOGIC.py`'s elaboration-side `_array_first_d
   later bare `have = expr` reassignment in the same body is still auto-cast, exactly like a
   non-`Reg` scalar local — without this tracking, a plain reassignment could commit an
   untyped/unmasked raw Python int as the register's persisted state
-- Tuple-unpack targets: `a, b = f()`
+- Tuple-unpack targets that are all names (`a, b = f()`), and any with a starred target
 - Whole-variable reassignment of a compound local (`rv = some_full_value`) — no cast or
   lens rewrite applies; plain Python rebinding is already correct
 - Global wire `AnnAssign` nodes (already converted to `Expr(Call)` by `_GlobalWireRewriter`)
@@ -904,13 +931,13 @@ function body and compiles it via `exec`. Returns `(transformed_fn_or_None, has_
 
 **8-step pipeline:**
 
-1. **Retrieve source** — `inspect.getsourcelines(inspect.unwrap(fn))` + `textwrap.dedent` to
-   normalize indentation. Unlike plain `getsource`, `getsourcelines` also returns the function's
-   real starting line number in its file; `ast.increment_lineno(tree, first_lineno - 1)` is
-   applied right after parsing (step 2) to shift every node's `lineno` to match — see
-   [Traceback Line Numbers](#traceback-line-numbers) below.
+1. **Retrieve source** — `inspect.getsourcelines(inspect.unwrap(fn))` returns
+   the original lines and the function's real starting line number in its file.
 
-2. **Parse** — `ast.parse` + find the top-level `FunctionDef`.
+2. **Parse** — [`parse_func_source`](pypeline_DESIGN.md#reference-pypelinepy-public-api)
+   parses the lines, and `ast.increment_lineno(tree, first_lineno - 1)` moves them to
+   the file's before the top-level `FunctionDef` is selected. See
+   [Traceback Line Numbers](#traceback-line-numbers) below.
 
 3. **Discover global wire names** — scan the defining module's annotations
    (`_module_annotations(fn.__globals__)`, the declarations executed so far; see
@@ -975,7 +1002,7 @@ function body and compiles it via `exec`. Returns `(transformed_fn_or_None, has_
 def accum_func(data_in: uint32_t) -> uint32_t:
     __ip__ = _sim_current_inst_path()
     acc = _sim_reg_read(__ip__, "acc", __reg_init_acc__)   # init default injected
-    f = 0                                                   # feedback zero-init
+    (f,) = _sim_fb_settled.get(__ip__) or (__fb_zero_f__,)  # last settled, else zero
     __fb_iters = 0
     try:
         while True:    # only present if Feedback[T] exists
@@ -986,7 +1013,7 @@ def accum_func(data_in: uint32_t) -> uint32_t:
             # original body (Reg/Feedback AnnAssign nodes removed):
             acc = acc + data_in
             f = acc & 1
-            if acc == __fb_snap_f: break
+            if f == __fb_snap_f: break  # simplified: see Feedback[T] Simulation
     finally:
         _sim_reg_write(__ip__, "acc", acc)
     return acc
@@ -1048,6 +1075,7 @@ to module-level `Wire[T]`/`Input[T]`/`Output[T]` names to call the sim wire stat
 | `wire[hi:lo] = expr` / `wire[i] = expr` on a scalar integer wire (incl. `module_alias.wire[hi:lo]`) | `_sim_wire_bit_store('wire', slice(hi, lo) or i, expr)` (Expr stmt, a whole-wire write) |
 | `wire += expr` (AugAssign, whole-wire) | `_sim_wire_write('wire', _sim_cast_deep(_sim_wire_read('wire') + expr, <wire ctype>))` |
 | `wire.field += expr` (AugAssign, field/index) | `_sim_wire_lens_write('wire', [path...], _sim_cast_deep(_sim_wire_lens_read('wire', [path...]) + expr, <leaf ctype>))` |
+| `INTRF_ASSIGN(dst, src)` with any wire or `Fifo[T]` end | `_intrf_field_assigns` recursively expands forward (`src -> dst`) and feedback (`dst -> src`, omitted if `fb_t is None`) leaf assigns, checking `@interface` match via `_same_interface` and emitting `raise TypeError(...)` on mismatch/invalid operands |
 
 **Every write is cast to the type it stores into** (`_cast_to_wire_type`): the wire's type for
 a whole-wire write, the leaf type for a field/index write. A named field expression
@@ -1388,27 +1416,58 @@ Functions with `Feedback[T]` are wrapped in a convergence loop. Two problems:
 
 ```python
 def feedback_test(a: uint1_t, b: uint1_t) -> uint1_t:
-    f = __fb_zero_f__  # ← zero-initialise feedback var (typed: _make_sim_zero(inner_ctype))
+    __ip__ = _sim_current_inst_path()
+    # last settled values of this instance, else typed zeros (_make_sim_zero(inner_ctype))
+    (f,) = _sim_fb_settled.get(__ip__) or (__fb_zero_f__,)
     __fb_iters = 0
-    while True:
-        __fb_iters += 1
-        if __fb_iters > _SIM_FEEDBACK_MAX_ITER:
-            raise RuntimeError("Feedback[T] sim: convergence failed in 'feedback_test'")
-        __fb_snap_f = f    # snapshot before this pass
-        rv = f | a
-        f = ~b
-        if f == __fb_snap_f:   # all feedback vars must match snapshot
-            break
+    __fb_final_pass = False
+    __fb_entry_converging = _sim_set_converging(True)  # suppress side effects
+    try:
+        while True:
+            __fb_iters += 1
+            if __fb_iters > _SIM_FEEDBACK_MAX_ITER:
+                raise RuntimeError("Feedback[T] sim: convergence failed in 'feedback_test'")
+            __fb_snap_f = f    # snapshot before this pass
+            if __fb_final_pass: _sim_set_converging(__fb_entry_converging)
+            rv = f | a
+            f = ~b
+            if __fb_final_pass: break
+            if f == __fb_snap_f:   # all feedback vars must match snapshot
+                _sim_fb_settled[__ip__] = (f,)
+                if __fb_entry_converging: break  # entered suppressed: no final pass
+                __fb_final_pass = True
+    finally:
+        _sim_set_converging(__fb_entry_converging)
     return rv           # trailing return moved outside the loop
 ```
 
 `_SIM_FEEDBACK_MAX_ITER = 1000` is the safety limit; valid combinatorial feedback converges
 in 1–2 iterations.
 
+- **Side effects run once, with settled values:** until the feedback settles, the loop
+  suppresses `sim_print`, `sim_assert`, `sim_finish`, `sim_wave` and `@sim_output` calls
+  through `_sim_converging`. It then runs the body once more with the caller's flag. A call
+  entered with the flag already set (from a caller's suppressed pass, or a `@MAIN`'s
+  [delta-cycle convergence](#delta-cycle-convergence-queue)) stops at its settled pass: a
+  final pass would repeat it exactly, flag included.
+- **Each call starts from the last settled values:** `_sim_fb_settled[inst_path]` holds an
+  instance's Feedback values from its last settled pass, and `sim_reset()` clears it; an
+  instance's first call starts from typed zeros. Wiring with no loop through a Feedback
+  value has one fixed point, reached from any start, so the start only saves passes: with
+  unchanged inputs a call settles in its first pass. (A loop is a latch, which designs
+  don't use.)
+- **Nesting multiplies passes:** a Feedback function called from another one's body runs
+  in each of the caller's passes. Each generated interface function is a Feedback level
+  of its own, so a core built from stages made that way nests several levels. With unchanged
+  inputs, three nested levels run their bodies 2, 3 and 4 times per call (outermost
+  first): a level entered unsuppressed runs its settled pass and its final pass, one
+  entered suppressed its settled pass only ([History](#feedback-convergence-passes)).
+  `inst/feedback_reeval_test.py` (`test_nested_feedback_passes`) asserts the counts.
+
 `__fb_zero_f__` is precomputed once at decoration time (`feedback_zeros[name] =
 _make_sim_zero(ann_val.inner_ctype)`, mirroring `reg_zeros`) and injected into `new_globals`
 alongside `__reg_zero_<name>__`. This matters for `Feedback[struct_t]`: the bootstrap value on
-the loop's first pass must be a real zeroed struct instance, not a bare `int 0` — a body that
+an instance's first pass must be a real zeroed struct instance, not a bare `int 0` — a body that
 reads a field off the feedback var before its own later assignment (the documented "declare
 before use" idiom) would otherwise hit `AttributeError: 'int' object has no attribute '...'`
 on iteration 1, before convergence ever gets a chance to settle it.
@@ -1672,7 +1731,7 @@ native clock boundary and uses real FIFO/credit state. Native checks and
 simulation-only VHDL assertions diagnose undefined collisions. See
 [auto-pipelined RAM simulation and streaming](AUTO_PIPELINE_DESIGN.md#ram-compiler-sweep-and-simulation).
 
-`include/pypeline/ram.py`'s `ram_model_class(cfg, handshake, ...)` builds one class-form
+`include/pypeline/ram.py`'s `make_ram_model_class(cfg, handshake, ...)` builds one class-form
 `@sim_model` per RAM configuration. It is attached to `make_ram`'s generated function and to
 `make_stream_ram`'s raw handshake core. Unlike `make_fifo`'s model, it is **cycle-exact**. It
 walks the same per-port stage structure as the generated VHDL (`ram_vhdl_text(cfg, handshake)`),
@@ -2228,6 +2287,11 @@ included, and `_check_sim_only_call_sites` allows it only as a statement. Under
   `sim_print(debug=True)`, `sim_wave` calls `_sim_check_debug_probe_not_in_pipeline(frame,
   what)`, which raises inside a pipelined pure MAIN or an AUTO_PIPELINE core: native sim
   evaluates those at stage 0.
+- **`hs_wave(prefix, ...)`.** Uses the same `_is_sim_output = True` marker,
+  `_sim_converging` gate, and pipeline check as `sim_wave`; extracts `(valid, ready)` via
+  `_hs_extract_valid_ready` from any `hs_*` form (supporting shorter `hs_wave(prefix, o,
+  X_if)` via `_TypedAnnAssignRewriter.visit_Call`) and calls
+  `_sim_wave_recorder.tap(prefix + "_valid"/"_ready", ...)`.
 
 ### `sim_assert` / `sim_finish` — simulation control builtins
 
@@ -3297,7 +3361,7 @@ latency, cycle-diffed against GHDL), and `fifo_sim_model_convergence_test`
 `sim_model_convergence_test`'s pattern to prove the FIFO's deque state doesn't double-push
 per cycle under wire convergence.
 
-The RAM model (`ram.ram_model_class`) has four kinds of coverage:
+The RAM model (`ram.make_ram_model_class`) has four kinds of coverage:
 
 - `inst/ram_test.py`: targeted `sim_call` checks, plus seeded soaks against a reference with
   no stage bookkeeping. The reference encodes only that a request's read sees exactly the
@@ -3348,6 +3412,20 @@ Why things are the way they are. Entries are keyed by **topic, not date** — wh
 changes, revise the entry that owns that topic rather than adding a new one. Keep a fact
 here only if it still changes a decision today: an alternative someone would otherwise
 retry, or a measurement that is still a live regression reference.
+
+### Feedback convergence passes
+
+Every call once started its `Feedback[T]` values from zero, and every level ran a final
+pass, suppressed or not. With unchanged inputs, three nested levels then ran their bodies
+3, 8 and 20 times per call, against 2, 3 and 4. A multi-cycle RISC-V core whose stages
+nest several levels, with soft comparators in each, simulated more than ten times slower
+than with the start values and passes of
+[`Feedback[T]` Simulation](#feedbackt-simulation--combinatorial-convergence).
+
+Not done: skipping the final pass of an unsuppressed call whose settled pass suppressed no
+side effect. It needs every suppressing call (`sim_print`, `sim_assert`, `sim_finish`,
+`sim_wave`, `@sim_output`) to record that it was suppressed, and saves at most one pass of
+the outermost level per call.
 
 ### A frame for stateless calls
 

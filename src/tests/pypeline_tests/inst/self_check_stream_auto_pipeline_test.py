@@ -36,6 +36,7 @@ sys.path.insert(
 from pypeline import (
     MAIN,
     Reg,
+    hs_xfer,
     hw_func,
     sim_assert,
     sim_finish,
@@ -124,7 +125,7 @@ def self_check_stream_auto_pipeline() -> stream_auto_pipeline.out_fwd_t:
     if (out_count > 0) & (out_count < NUM_OUTPUTS):
         sim_assert(o.stream_out_if.stream.valid, f"output bubble after {out_count} results")
 
-    if stream_in_if.valid & o.stream_in_if.ready:
+    if hs_xfer(stream_in_if, o.stream_in_if):
         in_count += 1
 
     if o.stream_out_if.stream.valid:

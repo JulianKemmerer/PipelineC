@@ -58,11 +58,11 @@ if __name__ == "__main__":
 @MAIN(reset=rst, reset_registers="all")
 def feedback_test(a: uint1_t, b: uint1_t) -> uint1_t:
     # Declare feedback, is not zero initalized in hardware
-    # (is zero initialized for simulation evaluation)
+    # (simulation starts it from its last settled value, zero in the first call)
     f: Feedback[uint1_t]
     # Use feedback before it has been assigned a value
     # (typically would be zeros for hw elab, but not for feedback)
-    # (is zero for simulation first pass of evaluation before feedback)
+    # (is that start value in simulation's first pass of evaluation before feedback)
     rv: uint1_t = f | a
     # Do the 'later' computation that needs to be fed back
     f = ~b
@@ -108,7 +108,7 @@ def sim_fb_reg_accumulate_test():
     # load=0: acc_init=3, f=3&1=1 (needs 2 passes to converge),
     #   out=3+1=4, acc committed=4, return 4
     assert sim_call(fb_reg_accumulate, load=0, data=0) == 4
-    # load=0: acc_init=4, f=4&1=0 (converges immediately),
+    # load=0: acc_init=4, f=4&1=0 (2 passes, starting from the last call's f=1),
     #   out=4+0=4, acc committed=4, return 4
     assert sim_call(fb_reg_accumulate, load=0, data=0) == 4
     print("sim_fb_reg_accumulate_test PASS")

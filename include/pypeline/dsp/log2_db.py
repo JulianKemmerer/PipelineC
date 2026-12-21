@@ -217,7 +217,9 @@ def _make_log2_db_rom(in_t, mant_bits, auto_pipeline_ram, join_depth):
     exp_rom = factory(
         exp_elem_t, len(EXP_TAB), ports=("r",), init=EXP_TAB, **constraints
     )
-    join = make_valid_join((log_elem_t, exp_elem_t, uint1_t), join_depth)
+    join = make_valid_join(
+        {"log": log_elem_t, "exp": exp_elem_t, "floored": uint1_t}, join_depth
+    )
 
     @struct
     class log2_db_t(NamedTuple):
@@ -257,26 +259,24 @@ def _make_log2_db_rom(in_t, mant_bits, auto_pipeline_ram, join_depth):
         # table directly -- (e - F) * 3.0103 dB, rounded per entry.
         norm: mag_t = shift_fn(a_mag, a_lz)
         mant: mant_t = norm[W - 2 : W - 1 - M]
-        lr = log_rom(log_rom.p0_in_t(addr=mant, valid=a_valid & ~rst))
-        er = exp_rom(exp_rom.p0_in_t(addr=a_lz, valid=a_valid & ~rst))
+        lr = log_rom(log_rom.r.in_t(addr=mant, valid=a_valid & ~rst))
+        er = exp_rom(exp_rom.r.in_t(addr=a_lz, valid=a_valid & ~rst))
         j = join(
-            lr.p0.rd_data,
-            lr.p0.valid,
-            er.p0.rd_data,
-            er.p0.valid,
-            a_floored,
-            a_valid,
-            rst,
+            log=lr.r.rd_data,
+            exp=er.r.rd_data,
+            floored=a_floored,
+            valids=[lr.r.valid, er.r.valid, a_valid],
+            rst=rst,
         )
 
         # ---- stage C: sum and clamp ----------------------------------------
-        l_val: acc_t = j.p0
-        e_val: acc_t = j.p1
+        l_val: acc_t = j.log
+        e_val: acc_t = j.exp
         total: acc_t = e_val + l_val
         floor_acc: acc_t = DB_FLOOR
         hi_acc: acc_t = DB_MAX
         lo_acc: acc_t = DB_MIN
-        picked: acc_t = floor_acc if j.p2 else total
+        picked: acc_t = floor_acc if j.floored else total
         clamped: acc_t = picked
         if picked > hi_acc:
             clamped = hi_acc
@@ -287,7 +287,7 @@ def _make_log2_db_rom(in_t, mant_bits, auto_pipeline_ram, join_depth):
         # method's note on why that order is load-bearing).
         c_db = clamped[15:0]
         c_valid = j.valid
-        c_floored = j.p2
+        c_floored = j.floored
         c_overflow = j.overflow
         a_mag = mag_in
         a_lz = lz_in

@@ -3,8 +3,9 @@
 
 Deliberately uses a NON-stream interface (multi-bit credit + a second reverse
 field) so the primitive cannot quietly grow valid/ready assumptions. Covers the
-derived feedforward/feedback structs, nesting/arrays, mixed plain+interface
-bundles, memoized determinism, the explicit hand-written hw_func split-struct
+derived feedforward/feedback structs, the `.stream_t` back-reference,
+nesting/arrays, mixed plain+interface bundles, memoized determinism, the
+explicit hand-written hw_func split-struct
 form (elaborated + native-simulated), and every declaration error.
 """
 import sys, os
@@ -88,17 +89,17 @@ def test_derivation_is_memoized_and_deterministic():
 # ── nesting: interfaces inside interfaces, arrays of interfaces, plain mixed in ──
 @interface
 class outer_if_t(NamedTuple):
-    lanes: bus_if_t[2]
-    side: bus_if_t
+    lanes_if: bus_if_t[2]
+    side_if: bus_if_t
     tag: uint8_t  # plain -> feedforward only, pruned from the feedback half
 
 
 def test_nested_and_mixed_bundle():
     # plain field rides along feedforward and contributes nothing reverse
-    assert outer_if_t.fwd_t._fields == ("lanes", "side", "tag")
-    assert outer_if_t.fb_t._fields == ("lanes", "side")
-    assert outer_if_t.fwd_t.__annotations__["side"] is bus_if_t.fwd_t
-    assert outer_if_t.fb_t.__annotations__["side"] is bus_if_t.fb_t
+    assert outer_if_t.fwd_t._fields == ("lanes_if", "side_if", "tag")
+    assert outer_if_t.fb_t._fields == ("lanes_if", "side_if")
+    assert outer_if_t.fwd_t.__annotations__["side_if"] is bus_if_t.fwd_t
+    assert outer_if_t.fb_t.__annotations__["side_if"] is bus_if_t.fb_t
     assert outer_if_t.fwd_t.__annotations__["tag"] is uint8_t
 
 
@@ -118,6 +119,29 @@ def test_one_directional_interfaces():
     assert oneway_if_t.fwd_t is not None
     assert rev_only_if_t.fwd_t is None
     assert rev_only_if_t.fb_t is not None
+
+
+def test_stream_t_names_its_interface_only_when_a_struct():
+    # A struct `stream` field names its interface (interface_of); a scalar or
+    # array one is one type object for every user, so it names none.
+    @struct
+    class beat_t(NamedTuple):
+        data: uint8_t
+        valid: uint1_t
+
+    @interface
+    class beat_if_t(NamedTuple):
+        stream: beat_t
+        ready: Feedback[uint1_t]
+
+    @interface
+    class lanes_if_t(NamedTuple):
+        stream: uint8_t[4]
+        ready: Feedback[uint1_t]
+
+    assert interface_of(beat_if_t.stream_t) is beat_if_t
+    assert lanes_if_t.stream_t is uint8_t[4]
+    assert interface_of(uint8_t[4]) is None
 
 
 # ── the explicit hw_func form: y <- x, both directions wired by hand ──
@@ -232,6 +256,7 @@ if __name__ == "__main__":
     test_derivation_is_memoized_and_deterministic()
     test_nested_and_mixed_bundle()
     test_one_directional_interfaces()
+    test_stream_t_names_its_interface_only_when_a_struct()
     test_explicit_split_struct_hw_func_simulates()
     test_plain_struct_rejects_directional_fields()
     test_interface_declaration_errors()

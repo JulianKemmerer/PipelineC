@@ -148,17 +148,29 @@ pending expectations, before the lost frames are sent and expected again in orde
 | `self_check_type_axis_test.py` | the whole path through real GHDL, cycle-diffed against native sim |
 | `type_bytes_sw_test.py` | the software helpers, cross-checked against the generated hardware |
 | `host_types_test.py`, `host_types_build_test.py` | the generated standalone host module, run where Pypeline cannot be imported |
-| `valid_join_test.py` | independent arrivals, sustained II=1, bounded overflow, clock-enable pauses and reset drain; native/GHDL cycle parity |
+| `valid_join_test.py` | named heterogeneous branches, homogeneous branch arrays, independent arrivals, sustained II=1, bounded overflow, clock-enable pauses and reset drain; native/GHDL cycle parity |
 
 ## Completion joins: `make_valid_join`
 
 ```python
 from stream.valid_join import make_valid_join
 
-join = make_valid_join((metadata_t, response_t), depth=32)
-# join(metadata, metadata_valid, response, response_valid, rst)
-# -> result_t{p0: metadata_t, p1: response_t, valid, overflow}
+join = make_valid_join({"metadata": metadata_t, "response": response_t}, depth=32)
+# join(metadata=metadata, response=response, valids=[metadata_valid, response_valid], rst=rst)
+# -> result_t{metadata, response, valid, overflow}
+
+same_type_join = make_valid_join((sample_t, sample_t), depth=32)
+# same_type_join(data=[sample0, sample1], valids=[valid0, valid1], rst=rst)
+# -> result_t{data: sample_t[2], valid, overflow}
 ```
+
+A mapping names each branch, for branches of different types; a sequence of one type
+makes the branches the array `data`. Either way, `valids` holds one valid bit per branch
+in declaration order, whatever order keyword arguments come in. A sequence's types may
+come from separate calls of a type factory when their hardware type names match.
+Branch names are distinct ASCII identifiers; the factory rejects a name that collides,
+once converted to VHDL, with another branch or with its own signals (`valids`, `rst`, the
+FIFO results, ...).
 
 Each branch supplies one word per transaction, in the same order. The helper
 queues each branch independently, emits when every head is valid, and pops all

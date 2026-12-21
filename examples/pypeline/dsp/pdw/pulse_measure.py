@@ -117,7 +117,14 @@ def make_pulse_measure(
         valid: uint1_t
 
     join = make_valid_join(
-        (angle_t, angle_t, log_db.out_t, log_db_noise.out_t, pri_meta_t), join_depth
+        {
+            "start": angle_t,
+            "stop": angle_t,
+            "peak_power": log_db.out_t,
+            "noise_power": log_db_noise.out_t,
+            "pri": pri_meta_t,
+        },
+        join_depth,
     )
 
     @struct
@@ -196,28 +203,24 @@ def make_pulse_measure(
         # candidates. Join the oldest complete transaction without counting
         # cycles or deriving any storage size from a converter's latency.
         j = join(
-            cs,
-            cs.valid,
-            ce,
-            ce.valid,
-            lp,
-            lp.valid,
-            ln,
-            ln.valid,
-            pri_meta_t(pri=pri_now, valid=pri_ok),
-            valid_in,
-            0,
+            start=cs,
+            stop=ce,
+            peak_power=lp,
+            noise_power=ln,
+            pri=pri_meta_t(pri=pri_now, valid=pri_ok),
+            valids=[cs.valid, ce.valid, lp.valid, ln.valid, valid_in],
+            rst=0,
         )
 
         o: pulse_measure_t
-        o.freq_start = j.p0.angle
-        o.freq_stop = j.p1.angle
-        o.peak_power_db = j.p2.db
-        o.noise_power_db = j.p3.db
-        o.pri = j.p4.pri
+        o.freq_start = j.start.angle
+        o.freq_stop = j.stop.angle
+        o.peak_power_db = j.peak_power.db
+        o.noise_power_db = j.noise_power.db
+        o.pri = j.pri.pri
         o.valid = j.valid
-        o.freq_degenerate = j.p0.degenerate | j.p1.degenerate
-        o.pri_valid = j.p4.valid
+        o.freq_degenerate = j.start.degenerate | j.stop.degenerate
+        o.pri_valid = j.pri.valid
         o.overflow = j.overflow | angle_overflow | lp.overflow | ln.overflow
         return o
 

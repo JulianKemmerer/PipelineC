@@ -138,8 +138,68 @@ def test_feedback_stateful_child_pure_driver():
     print("test_feedback_stateful_child_pure_driver PASS")
 
 
+# ── Passes of nested Feedback levels ────────────────────────────────────────
+
+# Body executions per level, counted by a plain call in each body (native sim
+# runs the bodies as Python).
+LEVEL_PASSES = {}
+
+
+def count_pass(level):
+    LEVEL_PASSES[level] = LEVEL_PASSES.get(level, 0) + 1
+
+
+@hw_func
+def fb_inner(x: uint8_t) -> uint8_t:
+    fb: Feedback[uint8_t]
+    count_pass("inner")
+    y: uint8_t = fb + 1
+    fb = x
+    return y
+
+
+@hw_func
+def fb_middle(x: uint8_t) -> uint8_t:
+    fb: Feedback[uint8_t]
+    count_pass("middle")
+    y: uint8_t = fb_inner(fb) + 1
+    fb = x
+    return y
+
+
+@hw_func
+def fb_outer(x: uint8_t) -> uint8_t:
+    fb: Feedback[uint8_t]
+    count_pass("outer")
+    y: uint8_t = fb_middle(fb) + 1
+    fb = x
+    return y
+
+
+def test_nested_feedback_passes():
+    """Each Feedback level starts from its own last settled values, so with
+    unchanged inputs it settles in its first pass. A level entered unsuppressed
+    then runs its final pass (2 passes), one entered suppressed stops there (1).
+    fb_outer runs 2; fb_middle 1 + 2 = 3, entered from fb_outer's two passes;
+    fb_inner 1 + 1 + 2 = 4, entered from fb_middle's three. Starting every call
+    from zero and always adding the final pass made that 3, 8 and 20."""
+    sim_reset()
+    for cyc, x in enumerate([5, 5, 7, 7, 0, 0]):
+        LEVEL_PASSES.clear()
+        r = sim_call(fb_outer, x)
+        assert int(r) == x + 3, f"cyc {cyc}: result {int(r)} expected {x + 3}"
+        if cyc % 2:  # the input of the previous call
+            assert LEVEL_PASSES == {
+                "outer": 2,
+                "middle": 3,
+                "inner": 4,
+            }, f"cyc {cyc}: passes {LEVEL_PASSES}"
+    print("test_nested_feedback_passes PASS")
+
+
 if __name__ == "__main__":
     test_feedback_from_stateful_child()
     test_feedback_reg_same_body()
     test_feedback_stateful_child_pure_driver()
+    test_nested_feedback_passes()
     print("All feedback_reeval tests passed.")

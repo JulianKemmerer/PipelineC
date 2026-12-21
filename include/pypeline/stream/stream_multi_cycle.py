@@ -12,6 +12,7 @@ from pypeline import (
     hw_arg_types,
     hw_return_type,
     is_hw_func,
+    hs_xfer,
 )
 
 from stream import make_stream_interface
@@ -21,7 +22,7 @@ from stream import make_stream_interface
 _MAX_MCP_LATENCY = 254
 
 
-def _mcp_stream_types(func, factory_name):
+def _make_mcp_stream_types(func, factory_name):
     """(in_type, out_type, in_if_t, out_if_t) for a single-argument
     @hw_func wrapped in a multi-cycle-path FSM."""
     if not is_hw_func(func):
@@ -79,7 +80,7 @@ def make_stream_multi_cycle(func, latency: int):
             "be an int >= 1"
         )
     _check_mcp_latency("make_stream_multi_cycle", latency)
-    stream_types = _mcp_stream_types(func, "make_stream_multi_cycle")
+    stream_types = _make_mcp_stream_types(func, "make_stream_multi_cycle")
     in_type = stream_types.in_type
     out_type = stream_types.out_type
     in_if_t = stream_types.in_if_t
@@ -106,14 +107,14 @@ def make_stream_multi_cycle(func, latency: int):
         # Output side first, for same-cycle output/input handshake
         if cycles_since_launch == (latency + 1):
             o.stream_out_if.stream.valid = 1
-            if o.stream_out_if.stream.valid & stream_out_if.ready:
+            if hs_xfer(o.stream_out_if, stream_out_if):
                 cycles_since_launch = 0
         elif cycles_since_launch > 0:
             cycles_since_launch += 1
 
         if cycles_since_launch == 0:
             o.stream_in_if.ready = 1
-            if stream_in_if.stream.valid & o.stream_in_if.ready:
+            if hs_xfer(stream_in_if, o.stream_in_if):
                 launch = stream_in_if.stream.data
                 cycles_since_launch = 1
 
@@ -145,7 +146,7 @@ def make_stream_auto_multi_cycle(
     func_mcp.mcp is the AUTO_MULTI_CYCLE tag (read func_mcp.mcp.latency for the count).
     A result is valid mcp.latency + 1 cycles after its input is accepted.
     """
-    stream_types = _mcp_stream_types(func, "make_stream_auto_multi_cycle")
+    stream_types = _make_mcp_stream_types(func, "make_stream_auto_multi_cycle")
     # The tag's key is name= when given, else func's (see AUTO_MULTI_CYCLE):
     # latency hints, the latency memory and sweep reports find it by that key,
     # and calls over one func with the same constraints share one count.
@@ -179,14 +180,14 @@ def make_stream_auto_multi_cycle(
         # Output side first, for same-cycle output/input handshake
         if cycles_since_launch == (MC.latency + 1):
             o.stream_out_if.stream.valid = 1
-            if o.stream_out_if.stream.valid & stream_out_if.ready:
+            if hs_xfer(o.stream_out_if, stream_out_if):
                 cycles_since_launch = 0
         elif cycles_since_launch > 0:
             cycles_since_launch += 1
 
         if cycles_since_launch == 0:
             o.stream_in_if.ready = 1
-            if stream_in_if.stream.valid & o.stream_in_if.ready:
+            if hs_xfer(stream_in_if, o.stream_in_if):
                 launch = stream_in_if.stream.data
                 cycles_since_launch = 1
 

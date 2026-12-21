@@ -14,6 +14,60 @@ category per synthesis tool -- one pair for every backend `pypelinec` can select
 > than appending a new one. See
 > [documentation conventions](pypeline_DESIGN.md#documentation-conventions).
 
+## Table of Contents
+
+- [Categories](#categories)
+- [Naming convention in `inst/`](#naming-convention-in-inst)
+- [Adding a test](#adding-a-test)
+- [Choosing a synthesis tool](#choosing-a-synthesis-tool)
+- [Per-SYN_TOOL sweep coverage](#per-syn_tool-sweep-coverage)
+- [Sweep evidence and cross-pass replay coverage](#sweep-evidence-and-cross-pass-replay-coverage)
+- [OpenXC7 `--pins` bitstream coverage](#openxc7---pins-bitstream-coverage)
+- [Fixed user pipeline coverage](#fixed-user-pipeline-coverage)
+- [AUTO_PIPELINE latency constraint coverage](#auto_pipeline-latency-constraint-coverage)
+- [Latency memory coverage](#latency-memory-coverage)
+- [Stream wrapper throughput coverage](#stream-wrapper-throughput-coverage)
+- [UART coverage](#uart-coverage)
+- [Stream performance measurement coverage](#stream-performance-measurement-coverage)
+- [Waveform coverage](#waveform-coverage)
+- [AUTO_MULTI_CYCLE coverage](#auto_multi_cycle-coverage)
+- [AUTO_COMB_AREA_OPT coverage](#auto_comb_area_opt-coverage)
+- [Global wire name coverage](#global-wire-name-coverage)
+- [Global wire semantics and pipeline timing coverage](#global-wire-semantics-and-pipeline-timing-coverage)
+- [Global FIFO coverage](#global-fifo-coverage)
+- [Multi-clock coverage](#multi-clock-coverage)
+- [Global instance coverage](#global-instance-coverage)
+- [Field names and loop calls coverage](#field-names-and-loop-calls-coverage)
+- [RISC-V CPU coverage](#risc-v-cpu-coverage)
+- [pico-ice example coverage](#pico-ice-example-coverage)
+- [Reset coverage](#reset-coverage)
+- [Factory-made MAIN coverage](#factory-made-main-coverage)
+- [Match statement coverage](#match-statement-coverage)
+- [Augmented assignment coverage](#augmented-assignment-coverage)
+- [`@wires` contract coverage](#wires-contract-coverage)
+- [Wiring-only leaf coverage](#wiring-only-leaf-coverage)
+- [Conditional import coverage](#conditional-import-coverage)
+- [Design parameter coverage](#design-parameter-coverage)
+- [Synthesis cache coverage](#synthesis-cache-coverage)
+- [Output directory coverage](#output-directory-coverage)
+- [Design diagram coverage](#design-diagram-coverage)
+- [Simulation-only function state coverage](#simulation-only-function-state-coverage)
+- [`@initial` / `@final` hook coverage](#initial--final-hook-coverage)
+- [RAM coverage](#ram-coverage)
+- [Keyword call coverage](#keyword-call-coverage)
+- [Indented function source coverage](#indented-function-source-coverage)
+- [Interface function coverage](#interface-function-coverage)
+- [Generated-name regression coverage](#generated-name-regression-coverage)
+- [Module prefix coverage](#module-prefix-coverage)
+- [Karatsuba leaf coverage](#karatsuba-leaf-coverage)
+- [Operator-cost regression coverage](#operator-cost-regression-coverage)
+- [Character-array printing coverage](#character-array-printing-coverage)
+- [`native_vs_vhdl_sim` probe rules](#native_vs_vhdl_sim-probe-rules)
+- [Testing generated host code](#testing-generated-host-code)
+- [Running](#running)
+- [Related](#related)
+- [History](#history)
+
 ## Categories
 
 | Category | What it checks | Verdict |
@@ -816,7 +870,7 @@ The latency memory and `--latency_hints` (see
   landscape functions are candidates. With the helper defined in the root's own
   module the same check attributes the path to the helper.
 
-The harness sets `PIPELINEC_INTERNAL_NO_LATENCY_MEMORY=1` for every test (see
+The harness sets `PYPELINEC_INTERNAL_NO_LATENCY_MEMORY=1` for every test (see
 [Running](#running)); the memory build tests turn it back off for their own builds.
 
 ## Stream wrapper throughput coverage
@@ -934,11 +988,12 @@ hand-worked numbers.
 `--wave FILE` ([SIM_DESIGN.md](SIM_DESIGN.md#6-waveforms)) is covered by one wrapper,
 `inst/waves_test.py`, registered once per variant, and its fixture `inst/waves_design.py`
 (ports, a struct/array/enum/signed global Wire, a return, `sim_wave` signals of each kind,
-`axis_wave`, a handshake and a state probe, and a `sim_finish()` end). Each variant was
+`axis_wave`, `hs_wave` of a wire and of a 1-bit pair, a handshake and a state probe, and a
+`sim_finish()` end). Each variant was
 mutation-checked by hand: samples written a cycle late, the `sim_finish()` cycle dropped,
 untyped widths not grown, enums shown as bits, ports, probes or the pipelined-MAIN refusal
-skipped, axis lanes reversed, `.fst` passed to GHDL as `--vcd`, and `--wave` counted as a
-build input each fail a check.
+skipped, axis lanes reversed, `hs_wave`'s valid and ready swapped, `.fst` passed to GHDL as
+`--vcd`, and `--wave` counted as a build input each fail a check.
 - `waves_unit` (unit, in-process): VCD layouts of structs, arrays, enums, signed and
   untyped values and strings; tap paths and source-text names; the sampled-twice NOTE;
   type changes; clock edges, cycle times and the end time; the header written at close;
@@ -1165,6 +1220,16 @@ The remaining global wire tests:
   `.wire_t`: two producers drive the streams and a consumer the readies, native
   simulation against GHDL. `interface_type_error_test` (`elab_introspect`) checks that
   a 2-D array of `.fwd_t` in a `Wire` is still rejected.
+- `handshake_syntax_test` (`native_sim`, `elab`, `native_vs_vhdl_sim` (`--comb`)) checks
+  tuple target unpacking (`o.out_if.stream, o.in_if.ready = ...`), `INTRF_ASSIGN(dst, src)`
+  (port halves, `Wire[if_t]`, nested interfaces, array outputs, `Fifo[T]` ends,
+  forward-only interfaces, and two calls of one interface factory, alone and in arrays),
+  `hs_xfer`/`hs_stall`/`hs_waiting`/`hs_idle` across every form
+  (wires, `Fifo[T]` ends, split streams, paired ports, shorter `o, X_if`, 1-bit pairs), and
+  `hs_wave` (run, and deleted in elaboration; `waves_test` checks the signals it records).
+  `handshake_syntax_error_test` (`elab_introspect`) checks each form's errors in
+  elaboration and in native simulation, by exception type and message, in pairs of
+  functions by form (`hs_*`, `INTRF_ASSIGN`, unpacking).
 - `nested_interface_wire_test` (`unit`, in process) checks that the `.wire_t` of an
   interface keeps both halves of a nested interface field and of an array of
   interfaces, that 2-D array fields (of interfaces and plain) keep their dimensions in
@@ -1297,7 +1362,7 @@ constants of a function writing two compound wires:
 
 | Test | Category | What it covers |
 |---|---|---|
-| `global_inst_api_unit_test` | `unit` | `Inst[f]`'s ports and wire type: plain arguments and `out` (scalar and struct), interface ports as one `wire_t` field, a port bundle with a plain field, a one-directional interface port, an `AUTO_PIPELINE` tag; one wire type per hardware and distinct names for two factory calls. Errors: `Inst[a, b]`, a non-hw_func, a `@MAIN`, no ports, an array of interface halves, an argument `out`, a field sharing an argument's name. The MAIN generator's source and its names avoiding the module's; an initializer; native sim's MAIN names; `MAIN()` checking a user's `name=` while `_register_main` takes an instance's long name verbatim |
+| `global_inst_api_unit_test` | `unit` | `Inst[f]`'s ports and wire type: plain arguments and `out` (scalar and struct), interface ports as one `wire_t` field, a port bundle with a plain field, a one-directional interface port, a port whose halves come from two `make_stream_interface` calls with one payload, an `AUTO_PIPELINE` tag; one wire type per hardware and distinct names for two factory calls. Errors: `Inst[a, b]`, a non-hw_func, a `@MAIN`, no ports, an array of interface halves, an argument `out`, a field sharing an argument's name. The MAIN generator's source and its names avoiding the module's; an initializer; native sim's MAIN names; `MAIN()` checking a user's `name=` while `_register_main` takes an instance's long name verbatim |
 | `global_inst_elab_test` | `elab_introspect` | the `<key>_INST` MAIN: a bare MAIN that clock inference gives a user's rate, with bare users taking it through the instance; protected name; `"global instance"` in `func_no_added_latency`; its access records (`out` recorded as `out_v`); an unused instance stays bare; handshake users of a skid buffer instance; an imported module's instance; a constrained `AUTO_PIPELINE` call site inside an instance is validated. Errors: driving an output, users on two rates, an initializer, `Inst[f]` in a function, `AUTO_PIPELINE` of a handshake user, a function already named `adder_INST` |
 | `global_inst_sim_test` | `native_sim` | a combinational instance driven from two `@MAIN`s and read by two; two instances of one `Reg` counter keep their own state; a skid buffer instance under backpressure; `Inst[AUTO_PIPELINE(f, latency=2)]` delays by two; an imported module's instance (`global_inst_sim_sub_design.py`) |
 | `self_check_global_inst_test` | `native_vs_vhdl_sim` (`--comb`), `synth_device_models` (`--comb`) | those shapes plus a `make_ram` instance (a `pipeline_latency` function inside an instance's MAIN) and an instance whose interface port nests a stream interface and an array of two (a MAIN drives the forward leaves, the instance the readies): native sim and GHDL match cycle by cycle, and sky130 synthesizes it |
@@ -1337,11 +1402,11 @@ Every test that compiles firmware requires the RISC-V gcc and skips without it
 | `riscv_decode_legality_test` | `native_sim` | raw opcode values, function fields of OP and OP-IMM, valid and reserved load/store/branch/JALR/FENCE encodings and exact SYSTEM words. Rejected words leave the base decoder's write, memory and PC controls idle, before the trap unit can mask them. Runs without firmware |
 | `riscv_elf_test` | `unit` | the ELF loader on synthetic images, without a toolchain: placement by virtual address, zero fill past a segment's file bytes, a segment with no file bytes outside the windows skipped, a segment outside the windows or overflowing one named in the error, non-ELF, ELF64, big-endian, wrong-machine and truncated input rejected |
 | `riscv_firmware_test` | `unit` | both ISA configurations build and load at the default reset vector. Repeated builds give identical words and every translation unit declares its inputs, including trap-enabled headers. The test checks relocated ELF sections and symbols, the upstream mailbox's alignment and NOLOAD segment, the exported trap flags, the registry's name collision check and the relative Makefile paths. Invalid windows and an entry different from the reset vector are rejected. Device library sources and headers are tracked and mirrored, referenced members link, and an unused archive leaves the ELF byte-identical. `.imem_end` puts a `ret` in IMEM's last word and a second instruction fails the link |
-| `riscv_mem_map_test` | `unit` | map placement, alignment, names and overlap, plus GCC validation of every C field offset and rejection of a corrupted declaration. Missing device C sources and registration after `build()` are rejected. Device constants appear in the header, and invalid names, duplicates, non-integers and registration after freezing are rejected. A control and status pair shares one window and one C pointer. Hardware maps require design inputs and outputs, and the mapped core exposes both records. A header-only map exports C and freezes the map |
-| `riscv_mmio_fields_test`, `riscv_<core>_mmio_fields_{regfile_bram,most_bars}` | `native_sim`, `native_vs_vhdl_sim` | firmware reads and writes byte, halfword and word lanes of control/status registers, including arrays, nested and 64-bit fields. At exit, the fixture checks each control value against Python; the multi-cycle runs compare records and resolve distances |
+| `riscv_mem_map_test` | `unit` | explicit custom-input mode validation for the registered adapter, map placement, alignment, names and overlap, plus GCC validation of every C field offset and rejection of a corrupted declaration. Missing device C sources and registration after `build()` are rejected. Device constants appear in the header, and invalid names, duplicates, non-integers and registration after freezing are rejected. A control and status pair shares one window and one C pointer. Hardware maps require design inputs and outputs, and the mapped core exposes both records. A handshake device's field in those records is named like a port (`<name>_if`), and a device whose field matches another's is rejected. A header-only map exports C and freezes the map |
+| `riscv_mmio_fields_test`, `riscv_<core>_mmio_fields_{regfile_bram,most_registers}` | `native_sim`, `native_vs_vhdl_sim` | firmware reads and writes byte, halfword and word lanes of control/status registers, including arrays, nested and 64-bit fields. At exit, the fixture checks each control value against Python; the multi-cycle runs compare records and completion distances |
 | `mem_map_synth_top` | `synth_device_models` | the composed map with a control bank, a status bank, a device with both, and both stream handshake devices |
-| `mem_map_stream_synth_top` | `synth_device_models` | the stream adapter around a map with control and status banks, both handshake devices and a resolve-timed mailbox |
-| `pipelined_unit_synth_top` | `synth_device_models` | RV32I Execute with one core pipeline register and both boundary registers |
+| `mem_map_stream_synth_top`, `mem_map_registered_stream_synth_top` | `synth_device_models` | the default and request-registered stream adapters around a map with control and status banks, both handshake devices and a completion-timed mailbox |
+| `pipelined_unit_synth_top` | `synth_device_models` | RV32I execute in the one-in-flight unit, with one pipeline register, its output register and the one-entry buffer, which synthesis keeps because the top's consumer drives the response's ready |
 | `riscv_isa_rv32ui_<name>` (40 tests) | `native_sim` | one ISA program each, through `top.py --run all -D WITH_TRAPS=0` in the replacement environment: it stores 1 to `TOHOST` before the `MAX_CYCLES` deadline |
 | `riscv_isa_rv32ui_<name>_comb` (40 tests) | `native_vs_vhdl_sim` (`--comb`) | the same programs with `RISCV_TRACE=1`: native simulation and GHDL print the same PC, instruction, register write, store and exit code every cycle |
 | `riscv_isa_rv32ui_p_<name>`, `riscv_isa_rv32mi_p_<name>` | `native_sim` | the RV32I and machine-mode programs exit successfully in the upstream `p` environment |
@@ -1350,8 +1415,8 @@ Every test that compiles firmware requires the RISC-V gcc and skips without it
 | `example_riscv_top_comb` | `native_vs_vhdl_sim` (`--comb`) | the checksum demo's trace without traps, cycle by cycle |
 | `example_riscv_top_with_traps_sim`, `example_riscv_top_with_traps_comb` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | the traps demo (`-D PROGRAM=software/traps.c`) on the trap core: it takes one ECALL and returns from the machine handler with MRET |
 | `example_riscv_top_blinky_sim`, `example_riscv_top_blinky_comb` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | blinky, which never halts, for a fixed 160 cycles with a small `BLINK_CYCLES`: four stores to the gpio LED register, whose changes the gpio device prints in both simulators. The comparison checks the trace cycle by cycle; no assertion checks the LED values |
-| `example_riscv_top_compute_sim`, `example_riscv_top_compute_comb` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | firmware stores operands and reads the combinational population count on the next instruction, then checks it against a C reference |
-| `example_riscv_compute_tb_sim` | `native_sim` | the standalone compute testbench drives the device's control wire and checks its status against Python's bit count for the firmware's operands. Runs without a CPU or RISC-V GCC |
+| `example_riscv_top_compute_sim`, `example_riscv_top_compute_comb` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | firmware stores operands and reads the byte-reversed value on the next instruction, then checks it against a C reference |
+| `example_riscv_compute_tb_sim` | `native_sim` | the standalone compute testbench drives the device's control wire and checks its status against Python's byte reversal for the firmware's operands. Runs without a CPU or RISC-V GCC |
 | `example_riscv_top_loopback_sim`, `example_riscv_top_loopback_comb` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | firmware fills the FIFO and both handshake registers, verifies full and empty polling and checks that every value returns in order |
 | `riscv_console_print_test` | `native_sim` | the native console's printed lines: on a CPU-free fixture with an 8-character buffer, a CR LF line, a line one byte over capacity, an empty line and an exactly full line; then the shared top's hello demo prints exactly its banner and number line |
 | `riscv_console_hello_sim`, `riscv_console_hello_comb` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | a UART receiver verifies the banner, `INT32_MIN`, zero, a positive decimal and eight uppercase hex digits on the TX pin. The test waits for firmware success and the final transmitted byte |
@@ -1360,29 +1425,28 @@ Every test that compiles firmware requires the RISC-V gcc and skips without it
 | `riscv_reset_test` | `native_vs_vhdl_sim` (`--comb`) | reset returns the PC to the relocated IMEM base on the next cycle. The checksum demo boots again using relocated DMEM and finishes at the configured mailbox |
 | `riscv_halt_test` | `native_vs_vhdl_sim` (`--comb`) | two instances of a mapped core start on different cycles and independently reach EBREAK. A relocated core halts on a store, returns to its reset vector and exposes the peripheral's tick count without repeating the transfer |
 | `riscv_trap_test` | `native_vs_vhdl_sim` (`--comb`) | directed assembly checks fetch, load and store access faults with the mailbox in the core's map, cancellation of writes, EBREAK and the MIE/MPIE stack, read-only and absent CSRs, WFI, and `mtvec`/`mepc` alignment |
-| `riscv_report_vga_test` | `native_sim` | the run report's VGA display (`cpu/run_report_vga.py`), through `sim_call` of its pixel function on test records: every font pixel of 40 digits across five rows holding all 16 hex digits, the running, pass and fail backgrounds, blanking, and one frame written to the output directory as a PNG. Runs without firmware or a RISC-V compiler |
-| `riscv_report_uart_test` | `native_vs_vhdl_sim` (`--comb`) | the run report and its UART line without a CPU. A stand-in core scripts the resolved and retired flags and halts with an exit code and PC holding all 16 hex digits. A UART checker compares all five fields against the expected text on two lines. Both simulators print the same report line and bytes |
-| `riscv_mem_map_stream_test` | `native_vs_vhdl_sim` (`--comb`) | the map accepts each request once and holds its answer, sampling a volatile read at acceptance and leaving devices unchanged on a miss. Both simulators print the mailbox exit in the final cycle, when the fixture takes the answer |
-| `riscv_pipelined_unit_test` | `native_vs_vhdl_sim` (`--comb`) | fixed latencies 0 through 2 with and without each boundary register, checking exact valid and data timing for isolated and consecutive requests |
-| `riscv_pipelined_unit_late_take_test` | `native_sim` | leaving a pipeline result untaken raises the wrapper's assertion |
+| `riscv_report_vga_test` | `native_sim` | the run report's VGA display (`cpu/run_report.py`), through `sim_call` of its pixel function on test records: every font pixel of 40 digits across five rows holding all 16 hex digits, the running, pass and fail backgrounds, blanking, and one frame written to the output directory as a PNG. Runs without firmware or a RISC-V compiler |
+| `riscv_report_uart_test`, `riscv_report_uart_min_repeat_test` | `native_vs_vhdl_sim` (`--comb`) | the run report and its UART line without a CPU. A stand-in core scripts the completed and retired flags and halts with an exit code and PC holding all 16 hex digits. It checks the two-cycle halt delay and held values. A UART checker compares all five fields against the expected text on two lines. Both simulators print the same report line and bytes, with the usual and minimum repeat intervals |
+| `riscv_mem_map_stream_test` | `native_vs_vhdl_sim` (`--comb`) | both adapter modes accept each request once and hold its response, sampling volatile standard and custom-device reads at acceptance, keeping independent live custom-device events and a handshake sink running, and leaving devices unchanged on a miss. Both simulators print the mailbox exit when the fixture takes the response, then finish two cycles later |
+| `riscv_pipelined_unit_test` | `native_vs_vhdl_sim` (`--comb`) | the one-in-flight unit at latencies 0 through 2, with and without its output register, and input-register cases with combinational and pipelined functions. A consumer stalls one cycle in five. The unit accepts no request while one is in flight, is ready while none is, holds each response from its latency after acceptance until it is taken, and delivers the data in order |
 | `riscv_records_test` | `unit` | comparison of instruction records with optional trap detail, ignoring unused fields and identifying differences in write-back, address, trap cause and record count; instruction schedules and RAM, device and faulting-access distance rules |
-| `riscv_fsm_ld_st_records`, `riscv_fsm_traps_records`, `riscv_staged_ld_st_records`, `riscv_staged_traps_records` | `native_vs_vhdl_sim` (`--comb`) | both multi-cycle cores on `REGFILE_BRAM` run `rv32ui/ld_st` without traps and `traps.c` with traps. Native and GHDL compare cycle by cycle. `riscv_core_records_test.py` checks the single-cycle core's architectural records, the multi-cycle distances and the exit-store resolve |
-| `riscv_stalled_load_test`, `riscv_stalled_load_staged` | `native_vs_vhdl_sim` (`--comb`) | each multi-cycle core holds the same load request for two cycles, waits three cycles for its answer, and resolves the load once at its PC. The exit store checks the loaded word; the port remains quiet while the device runs after halt |
-| `riscv_stalled_load_reset_<point>_<core>_<table>` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | reset during a request, a pending answer or the execute pipeline restarts the core and device, then repeats the stalled-load checks |
+| `riscv_fsm_ld_st_records`, `riscv_fsm_traps_records`, `riscv_staged_ld_st_records`, `riscv_staged_traps_records` | `native_vs_vhdl_sim` (`--comb`) | both multi-cycle cores on `REGFILE_BRAM` run `rv32ui/ld_st` without traps and `traps.c` with traps. Native and GHDL compare cycle by cycle. `riscv_core_records_test.py` checks the single-cycle core's architectural records, the multi-cycle distances and the exit store's completion |
+| `riscv_stalled_load_test`, `riscv_stalled_load_staged` | `native_vs_vhdl_sim` (`--comb`) | each multi-cycle core holds the same load request for two cycles, waits three cycles for its response, and completes the load once at its PC. The load and the exit store complete at the configured write-back delay after their responses. The exit store checks the loaded word; the port remains quiet while the device runs after halt |
+| `riscv_stalled_load_reset_<point>_<core>_<table>` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | reset during a request, a pending response or the execute pipeline restarts the core and device, then repeats the stalled-load checks. Execute reset counts the input, internal and output register edges |
 | `riscv_halt_<core>_<table>`, `riscv_reset_<core>_regfile_bram` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | both multi-cycle cores run the halt and reboot fixtures with table-derived cycles and live memories |
 | `riscv_<core>_trap_test_<table>` | `native_sim`, `native_vs_vhdl_sim` (`--comb`) | both multi-cycle cores run the directed trap fixture, including an unclaimed MMIO store, against the single-cycle instruction records |
 | `riscv_<core>_{checksum,compute,blinky}_regfile_bram` | `native_sim` | both multi-cycle cores run the example programs; checksum and compute compare instruction records, while blinky checks LED transitions in order |
 | `example_riscv_top_loopback_<core>_sim`, `riscv_console_{hello,echo}_<core>_sim` | `native_sim` | both multi-cycle cores run the polling FIFO and console programs, checking their data and progress |
-| `riscv_stalled_load_<core>_<table>` | `native_sim` | the same stall and answer checks on both cores and each non-default named table |
-| `riscv_<core>_cycles_<table>` | `native_sim`, `native_vs_vhdl_sim` | both multi-cycle cores run every load and store width, branches, jumps and traps against the single-cycle records and table distances, accounting for the mailbox's one-cycle response; the shortest loop and most registers also compare with GHDL; printed configuration lines parse back to the table |
+| `riscv_stalled_load_<core>_<table>` | `native_sim` | the same stall and response checks on both cores and each non-default named table |
+| `riscv_<core>_cycles_<table>` | `native_sim`, `native_vs_vhdl_sim` | both multi-cycle cores run every load and store width, branches, jumps and traps against the single-cycle records and table distances, accounting for the mailbox's one-cycle response; GHDL also covers the shortest loop, most registers, and the extra write-back register. The new boundary delays every completion by one cycle without moving the instruction’s memory request. Printed configuration lines parse back to the table |
 | `riscv_<core>_lw_sw_report` | `native_sim` | the two-instruction worked example reports five cycles and two retirements |
-| `riscv_configurations_test` | `unit` | parser checks with quoted lines and rejected shapes, two named tables field by field, round trips and log text, table counts and unknown core names |
+| `riscv_configurations_test` | `unit` | parser checks with quoted lines and rejected shapes, two named tables field by field, round trips and log text, PC register and bypass notation (including the legacy spelling), execute input notation and stage limits, table counts and unknown core names |
 | `riscv_report_retired_test` | `native_sim` | the Arty board top runs the traps demo. The test checks the passing exit code, one ECALL trap in the trace, and a retired count one below the cycle count |
 | `riscv_board_arty_sim`, `riscv_board_pico_ice_sim` | `native_sim` | the Arty top's checksum demo and the pico-ice top's `rv32ui/lui` build to their exit stores, with the run report, the board pin modules and the simulation-only lock driver. Native only: the cocotb testbench drives only the clock and reset pins, so the tops' `pll_locked` input would stay undriven |
-| `riscv_measure_arty_sim`, `riscv_measure_pico_ice_sim`, `riscv_measure_pico_ice_fsm_sim`, `riscv_measure_pico_ice_staged_sim`, `riscv_measure_top_params_test` | `native_sim` | the pin-clock tops run the capacity firmware on the selected `--core` and check the exit, run report, retirement count with and without traps, last IMEM fetch, and DMEM loads and stores at the last word and its half-size alias. All three pico-ice core choices are registered. The parameter case checks the Arty top's size diagnostic, the single-cycle core's configuration diagnostic, and the pico-ice top's rejection of a configuration with bars inside execute ([#446](issues_inventory.md#issue-446)) |
+| `riscv_measure_arty_sim`, `riscv_measure_pico_ice_sim`, `riscv_measure_pico_ice_fsm_sim`, `riscv_measure_pico_ice_staged_sim`, `riscv_measure_top_params_test` | `native_sim` | the pin-clock tops run the capacity firmware on the selected `--core` and check the exit, run report, retirement count with and without traps, last IMEM fetch, and DMEM loads and stores at the last word and its half-size alias. All three pico-ice core choices are registered. The parameter case checks the Arty top's size diagnostic, the single-cycle core's configuration diagnostic, and the pico-ice top's rejection of a configuration with registers inside execute ([#446](issues_inventory.md#issue-446)) |
 | `riscv_board_arty` | `synth_vivado` | the Arty A7-100T board top with the part's committed cache. It builds checksum firmware with traps, the run report, VGA digits, and board pins including USB-UART |
 | `riscv_measure_arty` | `synth_vivado` | the Arty pin-clock measurement top on the same committed cache, with the capacity firmware and the search's memory sizes |
-| `riscv_measure_pico_ice_fsm`, `riscv_measure_pico_ice_staged` | `synth_open_tools` | the pico-ice pin-clock measurement top on the UP5K, with each multi-cycle core, capacity firmware, 4 KiB IMEM and 2 KiB DMEM. The recorded packed logic exceeds UP5K capacity, so placement fails; see [Configurations tried](cpu_planning.md#configurations-tried) |
+| `riscv_measure_pico_ice_fsm`, `riscv_measure_pico_ice_staged` | `synth_open_tools` | the pico-ice pin-clock measurement top on the UP5K, with each multi-cycle core on the default `REGFILE_BRAM` configuration, capacity firmware, 4 KiB IMEM and 2 KiB DMEM, through placement and routing. Both cores fit; a clock below the 12 MHz pin clock is reported, not failed |
 | `riscv_board_pico_ice` | `synth_open_tools` | the pico-ice board top's `rv32ui/lui` build from its README, with the run report and its UART line, placed on the UP5K with unconstrained pins |
 | `riscv_fit_arty`, `riscv_fit_pico_ice` | `synth_vivado`, `synth_open_tools` | the shared top without traps running rv32ui/lui with a success pin on Arty A7-35T and pico-ice UP5K FPGA parts |
 | `example_riscv_top` | `synth_device_models` (`--comb`) | the checksum demo's top without traps, with a 1,024-byte IMEM and a 2,048-byte DMEM, through sky130 synthesis |
@@ -1392,7 +1456,6 @@ Every test that compiles firmware requires the RISC-V gcc and skips without it
 `--category native_sim -k riscv` and `--category native_vs_vhdl_sim -k riscv`
 select the native and comparison sets. A comparison runs its native simulation too, so
 a change that needs GHDL runs only the comparison set.
-[Measured cost](cpu_planning.md#simulation-and-test-cost).
 
 ## pico-ice example coverage
 
@@ -1727,6 +1790,13 @@ The stale-input and final-VHDL cases fail on the tree before this change. The ol
 log was read, nothing was re-synthesized, and the same-named pipelined entity kept
 its earlier VHDL.
 
+## Output directory coverage
+
+| Test | Category | What it covers |
+|---|---|---|
+| `space_in_path_out_dir_known_issue` | `known_issues` (needs GHDL) | `space_in_path_test.py --form out_dir`: `space_in_path_design.py` built and simulated through cocotb and GHDL with `--out_dir "<dir>/out dir"` stops at the file-list check ([#451](issues_inventory.md#issue-451)) |
+| `space_in_path_default_out_dir_known_issue` | `known_issues` | `--form default_out_dir`: the design copied to `space in path.py` and built with `--comb --no_synth` and no `--out_dir`, whose default output directory is named after the file, stops the same way |
+
 ## Design diagram coverage
 
 The design diagram (`diagram.html`, [DIAGRAM_DESIGN.md](DIAGRAM_DESIGN.md)):
@@ -1787,17 +1857,20 @@ Automatic RAM coverage (`make_auto_pipeline_ram` and `make_stream_auto_pipeline_
   ECP5/Vivado geometry boundaries, consecutive native-run target isolation,
   latency constraints, resource parsing and ranking
   without BRAM subtotal double-counting, byte enables, two writers, replicated readers,
-  native memory ordering, randomized stream stalls and sustained throughput.
+  repeated raw read-port arrays with consecutive and interleaved readers, native memory
+  ordering, randomized stream stalls and sustained throughput.
   Measured-search tests cover joint trimming, per-group fallback and restoration
   of the selected graph and reports after losing probes.
 - `self_check_auto_pipeline_ram_test` (`native_vs_vhdl_sim`): cycle parity for banked
   RAM, a pure caller's bypass alignment, two byte-enabled writers, clock-enable
-  pauses and stream backpressure. The `selected_plan` and `selected_plan_vivado`
-  variants repeat parity after a full synthesis sweep installs the winning plans.
+  pauses, stream backpressure, and two repeated read streams on one array port. The
+  `selected_plan` and `selected_plan_vivado` variants repeat parity after a full
+  synthesis sweep installs the winning plans.
 - `self_check_auto_pipeline_ram_target_test` and its CLI-target variant
   (`native_vs_vhdl_sim`): fixed-latency banking and write visibility agree with
   Vivado geometry even when `PART` is declared after the RAM factory, or only
-  supplied by `--part`. Native target reconciliation requires no FPGA tools.
+  supplied by `--part`. A read role named `report` exercises the VHDL spelling in the
+  data path and collision checks. Native target reconciliation requires no FPGA tools.
 - `auto_pipeline_ram_build_test` (`build_report_open_tools`) and
   `auto_pipeline_ram_build_vivado_test` (`build_report_vivado`): actual BRAM mapping
   for ROMs, single and dual writers, replicated readers, initialization and byte
@@ -1816,7 +1889,13 @@ VHDL generator and one simulation model. Coverage:
 - **`ram_test.py`** (`native_sim` and `synth_device_models --comb`).
   - Six `@MAIN` shapes, each with its own generated raw VHDL: single port, struct elements
     with a non-power-of-two size, two ports with input/output registers, an array register
-    file, byte write enables, and a string ROM.
+    file with repeated read ports, byte write enables, and a string ROM.
+  - Named role mappings, automatic repeated-kind arrays, interleaved physical write order,
+    named keyword calls (including `self`), and rejection of conflicts with factory
+    metadata, RAM signals, a loop parameter, predefined VHDL names (`boolean`) and other
+    roles after VHDL name conversion.
+  - Init contents stay out of the generated functions' name descriptions, for all four RAM
+    factories (each describes its function by a digest of the contents).
   - `sim_call` tests: latency and pass-through fields, read-first reads, write collisions,
     init forms and validation, instance independence and `sim_reset`, same-cycle
     re-evaluation, stateful versus pure (aligned) callers.
@@ -1825,7 +1904,11 @@ VHDL generator and one simulation model. Coverage:
   - A `PARSE_FILE` check that every generated RAM carries its `func_fixed_latency`.
 - **`stream_ram_test.py`** (`native_sim` and `synth_device_models --comb`): ready-as-clock-enable stall
   hold, bubble fill, exactly one write per accepted request, independent ports, latency 0,
-  and a random-backpressure replay.
+  repeated read ports as interface arrays, and a random-backpressure replay.
+- **`valid_join_test.py`** (`native_sim` and `native_vs_vhdl_sim`): named heterogeneous
+  branches, homogeneous branch arrays, array valid flags and counters, independent arrival
+  order, clock-enable pauses, reset/drain and overflow. Native checks also cover
+  equivalent types from separate factory calls and collisions with generated FIFO names.
 - **`ram_sim_model_test.py`** (`native_sim` via `pypeline_sim.py --run 30`): convergence
   safety of the shared-memory model. RAM accumulators are closed through wires, so every
   cycle re-evaluates them with stale inputs. Mutation-checked: a model that writes from
@@ -1835,7 +1918,12 @@ VHDL generator and one simulation model. Coverage:
     2-D array, `char_t[8]`, fixed, float);
   - latency-3 traffic and byte write enables;
   - a pure `@MAIN(100.0)` aligned around the RAM;
-  - a stream RAM under backpressure.
+  - a stream RAM under backpressure;
+  - a raw port named by a reserved VHDL word and a stream port with repeated underscores,
+    in the generated ports, raw VHDL and returned fields.
+
+  `double_parse_file_test` (`elab_introspect`) parses this design twice and checks that
+  its function and struct names match.
 
   The checker MAIN returns a value on purpose. A design with no top-level outputs synthesizes
   to nothing, and a pipelined build then fails with a clear "no timing paths" error (see
@@ -1865,6 +1953,23 @@ VHDL generator and one simulation model. Coverage:
 |---|---|---|
 | `keyword_call_test_comb` | `native_vs_vhdl_sim` | Weighted results for all-keyword, reordered and mixed calls, exact Python keywords for renamed ports, an omitted renamed parameter's default and a factory-produced callee. Both simulators check the results. |
 | `keyword_call_error_test` | `elab_introspect` | Rejects misspelled keywords that sanitize to a port name, an emitted port name used as a keyword, a positional and keyword argument for the same parameter, and declarations with two parameters that sanitize to an identical port. |
+
+## Indented function source coverage
+
+| Test | Category | What it covers |
+|---|---|---|
+| `indented_func_string_<form>` | `elab` | A called function defined under a module-level `if` (`if_block`) or in a factory (`factory`) with raw `vhdl()` text at column 0, and one whose docstring continues at column 0 (`docstring`), elaborates ([#421](https://github.com/JulianKemmerer/PipelineC/issues/421)) |
+| `indented_func_string_stateful_native` | `native_sim` | The `docstring` form with `Reg` state: native simulation's `Reg` rewrite parses it, and the register works |
+| `func_source_test` | `unit` | `parse_func_source` keeps a string's text and each node's line and column, with spaces, tabs and decorators, and accepts comments and continuation lines at column 0 |
+
+## Interface function coverage
+
+| Test | Category | What it covers |
+|---|---|---|
+| `interface_func_test` | `native_sim`, `synth_device_models` | Generated wiring against hand-written twins: a chain, bundles of several ports, a reverse direction with several fields, plain values, and plain streams (an interface's `.stream_t` as a parameter, an array parameter, a return field and a bundle field, in nested interface functions); composition, keyword and mixed call sites; ports found by structure, not by name; the rejected forms; a nested interface function whose docstring continues at column 0 keeps it in the generated source |
+| `interface_func_loop_test` | `native_sim`, `synth_device_models` | A loop where a later call feeds an earlier one: one generated `Feedback` carries the forward value back, one the reverse, and the result matches a hand-written twin |
+| `interface_func_plain_loop_known_issue` | `known_issues` | Native simulation of a plain value used before the call that produces it, which the generated function reads before it exists (an `UnboundLocalError`). The design asserts the running sum that feeding the value back gives ([#454](issues_inventory.md#issue-454)) |
+| `interface_func_twin_interface_known_issue` | `known_issues` | A module whose port halves come from two `make_stream_interface` calls with one payload type, which decoration and `Inst[f]` pair and an interface function rejects. The test asserts one rule: rejected where it is declared, or composed and simulated ([#455](issues_inventory.md#issue-455)) |
 
 ## Generated-name regression coverage
 
@@ -1951,6 +2056,14 @@ exercise generated helpers and specialization reuse in real hardware builds.
 - **`double_parse_file_test.py` (elab_introspect):** that design's four type names
   are the same on both parses.
 
+**Source filenames in generated names.**
+- **`_sim-control_test_comb` (native_vs_vhdl_sim):** `_sim-control_test.py`, whose name
+  starts with `_` and has a `-`, calls `sim_print`, `sim_assert` and `sim_finish` and
+  merges two identical additions into one instance; all are named after the file, and
+  GHDL matches native simulation. Before
+  [#440](https://github.com/JulianKemmerer/PipelineC/issues/440) was fixed, the hyphen
+  reached the entity names and the final file-list check stopped the build.
+
 **Known issue: look-alike plain factory arguments in struct names
 ([#442](issues_inventory.md#issue-442)).**
 `struct_plain_value_alias_<form>_known_issue` (`known_issues`; forms `str_int`,
@@ -1958,6 +2071,15 @@ exercise generated helpers and specialization reuse in real hardware builds.
 `"1"` and the integer `1`, on a list and a tuple with equal elements, or on `"a-b"`
 and `"a_b"`. Each pair encodes to one key with two identities, and elaboration stops
 with "Conflicting definitions for canonical type".
+
+**Known issue: names that become one VHDL name
+([#456](issues_inventory.md#issue-456)).**
+`vhdl_name_collision_<form>_known_issue` (`known_issues`; forms `case_fields`,
+`case_wires`, `sanitized_locals`, `sanitized_fields` and `sanitized_wires`) parses one
+design per form in process: two struct fields or two global wires that differ only in
+case, or two locals, struct fields or global wires that are equal once made legal VHDL
+(`x` and `x_`). Each elaborates today; the test asserts an elaboration error naming
+both, as two locals that differ only in case get.
 
 **Known issue: large numpy arguments.** `numpy_factory_arg_identity_test.py`
 (known_issues) builds two specializations of one factory whose only difference is
@@ -2253,35 +2375,67 @@ python3 src/tests/pypeline_tests/run_all.py --category synth_vivado build_report
 python3 src/tests/pypeline_tests/run_all.py --category synth_quartus   # needs Quartus; likewise synth_<any backend>
 python3 src/tests/pypeline_tests/run_all.py -k sweep_float32           # the per-SYN_TOOL sweep matrix, every backend
 python3 src/tests/pypeline_tests/run_all.py --category known_issues   # opt-in
-python3 src/tests/pypeline_tests/run_all.py -t <name>              # one test, by name or list index
-python3 src/tests/pypeline_tests/run_all.py -k <substring>          # tests whose name contains SUBSTRING
-python3 src/tests/pypeline_tests/run_all.py --list                  # print the numbered list, don't run
+python3 src/tests/pypeline_tests/run_all.py -t <name>              # one test, by name or list index (repeat -t for several)
+python3 src/tests/pypeline_tests/run_all.py -k <substring>          # tests whose name contains SUBSTRING (repeat -k for any of several)
+python3 src/tests/pypeline_tests/run_all.py --list                  # print the numbered list, don't run; marks tests that would skip for a missing tool
 python3 src/tests/pypeline_tests/run_all.py --timeout 60             # override every test's timeout
 ```
 
-Some tests also need Python packages that `pypelinec` itself doesn't:
-- `cocotb`, for every `--cocotb` test;
-- `pyrtl`, for the `pyrtl` categories;
-- `numpy`, for the PDW, VGA and NCO tests and `sim_model_convergence_test`;
-- `matplotlib`, for the FIR example testbenches (`fir_*_tb`), which write a plot.
+Install the open-source tools before you run a category. They are free and quick to get,
+so a relevant test that skipped or failed for want of one is a gap in the run, not a
+result; only the vendor synthesis tools (Vivado, Quartus, ...) may be absent.
+`run_all.py --list` marks each test that would skip for a missing tool. The tests need
+more than `pypelinec` itself (Python 3.10 or newer, per `ruff.toml`):
+- `cocotb` and `pytest`, for every `--cocotb` test;
+- `pyrtl`, for the `pyrtl` categories and any `native_vs_vhdl_sim` test whose design uses
+  `AUTO_PIPELINE`/`AUTO_COMB` without `PART` (PyRTL is the timing model when no part is
+  given, and it runs Yosys with the GHDL plugin; `nix/dev-shell.nix` pins 0.11.3, and
+  1.0.3 passes too);
+- `numpy`, for the PDW, VGA and NCO tests and the `sim_model*` tests;
+- `matplotlib`, for the FIR example testbenches (`fir_*_tb`), which write a plot;
+- GHDL, Yosys with its GHDL plugin, `nextpnr` and Verilator;
+- a RISC-V gcc, for the RISC-V firmware tests.
 
-Where the system Python is externally managed (PEP 668), install them in a virtual
-environment and put its `bin/` first on `PATH`.
+Where the system Python is externally managed (PEP 668), install the Python packages in a
+virtual environment and put its `bin/` first on `PATH`.
 
-With Nix, `nix-shell nix/dev-shell.nix` provides these packages (except `pyrtl`), GHDL,
-Yosys with the GHDL plugin, nextpnr, Verilator and a RISC-V gcc. It has not been
-evaluated yet: its header says what to check and where to report.
+With Nix, `nix-shell nix/dev-shell.nix` provides these Python packages (including
+`pyrtl`), GHDL, Yosys with the GHDL plugin, `nextpnr`, Verilator, `gcc` (`cpp`),
+`ruff`, and `riscv32-none-elf-gcc` (with `RISCV_GCC` and `PYPELINEC_YOSYS_GHDL_PLUGIN`
+pre-set; note nixpkgs' `riscv32-embedded` ships an `ilp32d` `libgcc.a`, so RV32I
+firmware that pulls `libgcc` helpers such as division still needs a soft-float/multilib
+cross compiler like `riscv64-unknown-elf-gcc`).
+
+Without Nix, use the [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build): a
+current GHDL, Yosys with its GHDL plugin, `nextpnr` and Verilator in one download
+([Set up your tools](README.md#set-up-your-tools)). Put its `bin/` on `PATH` or set
+`OSS_CAD_SUITE` to it, `pip install cocotb pyrtl numpy matplotlib pytest` and install a
+RISC-V gcc ([RISC-V example](../examples/pypeline/riscv/README.md#copy-and-run)). This works
+the same on a plain Ubuntu virtual machine.
+
+Distribution packages are the last resort: they are old, and the GHDL plugin for Yosys
+is not packaged in every release. Ubuntu 24.04 ships GHDL 4.1 and Yosys 0.33 with
+`yosys-plugin-ghdl`; Ubuntu 26.04 has no `yosys-plugin-ghdl`, so its packaged Yosys
+can't load GHDL. On 24.04, `apt install ghdl yosys yosys-abc yosys-plugin-ghdl` plus the
+Python packages ran the `elab` and `elab_introspect` categories, a selection of `unit`
+tests and the `native_vs_vhdl_sim` `_comb` tests (`nextpnr-ice40`, `nextpnr-ecp5` and
+`verilator` are packaged too, but no test of theirs ran there). Debian's GHDL keeps its
+libraries in `lib/ghdl/<backend>/vhdl` (`ghdl --disp-config`'s `library prefix`), not in
+OSS CAD Suite's `lib/ghdl`; `OPEN_TOOLS.GET_GHDL_PREFIX` finds either for the
+`GHDL_PREFIX` Yosys's GHDL plugin needs.
 
 A `synth_<tool>` / `build_report_<tool>` category needs that tool installed.
 The vendor backends are found by `PATH` first and then a hardcoded fallback path in
 `src/<TOOL>.py`, so a tool that is installed but not on `PATH` still works --
 which also means a tool name in `Test.requires=` (a `shutil.which` check) cannot
 gate these categories, and a missing backend shows up as a failure rather than a
-skip. Yosys, GHDL and nextpnr come from OSS CAD Suite's `bin/` first (the
-`OSS_CAD_SUITE` root, else the default install path in `src/utilities.py`), then
-`PATH`. The runner appends that `bin/` to the `PATH` its tests run with and its
-`Test.requires=` checks search, so tests that call Yosys need no `PATH` setup; a
-tool already on `PATH` keeps priority. A `Test.requires=` entry can instead be a zero-argument function that returns
+skip. Yosys, GHDL and `nextpnr` check an explicit `OSS_CAD_SUITE` environment
+variable first if set, then `PATH` (for `yosys`, preferring an install with working
+GHDL plugin support), then the default `OSS_CAD_SUITE` fallback in
+`src/utilities.py`. The runner keeps `PATH` ahead and only appends that OSS CAD Suite
+`bin/` when searching `Test.requires=`, so a Nix shell or system toolchain on `PATH`
+keeps priority while installs at the default fallback still work without manual
+`PATH` setup. A `Test.requires=` entry can instead be a zero-argument function that returns
 whether the requirement is met; a false one skips the test with the function's name
 and docstring as the reason. The RISC-V firmware tests use one, `common.riscv_gcc`,
 which runs the firmware helper's own gcc search, `/opt/riscv/bin` fallback included.
@@ -2300,7 +2454,7 @@ default timeout (`common.DEFAULT_CATEGORY_TIMEOUT_S`, overridable per `Test` or 
 suite. A summary table reports PASS/FAIL/XFAIL/XPASS/SKIP/TIMEOUT per test, with
 output directories of any failed test printed for inspection (and, for a tool-check
 failure, which tool the log named). `run_test` also sets
-`PIPELINEC_INTERNAL_NO_LATENCY_MEMORY=1`, which keeps each test's sweeps
+`PYPELINEC_INTERNAL_NO_LATENCY_MEMORY=1`, which keeps each test's sweeps
 independent of what an earlier run of the same test remembered in its reused
 output directory or a shared store. Tests of the latency memory set it back to
 `0` (see [Latency memory coverage](#latency-memory-coverage)).

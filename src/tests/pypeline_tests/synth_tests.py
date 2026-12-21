@@ -87,7 +87,7 @@ SYNTH_TEST_FILES = [
     ("float_ops_test.py", INST_DIR, ["--comb"], DM),
     # Every register device kind in the composed map.
     ("mem_map_synth_top.py", INST_DIR, ["--comb"], DM),
-    # The stream map and resolve-timed mailbox with observable device ports.
+    # The stream map and completion-timed mailbox with observable device ports.
     ("mem_map_stream_synth_top.py", INST_DIR, ["--comb"], DM),
     # RV32I execute with a pipeline cut and both boundary registers.
     ("pipelined_unit_synth_top.py", INST_DIR, ["--comb"], DM),
@@ -311,6 +311,14 @@ def get_tests() -> list:
             requires=[riscv_gcc],
         )
     )
+    # The stream map's handshake-registered request and completion-timed mailbox.
+    tests.append(
+        _synth_test(
+            "mem_map_registered_stream_synth_top",
+            [INST_DIR / "mem_map_stream_synth_top.py", "--comb", "-D", "REGISTER_REQUEST=1"],
+            DM,
+        )
+    )
     # The Arty measurement top on the A7-100T's committed cache.
     tests.append(
         _synth_test(
@@ -330,8 +338,8 @@ def get_tests() -> list:
         )
     )
     # Check each multi-cycle core with the capacity program and full memories on the UP5K.
-    # The recorded packed logic exceeds its capacity and placement fails
-    # (docs/cpu_planning.md#configurations-tried).
+    # Both place and route on the default REGFILE_BRAM; a clock below the 12 MHz pin
+    # clock is reported, not failed.
     for core in ("fsm", "staged"):
         tests.append(
             _synth_test(

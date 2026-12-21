@@ -71,8 +71,8 @@ req_if_t = make_stream_interface(uint8_t)
 
 @interface
 class bus_if_t(NamedTuple):
-    wr_req: req_if_t
-    chans: req_if_t[2]
+    wr_req_if: req_if_t
+    chans_if: req_if_t[2]
 
 
 @struct
@@ -83,18 +83,18 @@ class bus_dev_out_t(NamedTuple):
 
 @hw_func
 def bus_dev(bus_if: bus_if_t.fwd_t) -> bus_dev_out_t:
-    # Ready on wr_req while it is valid, on a channel while its data is odd
+    # Ready on wr_req_if while it is valid, on a channel while its data is odd
     total = (
-        bus_if.wr_req.stream.data
-        + bus_if.chans[0].stream.data
-        + bus_if.chans[1].stream.data
+        bus_if.wr_req_if.stream.data
+        + bus_if.chans_if[0].stream.data
+        + bus_if.chans_if[1].stream.data
     )
     return bus_dev_out_t(
         bus_if_t.fb_t(
-            wr_req=req_if_t.fb_t(ready=bus_if.wr_req.stream.valid),
-            chans=[
-                req_if_t.fb_t(ready=bus_if.chans[0].stream.data[0]),
-                req_if_t.fb_t(ready=bus_if.chans[1].stream.data[0]),
+            wr_req_if=req_if_t.fb_t(ready=bus_if.wr_req_if.stream.valid),
+            chans_if=[
+                req_if_t.fb_t(ready=bus_if.chans_if[0].stream.data[0]),
+                req_if_t.fb_t(ready=bus_if.chans_if[1].stream.data[0]),
             ],
         ),
         total,
@@ -145,12 +145,12 @@ def producer():
 
 @MAIN(clk, reset_registers="all")
 def drive_dev():
-    dev.bus_if.wr_req.stream.data = cycle
-    dev.bus_if.wr_req.stream.valid = cycle[1]
-    dev.bus_if.chans[0].stream.data = cycle + 1
-    dev.bus_if.chans[0].stream.valid = 1
-    dev.bus_if.chans[1].stream.data = cycle + 2
-    dev.bus_if.chans[1].stream.valid = 1
+    dev.bus_if.wr_req_if.stream.data = cycle
+    dev.bus_if.wr_req_if.stream.valid = cycle[1]
+    dev.bus_if.chans_if[0].stream.data = cycle + 1
+    dev.bus_if.chans_if[0].stream.valid = 1
+    dev.bus_if.chans_if[1].stream.data = cycle + 2
+    dev.bus_if.chans_if[1].stream.valid = 1
 
 
 @MAIN(clk, reset_registers="all")
@@ -170,16 +170,21 @@ def checker():
         got += 1
     # Write t + 1 to address t for 8 cycles, then read the addresses back
     writing: uint1_t = t < 8
-    mem.p0 = ram.p0_in_t(addr=t & 7, wr_data=t + 1, wr_en=writing, valid=1)
+    mem.rw = ram.rw.in_t(addr=t & 7, wr_data=t + 1, wr_en=writing, valid=1)
     if (t >= 9) & (t <= 16):
-        sim_assert(mem.out.p0.rd_data == t - 8, f"mem: got {mem.out.p0.rd_data} at {t}")
-    sim_assert(dev.bus_if.wr_req.ready == t[1], f"dev: wr_req.ready at {t}")
-    sim_assert(dev.bus_if.chans[0].ready == ~t[0], f"dev: chans[0].ready at {t}")
-    sim_assert(dev.bus_if.chans[1].ready == t[0], f"dev: chans[1].ready at {t}")
+        sim_assert(mem.out.rw.rd_data == t - 8, f"mem: got {mem.out.rw.rd_data} at {t}")
+    sim_assert(dev.bus_if.wr_req_if.ready == t[1], f"dev: wr_req_if.ready at {t}")
+    sim_assert(dev.bus_if.chans_if[0].ready == ~t[0], f"dev: chans_if[0].ready at {t}")
+    sim_assert(dev.bus_if.chans_if[1].ready == t[0], f"dev: chans_if[1].ready at {t}")
     sim_assert(dev.total == t + t + t + 3, f"dev: total {dev.total} at {t}")
     checksum = (
-        adder.out ^ c1.out ^ c2.out ^ piped.out ^ sb.stream_out_if.stream.data
-        ^ mem.out.p0.rd_data ^ dev.total
+        adder.out
+        ^ c1.out
+        ^ c2.out
+        ^ piped.out
+        ^ sb.stream_out_if.stream.data
+        ^ mem.out.rw.rd_data
+        ^ dev.total
     )
     # No debug print on the sim_finish() cycle -- whether a same-cycle VHDL
     # write flushes before std.env.finish kills GHDL is a process-ordering
@@ -189,9 +194,9 @@ def checker():
             f"t={t} sum={adder.out} c1={c1.out} c2={c2.out} piped={piped.out} "
             f"sb_valid={sb.stream_out_if.stream.valid} "
             f"sb_data={sb.stream_out_if.stream.data} "
-            f"sb_ready={sb.stream_in_if.ready} mem={mem.out.p0.rd_data} "
-            f"dev={dev.total} dev_ready={dev.bus_if.wr_req.ready}"
-            f"{dev.bus_if.chans[0].ready}{dev.bus_if.chans[1].ready}",
+            f"sb_ready={sb.stream_in_if.ready} mem={mem.out.rw.rd_data} "
+            f"dev={dev.total} dev_ready={dev.bus_if.wr_req_if.ready}"
+            f"{dev.bus_if.chans_if[0].ready}{dev.bus_if.chans_if[1].ready}",
             debug=True,
         )
     if t == N_CYCLES:

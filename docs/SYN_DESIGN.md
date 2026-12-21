@@ -226,8 +226,10 @@ Each returns a `ParsedTimingReport`: `orig_text` (the tool log) and
 
 To write their project files and constraints, backends call back into a small
 part of `SYN.py`: `SYN_OUTPUT_DIRECTORY`, `TOP_LEVEL_MODULE`,
-`GET_OUTPUT_DIRECTORY`, `GET_VHDL_FILES_TCL_TEXT_AND_TOP` (the file list, in
-the tool's syntax), `GET_CLK_TO_MHZ_AND_CONSTRAINTS_PATH` and
+`GET_OUTPUT_DIRECTORY`, `GET_VHDL_FILES_TCL_TEXT_AND_TOP` (the file list: one
+string of paths separated by spaces, which each backend puts in its tool's syntax,
+so a path holding a space breaks it, [#451](issues_inventory.md#issue-451)),
+`GET_CLK_TO_MHZ_AND_CONSTRAINTS_PATH` and
 `WRITE_CLK_CONSTRAINTS_FILE` (§7). A single-instance run wraps its table in an
 `AUTO_PIPELINE.MultiMainTimingParams`, imported inside the function.
 
@@ -514,7 +516,7 @@ separate one:
 
 - **`cache/delay/`**. The
   directory is keyed by tool, the tool's model identity (PyRTL tech node and
-  flip-flop overhead; DEVICE_MODELS library, corner, `MODEL_VERSION` and
+  flip-flop overhead; DEVICE_MODELS library, corner, `GET_MODEL_VERSION()` and
   synthesis recipe), the planner-weight suffix
   (`GET_PLANNER_DELAY_CACHE_SUFFIX`), the part (except for DEVICE_MODELS, whose
   part only selects the tool), and `pnr` / `syn` (`TOOL_DOES_PNR`). The part's
@@ -529,7 +531,7 @@ separate one:
   (`GET_MUX_CACHE_KEY`), or collapsed to one entry where the tool does not
   distinguish widths (`MUX_DELAY_KEY_BY_WIDTH` overrides that).
 - **`cache/area/`**, DEVICE_MODELS only, keyed by
-  `AREA_MODEL_VERSION` rather than `MODEL_VERSION` so an STA-only change keeps it.
+  `GET_AREA_MODEL_VERSION()` rather than the delay model version, so an STA-only change keeps it.
 
 Only non-user code is disk-cached (`IS_USER_CODE`), plus built-in MUXes of any
 type. `USE_COMBINATIONAL_PLANNER_WEIGHTS` selects whether the planner weighs

@@ -17,10 +17,10 @@ memory = make_stream_auto_pipeline_ram(
     max_latency=9,
 )
 
-write_req_t = memory.p0_req_if_t.fwd_t
-write_resp_t = memory.p0_resp_if_t.fb_t
-read_req_t = memory.p1_req_if_t.fwd_t
-read_resp_t = memory.p1_resp_if_t.fb_t
+write_req_t = memory.w.req_if_t.fwd_t
+write_resp_t = memory.w.resp_if_t.fb_t
+read_req_t = memory.r.req_if_t.fwd_t
+read_resp_t = memory.r.resp_if_t.fb_t
 
 
 # Synchronous reset input, active high: cancels the requests in flight and
@@ -30,9 +30,9 @@ rst: Input[uint1_t] = make_reset()
 
 @MAIN(120.0, reset=rst, reset_registers="all")
 def auto_pipeline_ram(
-    p0_req_if: write_req_t,
-    p0_resp_if: write_resp_t,
-    p1_req_if: read_req_t,
-    p1_resp_if: read_resp_t,
+    w_req_if: write_req_t,
+    w_resp_if: write_resp_t,
+    r_req_if: read_req_t,
+    r_resp_if: read_resp_t,
 ) -> memory.return_t:
-    return memory(p0_req_if, p0_resp_if, p1_req_if, p1_resp_if)
+    return memory(w_req_if, w_resp_if, r_req_if, r_resp_if)

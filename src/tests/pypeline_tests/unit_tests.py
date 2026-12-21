@@ -15,6 +15,9 @@ from common import INST_DIR, Test, main, riscv_gcc
 
 def get_tests() -> list:
     tests = [
+        # Re-parsing live function source keeps strings and locations, and
+        # accepts comments and continuation lines left of an indented def.
+        Test("func_source_test", "unit", [INST_DIR / "func_source_test.py"]),
         # Synthetic ELF placement and invalid input diagnostics need no toolchain.
         Test("riscv_elf_test", "unit", [INST_DIR / "riscv_elf_test.py"]),
         # Check mapped core port shapes and verify C offsets and the header ABI with RV32 GCC.
@@ -744,6 +747,15 @@ def get_tests() -> list:
             name="vivado_version_unit_test",
             category="unit",
             cmd=[INST_DIR / "vivado_version_unit_test.py"],
+        )
+    )
+    # run_all.py's -t / -k selection (repeats, errors) and --list's marking of
+    # tests that would skip for a missing tool. Synthetic Test entries only.
+    tests.append(
+        Test(
+            name="runner_selection_test",
+            category="unit",
+            cmd=[INST_DIR / "runner_selection_test.py"],
         )
     )
     return tests

@@ -97,6 +97,12 @@ def test_stream_auto_pipeline_design_reparses():
     parse_twice_and_compare(os.path.join(INST_DIR, "stream_auto_pipeline_test.py"))
 
 
+def test_ram_ports_reparse():
+    # The RAM and stream factories generate functions and return structs from
+    # roles, including identifiers that have a different VHDL spelling.
+    parse_twice_and_compare(os.path.join(INST_DIR, "self_check_ram_test.py"))
+
+
 def test_module_interface_design_reparses():
     # An @interface declared in the design module, with its .wire_t (a Wire
     # of the interface), interface functions and their plain copies of the
@@ -329,6 +335,7 @@ print("FROZEN OK")
 if __name__ == "__main__":
     test_multi_file_design_reparses()
     test_stream_auto_pipeline_design_reparses()
+    test_ram_ports_reparse()
     test_module_interface_design_reparses()
     test_memory_map_reparses()
     test_fir_design_reparses()

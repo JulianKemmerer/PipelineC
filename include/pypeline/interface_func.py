@@ -41,7 +41,6 @@ import hashlib
 import inspect
 import linecache
 import sys
-import textwrap
 import types
 import warnings as _warnings
 
@@ -54,7 +53,9 @@ from pypeline import (
     collapse_overflow_name,
     encode_param_value,
     hw_func,
+    parse_func_source,
     struct,
+    warn_interface_field_name,
     _describe,
     _EMPTY_CELL,
     _closure_values,
@@ -158,14 +159,19 @@ def _qn(fn):
 
 def _half_of(ann):
     """`(interface, role, n)` for an annotation that is one half of a port --
-    a derived struct, or an array of one. `(None, None, None)` otherwise."""
+    a derived struct, or an array of one. `(None, None, None)` otherwise.
+
+    The role decides, as in `pypeline._interface_half_of`: an interface's
+    `.stream_t` names its interface too (`interface_of`), but it is a plain
+    {data, valid} type with no role, so a `.stream_t` param or return field is
+    a plain value."""
     iface, role = interface_of(ann), interface_role(ann)
-    if iface is not None:
+    if role is not None:
         return iface, role, None
     elem = _array_elem_ctype(ann)
     if elem is not None:
         iface, role = interface_of(elem), interface_role(elem)
-        if iface is not None:
+        if role is not None:
             return iface, role, _array_len(ann)
     return None, None, None
 
@@ -323,8 +329,8 @@ def _func_eval_ns(orig):
 
 
 def _parse(orig):
-    src = textwrap.dedent(inspect.getsource(orig))
-    tree = ast.parse(src)
+    src = inspect.getsource(orig)
+    tree = parse_func_source(src)
     fdef = next((n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)), None)
     if fdef is None:
         raise InterfaceFuncError("could not parse interface function source")
@@ -559,6 +565,10 @@ def make_hw_func_from_interface_func(f):
         t = anns.get(p)
         if is_interface(t):
             in_ports[p] = _Port(p, t, IN)
+            if not p.endswith("_if"):
+                warn_interface_field_name(
+                    f"interface function {_qn(orig)!r}", "parameter", p, 2
+                )
         else:
             plain_params.append(p)
     out_ports, ret_is_bundle = _own_output_ports(anns["return"])
@@ -887,8 +897,8 @@ def make_hw_func_from_interface_func(f):
 
     source = "\n".join(L) + "\n"
 
-    # Short, readable synthetic filename -- embedded verbatim (via PY_TO_LOGIC
-    # ._loc_str) into every instance name inside this generated module, so its
+    # Short, readable synthetic filename -- embedded (via PY_TO_LOGIC._loc_str,
+    # LOGIC.SRC_FILE_NAME_PART) into every instance name inside this generated module, so its
     # length directly bloats every hierarchy path under this interface function.
     modname = (
         f"ifgen_{_orig_mod_last}_{orig.__name__}_if{tag}"
@@ -902,7 +912,14 @@ def make_hw_func_from_interface_func(f):
     mod.__dict__.update(em.ns)
     sys.modules[modname] = mod
     try:
-        exec(compile(source, modfile, "exec"), mod.__dict__)
+        # Its port names are this function's parameters, the fields of its
+        # @interface return and the callees' ports, each linted for '_if'
+        # where the user wrote it: not again under generated names.
+        with _warnings.catch_warnings():
+            _warnings.filterwarnings(
+                "ignore", message=r".*does not end in '_if'", category=UserWarning
+            )
+            exec(compile(source, modfile, "exec"), mod.__dict__)
     except Exception as e:
         raise InterfaceFuncError(
             f"failed to build interface function {_qn(orig)!r}: {e}\n"

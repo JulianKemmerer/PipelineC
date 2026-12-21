@@ -9,9 +9,9 @@ splitting. It has a minimum one-cycle read and a relaxed collision contract;
 see docs/AUTO_PIPELINE_DESIGN.md. The manual factory's semantics follow below.
 
     ram = make_ram(uint32_t, 1024, ports=("w", "r"), read_latency=1)
-    o = ram(ram.p0_in_t(addr=wa, wr_data=wd, wr_en=we, valid=1),
-            ram.p1_in_t(addr=ra, valid=1))
-    o.p1.rd_data    # ram.latency clocks after the request, aligned with o.p1.addr/.valid
+    o = ram(w=ram.w.in_t(addr=wa, wr_data=wd, wr_en=we, valid=1),
+            r=ram.r.in_t(addr=ra, valid=1))
+    o.r.rd_data    # ram.latency clocks after the request, aligned with o.r.addr/.valid
 
 Like `fifo.py`, the hardware is a raw `vhdl()` body with a Python `@sim_model`
 attached. Unlike a FIFO, a plain RAM is a fixed pipeline: every output appears
@@ -50,9 +50,14 @@ values, and the model starts from the very same normalized values.
 
 import copy
 import hashlib
-import pypeline as py
+import keyword
 import operator
+import re
+from collections.abc import Mapping
+from types import SimpleNamespace
 from typing import NamedTuple
+
+import pypeline as py
 
 from pypeline import (
     _array_elem_ctype,
@@ -69,6 +74,7 @@ from pypeline import (
     _sim_cast_deep,
     _sw_leaf_get,
     ctype_name,
+    make_array_t,
     make_uint_t,
     pipeline_latency,
     sim_model,
@@ -262,19 +268,147 @@ class RamConfig:
             raise ValueError(f"{func_name}: size must be a positive int, got {size!r}")
         if isinstance(ports, str):
             ports = (ports,)
-        try:
-            ports = tuple(ports)
-        except TypeError:
-            raise TypeError(
-                f"{func_name}: ports must be a sequence of {RAM_PORT_KINDS}, got {ports!r}"
-            ) from None
-        if not ports:
-            raise ValueError(f"{func_name}: ports must name at least one port")
-        for kind in ports:
-            if kind not in RAM_PORT_KINDS:
+        if isinstance(ports, Mapping):
+            declarations = tuple(ports.items())
+            physical_kinds = tuple(kind for _, kind in declarations)
+            if not declarations:
+                raise ValueError(f"{func_name}: ports must name at least one port")
+            groups = []
+            physical_ports = []
+            for name, kind in declarations:
+                if (
+                    not isinstance(name, str)
+                    or not name.isidentifier()
+                    or name.startswith("_")
+                    or keyword.iskeyword(name)
+                ):
+                    raise ValueError(f"{func_name}: invalid RAM port name {name!r}")
+                if kind not in RAM_PORT_KINDS:
+                    raise ValueError(
+                        f"{func_name}: each port kind must be one of {RAM_PORT_KINDS}, got {kind!r}"
+                    )
+                groups.append((name, kind, 1, (len(physical_ports),)))
+                physical_ports.append((len(groups) - 1, 0))
+        else:
+            try:
+                kinds = tuple(ports)
+            except TypeError:
+                raise TypeError(
+                    f"{func_name}: ports must be a sequence or name-to-kind mapping, got {ports!r}"
+                ) from None
+            if not kinds:
+                raise ValueError(f"{func_name}: ports must name at least one port")
+            groups = []
+            group_by_kind = {}
+            physical_ports = []
+            physical_kinds = kinds
+            for kind in kinds:
+                if kind not in RAM_PORT_KINDS:
+                    raise ValueError(
+                        f"{func_name}: each port must be one of {RAM_PORT_KINDS}, got {kind!r}"
+                    )
+                if kind not in group_by_kind:
+                    group_by_kind[kind] = len(groups)
+                    groups.append([kind, kind, 0, []])
+                group_index = group_by_kind[kind]
+                lane = groups[group_index][2]
+                groups[group_index][2] += 1
+                groups[group_index][3].append(len(physical_ports))
+                physical_ports.append((group_index, lane))
+            groups = [
+                (name, kind, count, tuple(indices))
+                for name, kind, count, indices in groups
+            ]
+
+        reserved_names = {
+            "elem_t",
+            "size",
+            "addr_t",
+            "ports",
+            "port_names",
+            "port_kinds",
+            "port_counts",
+            "port_indices",
+            "logical_ports",
+            "physical_ports",
+            "read_after_write_gap",
+            "min_response_latency",
+            "fifo_depth",
+            "read_latency",
+            "in_regs",
+            "out_regs",
+            "latency",
+            "byte_write_enables",
+            "we_t",
+            "in_ts",
+            "out_ts",
+            "out_t",
+            "return_t",
+            "plan",
+            "core",
+            "req_ts",
+            "resp_ts",
+            "req_if_ts",
+            "resp_if_ts",
+            "vhdl",
+            "VHDL_TEXT",
+        }
+        seen_vhdl_names = {}
+        for name, _, _, _ in groups:
+            if name in reserved_names:
                 raise ValueError(
-                    f"{func_name}: each port must be one of {RAM_PORT_KINDS}, got {kind!r}"
+                    f"{func_name}: RAM port name {name!r} conflicts with factory metadata"
                 )
+            safe_vhdl_name = py.sanitize_vhdl_name(name)
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", safe_vhdl_name):
+                raise ValueError(
+                    f"{func_name}: RAM port name {name!r} cannot form a VHDL identifier"
+                )
+            safe_name = safe_vhdl_name.casefold()
+            # Raw VHDL has an entity port for each role. A port must not
+            # hide the clock, return value, RAM storage, internal signals or
+            # the predefined VHDL names the architecture uses, and a loop
+            # parameter (age) must not hide a port read inside the loop.
+            if safe_name in {
+                "clk",
+                "clock_enable",
+                "return_output",
+                "ram_size",
+                "ram_mem",
+                "ram_mem_t",
+                "auto_pipeline_ram_mem_t",
+                "ram_style",
+                "no_rw_check",
+                "history_t",
+                "unsigned",
+                "signed",
+                "std_logic",
+                "std_logic_vector",
+                "to_integer",
+                "to_unsigned",
+                "rising_edge",
+                "integer",
+                "boolean",
+                "true",
+                "string",
+                "failure",
+                "age",
+            } or re.fullmatch(
+                r"ram_p[0-9]+_(?:b[0-9]+|rd[0-9]+|wd|a|en|adv)"
+                r"|auto_pipeline_ram_mem_b[0-9]+|history_p[0-9]+"
+                r"|(?:rq|rd)_p[0-9]+_(?:d[0-9]+_n[0-9]+(?:_memory)?|out[0-9]+)(?:_v)?",
+                safe_name,
+            ):
+                raise ValueError(
+                    f"{func_name}: RAM port name {name!r} conflicts with RAM hardware"
+                )
+            previous = seen_vhdl_names.get(safe_name)
+            if previous is not None:
+                raise ValueError(
+                    f"{func_name}: RAM port names {previous!r} and {name!r} collide in VHDL"
+                )
+            seen_vhdl_names[safe_name] = name
+        ports = physical_kinds
         if isinstance(read_latency, bool) or read_latency not in (0, 1):
             raise ValueError(
                 f"{func_name}: read_latency must be 0 (combinational read) or 1 "
@@ -290,6 +424,12 @@ class RamConfig:
         self.elem_t = elem_t
         self.size = size
         self.ports = ports
+        self.logical_ports = tuple(groups)
+        self.port_names = tuple(name for name, _, _, _ in groups)
+        self.port_kinds = tuple(kind for _, kind, _, _ in groups)
+        self.port_counts = tuple(count for _, _, count, _ in groups)
+        self.port_indices = tuple(indices for _, _, _, indices in groups)
+        self.physical_ports = tuple(physical_ports)
         self.read_latency = read_latency
         self.in_regs = in_regs
         self.out_regs = out_regs
@@ -324,7 +464,10 @@ class RamConfig:
             _type_label(elem_t),
             self.width,
             size,
-            ports,
+            tuple(
+                (name, kind, count, indices) for name, kind, count, indices in groups
+            ),
+            tuple(physical_ports),
             read_latency,
             in_regs,
             out_regs,
@@ -333,6 +476,18 @@ class RamConfig:
         )
         self.key = repr(key)
         self.digest = hashlib.sha256(self.key.encode()).hexdigest()[:12]
+        physical_key = (
+            _type_label(elem_t),
+            self.width,
+            size,
+            ports,
+            read_latency,
+            in_regs,
+            out_regs,
+            byte_write_enables,
+            tuple(sorted(self.init_bits.items())),
+        )
+        self.physical_key = repr(physical_key)
         # What a generated function's name description shows for `init`: the
         # contents' digest, never the contents (see make_ram).
         self.init_desc = (
@@ -340,8 +495,12 @@ class RamConfig:
             if self.init_bits
             else None
         )
+        port_fragment = "_".join(
+            f"{py.sanitize_vhdl_name(name)}_{kind}{count if count > 1 else ''}"
+            for name, kind, count, _ in groups
+        )
         self.name_fragment = (
-            f"{_mangle_type(_type_label(elem_t))}_{size}_{'_'.join(ports)}"
+            f"{_mangle_type(_type_label(elem_t))}_{size}_{port_fragment}"
             f"_rl{read_latency}_in{in_regs}_out{out_regs}"
             + ("_bwe" if byte_write_enables else "")
         )
@@ -393,7 +552,7 @@ class RamConfig:
 
     def describe(self):
         return (
-            f"{_type_label(self.elem_t)} x {self.size}, ports={self.ports}, "
+            f"{_type_label(self.elem_t)} x {self.size}, ports={self.logical_ports}, "
             f"read_latency={self.read_latency}, in_regs={self.in_regs}, "
             f"out_regs={self.out_regs}, latency={self.latency}"
             + (", byte_write_enables" if self.byte_write_enables else "")
@@ -413,7 +572,7 @@ def ram_port_payload_fields(cfg, kind):
     return req, resp
 
 
-def ram_make_struct(name, fields):
+def make_ram_struct(name, fields):
     """An @struct built from a field list (the RAM's field sets depend on the
     port kinds, so they cannot be written as class bodies)."""
     return struct(NamedTuple(name, fields))
@@ -435,13 +594,25 @@ def ram_exec_globals(ns, *types):
 
 
 class _PortLayout:
-    """One port's bundle bit layout and VHDL names.
+    """One physical lane's bundle layout and named VHDL references.
 
     Bundle (LSB first): addr | wr_data | wr_en bit(s) | valid. Read-only ports
-    have no wr_data/wr_en bits."""
+    have no wr_data/wr_en bits.
+    """
 
     def __init__(self, cfg, i, kind, handshake):
         self.i = i
+        self.kind = kind
+        group, lane = cfg.physical_ports[i]
+        name = cfg.port_names[group]
+        index = f"({lane})" if cfg.port_counts[group] > 1 else ""
+
+        # Match the elaborator's spelling of the complete argument or field.
+        # For example, report becomes report_v but report_req stays report_req.
+        def ref(suffix=""):
+            return py.sanitize_vhdl_name(name + suffix) + index
+
+        self.ref = ref()
         self.writable = kind != "r"
         self.readable = kind != "w"
         aw = cfg.addr_width
@@ -455,15 +626,20 @@ class _PortLayout:
         self.bw = self.valid_bit + 1
         self.sig = f"ram_p{i}"
         if handshake:
-            self.in_valid = f"p{i}_req.valid"
-            self.in_prefix = f"p{i}_req.data."
-            self.out_prefix = f"return_output.p{i}_resp.data."
-            self.out_valid = f"return_output.p{i}_resp.valid"
+            req_ref = ref("_req")
+            ready_ref = ref("_resp_ready")
+            response = ref("_resp")
+            self.in_valid = f"{req_ref}.valid"
+            self.in_prefix = f"{req_ref}.data."
+            self.resp_ready = f"{ready_ref}(0)"
+            self.out_prefix = f"return_output.{response}.data."
+            self.out_valid = f"return_output.{response}.valid"
+            self.req_ready = f"return_output.{ref('_req_ready')}(0)"
         else:
-            self.in_valid = f"p{i}.valid"
-            self.in_prefix = f"p{i}."
-            self.out_prefix = f"return_output.p{i}."
-            self.out_valid = f"return_output.p{i}.valid"
+            self.in_valid = f"{self.ref}.valid"
+            self.in_prefix = f"{self.ref}."
+            self.out_prefix = f"return_output.{self.ref}."
+            self.out_valid = f"return_output.{self.ref}.valid"
 
     def b(self, stage):
         return f"{self.sig}_b{stage}"
@@ -483,8 +659,8 @@ def _vhdl_init_aggregate(cfg):
 
 def ram_vhdl_text(cfg, handshake):
     """The raw VHDL architecture body (declarations, begin, statements) for a
-    RAM whose ports are `p{i}` (make_ram) or `p{i}_req`/`p{i}_resp_ready`
-    (make_stream_ram's handshake core)."""
+    RAM whose ports use logical names, or `{name}_req`/`{name}_resp_ready`
+    for make_stream_ram's handshake core."""
     L, R = cfg.latency, cfg.in_regs
     layouts = [_PortLayout(cfg, i, kind, handshake) for i, kind in enumerate(cfg.ports)]
     aw = cfg.addr_width
@@ -554,11 +730,11 @@ def ram_vhdl_text(cfg, handshake):
         # unaccepted response).
         if handshake:
             if L > 0:
-                s(f"{p.sig}_adv <= p{i}_resp_ready(0) or not {p.b(L)}({p.valid_bit});")
+                s(f"{p.sig}_adv <= {p.resp_ready} or not {p.b(L)}({p.valid_bit});")
             else:
-                s(f"{p.sig}_adv <= p{i}_resp_ready(0);")
+                s(f"{p.sig}_adv <= {p.resp_ready};")
             s(f"{p.sig}_en <= CLOCK_ENABLE(0) and {p.sig}_adv;")
-            s(f"return_output.p{i}_req_ready(0) <= {p.sig}_adv;")
+            s(f"{p.req_ready} <= {p.sig}_adv;")
         else:
             s(f"{p.sig}_en <= CLOCK_ENABLE(0);")
 
@@ -646,20 +822,58 @@ def ram_vhdl_text(cfg, handshake):
 
 
 def _bind_args(names, args, kwargs):
-    if not kwargs and len(args) == len(names):
-        return args
+    if len(args) > len(names):
+        raise TypeError(
+            f"RAM model: expected at most {len(names)} arguments, got {len(args)}"
+        )
     values = list(args) + [_MISSING] * (len(names) - len(args))
-    for k, v in kwargs.items():
-        values[names.index(k)] = v
-    if _MISSING in values:
-        raise TypeError(f"RAM model: missing argument(s) for {names}")
+    for name, value in kwargs.items():
+        if name not in names:
+            raise TypeError(f"RAM model: unexpected argument {name!r}")
+        index = names.index(name)
+        if values[index] is not _MISSING:
+            raise TypeError(f"RAM model: multiple values for argument {name!r}")
+        values[index] = value
+    missing = [name for name, value in zip(names, values) if value is _MISSING]
+    if missing:
+        raise TypeError(f"RAM model: missing argument(s) {missing}")
     return values
+
+
+def _expand_port_lanes(cfg, values):
+    """Expand one logical argument per group into physical declaration order."""
+    lanes = [None] * len(cfg.ports)
+    for group, (name, _, count, indices) in enumerate(cfg.logical_ports):
+        value = values[group]
+        if count == 1:
+            items = (value,)
+        else:
+            try:
+                items = tuple(value)
+            except TypeError:
+                raise TypeError(
+                    f"RAM model: port {name!r} needs an array of {count} lanes"
+                ) from None
+            if len(items) != count:
+                raise ValueError(
+                    f"RAM model: port {name!r} needs exactly {count} lanes, got {len(items)}"
+                )
+        for physical_index, item in zip(indices, items):
+            lanes[physical_index] = item
+    return lanes
 
 
 _MISSING = object()
 
 
-def ram_model_class(cfg, handshake, port_out_types, out_t, resp_stream_types=None):
+def make_ram_model_class(
+    cfg,
+    handshake,
+    port_out_types,
+    out_t,
+    resp_payload_types=None,
+    resp_stream_types=None,
+):
     """The @sim_model class for one RAM configuration: cycle-exact against
     ram_vhdl_text(cfg, handshake).
 
@@ -689,11 +903,13 @@ def ram_model_class(cfg, handshake, port_out_types, out_t, resp_stream_types=Non
     empty = ((0, 0, zero_elem, zero_we), zero_elem)
     if handshake:
         names = [
-            n for i in range(len(kinds)) for n in (f"p{i}_req", f"p{i}_resp_ready")
+            n
+            for port_name in cfg.port_names
+            for n in (f"{port_name}_req", f"{port_name}_resp_ready")
         ]
-        payload_types = [t.__annotations__["data"] for t in resp_stream_types]
+        payload_types = resp_payload_types
     else:
-        names = [f"p{i}" for i in range(len(kinds))]
+        names = list(cfg.port_names)
 
     def own(value):
         return copy.deepcopy(value) if compound else value
@@ -733,10 +949,22 @@ def ram_model_class(cfg, handshake, port_out_types, out_t, resp_stream_types=Non
             new.stages = [list(stage) for stage in self.stages]
             return new
 
-        def __call__(self, *args, **kwargs):
+        def __call__(self, /, *args, **kwargs):
             args = _bind_args(names, args, kwargs)
+            if handshake:
+                logical_requests = args[::2]
+                logical_ready = args[1::2]
+                physical_requests = _expand_port_lanes(cfg, logical_requests)
+                physical_ready = _expand_port_lanes(cfg, logical_ready)
+                args = [
+                    value
+                    for pair in zip(physical_requests, physical_ready)
+                    for value in pair
+                ]
+            else:
+                args = _expand_port_lanes(cfg, args)
             mem = self.mem
-            out_fields = {}
+            lane_results = [None] * len(kinds)
             for i, kind in enumerate(kinds):
                 writable = kind != "r"
                 readable = kind != "w"
@@ -804,13 +1032,27 @@ def ram_model_class(cfg, handshake, port_out_types, out_t, resp_stream_types=Non
                     fields["rd_data"] = own(rd)
                 if handshake:
                     payload = payload_types[i](**fields)
-                    out_fields[f"p{i}_resp"] = resp_stream_types[i](
-                        data=payload, valid=out[0]
+                    lane_results[i] = (
+                        resp_stream_types[i](data=payload, valid=out[0]),
+                        advance,
                     )
-                    out_fields[f"p{i}_req_ready"] = advance
                 else:
                     fields["valid"] = out[0]
-                    out_fields[f"p{i}"] = port_out_types[i](**fields)
+                    lane_results[i] = port_out_types[i](**fields)
+            out_fields = {}
+            for group, (name, _, count, indices) in enumerate(cfg.logical_ports):
+                if handshake:
+                    responses = [lane_results[index][0] for index in indices]
+                    ready_values = [lane_results[index][1] for index in indices]
+                    out_fields[f"{name}_resp"] = (
+                        responses if count > 1 else responses[0]
+                    )
+                    out_fields[f"{name}_req_ready"] = (
+                        ready_values if count > 1 else ready_values[0]
+                    )
+                else:
+                    results = [lane_results[index] for index in indices]
+                    out_fields[name] = results if count > 1 else results[0]
             return out_t(**out_fields)
 
     RamModel.__qualname__ = RamModel.__name__ = (
@@ -834,11 +1076,18 @@ def make_ram(
     init=None,
     byte_write_enables: bool = False,
 ):
-    """A RAM of `size` elements of `elem_t`, with one port per entry of `ports`.
+    """A RAM of `size` elements of `elem_t`, with one port per logical group.
 
     Returns ram, with its complete return type at ram.return_t:
-        ram(p0: ram.p0_in_t, p1: ram.p1_in_t, ...) -> ram_out_t
-        ram_out_t fields: .p0 (ram.p0_out_t), .p1 (ram.p1_out_t), ...
+        ram(w: ram.w.in_t, r: ram.r.in_t) -> ram_out_t
+        ram_out_t fields: .w (ram.w.out_t), .r (ram.r.out_t)
+
+    `ports` may be a name-to-kind mapping for distinct roles, even when kinds
+    repeat, or a sequence of kinds. A sequence groups repeated kinds into
+    arrays: `ports=("r", "r", "w")` takes `r: ram.r.in_t[2]` and
+    `w: ram.w.in_t`, and returns `.r[0]`, `.r[1]`, and `.w`. The lane order
+    within each array follows that kind's order in the sequence. Physical
+    declaration order remains the sequence order.
 
     Port kinds and their structs:
         "rw"  in: addr, wr_data, wr_en, valid    out: addr, wr_data, wr_en, valid, rd_data
@@ -860,9 +1109,10 @@ def make_ram(
     `byte_write_enables=True` makes wr_en a uint1_t[N // 8] for a uintN_t/intN_t
     elem_t. A RAM with only "r" ports and an init is a ROM.
 
-    attrs: .elem_t .size .addr_t .ports .read_latency .in_regs .out_regs
+    attrs: .elem_t .size .addr_t .ports .port_names .port_kinds .port_counts
+           .logical_ports .physical_ports .read_latency .in_regs .out_regs
            .latency .byte_write_enables .we_t .in_ts .out_ts .out_t
-           .p{i}_in_t .p{i}_out_t
+           .<port_name>.in_t .<port_name>.out_t .<port_name>.kind .<port_name>.count
     """
     cfg = RamConfig(
         "make_ram",
@@ -879,24 +1129,41 @@ def make_ram(
     if cached is not None:
         return cached
 
+    input_types_by_kind = {}
+    output_types_by_kind = {}
     in_ts, out_ts = [], []
     for kind in cfg.ports:
-        req_fields, resp_fields = ram_port_payload_fields(cfg, kind)
-        in_ts.append(
-            ram_make_struct(f"ram_{kind}_in_t", req_fields + [("valid", uint1_t)])
+        if kind not in input_types_by_kind:
+            req_fields, resp_fields = ram_port_payload_fields(cfg, kind)
+            input_types_by_kind[kind] = make_ram_struct(
+                f"ram_{kind}_in_t", req_fields + [("valid", uint1_t)]
+            )
+            out_fields = [f for f in resp_fields if f[0] != "rd_data"] + [
+                ("valid", uint1_t)
+            ]
+            if kind != "w":
+                out_fields.append(("rd_data", cfg.elem_t))
+            output_types_by_kind[kind] = make_ram_struct(
+                f"ram_{kind}_out_t", out_fields
+            )
+        in_ts.append(input_types_by_kind[kind])
+        out_ts.append(output_types_by_kind[kind])
+    logical_in_ts = [
+        make_array_t(in_ts[indices[0]], count) if count > 1 else in_ts[indices[0]]
+        for count, indices in zip(cfg.port_counts, cfg.port_indices)
+    ]
+    logical_out_fields = []
+    for name, _, count, indices in cfg.logical_ports:
+        item_t = out_ts[indices[0]]
+        logical_out_fields.append(
+            (name, make_array_t(item_t, count) if count > 1 else item_t)
         )
-        out_fields = [f for f in resp_fields if f[0] != "rd_data"] + [
-            ("valid", uint1_t)
-        ]
-        if kind != "w":
-            out_fields.append(("rd_data", cfg.elem_t))
-        out_ts.append(ram_make_struct(f"ram_{kind}_out_t", out_fields))
-    ram_out_t = ram_make_struct(
-        "ram_out_t", [(f"p{i}", t) for i, t in enumerate(out_ts)]
-    )
+    ram_out_t = make_ram_struct("ram_out_t", logical_out_fields)
 
     func_name = _finalize_hw_name(f"ram_{cfg.name_fragment}_h{cfg.digest}")
-    params = ", ".join(f"p{i}: P{i}_IN_T" for i in range(len(cfg.ports)))
+    params = ", ".join(
+        f"{port_name}: P{i}_IN_T" for i, port_name in enumerate(cfg.port_names)
+    )
     src = (
         f"@pipeline_latency({cfg.latency})\n"
         f"def {func_name}({params}) -> RAM_OUT_T:\n"
@@ -908,20 +1175,26 @@ def make_ram(
         "RAM_OUT_T": ram_out_t,
         "VHDL_TEXT": ram_vhdl_text(cfg, handshake=False),
     }
-    for i, t in enumerate(in_ts):
+    for i, t in enumerate(logical_in_ts):
         ns[f"P{i}_IN_T"] = t
-    ram_exec_globals(ns, cfg.elem_t, ram_out_t, *in_ts)
+    ram_exec_globals(ns, cfg.elem_t, ram_out_t, *in_ts, *logical_in_ts)
     # _exec_generated_func describes the generated entity from THIS frame's
     # arguments; name it after the contents' digest, never the contents (a
     # 64K-entry list, or a numpy array whose repr truncates).
     init = cfg.init_desc  # noqa: F841
     ram = _exec_generated_func(func_name, src, ns, folder=RAM_GENERATED_FOLDER)
-    sim_model(ram)(ram_model_class(cfg, False, out_ts, ram_out_t))
+    sim_model(ram)(make_ram_model_class(cfg, False, out_ts, ram_out_t))
 
     ram.elem_t = cfg.elem_t
     ram.size = cfg.size
     ram.addr_t = cfg.addr_t
     ram.ports = cfg.ports
+    ram.port_names = cfg.port_names
+    ram.port_kinds = cfg.port_kinds
+    ram.port_counts = cfg.port_counts
+    ram.port_indices = cfg.port_indices
+    ram.physical_ports = cfg.physical_ports
+    ram.logical_ports = cfg.logical_ports
     ram.read_latency = cfg.read_latency
     ram.in_regs = cfg.in_regs
     ram.out_regs = cfg.out_regs
@@ -931,9 +1204,17 @@ def make_ram(
     ram.in_ts = tuple(in_ts)
     ram.out_ts = tuple(out_ts)
     ram.out_t = ram_out_t
-    for i in range(len(cfg.ports)):
-        setattr(ram, f"p{i}_in_t", in_ts[i])
-        setattr(ram, f"p{i}_out_t", out_ts[i])
+    for name, kind, count, indices in cfg.logical_ports:
+        setattr(
+            ram,
+            name,
+            SimpleNamespace(
+                in_t=in_ts[indices[0]],
+                out_t=out_ts[indices[0]],
+                kind=kind,
+                count=count,
+            ),
+        )
     _RAM_CACHE[cfg.key] = ram
     return ram
 
@@ -1157,15 +1438,15 @@ def _auto_pipeline_ram_vhdl(cfg, plan):
     s("begin\n  if rising_edge(clk) then\n    if CLOCK_ENABLE(0) = '1' then")
 
     def address(p):
-        return f"(to_integer(unsigned(p{p.i}.addr)) mod {cfg.size})"
+        return f"(to_integer(unsigned({p.ref}.addr)) mod {cfg.size})"
 
     def enabled(p):
         mask = f"unsigned({p.b(0)}({p.we_lo+cfg.we_bits-1} downto {p.we_lo}))"
-        return f"(p{p.i}.valid(0) = '1' and {mask} /= 0)"
+        return f"({p.in_valid}(0) = '1' and {mask} /= 0)"
 
     for p in layouts:
         if p.readable:
-            condition = f"p{p.i}.valid(0) = '1'"
+            condition = f"{p.in_valid}(0) = '1'"
             if p.writable:
                 condition += f" and not {enabled(p)}"
             s(f"      if {condition} then")
@@ -1207,9 +1488,9 @@ def _auto_pipeline_ram_vhdl(cfg, plan):
     return "\n".join(decl) + "\nbegin\n" + "\n".join(body) + "\n"
 
 
-def _auto_pipeline_ram_model(cfg, plan, out_ts, out_t):
+def _make_auto_pipeline_ram_model(cfg, plan, out_ts, out_t):
     # Equal-depth bank paths are equivalent to this shared logical memory.
-    base = ram_model_class(cfg, False, out_ts, out_t)
+    base = make_ram_model_class(cfg, False, out_ts, out_t)
 
     class AutoPipelineRamModel(base):
         def __init__(self):
@@ -1226,10 +1507,11 @@ def _auto_pipeline_ram_model(cfg, plan, out_ts, out_t):
             super().on_reset()
             self.recent_writes = []
 
-        def __call__(self, *args, **kwargs):
-            args = _bind_args([f"p{i}" for i in range(len(cfg.ports))], args, kwargs)
+        def __call__(self, /, *args, **kwargs):
+            args = _bind_args(cfg.port_names, args, kwargs)
+            physical_args = _expand_port_lanes(cfg, args)
             writes, reads = [], []
-            for i, (x, kind) in enumerate(zip(args, cfg.ports)):
+            for i, (x, kind) in enumerate(zip(physical_args, cfg.ports)):
                 if not int(x.valid):
                     continue
                 addr = int(x.addr) % cfg.size
@@ -1297,8 +1579,8 @@ def make_auto_pipeline_ram(
         "make_auto_pipeline_ram", elem_t, size, ports, 1, 0, 0, init, byte_write_enables
     )
     AUTO_PIPELINE.RAM_VALIDATE_PORTS(cfg.ports)
-    key = hashlib.sha256(
-        repr((cfg.key, latency, start_latency, max_latency)).encode()
+    plan_key = hashlib.sha256(
+        repr((cfg.physical_key, latency, start_latency, max_latency)).encode()
     ).hexdigest()
     options = dict(
         size=size,
@@ -1309,7 +1591,7 @@ def make_auto_pipeline_ram(
         start_latency=start_latency,
         max_latency=max_latency,
     )
-    plan = py.AUTO_PIPELINE_RAM_PLAN_CACHE().get(key)
+    plan = py.AUTO_PIPELINE_RAM_PLAN_CACHE().get(plan_key)
     from_cache = plan is not None
     if plan is None and py.BUILT_HARDWARE_SOURCE() is not None:
         raise py.BuiltHardwareError(
@@ -1325,27 +1607,46 @@ def make_auto_pipeline_ram(
             **native_options,
             target=getattr(py, "_auto_pipeline_ram_native_target", None) or "ecp5",
         )[0]
-    py.__dict__.setdefault("_auto_pipeline_ram_served", {})[key] = dict(
+    py.__dict__.setdefault("_auto_pipeline_ram_served", {})[plan_key] = dict(
         options=options, plan=plan, from_cache=from_cache
     )
     cfg.in_regs = plan.write_stage
     cfg.out_regs = plan.output_regs + plan.response_levels
     cfg.latency = plan.latency
+    input_types_by_kind = {}
+    output_types_by_kind = {}
     in_ts, out_ts = [], []
     for kind in cfg.ports:
-        req, resp = ram_port_payload_fields(cfg, kind)
-        in_ts.append(ram_make_struct(f"ram_{kind}_in_t", req + [("valid", py.uint1_t)]))
-        out_ts.append(
-            ram_make_struct(
-                f"ram_{kind}_out_t",
-                [f for f in resp if f[0] != "rd_data"]
-                + [("valid", py.uint1_t)]
-                + ([("rd_data", elem_t)] if kind != "w" else []),
+        if kind not in input_types_by_kind:
+            req, resp = ram_port_payload_fields(cfg, kind)
+            input_types_by_kind[kind] = make_ram_struct(
+                f"ram_{kind}_in_t", req + [("valid", py.uint1_t)]
             )
+            output_fields = [f for f in resp if f[0] != "rd_data"] + [
+                ("valid", py.uint1_t)
+            ]
+            if kind != "w":
+                output_fields.append(("rd_data", elem_t))
+            output_types_by_kind[kind] = make_ram_struct(
+                f"ram_{kind}_out_t", output_fields
+            )
+        in_ts.append(input_types_by_kind[kind])
+        out_ts.append(output_types_by_kind[kind])
+    logical_in_ts = [
+        make_array_t(in_ts[indices[0]], count) if count > 1 else in_ts[indices[0]]
+        for count, indices in zip(cfg.port_counts, cfg.port_indices)
+    ]
+    out_fields = []
+    for port_name, _, count, indices in cfg.logical_ports:
+        item_t = out_ts[indices[0]]
+        out_fields.append(
+            (port_name, make_array_t(item_t, count) if count > 1 else item_t)
         )
-    out_t = ram_make_struct("ram_out_t", [(f"p{i}", t) for i, t in enumerate(out_ts)])
-    name = f"auto_pipeline_ram_h{key[:12]}_p{plan.fingerprint}"
-    params = ", ".join(f"p{i}: P{i}_IN_T" for i in range(len(in_ts)))
+    out_t = make_ram_struct("ram_out_t", out_fields)
+    name = f"auto_pipeline_ram_h{cfg.digest}_p{plan.fingerprint}"
+    params = ", ".join(
+        f"{port_name}: P{i}_IN_T" for i, port_name in enumerate(cfg.port_names)
+    )
     source = (
         f"@pipeline_latency({plan.latency})\ndef {name}({params}) -> OUT_T:\n"
         f'    vhdl(VHDL_TEXT, reset="sync")\n'
@@ -1356,8 +1657,8 @@ def make_auto_pipeline_ram(
         OUT_T=out_t,
         VHDL_TEXT=_auto_pipeline_ram_vhdl(cfg, plan),
     )
-    ns.update({f"P{i}_IN_T": t for i, t in enumerate(in_ts)})
-    ram_exec_globals(ns, elem_t, out_t, *in_ts)
+    ns.update({f"P{i}_IN_T": t for i, t in enumerate(logical_in_ts)})
+    ram_exec_globals(ns, elem_t, out_t, *in_ts, *logical_in_ts)
     init = cfg.init_desc
     ram = py._exec_generated_func(name, source, ns, folder=RAM_GENERATED_FOLDER)
     info = py._replace_name_info(
@@ -1365,8 +1666,10 @@ def make_auto_pipeline_ram(
         params=(("implementation", plan.fingerprint),) + ram._pypeline_name_info.params,
     )
     ram._pypeline_name_info = py._inspect.unwrap(ram)._pypeline_name_info = info
-    py.sim_model(ram)(_auto_pipeline_ram_model(cfg, plan, out_ts, out_t))
-    ram._auto_pipeline_ram = dict(key=key, plan=plan, options=options)
+    py.sim_model(ram)(_make_auto_pipeline_ram_model(cfg, plan, out_ts, out_t))
+    ram._auto_pipeline_ram = dict(
+        key=plan_key, config_key=cfg.digest, plan=plan, options=options
+    )
     for attr in (
         "elem_t",
         "size",
@@ -1380,10 +1683,24 @@ def make_auto_pipeline_ram(
         "we_t",
     ):
         setattr(ram, attr, getattr(cfg, attr))
+    ram.port_names = cfg.port_names
+    ram.port_kinds = cfg.port_kinds
+    ram.port_counts = cfg.port_counts
+    ram.port_indices = cfg.port_indices
+    ram.physical_ports = cfg.physical_ports
+    ram.logical_ports = cfg.logical_ports
     ram.read_after_write_gap = plan.read_after_write_gap
     ram.plan = plan
     ram.in_ts, ram.out_ts, ram.out_t = tuple(in_ts), tuple(out_ts), out_t
-    for i, (in_t, port_out_t) in enumerate(zip(in_ts, out_ts)):
-        setattr(ram, f"p{i}_in_t", in_t)
-        setattr(ram, f"p{i}_out_t", port_out_t)
+    for port_name, kind, count, indices in cfg.logical_ports:
+        setattr(
+            ram,
+            port_name,
+            SimpleNamespace(
+                in_t=in_ts[indices[0]],
+                out_t=out_ts[indices[0]],
+                kind=kind,
+                count=count,
+            ),
+        )
     return ram

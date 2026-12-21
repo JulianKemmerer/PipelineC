@@ -22,8 +22,9 @@ very wide accumulators.
 from pypeline import (
     NamedTuple,
     Reg,
-    _auto_pipeline_with_io_regs,
+    hs_xfer,
     hw_func,
+    make_auto_pipeline_with_io_regs,
     struct,
     uint1_t,
 )
@@ -150,7 +151,7 @@ def make_moving_avg(
             sp_in.valid = stream_in_if.stream.valid
             sp_o = sp_func(sp_func.in_if_t.fwd_t(sp_in), stream_out_if)
 
-            accepted: uint1_t = stream_in_if.stream.valid & sp_o.stream_in_if.ready
+            accepted: uint1_t = hs_xfer(stream_in_if, sp_o.stream_in_if)
             if accepted:
                 shifted: data_val_t[n]
                 shifted[0] = stream_in_if.stream.data.val
@@ -179,7 +180,7 @@ def make_moving_avg(
             rv.valid = x.valid
             return rv
 
-        moving_avg_core_ap = _auto_pipeline_with_io_regs(
+        moving_avg_core_ap = make_auto_pipeline_with_io_regs(
             moving_avg_core_stream,
             has_input_reg=True,
             has_output_reg=True,

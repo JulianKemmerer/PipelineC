@@ -34,7 +34,7 @@ sys.path.insert(
 
 from typing import NamedTuple
 
-from pypeline import MAIN, Feedback, Reg, final, hw_func, struct, uint1_t, uint8_t, Input, make_reset
+from pypeline import MAIN, Feedback, Reg, final, hs_xfer, hw_func, struct, uint1_t, uint8_t, Input, make_reset
 
 from stream import stream_bottleneck
 from stream import stream_perf_probe as probe
@@ -87,7 +87,7 @@ def consumer(word: stream_if_t.stream_t, period: uint8_t) -> consumer_t:
     o: consumer_t
     o.ready = cooldown == 0
     o.taken = taken
-    if word.valid & o.ready:
+    if hs_xfer(word, o.ready):
         cooldown = period - 1
         taken = taken + 1
     elif cooldown != 0:

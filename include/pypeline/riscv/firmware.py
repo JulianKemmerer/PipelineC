@@ -98,7 +98,7 @@ class Firmware(NamedTuple):
     dmem_init: list  # data RAM words, DMEM_SIZE / 4 of them
 
 
-def _image(data, windows, symbol):
+def elf_image(data, windows, symbol):
     # PT_LOAD virtual addresses determine word offsets in the two RAM images.
     # The core starts at the IMEM base, so the ELF's entry point must be there.
     entry, words = load_elf(data, windows, e_machine=EM_RISCV)
@@ -117,14 +117,14 @@ def load(path, layout):
     """
     from pypeline import depends_on
 
-    return _image(
+    return elf_image(
         data=depends_on(Path(path)).read_bytes(),
         windows=layout.memory_windows(),
         symbol="(_bootstrap or _start)",
     )
 
 
-def _linker_script(entry, layout):
+def linker_script(entry, layout):
     # Explicit load segments keep ELF headers and page padding outside RAM,
     # including when a relocated window starts in the middle of a page.
     # Code goes in IMEM. Loads use the data port, so even read-only C objects
@@ -168,7 +168,7 @@ SECTIONS
 
 
 # Startup shared by import-time compilation and stand-alone firmware projects.
-_BOOTSTRAP = """\
+BOOTSTRAP = """\
 .section .text.init
 .globl _bootstrap
 _bootstrap:
@@ -192,7 +192,7 @@ _bootstrap:
 """
 
 
-def _makefile(gcc, commands):
+def makefile_text(gcc, commands):
     # The exported project's Makefile: `all` runs the same compile, archive and
     # link commands as the import-time build, and the dump-* targets
     # disassemble or describe fw.elf with the toolchain's objdump and readelf.
@@ -212,13 +212,23 @@ def _makefile(gcc, commands):
     ]
     for tool, args in commands:
         if tool == "ar":
-            # Ask gcc for its archiver, run a relative answer from the project
-            # directory, and fail with a message if it does not exist.
+            # Ask gcc for its archiver, resolve bare names (e.g. Nix gcc-wrapper
+            # returning "ar") via target-prefixed ar or PATH, and fail loudly if missing.
             lookup = gcc_recipe + " -print-prog-name=ar"
             lines.extend(
                 [
                     '\tar="$$(' + lookup + ')" && \\',
-                    '\tcase "$$ar" in /*) ;; *) ar="./$$ar";; esac && \\',
+                    '\tcase "$$ar" in /*) ;; */*) ar="./$$ar";; *) '
+                    'pref="$$(basename -- ' + gcc_recipe + " | sed 's/gcc$$/ar/')\"; "
+                    'dir="$$(dirname -- ' + gcc_recipe + ')"; '
+                    'if [ "$$pref" != "$$(basename -- '
+                    + gcc_recipe
+                    + ')" ] && [ -x "$$dir/$$pref" ]; then ar="$$dir/$$pref"; '
+                    'elif [ "$$pref" != "$$(basename -- '
+                    + gcc_recipe
+                    + ')" ] && command -v "$$pref" >/dev/null 2>&1; then ar="$$(command -v "$$pref")"; '
+                    'elif command -v "$$ar" >/dev/null 2>&1; then ar="$$(command -v "$$ar")"; '
+                    'else ar="./$$ar"; fi;; esac && \\',
                     '\ttest -f "$$ar" && \\',
                     '\trm -f libdevices.a && "$$ar" '
                     + recipe(args)
@@ -243,7 +253,7 @@ def _makefile(gcc, commands):
     return "\n".join(lines) + "\n"
 
 
-def _dependencies(gcc, flags, sources, directory):
+def gcc_dependencies(gcc, flags, sources, directory):
     # Ask gcc for each source's headers (-M prints a make rule for a dummy
     # target named "input"), and return the sources and every header outside
     # the temporary project directory. The build copies them, except the
@@ -335,7 +345,7 @@ def build(
 
     # Files written into the project rather than copied from sources.
     generated = {
-        "link.ld": _linker_script(entry, layout).encode("utf-8"),
+        "link.ld": linker_script(entry, layout).encode("utf-8"),
     }
     # The memory map's device sources go into libdevices.a.
     library_sources = []
@@ -352,7 +362,7 @@ def build(
         for relative, data in generated.items():
             (directory / relative).write_bytes(data)
         all_sources = sources + library_sources
-        inputs = _dependencies(
+        inputs = gcc_dependencies(
             gcc,
             cflags + ["-I."] + ["-I" + str(inc) for inc in includes],
             all_sources,
@@ -379,7 +389,7 @@ def build(
         # the device objects, and link. The Makefile repeats the same commands.
         translation_units = [mirror(source).as_posix() for source in sources]
         if bootstrap:
-            files["bootstrap.S"] = _BOOTSTRAP.encode("utf-8")
+            files["bootstrap.S"] = BOOTSTRAP.encode("utf-8")
             translation_units.insert(0, "bootstrap.S")
         # Named objects keep assembly FILE symbols reproducible. Linking source
         # files directly lets GCC give those objects random temporary names.
@@ -398,8 +408,27 @@ def build(
                 text=True,
             )
             ar_name = lookup.stdout.strip()
-            ar = directory / ar_name
-            if lookup.returncode or not ar.is_file():
+            ar = None
+            if not lookup.returncode and ar_name:
+                candidate = directory / ar_name
+                if candidate.is_file():
+                    ar = candidate
+                elif os.sep not in ar_name and "/" not in ar_name:
+                    gcc_path = Path(gcc)
+                    if gcc_path.name.endswith("gcc"):
+                        prefixed = gcc_path.name[:-3] + "ar"
+                        sibling = gcc_path.parent / prefixed
+                        if sibling.is_file():
+                            ar = sibling
+                        else:
+                            found = shutil.which(prefixed)
+                            if found:
+                                ar = Path(found)
+                    if ar is None:
+                        found = shutil.which(ar_name)
+                        if found:
+                            ar = Path(found)
+            if ar is None:
                 raise RuntimeError(
                     f"cannot find archiver from {gcc} -print-prog-name=ar: "
                     f"{ar_name!r}\n{lookup.stderr}"
@@ -423,7 +452,7 @@ def build(
             )
         )
         # Write the whole project, then run its commands in it.
-        files["Makefile"] = _makefile(gcc, commands).encode("utf-8")
+        files["Makefile"] = makefile_text(gcc, commands).encode("utf-8")
         for relative, data in files.items():
             path = directory / relative
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -440,7 +469,7 @@ def build(
         if library_sources:
             files["libdevices.a"] = (directory / "libdevices.a").read_bytes()
         files["fw.elf"] = (directory / "fw.elf").read_bytes()
-        image = _image(
+        image = elf_image(
             data=files["fw.elf"], windows=layout.memory_windows(), symbol=entry
         )
 

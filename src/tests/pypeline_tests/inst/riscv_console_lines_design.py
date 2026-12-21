@@ -7,7 +7,7 @@ line and a line that fills the buffer exactly.
 """
 
 from cpu.console import make_console
-from pypeline import MAIN, Reg, sim_finish, uint1_t, uint8_t
+from pypeline import MAIN, Reg, hs_xfer, sim_finish, uint1_t, uint8_t
 from ram import make_ram
 
 # The console's line capacity, small enough for the text to overflow it.
@@ -23,8 +23,8 @@ uart_if = console.stream_if_t
 def feed_console():
     position: Reg[text_rom.addr_t]
     done: Reg[uint1_t]
-    read = text_rom(p0=text_rom.p0_in_t(addr=position, valid=1))
-    byte = uart_if.stream_t(data=read.p0.rd_data, valid=~done)
+    read = text_rom(r=text_rom.r.in_t(addr=position, valid=1))
+    byte = uart_if.stream_t(data=read.r.rd_data, valid=~done)
     ports = console(
         uart_tx_if=uart_if.fwd_t(stream=byte),
         uart_rx_if=uart_if.fb_t(ready=0),
@@ -32,7 +32,7 @@ def feed_console():
     )
     if done:
         sim_finish()
-    if ports.uart_tx_if.ready & byte.valid:
+    if hs_xfer(byte, ports.uart_tx_if):
         if position == text_rom.size - 1:
             done = 1
         else:

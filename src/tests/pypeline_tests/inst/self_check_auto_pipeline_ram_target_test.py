@@ -22,7 +22,7 @@ from pypeline import (
 )
 from ram import make_auto_pipeline_ram
 
-ram = make_auto_pipeline_ram(uint32_t, 1024, ports=("w", "r"), latency=7)
+ram = make_auto_pipeline_ram(uint32_t, 1024, ports={"w": "w", "report": "r"}, latency=7)
 
 GAP = ram.read_after_write_gap
 if param("RAM_TARGET_IN_SOURCE", True):
@@ -40,14 +40,14 @@ def self_check_auto_pipeline_ram_target() -> uint32_t:
     checked: Reg[uint16_t]
     last: Reg[uint32_t]
     result = ram(
-        ram.p0_in_t(addr=17, wr_data=99, wr_en=1, valid=tick == 0),
-        ram.p1_in_t(addr=17, valid=tick == GAP),
+        w=ram.w.in_t(addr=17, wr_data=99, wr_en=1, valid=tick == 0),
+        report=ram.report.in_t(addr=17, valid=tick == GAP),
     )
-    if result.p1.valid:
-        sim_assert(result.p1.rd_data == 99, "fixed RAM dependent read")
-        sim_print(f"target RAM {GAP} {result.p1.rd_data}", debug=True)
+    if result.report.valid:
+        sim_assert(result.report.rd_data == 99, "fixed RAM dependent read")
+        sim_print(f"target RAM {GAP} {result.report.rd_data}", debug=True)
         checked += 1
-        last = result.p1.rd_data
+        last = result.report.rd_data
     if tick == 25:
         sim_assert(checked == 1, "fixed RAM response count")
         sim_finish()

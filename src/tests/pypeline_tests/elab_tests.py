@@ -39,6 +39,7 @@ NO_SYNTH_TEST_FILES = [
     "cast_test.py",
     "cast_interface_test.py",
     "cast_hw_func_test.py",
+    "handshake_syntax_test.py",
 ]
 # fmt: on
 
@@ -94,6 +95,25 @@ def get_tests() -> list:
                 name=f"hooks_order_{variant}",
                 category="elab",
                 cmd=[INST_DIR / "hooks_order_test.py", "--variant", variant],
+                needs_out_dir=True,
+            )
+        )
+    # #421: a called function defined at an indented level, with a multi-line
+    # string whose lines start left of its def, elaborates. One registration
+    # per form, since the first error ends the run.
+    for form in ("if_block", "factory", "docstring"):
+        tests.append(
+            Test(
+                name=f"indented_func_string_{form}",
+                category="elab",
+                cmd=[
+                    PYPELINEC,
+                    INST_DIR / "indented_func_string_test.py",
+                    "--comb",
+                    "--no_synth",
+                    "-D",
+                    f"FORM={form}",
+                ],
                 needs_out_dir=True,
             )
         )

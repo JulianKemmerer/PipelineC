@@ -92,8 +92,8 @@ def make_rom_consumer(pair_src):
         # the previous cycle's address.
         held: Reg[uint8_t]
         res: uint8_t = held
-        r = rom(rom.p0_in_t(addr=p.a, valid=1))
-        held = r.p0.rd_data + p.b
+        r = rom(rom.r.in_t(addr=p.a, valid=1))
+        held = r.r.rd_data + p.b
         return res
 
     return rom_consumer

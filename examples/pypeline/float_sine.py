@@ -41,12 +41,7 @@ class sincos_t(NamedTuple):
     """Minimax polynomial coefficients and quadrant sign lookup table."""
 
     sign: float64_t[4]
-    c0: float64_t
-    c1: float64_t
-    c2: float64_t
-    c3: float64_t
-    c4: float64_t
-    c5: float64_t
+    coeffs: float64_t[6]
 
 
 @struct
@@ -88,8 +83,10 @@ def sinf_poly(
     If is_odd_quadrant == 1 (Cosine): evaluates sign + (sign * x^2) * poly
     """
     x2: float64_t = x * x
-    poly: float64_t = p.c0 + x2 * (
-        p.c1 + x2 * (p.c2 + x2 * (p.c3 + x2 * (p.c4 + x2 * p.c5)))
+    poly: float64_t = p.coeffs[0] + x2 * (
+        p.coeffs[1]
+        + x2
+        * (p.coeffs[2] + x2 * (p.coeffs[3] + x2 * (p.coeffs[4] + x2 * p.coeffs[5])))
     )
 
     result_f64: float64_t
@@ -146,7 +143,7 @@ def reduce_large(x_abs: float32_t) -> large_reduce_t:
 
 
 @hw_func
-def hw_sinf(y: float32_t, table_0: sincos_t, table_1: sincos_t) -> float32_t:
+def hw_sinf(y: float32_t, tables: sincos_t[2]) -> float32_t:
     """Core hardware implementation utilizing strict positive symmetry."""
     orig_sign: uint1_t = y.sign
     y_abs: float32_t = abs_f32(y)
@@ -164,7 +161,7 @@ def hw_sinf(y: float32_t, table_0: sincos_t, table_1: sincos_t) -> float32_t:
     else:
         zero_odd: uint1_t = 0
         one_f64: float64_t = float64_t.as_const(1.0)
-        out_small = sinf_poly(x_abs, one_f64, table_0, zero_odd)
+        out_small = sinf_poly(x_abs, one_f64, tables[0], zero_odd)
 
     # Path 2: Medium Inputs (|y| < 120.0f)
     med_res: large_reduce_t = reduce_fast(x_abs)
@@ -172,11 +169,11 @@ def hw_sinf(y: float32_t, table_0: sincos_t, table_1: sincos_t) -> float32_t:
     x_red_med: float64_t = med_res.reduced_x
 
     sign_idx_med: uint32_t = n_med & 3
-    s_med: float64_t = table_0.sign[sign_idx_med]
+    s_med: float64_t = tables[0].sign[sign_idx_med]
 
     # Zero-cost LSB slice to determine if quadrant is odd (replaces casting)
     is_odd_med: uint1_t = n_med[0]
-    p_med: sincos_t = table_1 if is_odd_med else table_0
+    p_med: sincos_t = tables[1] if is_odd_med else tables[0]
 
     # For sine path, multiply reduced x by sign; for cosine path pass raw x
     x_arg_med: float64_t = x_red_med if is_odd_med else (x_red_med * s_med)
@@ -188,11 +185,11 @@ def hw_sinf(y: float32_t, table_0: sincos_t, table_1: sincos_t) -> float32_t:
     x_red_large: float64_t = large_res.reduced_x
 
     sign_idx_large: uint32_t = n_large & 3
-    s_large: float64_t = table_0.sign[sign_idx_large]
+    s_large: float64_t = tables[0].sign[sign_idx_large]
 
     # Zero-cost LSB slice to determine if quadrant is odd (replaces casting)
     is_odd_large: uint1_t = n_large[0]
-    p_large: sincos_t = table_1 if is_odd_large else table_0
+    p_large: sincos_t = tables[1] if is_odd_large else tables[0]
 
     x_arg_large: float64_t = x_red_large if is_odd_large else (x_red_large * s_large)
     out_large = sinf_poly(x_arg_large, s_large, p_large, is_odd_large)
@@ -213,8 +210,8 @@ def hw_sinf(y: float32_t, table_0: sincos_t, table_1: sincos_t) -> float32_t:
 
 
 @MAIN(mhz=250.0)
-def top_sinf(y_in: float32_t, table_0_in: sincos_t, table_1_in: sincos_t) -> float32_t:
-    return hw_sinf(y_in, table_0_in, table_1_in)
+def top_sinf(y_in: float32_t, tables: sincos_t[2]) -> float32_t:
+    return hw_sinf(y_in, tables)
 
 
 if __name__ == "__main__":
@@ -222,35 +219,40 @@ if __name__ == "__main__":
     print("Pypeline HDL Simulation Testbench: Single-Precision Sine (s_sinf)")
     print("=" * 70)
 
-    table_0 = sincos_t(
+    sine_table = sincos_t(
         sign=[
             float64_t.as_const(1.0),
             float64_t.as_const(1.0),
             float64_t.as_const(-1.0),
             float64_t.as_const(-1.0),
         ],
-        c0=float64_t.as_const(-0.16666666666666666),
-        c1=float64_t.as_const(0.008333333333333333),
-        c2=float64_t.as_const(-0.0001984126984126984),
-        c3=float64_t.as_const(2.755731922398589e-06),
-        c4=float64_t.as_const(-2.505210838544172e-08),
-        c5=float64_t.as_const(1.6059043836821614e-10),
+        coeffs=[
+            float64_t.as_const(-0.16666666666666666),
+            float64_t.as_const(0.008333333333333333),
+            float64_t.as_const(-0.0001984126984126984),
+            float64_t.as_const(2.755731922398589e-06),
+            float64_t.as_const(-2.505210838544172e-08),
+            float64_t.as_const(1.6059043836821614e-10),
+        ],
     )
 
-    table_1 = sincos_t(
+    cosine_table = sincos_t(
         sign=[
             float64_t.as_const(1.0),
             float64_t.as_const(-1.0),
             float64_t.as_const(-1.0),
             float64_t.as_const(1.0),
         ],
-        c0=float64_t.as_const(-0.5),
-        c1=float64_t.as_const(0.041666666666666664),
-        c2=float64_t.as_const(-0.001388888888888889),
-        c3=float64_t.as_const(2.48015873015873e-05),
-        c4=float64_t.as_const(-2.755731922398589e-07),
-        c5=float64_t.as_const(2.0876756987868098e-09),
+        coeffs=[
+            float64_t.as_const(-0.5),
+            float64_t.as_const(0.041666666666666664),
+            float64_t.as_const(-0.001388888888888889),
+            float64_t.as_const(2.48015873015873e-05),
+            float64_t.as_const(-2.755731922398589e-07),
+            float64_t.as_const(2.0876756987868098e-09),
+        ],
     )
+    tables: sincos_t[2] = [sine_table, cosine_table]
 
     test_inputs = [
         ("Tiny Input (Underflow)", 1e-35),
@@ -263,7 +265,7 @@ if __name__ == "__main__":
 
     max_ulp_error = 0.0
     for label, val in test_inputs:
-        hw_result = sim_call(top_sinf, float32_t.as_const(val), table_0, table_1)
+        hw_result = sim_call(top_sinf, float32_t.as_const(val), tables)
         hw_val = float(hw_result)
 
         ref_val = math.sin(val)

@@ -7,6 +7,23 @@ the C demo or a selected ISA test during design import. Start with the
 [example commands](../../../examples/pypeline/riscv/README.md).
 Select a multi-cycle configuration with `-D CORE_CONFIG=NAME` ([configurations](#cores-and-configurations)).
 
+## Table of Contents
+
+- [The datapath](#the-datapath)
+- [The multi-cycle units](#the-multi-cycle-units)
+- [The FSM core](#the-fsm-core)
+- [The staged core](#the-staged-core)
+- [Cores and configurations](#cores-and-configurations)
+- [Address map and reset](#address-map-and-reset)
+- [Core and device port](#core-and-device-port)
+- [Memory map](#memory-map)
+- [Console](#console)
+- [C header](#c-header)
+- [Traps and CSRs](#traps-and-csrs)
+- [Building firmware](#building-firmware)
+- [ISA tests and traces](#isa-tests-and-traces)
+- [Future work](#future-work)
+
 ## The datapath
 
 [`single_cycle.py`](single_cycle.py) builds the single-cycle datapath of
@@ -17,38 +34,68 @@ is its own function, and
 the signals use the books' names. One instruction passes through all five in
 one clock cycle. A stage's output struct holds the values that leave it,
 roughly what a pipelined core keeps in its IF/ID, ID/EX, EX/MEM and MEM/WB
-registers.
+registers. The books name the stages IF, ID, EX, MEM and WB; the cores and their
+[configurations](#writing-a-configuration) name them FETCH, DECODE, EXE, MEM and
+WRITE_BACK.
 
 | Stage | Textbook blocks | Function | Notes |
 |---|---|---|---|
-| — | PC | [`pc_register`](single_cycle.py) | Loads the next PC at the clock edge. A halt sends it to the reset vector and stops the core |
-| IF | Instruction memory, PC + 4 adder | [`if_stage`](single_cycle.py) calls `if_request`, the IMEM, and `if_answer` | Passes the PC on, as the IF/ID register does |
-| ID | Control unit, immediate generator, register file | [`id_stage`](single_cycle.py) calls `id_request` ([`rv32i.decode`](rv32i.py) and [`rv32i.imm_gen`](rv32i.py)), `register_file`, and `id_answer` | Instruction fields `rd`, `rs1`, `rs2`, `funct3`, `funct7`; control signals `reg_write`, `result_src`, `mem_read`, `mem_write`, `pc_src`; `read_data1`, `read_data2` |
-| EX | ALU, branch comparator, PC + imm adder, PCSrc mux | [`ex_stage`](single_cycle.py): [`rv32i.execute_shared_units`](rv32i.py), [`rv32i.next_pc_mux`](rv32i.py) | One result: the ALU value, the memory address, or a jump or branch target |
-| MEM | Data memory | [`mem_stage`](single_cycle.py) uses `mem_request`, the data RAM and device port, and `mem_answer` | Byte and halfword lanes, alignment checks, and the memory-mapped device |
-| WB | ResultSrc mux | [`wb_stage`](single_cycle.py): [`rv32i.result_mux`](rv32i.py) | The register write goes back to the register file, and ECALL, EBREAK or a device request goes back to the PC as a halt. With traps enabled, the register write goes through the trap unit and only the device request halts |
-| — | Exception control and CSR registers | [`trap_unit`](traps.py) | With traps enabled, selects the next PC and the final register write after WB |
+| PC | PC register | [`pc_register`](single_cycle.py) | Loads the next PC at the clock edge. A halt sends it to the reset vector and stops the core |
+| FETCH | Instruction memory, PC + 4 adder | [`fetch_stage`](single_cycle.py): `check_fetch_address` and the IMEM | Passes the PC on, as the IF/ID register does |
+| DECODE | Control unit, immediate generator, register file | [`decode_stage`](single_cycle.py): [`rv32i.decode`](rv32i.py), [`rv32i.imm_gen`](rv32i.py) and `register_file` | Instruction fields `rd`, `rs1`, `rs2`, `funct3`, `funct7`; control signals `reg_write`, `result_src`, `mem_read`, `mem_write`, `pc_src`; `read_data1`, `read_data2` |
+| EXE | ALU, branch comparator, PC + imm adder, PCSrc mux | [`execute_stage`](single_cycle.py): [`rv32i.execute_shared_units`](rv32i.py), [`rv32i.next_pc_mux`](rv32i.py) | One result: the ALU value, the memory address, or a jump or branch target |
+| MEM | Data memory | [`memory_stage`](single_cycle.py): `route_load_store`, the data RAM and device port, `check_mem_access` and `extend_load` | Byte and halfword lanes, alignment checks, and the memory-mapped device |
+| WRITE_BACK | ResultSrc mux | [`write_back_stage`](single_cycle.py): [`rv32i.result_mux`](rv32i.py) | The register write goes back to the register file, and ECALL, EBREAK or a device request goes back to the PC as a halt. With traps enabled, the register write goes through the trap unit and only the device request halts |
+| TRAP | Exception control and CSR registers | [`trap_unit`](traps.py) | With traps enabled, selects the next PC and the final register write after WRITE_BACK |
 
-IF, ID and MEM each call their memory between a request function and an answer
-function that `make_rv32i_stage_logic` builds for a layout, trap option and memory
-index types. The functions in [`stage_logic.py`](stage_logic.py) work regardless of
-when the memory answers, and `rd_write_enable` holds the register file's write rule.
+Every core uses the same logic around its two memories, from
+[`stage_logic.py`](stage_logic.py). `make_rv32i_stage_logic` builds it for an address
+map and the memories' word index types:
 
-For a core with a pipelined Execute stage, `ex_request_t` groups
-`execute_shared_units`'s arguments and `ex_unit` computes the result. [`make_pipelined_unit`](pipelined_unit.py)
-gives the unit request and answer stream ports. The request port's `ready` is
-always 1, and the result arrives `input_reg + latency + output_reg` cycles after
-the request. The consumer takes every result in the cycle it appears.
-[`AUTO_PIPELINE` backpressure is tracked in #122](../../../docs/issues_inventory.md#issue-122).
+- `check_fetch_address(pc)`: the IMEM word the PC selects, and whether fetching from
+  the PC faults.
+- `route_load_store(address, write_data, decoded, running)`: a load or store's data RAM
+  word, the byte lanes it writes, the store data shifted into those lanes, and the
+  device request.
+- `extend_load(address, decoded, word)`: a load's byte or halfword, picked out of the
+  word read and extended to 32 bits.
+- `check_mem_access(decoded, running, access, addr_is_mapped)`: whether a load or store
+  faults, misaligned or reaching no RAM or device.
+
+None of them depends on when a memory responds. The register file drops writes to x0,
+and its RAM starts at zero, so x0 reads zero with no mux on the read data, as in
+StreamSoC's [`reg_file.h`](../../risc-v/reg_file.h).
 
 The book figures decide a branch with the ALU's Zero flag and a separate
-target adder. Here `execute_shared_units` compares the registers itself and returns the
+target adder. Here execute compares the registers itself and returns the
 branch's next PC, target or PC + 4, so `pc_src` is set for every branch and
-jump. As in the books' ALU, the instructions share one adder, one subtractor and one
-shifter: the subtractor's sign answers every less-than, signed or unsigned, and a left
-shift is a right shift of the bit-reversed value. `execute` computes the same results
-with an operator for each instruction, and no core calls it. Loads and stores also
-handle bytes and halfwords, which the book figures leave out.
+jump. Loads and stores also handle bytes and halfwords, which the book figures leave
+out.
+
+### Two versions of execute
+
+[`rv32i.py`](rv32i.py) has two functions for execute, with the same arguments and the
+same result for every instruction:
+
+- **`execute`** gives each instruction an operator of its own, as the ISA manual lists
+  them: separate adders, comparators and shifters for the register and immediate
+  forms, and a comparator for each branch. It is the easier one to check against the
+  specification. No core instantiates it.
+- **`execute_shared_units`** is the one all three cores instantiate. As in the books' ALU,
+  the instructions share one adder, one subtractor and one shifter, and the second
+  operand, SrcB, is rs2 or the immediate. The subtractor works in 33 bits, with both
+  operands sign-extended for a signed comparison and zero-extended for an unsigned
+  one, so its top bit answers every less-than and its low 32 bits are SUB's result. A
+  left shift is a right shift of the bit-reversed value: SLL, SRL and SRA share one
+  shifter, and the reversal costs only wiring and its muxes. Only BEQ and BNE keep a
+  comparator of their own.
+
+The shared version exists to save logic. With `execute`, neither multi-cycle core fit
+the pico-ice's iCE40 UP5K. Sharing the units is the larger of the two cuts that make
+both fit; the other is the memory map's
+[one-bit handshake flags](#memory-map). Both cuts also shrink the Arty builds. To
+compare the two, use `execute` in `ex_unit` and in the single-cycle core's
+`execute_stage`.
 
 In [the RV32I decoder](rv32i.py), `match rv.opcode` selects an instruction
 family using the [seven-bit opcode encodings](encoding.py). The subject is
@@ -63,30 +110,30 @@ the example's `diagram.html`
 **copy as Mermaid**. Dotted edges go through a `Feedback`: a value a later stage
 computes and an earlier one uses in the same cycle. Three values go back this way:
 the next PC and the halt request to `pc_register`, and the register write to the
-register file in ID. The example's core holds
-this datapath and its memory map, which answers `mem_map_req` with
+register file in DECODE. The example's core holds
+this datapath and its memory map, which responds to `mem_map_req` with
 `mem_map_rsp` and `device_halt` ([Core and device port](#core-and-device-port)).
 
 ```mermaid
 flowchart LR
     n2["pc_register"]
-    n3["if_stage"]
-    n4["id_stage"]
-    n5["ex_stage"]
-    n6["mem_stage"]
-    n7["wb_stage"]
+    n3["fetch_stage"]
+    n4["decode_stage"]
+    n5["execute_stage"]
+    n6["memory_stage"]
+    n7["write_back_stage"]
     subgraph inputs[" "]
         n0["mem_map_rsp<br>input  mem_map_rsp_t (33b)"]
         n1["device_halt<br>input  uint1_t (1b)"]
     end
     style inputs fill:none,stroke:none
     subgraph outputs[" "]
-        n8["mem_out_of_range<br>output  uint1_t (1b)"]
-        n9["mem_map_req<br>output  mem_map_req_t (72b)"]
-        n10["pc<br>output  uint32_t (32b)"]
+        n8["pc<br>output  uint32_t (32b)"]
+        n9["mem_out_of_range<br>output  uint1_t (1b)"]
+        n10["mem_map_req<br>output  mem_map_req_t (72b)"]
         n11["illegal_instruction<br>output  uint1_t (1b)"]
         n12["retired<br>output  uint1_t (1b)"]
-        n13["resolved<br>output  uint1_t (1b)"]
+        n13["completed<br>output  uint1_t (1b)"]
         n14["halt<br>output  uint1_t (1b)"]
     end
     style outputs fill:none,stroke:none
@@ -95,26 +142,25 @@ flowchart LR
     n2 -->|"pc_out.pc"| n3
     n2 -->|"pc_out.running"| n4
     n2 -->|"pc_out.running"| n6
-    n2 -->|"pc_out.pc"| n10
+    n2 -->|"pc_out.pc"| n8
     n2 -->|"pc_out.running"| n12
     n2 -->|"pc_out.running"| n13
     n2 -->|"pc_out.halt"| n14
-    n3 -->|"if_out: pc, instr"| n4
-    n3 -->|"if_out: pc, pc_plus4"| n5
-    n3 -->|"if_out.pc"| n6
-    n3 -->|"if_out.pc_plus4"| n7
-    n4 -->|"id_stage → ex_stage.id_out"| n5
-    n4 -->|"id_out: read_data2, decoded"| n6
-    n4 -->|"id_out.decoded"| n7
-    n4 -->|"id_out.decoded.illegal_instruction"| n11
-    n5 -.->|"ex_out.next_pc"| n2
-    n5 -->|"ex_out.alu_result"| n6
-    n5 -->|"ex_out.alu_result"| n7
+    n3 -->|"fetch_out.instr"| n4
+    n3 -->|"fetch_out: pc, pc_plus4"| n5
+    n3 -->|"fetch_out.pc_plus4"| n7
+    n4 -->|"decode_stage → execute_stage.decode_out"| n5
+    n4 -->|"decode_out: read_data2, decoded"| n6
+    n4 -->|"decode_out.decoded"| n7
+    n4 -->|"decode_out.decoded.illegal_instruction"| n11
+    n5 -.->|"execute_out.next_pc"| n2
+    n5 -->|"execute_out.alu_result"| n6
+    n5 -->|"execute_out.alu_result"| n7
     n6 -->|"mem_out.read_data"| n7
-    n6 -->|"mem_out.mem_out_of_range"| n8
-    n6 -->|"mem_out.mem_map_req"| n9
-    n7 -.->|"wb_out.halt"| n2
-    n7 -.->|"wb_out.rd_write"| n4
+    n6 -->|"mem_out.mem_out_of_range"| n9
+    n6 -->|"mem_out.mem_map_req"| n10
+    n7 -.->|"write_back_out.halt"| n2
+    n7 -.->|"write_back_out.rd_write"| n4
     n7 ~~~ n8
 ```
 
@@ -123,25 +169,25 @@ With traps, the example's default, the trap unit selects the final next PC and r
 ```mermaid
 flowchart LR
     n2["pc_register"]
-    n3["if_stage"]
-    n4["id_stage"]
-    n5["ex_stage"]
-    n6["wb_stage"]
+    n3["fetch_stage"]
+    n4["decode_stage"]
+    n5["execute_stage"]
+    n6["write_back_stage"]
     n7["trap_unit"]
     n8(("& ~<br>4 ops"))
-    n9["mem_stage"]
+    n9["memory_stage"]
     subgraph inputs[" "]
         n0["device_halt<br>input  uint1_t (1b)"]
         n1["mem_map_rsp<br>input  mem_map_rsp_t (33b)"]
     end
     style inputs fill:none,stroke:none
     subgraph outputs[" "]
-        n10["illegal_instruction<br>output  uint1_t (1b)"]
-        n11["retired<br>output  uint1_t (1b)"]
-        n12["mem_map_req<br>output  mem_map_req_t (72b)"]
-        n13["mem_out_of_range<br>output  uint1_t (1b)"]
-        n14["pc<br>output  uint32_t (32b)"]
-        n15["resolved<br>output  uint1_t (1b)"]
+        n10["pc<br>output  uint32_t (32b)"]
+        n11["illegal_instruction<br>output  uint1_t (1b)"]
+        n12["retired<br>output  uint1_t (1b)"]
+        n13["mem_map_req<br>output  mem_map_req_t (72b)"]
+        n14["mem_out_of_range<br>output  uint1_t (1b)"]
+        n15["completed<br>output  uint1_t (1b)"]
         n16["halt<br>output  uint1_t (1b)"]
     end
     style outputs fill:none,stroke:none
@@ -152,140 +198,345 @@ flowchart LR
     n2 -->|"pc_out.running"| n4
     n2 -->|"pc_out.running"| n7
     n2 -->|"pc_out.running"| n8
-    n2 -->|"pc_out.pc"| n14
+    n2 -->|"pc_out.pc"| n10
     n2 -->|"pc_out.running"| n15
     n2 -->|"pc_out.halt"| n16
-    n3 -->|"if_out: pc, instr"| n4
-    n3 -->|"if_out: pc, pc_plus4"| n5
-    n3 -->|"if_out.pc_plus4"| n6
-    n3 -->|"if_out: pc, instr, fetch_fault"| n7
-    n3 -->|"if_out.fetch_fault"| n8
-    n3 -->|"if_out.pc"| n9
-    n4 -->|"id_stage → ex_stage.id_out"| n5
-    n4 -->|"id_out.decoded"| n6
-    n4 -->|"id_out: decoded, read_data1"| n7
-    n4 -->|"id_out: read_data2, decoded"| n9
-    n5 -->|"ex_out.alu_result"| n6
-    n5 -->|"ex_out.next_pc"| n7
-    n5 -->|"ex_out.alu_result"| n9
-    n6 -->|"wb_out.rd_write"| n7
+    n3 -->|"fetch_out.instr"| n4
+    n3 -->|"fetch_out: pc, pc_plus4"| n5
+    n3 -->|"fetch_out.pc_plus4"| n6
+    n3 -->|"fetch_out: pc, instr, fetch_fault"| n7
+    n3 -->|"fetch_out.fetch_fault"| n8
+    n4 -->|"decode_stage → execute_stage.decode_out"| n5
+    n4 -->|"decode_out.decoded"| n6
+    n4 -->|"decode_out: decoded, read_data1"| n7
+    n4 -->|"decode_out: read_data2, decoded"| n9
+    n5 -->|"execute_out.alu_result"| n6
+    n5 -->|"execute_out.next_pc"| n7
+    n5 -->|"execute_out.alu_result"| n9
+    n6 -->|"write_back_out.rd_write"| n7
     n7 -.->|"trap_out.next_pc"| n2
     n7 -.->|"trap_out.rd_write"| n4
     n7 -->|"trap_out.trap"| n8
-    n7 -->|"trap_out.illegal_instruction"| n10
-    n8 -->|"mem_stage.running"| n9
-    n8 -->|"rv.retired"| n11
+    n7 -->|"trap_out.illegal_instruction"| n11
+    n8 -->|"memory_stage.running"| n9
+    n8 -->|"rv.retired"| n12
     n9 -->|"mem_out.read_data"| n6
     n9 -->|"mem_out: misaligned, mem_out_of_range"| n7
-    n9 -->|"mem_out.mem_map_req"| n12
-    n9 -->|"mem_out.mem_out_of_range"| n13
+    n9 -->|"mem_out.mem_map_req"| n13
+    n9 -->|"mem_out.mem_out_of_range"| n14
     n9 ~~~ n10
 ```
 
 To refresh the core views, build the example with `--comb --no_synth`, open
-`diagram.html`, go to `core_main`, then `core`, then `single_cycle_core`, and use
-**copy as Mermaid**.
+`diagram.html`, go to `soc_main`, then `soc`, then `core`, then `single_cycle_core`,
+and use **copy as Mermaid**.
 Add `-D WITH_TRAPS=0` to export the view without traps.
+
+## The multi-cycle units
+
+Both multi-cycle cores keep one instruction in flight, and build the same units with
+`make_core_units` in [`multi_cycle.py`](multi_cycle.py). Each unit has a request port
+and a response port, both valid/ready streams
+([The stream interface](../../../docs/pypeline_guide.md#the-stream-interface-validready-handshaking)).
+The configuration sets each unit's latency: the cycles from a request's acceptance to
+its response, 0 for the same cycle.
+
+| Unit | Built by | Request | Response | Latency |
+|---|---|---|---|---|
+| IMEM | `make_stream_ram`, one read port | The word `check_fetch_address` selects | The instruction | 1, plus `imem_out_regs` |
+| Register file | `make_register_file` | `reg_read_req_t`: rs1 and rs2 | `reg_read_resp_t`: both values | `regfile_read_latency`, 0 or 1, plus `regfile_out_regs` |
+| Execute | `make_pipelined_unit(ex_unit, ...)` | `ex_request_t`: `execute_shared_units`'s arguments | The result | `exe_latency`, plus 1 for each enabled boundary register (`exe_input_reg` and `exe_output_reg`) |
+| Data memory | `make_data_memory` | `mem_request_t`, from `route_load_store` | `mem_map_stream_resp_t`: the word read, whether a device claimed the address, and whether it asks the core to halt | 1, plus `dmem_out_regs`, from the data RAM; a device's own |
+
+The register file also has a write port, `reg_write_if_t`, a plain stream with no ready:
+it takes a write every cycle, and a read in that cycle sees the old value.
+
+Each unit honors ready on both ports, so it works with any producer and consumer, and
+holds one request at a time:
+
+- `make_pipelined_unit(func, latency, output_reg=False, input_reg=False)` runs a
+  one-argument hardware function in an `AUTO_PIPELINE` of `latency` registers with
+  optional input and output registers. Its
+  request port is ready while no request is in flight. A result the response port
+  doesn't take waits in a one-entry buffer, a reverse-mode
+  [skid buffer](../stream/skid_buffer.py), since the `AUTO_PIPELINE` can't stall
+  ([#122](../../../docs/issues_inventory.md#issue-122)).
+- `make_data_memory` passes a request to the data RAM or to the device port by its
+  address, and returns the response from where the request went.
+
+The cores take a shortcut that one instruction in flight allows. An instruction waits
+for each response it asks for, so a core ties each unit's response ready to 1. Execute's
+one-entry buffer then never loads, and synthesis removes it. The cores still wait for
+each unit's request ready.
 
 ## The FSM core
 
+The textbook multi-cycle processor (Harris & Harris, section 7.4) in one function,
+ported from StreamSoC's C core, [`fsm_riscv_decl.h`](../../risc-v/fsm_riscv_decl.h). A
+state register names the block the instruction is in: `FETCH`, `DECODE`, `REG_RD`,
+`EXE`, `MEM`, `WRITE_BACK`, `TRAP` or `NEXT_PC`, the blocks of a
+[configuration's lines](#writing-a-configuration) after the PC. The function's body is
+the blocks in that order. It instantiates each unit once, outside any `if`, so the unit
+runs every cycle, and the state decides which request is valid, which registers load
+and the next state.
+
+A block with a unit has two halves, as StreamSoC's `FETCH_START` and `FETCH_END` states
+do. In START the block's request is valid, and the state moves to END when the unit
+accepts it. END waits for the response. The state register, a `cpu_state_t`, holds the
+block and `is_start`. This is the EXE block:
+
+```python
+# EXE, START: send the instruction to execute.
+executing = (state.stage == cpu_stage_t.EXE) & state.is_start
+ex_req: ex_req_if_t.stream_t
+if table.regfile_read_latency or table.regfile_out_regs:
+    operands = rf.read_resp_if.stream.data
+    ex_req.data = ex_request_t(
+        saved_fetch.pc,
+        saved_fetch.pc_plus4,
+        saved_decode,
+        saved_imm,
+        operands.read_data1,
+        operands.read_data2,
+    )
+else:
+    ex_req.data = ex_request_t(
+        fetched.pc,
+        fetched.pc_plus4,
+        decoded,
+        imm,
+        read_data.read_data1,
+        read_data.read_data2,
+    )
+ex_req.valid = executing
+ex = execute_unit(ex_req_if_t.fwd_t(ex_req), ex_resp_if_t.fb_t(ready=1))
+# Execute accepts it: wait in END for the result.
+if hs_xfer(ex_req, ex.req_if):
+    next_state = cpu_state_t(cpu_stage_t.EXE, is_start=0)
+    state = next_state
+# EXE, END: execute responds with the result. Load it.
+exe_taken = (state.stage == cpu_stage_t.EXE) & ~state.is_start & ex.resp_if.stream.valid
+if exe_taken:
+    alu_result = ex.resp_if.stream.data
+    ...  # on to MEM or WRITE_BACK
+```
+
+`next_state` is the state at the next clock edge. A block that hands the instruction on
+also updates `state`, so the next block's `if`, further down the function, runs in the
+same cycle: StreamSoC's "SAME CYCLE STATE TRANSITION". The configuration's register
+stages become waits in two ways:
+
+- **A unit's latency:** END waits for the response. With a latency of 0, as in the
+  example's combinational execute, the response comes in the START cycle, and END loads
+  it in that cycle.
+- **A register the core builds itself,** `PC$start | PC$end`, `EXE | MEM$start` or
+  `WRITE_BACK |`: the block sets only `next_state`, so the next block starts at the
+  next clock edge.
+
+The registers between the blocks are the textbook's: the PC register, `fetched` (the
+instruction register, with the instruction's PC, PC + 4 and whether its fetch faulted),
+`read_data` (the two register values), `alu_result` (execute's result) and `mem_resp`
+(the data memory's response, with the word read). `decoded` and `imm` hold the
+decoder's outputs. When the register file read has latency, the instruction and decode
+are already held by the time the operands arrive. Execute reads those held values and
+the register file response directly on that cycle. The FSM still saves the operands
+for memory and write-back.
+
 [`make_rv32i_fsm_core`](fsm_core.py) takes the initial instruction and data words,
 a [`CoreTable`](configurations.py), and the same layout, trap and map options as the
-single-cycle factory. The example defaults to `REGFILE_BRAM` with registered-read memories
-and combinational execute. It takes two cycles per instruction and three for a load
-or store when the selected memory or device answers in one cycle.
-
-The units come from [`multi_cycle.py`](multi_cycle.py). The core calls the instruction
-memory, register file, data memory, execute and the optional trap unit every cycle. Its device port uses request and answer streams.
-Pass a memory map to join it to `make_mem_map_stream` through the shared wrapper
-in `multi_cycle.py`, or connect a device directly to the streams. For a mapped mailbox, enable `end_at_resolve` and send the core's
-`resolved` event back to the mailbox, as the [example SoC](../../../examples/pypeline/riscv/hardware/soc.py)
-does. Each resolved instruction has one trace record. The `pc` output identifies the
-instruction in flight, and a halted core holds the PC of the instruction that stopped it.
-It sends no device request while halted; the map's devices continue to run.
-See [Two coding styles](../../../docs/cpu_planning.md#two-coding-styles).
+single-cycle factory. The example defaults to `REGFILE_BRAM`, with registered-read
+memories and a combinational execute. It takes two cycles per instruction, and three
+for a load or store when the memory or device responds in one cycle.
 
 ## The staged core
 
-[`make_rv32i_staged_core`](staged_core.py) takes the same `CoreTable` and options
-as the FSM factory, and builds the same units from [`multi_cycle.py`](multi_cycle.py).
-`make_stage` supplies the hold and request/answer handshakes for fetch, decode,
-execute and memory. Its hooks form the context, decide whether to wait before
-START, issue the request and finish the instruction. Fetch uses the held PC
-with the registered IMEM answer. Write-back resolves the instruction, calls
-the trap unit and sends the register write and next PC.
-Fetch accepts that next PC as it passes the held instruction onward, using the
-registered IMEM answer to allow the overlap.
+The same core as five stage functions joined in a ring by valid/ready streams: fetch,
+decode, execute, memory and write-back, which sends the next PC back to fetch. There
+is no state register in the source: the stage that holds the instruction is the
+state, and the stages' valid bits encode it one-hot. Each stage reads like one column
+of the textbook's pipelined datapath, though only one instruction is in flight.
 
-An interface function wires the five stages. Decode uses a two-read adapter and
-memory uses a RAM/device adapter. A sink consumes the register file's write
-answers. The device port, map wrapper, mailbox, trace and `pc` have the
-[behavior described for the FSM core](#the-fsm-core).
-See [Two coding styles](../../../docs/cpu_planning.md#two-coding-styles).
+`make_stage` builds the control of fetch, decode, execute and memory: the register that
+holds the stage's instruction, and the stage's handshakes. Each arrow is a valid/ready
+stream:
+
+```text
+in_if: the instruction, from the previous stage
+  |
+arrival_logic
+  |
+held register ----> request_logic ----> req_if ----> unit
+  |                                                   |
+response_logic <-------------------------- resp_if <--+
+  |
+out_if: the instruction, to the next stage
+```
+
+The hooks are combinational hardware functions:
+
+- `request_logic(held)` returns the unit's request. A valid of 0 skips the unit, and
+  the instruction leaves in the cycle it starts.
+- `response_logic(held, response)` returns the instruction out, with the stage's results
+  added.
+- `arrival_logic(instruction)`, if given, returns what the stage holds: decode's decodes
+  the instruction before the register file reads.
+
+The stage takes an instruction while it holds none. In that cycle the hooks read the
+arriving instruction, so an instruction that needs no wait goes from `in_if` to `out_if`
+in the same cycle. The held register keeps it across the clock edges it waits: until the
+unit accepts the request (START), and until the response comes (END), like the FSM
+core's halves. Like the FSM core, a stage ties its unit's response ready to 1, and
+checks with a `sim_assert` that the next stage takes each instruction. The options add
+a register in front of the unit, and set fetch up:
+
+- `delay_request` holds an arriving instruction for a clock edge before its request:
+  fetch's held register is the PC register with `PC$start | PC$end`, and memory's is
+  the register in front of the data memory with `EXE | MEM$start`. When every instruction waits, the
+  unit's request reads only the held register. A delay that applies to only some
+  instructions keeps the bypass for the others.
+- `reset_held` is the instruction held at reset: fetch holds the reset vector.
+- `registered_response` and `accept_on_leave` let fetch take the next PC in the cycle the
+  IMEM's registered response passes the held instruction on.
+
+Each stage is an
+[interface function](../../../docs/pypeline_guide.md#interface-functions-write-feedforward-get-the-reverse-wired)
+that instantiates its control and its unit. This is execute:
+
+```python
+def execute_stage(in_if: decode_to_execute_if_t) -> execute_stage_out_if_t:
+    control = execute_control(in_if, ex.resp_if)
+    ex = execute_unit(control.req_if)
+    return execute_stage_out_if_t(out_if=control.out_if)
+```
+
+Write-back is a hand-written hardware function. It takes each instruction in the cycle
+it arrives. With `WRITE_BACK |`, a register holds the default result and the
+instruction for one cycle. The trap unit decides the final write and PC in the
+completion cycle, and write-back sends them to decode's register file and fetch. The core
+wires the ring with one line per stage:
+
+```python
+f = fetch_stage(wb.next_pc_if)
+d = decode_stage(f.out_if, wb.reg_write_if)
+e = execute_stage(d.out_if)
+m = memory_stage(e.out_if, mem_map_resp)
+wb = write_back_stage(m.out_if)
+```
+
+A value used before the line that produces it, such as write-back's next PC and register
+write and each stage's ready, goes through a `Feedback` that the interface function
+generates.
+
+[`make_rv32i_staged_core`](staged_core.py) takes the same `CoreTable` and options as
+the FSM factory, and builds the same units.
 
 ## Cores and configurations
 
-[`make_rv32i_core`](cores.py) selects a core by name from `CORES`. The
-single-cycle core ignores the table; the multi-cycle cores use one from
-[`TABLES`](configurations.py). The counts below assume each unit answers at
-its fixed latency, including the data memory for load and store. The example map
-answers one cycle after it accepts a device request, independent of the data memory
-output registers. A device can answer sooner or stall longer.
+[`make_rv32i_core`](cores.py) builds a core by its name in `CORES`: `single_cycle`,
+`fsm` or `staged`. A multi-cycle core also takes a configuration: where its register
+stages fall. Each register stage is a clock edge the instruction waits for, so the
+configuration sets the cycles each instruction takes and the longest path between two
+registers, which limits the clock rate. The single-cycle core has no configuration and
+ignores the table. On the example top, try
+`-D CORE=staged -D CORE_CONFIG=MOST_REGISTERS`.
 
-| Name | Configuration | Other | Load, store |
+These are the named configurations in [`CONFIGURATIONS`](configurations.py), with the
+cycles an instruction takes. The counts assume each unit responds at
+its fixed latency, including the data memory for load and store. The example SoC's
+multi-cycle map responds two cycles after it accepts a device request, independent of
+the data memory output registers. An MMIO access takes one cycle longer than with the
+default map adapter. A device can respond sooner or stall longer.
+
+| Name | Configuration | Cycles, other instructions | Cycles, loads and stores |
 |---|---|---:|---:|
-| `REGFILE_COMB` | Combinational register file | 1 | 2 |
-| `REGFILE_BRAM` | Register file in block RAM | 2 | 3 |
-| `EXE_LATENCY_1` | One execute pipeline register | 3 | 4 |
-| `EXE_LATENCY_2` | Two execute pipeline registers | 4 | 5 |
-| `MEM_OUT_REGS` | Output register on each memory | 4 | 6 |
-| `DMEM_FRONT_REG` | Register before the data memory | 2 | 4 |
-| `STREAMSOC_COMB_EXE` | PC register with combinational execute | 3 | 4 |
-| `STREAMSOC` | PC and execute boundary registers | 5 | 6 |
-| `MOST_BARS` | StreamSoC, two execute cuts and memory output registers | 9 | 11 |
-| `MOST_BARS_EXE_LATENCY_0` | `MOST_BARS` without the execute cuts, for the pico-ice | 7 | 9 |
+| `REGFILE_COMB` | Register file in LUTs or flip-flops, read in decode's cycle | 1 | 2 |
+| `REGFILE_BRAM` | Register file in block RAM. The default | 2 | 3 |
+| `REGFILE_BRAM_EXE_OUT` | `REGFILE_BRAM` with an output register after combinational execute | 3 | 4 |
+| `EXE_LATENCY_1` | `REGFILE_BRAM` with one pipeline register inside execute | 3 | 4 |
+| `EXE_LATENCY_2` | `REGFILE_BRAM` with two pipeline registers inside execute | 4 | 5 |
+| `MEM_OUT_REGS` | `REGFILE_BRAM` with an output register on each memory | 4 | 6 |
+| `MEM_INPUT_REG` | `REGFILE_BRAM` with an input register on the memory stage | 2 | 4 |
+| `STREAMSOC_COMB_EXE` | StreamSoC's core without its execute registers: `REGFILE_BRAM`, with the IMEM reading the PC register | 3 | 4 |
+| `STREAMSOC` | StreamSoC's core: registers before and after execute, with the IMEM reading the PC register | 5 | 6 |
+| `MOST_REGISTERS` | `STREAMSOC` with two pipeline registers inside execute and an output register on each memory | 9 | 11 |
+| `MOST_REGISTERS_COMB_EXE` | `MOST_REGISTERS` with a combinational execute, for the pico-ice | 7 | 9 |
+| `MOST_REGISTERS_WB_REG` | `MOST_REGISTERS` with a write-back register before trap selection | 10 | 12 |
+| `MOST_REGISTERS_WB_REG_EXE3` | `MOST_REGISTERS_WB_REG` with three pipeline registers inside execute | 11 | 13 |
+| `WB_REG_RF1` | `MOST_REGISTERS_WB_REG` with one register-file output stage instead of two | 9 | 11 |
+| `WB_REG_RF1_EXE3` | `WB_REG_RF1` with a third pipeline register inside execute | 10 | 12 |
+| `WB_REG_RF0_DM0` | `WB_REG_RF1` with zero register-file and data RAM output stages | 8 | 9 |
+| `WB_REG_RF0_DM0_EXE1` | `WB_REG_RF0_DM0` with one internal execute register | 7 | 8 |
+| `WB_REG_RF0_DM0_EXE0` | `WB_REG_RF0_DM0` with combinational execute | 6 | 7 |
+| `WB_REG_RF0_DM0_EXE0_PC_BYPASS` | `WB_REG_RF0_DM0_EXE0` with the next PC forwarded directly to the IMEM | 5 | 6 |
+| `WB_REG_MEM_IN_PC_BYPASS` | `WB_REG_RF0_DM0_EXE0_PC_BYPASS` with the execute-result register on load and store requests only | 4 | 6 |
+| `WB_REG_EXE_INPUT` | `WB_REG_RF1` with the entire execute request registered at execute's input | 9 | 11 |
+| `WB_REG_EXE_IO_DM0` | `WB_REG_EXE_INPUT` with combinational execute and zero data RAM output stages | 7 | 8 |
+| `WB_REG_EXE_IO_DM0_PC_BYPASS` | `WB_REG_EXE_IO_DM0` with the next PC forwarded directly to the IMEM | 6 | 7 |
+| `WB_REG_EXE_INPUT_MEM_IN_PC_BYPASS` | `WB_REG_MEM_IN_PC_BYPASS` with the entire execute request registered at execute's input | 5 | 7 |
 
 Every top importing the example SoC accepts `-D CORE_CONFIG=NAME`, defaulting
 to `REGFILE_BRAM`. A non-default configuration requires `-D CORE=fsm` or
-`-D CORE=staged`. See [Configurations](../../../docs/cpu_planning.md#configurations)
-for the corresponding clock edges.
+`-D CORE=staged`.
 
-Write a configuration as instruction lines in [`CONFIGURATIONS`](configurations.py).
-A line starts with `other:`, `load:` or `store:` (classes with identical lines
-can share a comma-separated label); blocks follow in order, and `|` marks a
-clock edge. A line without a colon continues the preceding line; blank lines and
-lines beginning with `#` are ignored. The two lines for `REGFILE_BRAM` are:
+### Writing a configuration
+
+A configuration is written as instruction lines in
+[`CONFIGURATIONS`](configurations.py): the blocks an instruction passes through, from
+the PC to the next PC, with a `|` at each register stage. These are the two lines of
+`REGFILE_BRAM`:
 
 ```text
-other:       $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start EXE$end WRITE_BACK TRAP NEXT_PC $end
-load, store: $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start EXE$end MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC $end
+other:       PC FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE WRITE_BACK TRAP NEXT_PC
+load, store: PC FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC
 ```
 
-Every instruction passes through fetch, decode, register read, execute,
-write-back, trap and next-PC; only loads and stores pass through memory. The
-bars become this hardware:
+Every instruction passes through the PC, fetch, decode, register read, execute,
+write-back, trap and next PC; only loads and stores pass through memory. A line starts
+with `other:`, `load:` or `store:`, and classes with identical lines can share a
+comma-separated label. A line without a colon continues the line above; blank lines and
+lines starting with `#` are skipped.
+
+A unit with a latency of its own is written `NAME$start ... NAME$end`, with its
+internal register stages between the two: the IMEM and the data memory read on one
+clock edge (`FETCH$start | FETCH$end`), the register file reads on one in block RAM
+(`REG_RD$start | REG_RD$end`), and execute's pipeline has any number. A unit without
+one is written by its bare name (`PC`, `REG_RD`, `EXE`). Register stages after a unit
+are its output registers. Each place becomes this hardware:
 
 | Place | Hardware |
 |---|---|
-| `FETCH$start` to `FETCH$end` | IMEM registered read and output registers |
-| `REG_RD$start` to `REG_RD$end` | Register file block RAM read and output registers |
-| `REG_RD$end` to `EXE$start` | Execute input register |
-| `EXE$start` to `EXE$end` | Execute pipeline latency |
-| `EXE$end` to `WRITE_BACK` or `MEM$start` | Execute output register, or register in front of data memory |
-| `MEM$start` to `MEM$end` | Data memory registered read and output registers |
-| `NEXT_PC` to `$end` | PC register |
+| `PC$start \| PC$end` | The IMEM reads the current PC from the PC register, one cycle after the previous instruction writes it. With bare `PC`, the next PC goes straight to the IMEM's address register on the edge that also writes the PC register |
+| `FETCH$start \| FETCH$end` | The IMEM's registered read |
+| `FETCH$end \| ...` | IMEM output registers |
+| `REG_RD$start \| REG_RD$end` | The register file's block RAM read |
+| `REG_RD$end \| ...` | Register file output registers |
+| `EXE$input \|` | The execute input register captures the PC, decoded instruction, operands and request valid |
+| `EXE$start \| ... EXE$end` | Pipeline registers inside execute's `AUTO_PIPELINE` |
+| `EXE$end \|` | Execute's output register |
+| `EXE \| MEM$start`, on the load and store lines only | The memory stage's input register holds the execute result for the request |
+| `MEM$start \| MEM$end` | The data memory's registered read |
+| `MEM$end \| ...` | Data memory output registers |
+| `WRITE_BACK \|` | Register the default write-back, next PC and memory faults before trap selection. All instruction classes wait one cycle |
 
-The [configuration checks](../../../docs/cpu_planning.md#configurations) explain
-which bars and combinations are allowed. Each multi-cycle build prints the
-normalized lines and the hardware they set, for example:
+The PC stage takes at most one cycle. The original spelling `PC |` also parses as
+`PC$start | PC$end`. Write `EXE$input |` immediately before `EXE` or `EXE$start`
+to add one execute input register. The cores build at most one register after execute
+and write-back, and none after decode, trap or next PC. Every line has the same
+register stages, except that the load and store lines may add the memory stage's
+input register.
+`parse_configuration` rejects any other line, with an error that names the
+configuration and quotes the line.
+
+Each multi-cycle build prints the normalized lines and the hardware of each register
+stage, for example:
 
 ```text
 Configuration REGFILE_BRAM: other 2 cycles, load and store 3
-  other:       $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start EXE$end WRITE_BACK TRAP NEXT_PC $end
-  load, store: $start FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start EXE$end MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC $end
-  FETCH$start | FETCH$end: the IMEM's registered read (imem_out_regs=0)
-  REG_RD$start | REG_RD$end: the register file's block RAM read (regfile_read_latency=1, regfile_out_regs=0)
-  MEM$start | MEM$end: the data memory's registered read (dmem_out_regs=0)
+  other:       PC FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE WRITE_BACK TRAP NEXT_PC
+  load, store: PC FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC
+  FETCH$start | FETCH$end: the IMEM's registered read
+  REG_RD$start | REG_RD$end: the register file's block RAM read (regfile_read_latency=1)
+  MEM$start | MEM$end: the data memory's registered read
 ```
 
 Add a named entry to `CONFIGURATIONS` to select it with `-D CORE_CONFIG=NAME`.
@@ -333,8 +584,8 @@ only for accesses spilling across a word boundary. Its DMEM write path could
 also alias an out-of-range store onto a RAM word. Here both the region and
 alignment checks qualify a RAM write. See the [RV32I load/store specification](https://docs.riscv.org/reference/isa/unpriv/rv32.html).
 
-Call the core from a `@MAIN` with `reset_registers="all"` and a reset: its
-clock's primary reset, as the example's `core_main` takes it
+Instantiate the core in a `@MAIN` with `reset_registers="all"` and a reset: its
+clock's primary reset, as the example's `soc_main` takes it
 ([Which clock a bare `@MAIN` gets](../../../docs/pypeline_guide.md#which-clock-a-bare-main-gets)),
 or one named with `reset=rst`. Reset restarts the PC at the IMEM base and clears the halt and device registers. Both memories
 and the register file retain their contents. The architectural x0 always reads
@@ -342,19 +593,28 @@ zero. C startup sets the stack pointer and clears `.bss` on every boot.
 Initialized writable `.data` retains the program's last writes across reset.
 Reload the image to restore its initial values.
 
-Reset also clears a multi-cycle core's pending requests and answers. A device
-connected to its stream port must share that reset or discard any pending answer,
-so a stale answer cannot finish an instruction after restart.
+Reset also clears a multi-cycle core's pending requests and responses. A device
+connected to its stream ports must share that reset or discard any pending response,
+so a stale response cannot finish an instruction after restart.
 
 ## Core and device port
+
+A core reaches its devices through MEM's device port: a request, `mem_map_req_t`, and a
+response, `mem_map_rsp_t`, from [`cpu.mem_map`](../cpu/mem_map.py). The legacy PipelineC
+names are `riscv_mem_map_mod_in_t` and `riscv_mem_map_mod_out_t`. A core joins the port
+to a [memory map](#memory-map) when it is built with one, or leaves it for the caller
+to connect.
+
+### Joining a memory map
 
 Pass the hardware function returned by `mm.build()` as `mem_map=` when
 constructing a core with its own devices. The core joins the map to MEM's
 request and response port with `Feedback`. For the single-cycle core the map
-answers the current instruction's load and fault check in the same cycle,
+responds to the current instruction's load and fault check in the same cycle,
 and its halt request reaches the PC without adding a clock cycle. Both
-multi-cycle cores use [`make_mem_map_stream`](../cpu/mem_map_stream.py), which returns the
-claim, data and halt one cycle after accepting the access.
+multi-cycle cores join it through [`make_mem_map_stream`](../cpu/mem_map.py), which
+by default responds with the claim, data and halt one cycle after accepting the access.
+The example SoC registers the request and responds two cycles after acceptance.
 
 The core's `mem_map_inputs` argument has type `mem_map.inputs_t`. Its result
 field `mem_map_outputs` has type `mem_map.outputs_t`. Each type contains
@@ -392,41 +652,58 @@ leds: Output[uint32_t]
 passed: Output[uint1_t]
 
 @MAIN
-def core_main():
+def soc_main():
     inputs = mem_map.inputs_t(gpio=gpio_word_t(switches))
     cpu = core(inputs)
     leds = cpu.mem_map_outputs.gpio.value
     passed = cpu.mem_map_outputs.tohost.exit_code == 1
 ```
 
-When the caller connects the devices itself, omit `mem_map=`. The single-cycle core takes
-`mem_map_rsp` and `device_halt` and returns `mem_map_req`, and the caller
-joins it to a device or map in the same cycle with `Feedback`, as the core
-does with its own map.
-The fixed request and response types are `mem_map_req_t` and `mem_map_rsp_t`
-in `cpu.mem_map_port`. The legacy PipelineC names are
-`riscv_mem_map_mod_in_t` and `riscv_mem_map_mod_out_t`.
-Each multi-cycle core takes the reverse half of `mem_map_req_if` and the forward
-half of `mem_map_resp_if`. It returns the other halves in its result. Their types come
-from `cpu.mem_map_stream`. A load or store waits for the selected unit's answer.
-
 Separate call sites instantiate independent cores, including when they use
 the same factory result. Each instance has its own CPU and map registers.
 Each factory can take its own layout and firmware.
-Both interfaces report the current `pc`, `illegal_instruction`, `mem_out_of_range`,
-`halt`, `resolved` and `retired`. The core sets `resolved` when the current instruction
-finishes and `retired` when it finishes without entering a trap. With traps off,
-ECALL, EBREAK and a device halt request each stop execution, and every resolved
-instruction retires, including the one that halts the core. With traps enabled,
-ECALL and EBREAK enter the handler, and the device can still halt the core.
-On the first halt cycle the PC identifies the stopping instruction. At the
-edge the single-cycle core's PC returns to the reset vector, where it stays
-until reset. The multi-cycle cores hold the stopping instruction's PC. Subsequent
-cycles disable register writes and RAM/MMIO transfers. The peripheral continues
-clocking. A testbench that needs the stopping PC or fault flags captures them
-on the first halt cycle. FENCE follows each core's ordinary non-memory instruction timing.
-The Harvard cores have read-only
-instruction memory. FENCE.I is an illegal instruction in all three cores.
+
+### Connecting devices yourself
+
+When the caller connects the devices itself, omit `mem_map=`. The core then has the
+device port as its own ports:
+
+- **The single-cycle core** takes `mem_map_rsp` and `device_halt` and returns
+  `mem_map_req`, all in the same cycle. Join it to a device or map with `Feedback`,
+  as the core does with its own map:
+
+  ```python
+  mem_map_rsp: Feedback[mem_map_rsp_t]
+  device_halt: Feedback[uint1_t]
+  cpu = single_cycle_core(mem_map_rsp, device_halt)
+  mapped = mem_map(cpu.mem_map_req, mem_map_inputs)
+  mem_map_rsp = mapped.rsp
+  device_halt = mapped.halt
+  ```
+
+- **A multi-cycle core** sends its request on a valid/ready port, `mem_map_req_if`: it
+  takes the device's ready, the reverse half `mem_map_req_if_t.fb_t`, and returns the
+  request, the forward half, in its result. Its response port, `mem_map_resp`, is a
+  plain stream, `mem_map_resp_if_t.stream_t`, with no ready: a load or store waits for
+  the response, so the core takes it in the cycle it comes. The response,
+  `mem_map_stream_resp_t`, carries `mem_map_rsp_t` and the device's halt request.
+  `make_mapped_core` in [`multi_cycle.py`](multi_cycle.py) joins a core to
+  `make_mem_map_stream` this way:
+
+  ```python
+  req_ready: Feedback[uint1_t]
+  response: Feedback[mem_map_resp_if_t.stream_t]
+  cpu = core(
+      mem_map_req_if=mem_map_req_if_t.fb_t(ready=req_ready),
+      mem_map_resp=response,
+  )
+  # The core takes every response when it comes.
+  mapped = map_stream(
+      cpu.mem_map_req_if, mem_map_resp_if_t.fb_t(ready=1), mem_map_inputs
+  )
+  req_ready = mapped.req_if.ready
+  response = mapped.resp_if.stream
+  ```
 
 The request has a word-aligned byte address (`addr`), `wr_data` and the
 four-bit lane arrays `wr_byte_ens` and `rd_byte_ens`. Store data and enables
@@ -442,6 +719,26 @@ cycles. The core checks the claim for active MMIO accesses, selects the
 requested load lanes, and sign-extends LB and LH. Connect design-side outputs
 directly where they are used.
 
+### Status and halting
+
+Every core reports the current `pc`, `illegal_instruction`, `mem_out_of_range`,
+`halt`, `completed` and `retired`. The core sets `completed` when the current instruction
+finishes and `retired` when it finishes without entering a trap. A multi-cycle core's
+`pc` is the PC of the instruction in flight, through the cycle it completes. With traps
+off, ECALL, EBREAK and a device halt request each stop execution, and every completed
+instruction retires, including the one that halts the core. With traps enabled,
+ECALL and EBREAK enter the handler, and the device can still halt the core.
+On the first halt cycle the PC identifies the stopping instruction. At the
+edge the single-cycle core's PC returns to the reset vector, where it stays
+until reset. The multi-cycle cores hold the stopping instruction's PC. Subsequent
+cycles disable register writes and RAM/MMIO transfers, so a halted core sends no
+device request. The devices continue clocking. A testbench that needs the stopping PC
+or fault flags captures them on the first halt cycle. FENCE follows each core's
+ordinary non-memory instruction timing. The Harvard cores have read-only
+instruction memory. FENCE.I is an illegal instruction in all three cores.
+
+### The exit mailbox
+
 C startup and the ISA tests report completion by writing the linked `tohost`
 symbol. This exit mailbox is the riscv-tests host-interface convention and can
 be used with or without a trap handler. There is no inbound `fromhost` channel.
@@ -454,29 +751,44 @@ store and holds the raw exit code from a full-word write until reset. The
 example drives its `passed` pin when that code equals 1. The upper word at
 `TOHOST + 4` accepts stores and both words read zero.
 
-By default, in simulation the device also prints the code at the exit store, fails the run
-for any code other than 1 or a partial store, and otherwise ends it there.
-These statements build no hardware. Without them a passing simulation would
-run on to its cycle limit. The example's board tops can print the
-[run report](../cpu/run_report.py) in the exit cycle.
-The board's `@MAIN` still runs in that cycle when the core calls
-[`sim_finish`](../../../docs/pypeline_guide.md#sim_assert--sim_finish--simulation-control).
+By default, in simulation the device also prints the code at the exit store and fails
+the run for any code other than 1 or a partial store. A passing run ends two cycles
+after the verdict, giving the registered [run report](#the-run-report) time to print
+and expose its result. Without the simulation checks a passing run would continue to
+its cycle limit. [`sim_finish`](../../../docs/pypeline_guide.md#sim_assert--sim_finish--simulation-control)
+ends the cycle in which it is requested.
 
-For cores that finish a store when its answer arrives, build the mailbox with
-`end_at_resolve=True` and drive `inputs.resolved` when the core finishes an
-instruction. The mailbox still saves the exit code, checks for a partial store
-and requests a halt at the store. It prints the saved code, checks the verdict
-and finishes the simulation in the cycle the core resolves the store.
+A multi-cycle core completes the exit store when the map's response arrives, a cycle
+or more after the mailbox takes the store. To give the verdict in the cycle the core
+completes the store, build the mailbox with `end_at_completion=True` and drive its
+`completed` input with the core's `completed` output, through a `Feedback`, as the
+[example SoC](../../../examples/pypeline/riscv/hardware/soc.py) does:
 
-To use the report in your own design, call `cpu.run_report`'s
-`run_report(rst, halt, pc, exit_code, resolved, retired)` from a `@MAIN` with
-that reset and `reset_registers="all"`. Pass the core's `resolved` and `retired` outputs.
-The report counts active cycles and retired instructions, folds each resolved
-instruction's PC into a signature, and holds the result at the first halt.
-Two displays show the record. [`make_report_uart(clks_per_bit, repeat_cycles)`](../cpu/run_report_uart.py)
+```python
+mm.add("tohost", make_tohost_device(layout.tohost, end_at_completion=True))
+...
+completed: Feedback[uint1_t]
+mem_map_inputs.tohost.completed = completed
+cpu = core(mem_map_inputs)
+completed = cpu.completed
+```
+
+The mailbox still saves the exit code, checks for a partial store and requests a
+halt at the store. It prints the saved code and checks the verdict in the cycle the
+core completes the store, then ends simulation two cycles later.
+
+### The run report
+
+To use the report in your own design, instantiate `cpu.run_report`'s
+`run_report(rst, halt, pc, exit_code, completed, retired)` in a `@MAIN` with
+that reset and `reset_registers="all"`. Pass the core's `completed` and `retired` outputs.
+The report counts active cycles and retired instructions, folds each completed
+instruction's PC into a signature, and holds the result at the first halt. It samples
+all inputs together, prints the halt-cycle values one cycle after the halt, and exposes
+the held result two cycles after the halt. Two displays show the record. [`make_report_uart(clks_per_bit, repeat_cycles)`](../cpu/run_report.py)
 builds a function whose return bit drives a UART TX pin, and
-[`report_vga(results)`](../cpu/run_report_vga.py) returns 640x480 VGA pins
-that show it as hex digits, called from a `@MAIN` on the 25 MHz pixel clock.
+[`report_vga(results)`](../cpu/run_report.py) returns 640x480 VGA pins
+that show it as hex digits, instantiated in a `@MAIN` on the 25 MHz pixel clock.
 The Arty board top always builds this bring-up hardware. The pico-ice top builds
 it for ISA tests only, and `-D RUN_REPORT=0` or `1` overrides that.
 
@@ -508,13 +820,16 @@ fw = firmware.build([source], layout, mem_map=mm)
 The map places devices in the next aligned space in MMIO unless you provide
 a `base=` address. A custom device needs a `size=` in bytes, or it can
 provide `base` and `size` attributes as the tohost device does.
-Names are C identifiers, unique ignoring case. Device names used as port
+Names are unique C identifiers. Device names used as port
 fields must also be valid public Python field names. The map checks window
 bounds, alignment and overlap. Inspect a built map with
 `mem_map.devices[name].base`, `.size`, `mem_map.inputs_t`, and
-`mem_map.outputs_t`. The map gives the CPU's request only to the device
-whose window the access hits, and takes the response from that device. The
-other devices see the address with no byte enables.
+`mem_map.outputs_t`. The map takes the response from the device whose window the
+access hits. Other devices normally see the address with no byte enables. A custom
+device may set `decodes_own_address = True` on its hardware function only if requests
+outside its window cannot affect its response, halt or state; independent activity may
+continue. The map then passes the request directly, avoiding a redundant address gate;
+the tohost device makes this guarantee.
 
 | Device | CPU access | Design port |
 |---|---|---|
@@ -524,7 +839,9 @@ other devices see the address with no byte enables.
 | `handshake_mm_write=T` | Wait for valid to clear, write the data, then set valid | Drives the stream's `fwd_t`, receives its `fb_t`, and clears valid on acceptance |
 | `handshake_mm_read=T` | Wait for valid to set, read the data, then clear valid | Receives the stream's `fwd_t`, drives its `fb_t`, and captures the data when empty |
 
-A handshake device's `mem_map_outputs` field is the stream half it drives,
+A handshake device's field is named like a port, the device's name plus
+`_if` (`fifo_in_if` for `fifo_in`), and must not match another device's
+field. Its `mem_map_outputs` field is the stream half it drives,
 and its `mem_map_inputs` field takes the half that comes back. For
 `handshake_mm_write`, the output is a `fwd_t` for a FIFO's `in_stream_if`
 argument, and the input is the `fb_t` the FIFO returns as `in_stream_if`.
@@ -532,8 +849,10 @@ For `handshake_mm_read`, the output is an `fb_t` for the FIFO's
 `out_stream_if` argument, and the input is the `fwd_t` it returns. The
 example uses one `Wire[stream_if_t]` per FIFO port in
 [`fifo_loopback_device.py`](../../../examples/pypeline/riscv/fifo_loopback/hardware/fifo_loopback_device.py).
-The sender drives `.stream` and the receiver drives `.ready`. Each MAIN
-casts the value it reads to the corresponding port half.
+The sender drives `.stream` and the receiver drives `.ready`. The SoC copies
+each between a wire and the map's fields
+(`mem_map_inputs.fifo_in_if.ready = fifo_loopback.in_if.ready`), and the
+device's MAIN wraps each into a port half where it meets the FIFO.
 
 Each handshake register holds one transfer. The CPU's addressed byte lanes win when it writes
 the valid flag in the same cycle the device updates it. The flag is one bit in hardware:
@@ -542,13 +861,29 @@ padding the C layout puts around the data and flag reads as 0 and keeps no store
 device's stream data and flow control come from its registers, so they can connect to a
 FIFO with combinational ready.
 
-[`make_mem_map_stream(mem_map)`](../cpu/mem_map_stream.py) wraps a built map
+The registers hold only the data and that one flag bit, not the whole C record. The
+device uses no other bit of the flag word and none of the padding, so storing them
+would only spend flip-flops and the logic that writes them. `handshake_view` presents
+the two registers to the CPU in the C layout. This is one of the two cuts that let
+both multi-cycle cores fit the pico-ice, with
+[execute's shared units](#two-versions-of-execute).
+
+[`make_mem_map_stream(mem_map)`](../cpu/mem_map.py) wraps a built map
 with `req_if` and `resp_if` stream ports and passes through `mem_map_inputs`
 and `mem_map_outputs`. The response carries `rsp` (`addr_is_mapped` and
-`rd_data`) and that access's `halt`. The answer appears one cycle after the
-request is accepted. The adapter holds the answer until it is taken and
-accepts no requests in the meantime. The single-cycle core uses the plain
-map port.
+`rd_data`) and that access's `halt`. By default the response appears one cycle after the request is accepted. With
+`register_request=True`, the adapter samples the request and status inputs on that
+handshake and returns its response two cycles after acceptance. It holds the response
+and its valid bit together until taken and accepts no requests in the meantime.
+The single-cycle core uses the plain map port.
+
+With a registered request, supply `custom_input_modes` for every custom device with
+inputs. `"sample"` supplies its input from the acceptance cycle while the request is
+processed; the device must not need that input for a separate live event in that cycle.
+`"live"` keeps its input live and requires its response not to depend on that input.
+Handshake devices keep their live stream inputs. These modes keep independent device
+transfers running while preserving the request's sampled status. The example's tohost
+completion input uses `"live"`, because it is an independent simulation event.
 
 Before building the map, a device can register firmware sources with
 `mm.add_c_sources(sources, includes=())`. The map stores absolute paths and
@@ -575,7 +910,7 @@ Each handshake register can hold one additional byte.
 The example's [`console_device.py`](../../../examples/pypeline/riscv/console/hardware/console_device.py)
 uses one `Wire[stream_if_t]` for TX and one for RX between the memory map
 and the console device. Each top configures the device with
-`make_console_device(clks_per_bit)` and calls it from its own module-level
+`make_console_device(clks_per_bit)` and instantiates it in its own module-level
 `console_main`, decorated with `@MAIN` and running on the CPU's clock and
 reset. Each top's console pin file connects `uart_txd` and `uart_rxd` to its
 pins; the pico-ice top's run report shares TX, so that top connects them itself. Set
@@ -605,7 +940,7 @@ The header gives the IMEM, DMEM and MMIO layout, `MM_<NAME>_ADDR` and
 `MM_<NAME>_END_ADDR` device boundaries, and `volatile` pointers such as
 `mm_clock`. The end address is exclusive. A device with both register banks
 has one pointer whose `ctrl` and `status` members are the two banks, as in
-`mm_compute->ctrl.operand` and `mm_compute->status.popcount`.
+`mm_compute->ctrl.operand` and `mm_compute->status.swapped`.
 
 The C typedefs use natural RV32 ILP32 alignment, not packed structs
 (`-fpack-struct=1`, as the PipelineC StreamSoC firmware uses). Packing changes how GCC
@@ -784,8 +1119,8 @@ instruction word, the register write (`reg_write`, `rd` and the data), and
 the memory access (`mem_write`, the address, rs2's value and the unshifted
 byte mask). All three cores use [`trace.py`](trace.py). In single-cycle native logs
 the instruction line comes before any messages from its device. A multi-cycle
-core prints its record in the resolve cycle, the instruction's last cycle.
-The resolve-timed mailbox prints its exit in the same cycle, after the
+core prints its record in the completion cycle, the instruction's last cycle.
+The completion-timed mailbox prints its exit in the same cycle, after the
 exit-store record in native simulation and before it in GHDL for the traps demo.
 With traps enabled, a second line appears for trap
 entry, MRET and CSR writes. It includes the cause for trap entry, the final
@@ -864,6 +1199,12 @@ These extensions are not built yet.
   sharply; limiting ABC's gate list to AND, OR, XOR and MUX avoids gates that Pypeline
   must build from two operators (NAND, NOR, XNOR, ANDNOT, ORNOT). Judge fine-grained
   gate netlists with the sweep, not `--coarse`.
+- **A device that reads its clock rate** (needs a compiler feature): each top computes the
+  console's bit period from its own clock and passes it to `make_console_device`, because
+  a device module can't read the clock its hardware will run on when it is built. If
+  elaboration could tell a module its instance's clock rate, the console device could
+  compute its bit period from a baud rate, and own its instance and MAIN, so a top would
+  import the console in one line.
 - **Single-cycle implementation review:** review the instruction encodings, decoder and
   execute selectors as idiomatic Pypeline. Compare alternative byte-lane steering for
   stores and sign extension for loads, preserving alignment faults, exact window bounds

@@ -9,7 +9,16 @@ as the heading to give it a stable `#issue-<number>` anchor.
 Feature ideas and design questions live in [Discussions][discussions]. Requests for new C front end features (language constructs, platforms) are not listed: the C front end only gets bug fixes, and Pypeline is where new features go. Before starting on code, read [`CONTRIBUTING.md`](../CONTRIBUTING.md): changes usually start with a discussion.
 
 - **Baseline:** commit `5d2a9ca62616932aa401c8a3b07973afbb357ce5`. Every `file:line` reference points into that commit, except references into `src/C_TO_LOGIC.py`, `src/LOGIC.py` and `src/RAW_VHDL.py`, which point into commit `5f81adf4` (`LOGIC.py` was split out of `C_TO_LOGIC.py` before it). An entry that cites code newer than the baseline names functions instead of lines.
-- **Verified** means reproduced on that commit, in some cases by simulating the generated VHDL in GHDL. Unverified entries come from reading the code or from the issue thread.
+- **Verified** means reproduced on the commit named by the entry, or on the baseline if it names none; some reproductions use GHDL. Unverified entries come from reading the code or from the issue thread.
+
+## Table of Contents
+
+- [Before you start](#before-you-start)
+- [Ranking](#ranking)
+- [Wrong hardware, or simulation disagrees with hardware](#wrong-hardware-or-simulation-disagrees-with-hardware)
+- [Invalid HDL, crashes and misleading errors](#invalid-hdl-crashes-and-misleading-errors)
+- [Missing features that block designs](#missing-features-that-block-designs)
+- [Slower builds, extra hardware, and reports not yet reproduced](#slower-builds-extra-hardware-and-reports-not-yet-reproduced)
 
 ## Before you start
 
@@ -98,6 +107,7 @@ example to place the entry.
 | [#425](#issue-425) | Python | A local declared again does not start fresh, and a binding of another type is not rejected | Yes, native and GHDL |
 | [#411](#issue-411) | Python | A local first assigned inside a runtime `if` (or by a ternary) is unknown after the `if`; when the arms assign constants, the hardware holds the last arm's | Yes, GHDL for constants |
 | [#416](#issue-416) | Python | A wire that only a simulation-only `@MAIN` reads gets no port, so synthesis drops the hardware that computes it; one that only such a `@MAIN` drives stops elaboration | Yes |
+| [#456](#issue-456) | Python | Two names of one scope that become one VHDL name are accepted: locals, struct fields or global wires equal once made legal VHDL (`x`, `x_`) merge into one, and struct fields or global wires that differ only in case give invalid VHDL | Yes, GHDL |
 | [#318](#issue-318) | Unknown | Vivado removes logic it treats as a timing loop | No, needs Vivado |
 | [#367](#issue-367) | C | An explicit cast that narrows a signed value gives the wrong result | Yes, GHDL |
 | [#376](#issue-376) | C | A conversion between float formats wraps out-of-range values, and no timing sees its logic | Yes, GHDL |
@@ -118,6 +128,7 @@ example to place the entry.
 | [#446](#issue-446) | Both | Timing a function fails when its ports outnumber the part's I/O (nextpnr-ice40, GateMate, Efinity Trion) | Python yes, nextpnr-ice40, GateMate and Efinity; C from the code |
 | [#71](#issue-71) | Both | `f().x` crashes the elaborator | Yes |
 | [#304](#issue-304) | Both | A missing input file gives an unhelpful error | Yes |
+| [#451](#issue-451) | Both | A space in the output directory path breaks the build | Yes |
 | [#381](#issue-381) | Both | After the sweep meets timing, a failed trim trial is kept and the build ends TIMING NOT MET | Yes |
 | [#406](#issue-406) | Both | `--verilator --run all` crashes, and the Verilator model ignores `sim_finish()` | Yes, Python design |
 | [#442](#issue-442) | Python | Look-alike plain factory arguments (`"1"` and `1`, a list and a tuple, strings equal after sanitizing) give a factory's struct one canonical name with two identities | Yes |
@@ -131,9 +142,9 @@ example to place the entry.
 | [#412](#issue-412) | Python | A boolean used as a hardware constant breaks VHDL generation | Yes |
 | [#414](#issue-414) | Python | An operator implementation with `Reg` state crashes elaboration, and native simulation gives all its uses one state | Yes |
 | [#445](#issue-445) | Python | `register_inferred_ops(cmp=True)` stops every build that compares integers | Yes |
-| [#440](#issue-440) | Python | A hyphen in the source filename breaks VHDL generation for simulation-control calls | Yes |
+| [#454](#issue-454) | Python | An interface function doesn't feed back a plain value used before the call that produces it: the generated function reads it before it exists, so native simulation raises `UnboundLocalError` and elaboration stops | Yes, native simulation and elaboration |
+| [#455](#issue-455) | Python | An interface function rejects a module whose port halves come from two `make_stream_interface(T)` calls with one `T`, which `@hw_func` and `Inst[f]` accept | Yes |
 | [#439](#issue-439) | Python | Printing a whole multidimensional character array produces invalid VHDL | Yes, GHDL |
-| [#421](#issue-421) | Python | A called function defined at an indented level fails when a multi-line string in it starts further left | Yes |
 | [#366](#issue-366) | Python | AUTO_FSM deeply opened schedules may fail to elaborate | No, needs a long AUTO_FSM search |
 | [#175](#issue-175) | C | IO registers on functions that touch global wires break the build (Python fixed) | No |
 | [#388](#issue-388) | C | Any C float `+` or `*` stops the build at `GET_RAW_HDL_WIRES_DECL_TEXT` | Yes |
@@ -146,6 +157,7 @@ example to place the entry.
 | [#447](#issue-447) | Both | Synthesis retiming moves timing tops' registers, so measured delays leave out logic (Efinity's timing runs retime today) | Python yes, Efinity and Yosys; C from the code |
 | [#396](#issue-396) | Both | AUTO_PIPELINE does not know DSP48 boundaries, so its registers land in the fabric (feature request) | No, from the issue |
 | [#393](#issue-393) | Both | sky130 area estimates leave out primitives whose delay is modeled from measured widths | Yes |
+| [#457](#issue-457) | Python | Vivado can retain state used only by simulation-control operations as hardware registers | Yes, Vivado 2019.2 |
 | [#372](#issue-372) | Python | `AUTO_PIPELINE(latency=N)` adds N cuts when `@pipeline_latency` calls already supply N cycles | Yes |
 | [#389](#issue-389) | Python | A path inside an imported helper is blamed on the function around it | Yes, in process |
 | [#403](#issue-403) | C | The top level's `#pragma INST_ARRAY` connections come out in a hash-dependent order, so `top.vhd` changes between builds | Yes |
@@ -265,7 +277,7 @@ example to place the entry.
 
 - **Front ends:** Both, with different trigger shapes.
 - **What happens in C:** assigning a FEEDBACK variable only inside an `if`/`else` generates `feedback_vars.reg_wr_data <= feedback_vars.reg_wr_data;`, an undriven self-assignment, and the function returns it. The values from both branches are dropped. Synthesis only warns about a net with no driver.
-- **What happens in Python:** assigning `Feedback[T]` only on one arm of a runtime conditional leaves the other arm undriven in generated VHDL. Native simulation seeds it with a typed zero, so the unassigned cycle passes there. GHDL's zero comparison fails on that cycle.
+- **What happens in Python:** assigning `Feedback[T]` only on one arm of a runtime conditional leaves the other arm undriven in generated VHDL. Native simulation keeps the value it settled at in the previous call, a typed zero in the first, so the reproducer's unassigned cycle, its first, passes there. GHDL's zero comparison fails on that cycle.
 - **Where to look:** the `FEEDBACK` pragma is parsed at `src/C_TO_LOGIC.py:532-538` and applied at `:648`. In Python, inspect the final-value connection in `FuncElaborator` and the branch input that feeds it.
 - **Reproduce:**
 
@@ -385,6 +397,10 @@ example to place the entry.
   - `result = pair_t(...)` then `result = other_t(...)`: elaboration stops at the next
     field read with `'pair_t_lo_uint8_t_hi_uint8_t' has no field 'another'`, which names
     neither `result` nor `other_t`. Native simulation runs it.
+  - The same with `result = make_other(x)`, a call returning `other_t`, and no field read
+    after it: elaboration passes, and VHDL generation exits with `Cant support this
+    assignment in vhdl?`, printing the call's output wire, `DRIVING` and `result`'s
+    wire. Native simulation runs it.
   - `count: uint4_t = ...` then `count: uint8_t = ...`: accepted in both simulators, and
     the hardware uses the new type.
   - `record: pair_t = ...` then `record: other_t = ...`: elaboration passes. In an
@@ -495,6 +511,51 @@ example to place the entry.
   it, or `Input[T]` when the stimulus drives it. A `@sim_output` body reads an `Output[T]`
   by name, and a `@sim_input` drives an `Input[T]`.
 
+### Issue #456
+
+**[Names that become one VHDL name: struct fields or global wires differing only in case, and names equal once made legal VHDL][i456]**
+
+- **Front end:** Python.
+- **Intended behavior:** one rule for every scope whose names VHDL holds together (the
+  locals and parameters of a function, the fields of one struct, the global wires of one
+  design): two names that become one VHDL name are an elaboration error naming both,
+  before any VHDL is written, as two locals that differ only in case already are
+  (`FuncElaborator._hw_name`, "VHDL identifiers are case-insensitive").
+- **What happens:** VHDL identifiers ignore case, and Pypeline makes a name legal VHDL by
+  normalizing its underscores (`_sanitize_vhdl_name`: `x_` becomes `x`). Two forms pass
+  elaboration:
+  - Names equal once made legal VHDL merge into one VHDL variable, record element or
+    wire, with at most an "auto-mangled" warning: two locals (`x`, `x_`), two fields of
+    one struct (`rx_count`, `rx_count_`) or two global wires. The hardware reads the last
+    value written to either name, where native simulation keeps two:
+    `r = x + x_` with `x = n` and `x_ = n + 1` gives 1, 3, 5 natively and 2, 4, 6
+    through GHDL.
+  - Two fields of one struct (`value`, `VALUE`), or two global wires (`w`, `W`), that
+    differ only in case are written as one record with two elements of one name: the
+    struct's record in `c_structs_pkg.pkg.vhd`, or a function's `*_global_to_module_t`
+    record in `global_wires_pkg.pkg.vhd`. GHDL rejects the package: `identifier "value"
+    already used for a declaration`.
+
+  Every name that becomes a struct field reaches the field forms: `@struct` and
+  `@interface` fields, and a `MemoryMap`'s device names, which `MemoryMap.add` compares
+  exactly, so `add("Uart", ...)` beside `add("uart", ...)` gives the map's records both
+  fields.
+- **Where to look:** `FuncElaborator._hw_name` keeps `_vhdl_names_lower` (lowercased VHDL
+  name to VHDL name), and raises only when the two VHDL names differ, so a second Python
+  name with the same VHDL name passes; keeping the Python name instead would catch both
+  forms. `PY_TO_LOGIC._register_struct_recursive` keys a struct's fields by
+  `_sanitize_vhdl_name(field)`, so the second field replaces the first, and
+  `_discover_global_wires` registers mangled wire names without comparing them. Enum
+  members ([#358][i358]) are another name emitted without the check.
+- **Reproduce:** `run_all.py --category known_issues -k vhdl_name_collision -j 2`, one
+  registration per form (`vhdl_name_collision_case_fields_known_issue`, `_case_wires_`,
+  `_sanitized_locals_`, `_sanitized_fields_`, `_sanitized_wires_`; XFAIL while the bug is
+  present). `inst/vhdl_name_collision_test.py --form <form>` parses one design in process
+  and asserts the error.
+- **Workaround:** choose names that differ by more than case and stay distinct once made
+  legal VHDL ([Source Naming Rules](pypeline_guide.md#source-naming-rules)), `MemoryMap`
+  device names included. Heed an "auto-mangled" warning: rename the name it reports.
+
 ### Issue #318
 
 **[Vivado removes logic it treats as a timing loop][i318]**
@@ -590,8 +651,8 @@ example to place the entry.
   [character-array fixture](../src/tests/pypeline_tests/inst/sim_print_char_array_test.py)
   and run its `element_store` case. A `Feedback[T]` first read inside a
   compile-time `if` after its declaration in that branch raises the same
-  exception, as when `core_main` feeds an FSM core's resolve event back to
-  the exit mailbox. Run `run_all.py --category known_issues -t conditional_feedback_known_issue -j 1`
+  exception, as when the example's `soc()` feeds a multi-cycle core's completed
+  event back to the exit mailbox. Run `run_all.py --category known_issues -t conditional_feedback_known_issue -j 1`
   for that form. `_build_reg_sim_func` collects declarations from the
   function's outer statement list. Declare the register or feedback there,
   with the use still conditional.
@@ -713,17 +774,23 @@ example to place the entry.
   `bool`, so `~(a == b)` is -2 or -1. Both are true in an `if` and in `|`: with an
   unannotated `checked = count == 3`, `sim_assert(~checked | ok, ...)` can never fail
   natively. Inside `&` with a one-bit value the result happens to match the hardware.
+  Printed, an `==` or `!=` result shows `True` or `False` natively and `1` or `0` in
+  GHDL, bound to a local or written in the f-string, so `pypeline_sim_debug.py`
+  reports every line that prints one as a mismatch (an ordering, `count < 2`, printed
+  `1` or `0` in the same design).
   An AST scan of `include/pypeline`, `examples/pypeline` and the test fixtures found
   no other `~` of a comparison or of a local bound to one.
 - **Where to look:** `SimVal` in `src/pypeline.py`: `__eq__` and `__ne__` come from
   `int`, and `__lt__` and the other orderings return a plain `bool` when no soft
   comparator handles them. Returning a `uint1_t` `SimVal` from every comparison fixes
-  `~`; check the cost on the native hot path (`SIM_RAW_INTS`).
+  `~` and the printed value; check the cost on the native hot path (`SIM_RAW_INTS`).
 - **Reproduce:** `run_all.py --category known_issues -t invert_comparison_known_issue -j 1`
   (XFAIL while the bug is present; needs GHDL). `pypeline_sim_debug.py` compares native
-  simulation with GHDL on `inst/invert_comparison_design.py`.
+  simulation with GHDL on `inst/invert_comparison_design.py`. The printed form:
+  `sim_print(f"{count != 0}", debug=True)` in a design run through
+  `pypeline_sim_debug.py --sim --comb --run all`.
 - **Workaround:** annotate the local (`is_three: uint1_t = count == 3`), or compare
-  with `!=` instead of inverting.
+  with `!=` instead of inverting. To print a comparison, print an annotated local.
 
 ## Invalid HDL, crashes and misleading errors
 
@@ -775,7 +842,7 @@ example to place the entry.
 - **Front ends:** both. Reproduced with Python designs; C designs reach the same Vivado backend.
 - **What happens:** `VIVADO.EXTRA_PATHS_TCL` asks Vivado for the worst path into each `@MAIN`'s sequential cells. When no path into them has a timing requirement, Vivado returns one in path group `(none)` with an empty slack and requirement, and `VIVADO.PARSE_EXTRA_PATHS` stops the build with `ValueError: could not convert string to float: ''`. Two forms reach it in `--comb` builds for the Arty A7-100T part (`xc7a100tcsg324-1`, Vivado 2019.2):
   - a `@MAIN` whose only register samples an `ASYNC` wire written on another clock (paths between different clocks are cut);
-  - a `@MAIN` whose only sequential cell is an `MMCME2_BASE` in raw `vhdl()`, the way a design brings its clock generator into Pypeline ([bitstream planning](bitstream_planning.md#clocks-plls-and-resets)): the MMCM's feedback path, `CLKFBOUT` to `CLKFBIN`, has no requirement.
+  - a `@MAIN` whose only sequential cell is an `MMCME2_BASE` in raw `vhdl()`, the way a design brings its clock generator into Pypeline: the MMCM's feedback path, `CLKFBOUT` to `CLKFBIN`, has no requirement.
 
   A `@MAIN` whose only register is fed from an input port stops earlier, at [#288][i288]'s `Bad synthesis log?`.
 - **Where to look:** the per-`@MAIN` queries in `VIVADO.EXTRA_PATHS_TCL` are optional evidence that must never fail a build (its comment). `VIVADO.PARSE_EXTRA_PATHS` already skips a row with no usable requirement (`requirement <= 0`), but only after converting slack, requirement, data path delay and period with `float()`; skipping a row with an empty slack or requirement there treats it the same way.
@@ -844,8 +911,8 @@ example to place the entry.
   `Reg`s, not as an `AUTO_PIPELINE` latency or inside an `AUTO_FSM`. For timing
   estimates, build for a part whose tool keeps the ports off its I/O. The RISC-V
   example's pico-ice measurement top (`examples/pypeline/pico_ice/riscv/measure_top.py`)
-  keeps execute combinational this way, and rejects a configuration with bars inside
-  execute; a fix lifts that check.
+  keeps execute combinational this way, and rejects a configuration with register
+  stages inside execute; a fix lifts that check.
 
 ### Issue #71
 
@@ -890,6 +957,51 @@ example to place the entry.
 - **What happens:** the command line only checks the file extension. A missing `.c` file shows a traceback ending in a failed `cpp -MM -MG …` command; a missing `.py` file shows a `FileNotFoundError` traceback from Python's import system.
 - **Where to look:** `src/pipelinec`, the source-file type check right after `parse_args()`.
 - **Reproduce:** `./src/pipelinec does_not_exist.c` or `./src/pypelinec does_not_exist.py`.
+
+### Issue #451
+
+**[A space in the output directory path breaks the build][i451]**
+
+- **Front ends:** both. Python stops at the file-list check, C earlier, in the
+  preprocessor.
+- **Intended behavior:** a build, and an HDL simulation of it, work whatever
+  characters the output directory's path and the design file's path hold.
+- **What happens:** on `1ba0457b`, a Python build that writes VHDL stops with
+  `vhdl_files.txt references a missing file: <the path up to the space>`, with
+  `--comb --no_synth` and with `--sim --cocotb --ghdl` alike. Native simulation
+  (`--sim` without `--cocotb`) writes no file list and runs. The space gets into the
+  output path three ways:
+  - `--out_dir "out dir"`;
+  - a design file whose name has a space, built without `--out_dir`: the default
+    output directory is `pipelinec_output_<file name>_<pid>`;
+  - a design file inside the repository with a space in its path, with any
+    `--out_dir`: `SYN.GET_OUTPUT_DIRECTORY` puts each of its entities under its path
+    relative to the repository.
+
+  The same design file outside the repository builds with a `--out_dir` that has no
+  space. A C design with `--out_dir "out dir"` stops with `cpp: fatal error: too many
+  input files`: the include scan in `C_TO_LOGIC` (`cpp -MM -MG`) passes the
+  `-I<out_dir>/...` paths unquoted.
+- **Where to look:** `SYN.GET_VHDL_FILES_TCL_TEXT_AND_TOP` returns the file list as
+  one string of paths separated by spaces. Its readers split it on whitespace or paste
+  it into commands unquoted: `SYN.CHECK_VHDL_FILES_CONSISTENCY`, the `--module_prefix`
+  copy and the build record in `SYN.py`, the cocotb Makefile, which hands
+  `vhdl_files.txt` to GHDL as an `@file` response file (`COCOTB.GET_MAKEFILE_TEXT`),
+  and the backends' scripts (`.split(" ")` in `EFINITY`, `GOWIN`, `QUARTUS` and
+  `DIAMOND`, the `ghdl` command line in `CC_TOOLS`, `ghdl -i @../vhdl_files.txt` in
+  `CXXRTL`). A fix carries the list as a Python list and quotes it for each reader,
+  and its test includes a synthesis run. `vhdl_files.txt` is also an output that
+  users' scripts read, so changing its format changes that contract. Naming the
+  default output directory and the per-file directories with
+  `LOGIC.SRC_FILE_NAME_PART` would fix the two forms that come from the design file's
+  path, but not `--out_dir`.
+- **Reproduce:** `run_all.py --category known_issues -k space_in_path -j 2`:
+  `space_in_path_out_dir_known_issue` (needs GHDL) and
+  `space_in_path_default_out_dir_known_issue`, both XFAIL with that error. The form
+  inside the repository is not registered, since it needs a committed path with a
+  space.
+- **Workaround:** use an output directory path without spaces, and give a design
+  file whose name has a space a `--out_dir`.
 
 ### Issue #381
 
@@ -1161,22 +1273,63 @@ example to place the entry.
   inferred comparator's size on the iCE40. A scoped registration of it is not reliable
   ([#385][i385]).
 
-### Issue #440
+### Issue #454
 
-**[`sim_finish`, `sim_print` or `sim_assert` in a Python file whose name has a hyphen breaks VHDL generation][i440]**
+**[An interface function doesn't feed back a plain value used before the call that produces it][i454]**
 
 - **Front end:** Python.
-- **What happens:** on `990ce05a`, a MAIN in `sim-control_design.py` that calls
-  `sim_finish()` fails even under `--comb --no_synth`. The final VHDL file-list
-  check finds a reference truncated at the hyphen and no entity by that name.
-  The same source with an underscore in the filename builds. An equivalent
-  design with `sim_print` and `sim_assert` fails on those entity references too.
-- **Where to look:** `PY_TO_LOGIC._loc_str` replaces dots in the source basename.
-  The simulation-control builders in `FuncElaborator` embed that location in
-  built-in function names. Review the names seen by `SYN.CHECK_VHDL_FILES_CONSISTENCY`
-  against the generated VHDL and use the same legal entity name for both.
-- **Reproduce:** `run_all.py --category known_issues -t sim_control_hyphen_known_issue -j 1`.
-- **Workaround:** give the Python source a basename made of letters, digits and underscores.
+- **Intended behavior:** the wiring rule in
+  [the guide](pypeline_guide.md#interface-functions-write-feedforward-get-the-reverse-wired):
+  a value used before the call that produces it goes through a generated `Feedback[T]`
+  of its type, as an interface port does. A hand-wired version with
+  `last: Feedback[byte_stream_t]` gives the running sum 0, 1, 3, 6, 10 in native
+  simulation and GHDL.
+- **What happens:** `make_hw_func_from_interface_func` copies a plain argument's text
+  unchanged. For `total = adder(in_if, delay.last)` followed by
+  `delay = delay_line(total.out_if)`, the generation succeeds and the generated source
+  reads `delay` before the call that assigns it. Native simulation stops with
+  `UnboundLocalError: cannot access local variable 'delay' where it is not associated
+  with a value`, and elaboration (`--comb --no_synth`) stops with
+  `PY_TO_LOGIC.ElaborationError: Unknown reference base 'delay' in func
+  'running_sum_...'`.
+- **Where to look:** `include/pypeline/interface_func.py`. Plain arguments are emitted as
+  their source text. The Feedback insertion runs only for interface ports (`_Port`),
+  keyed on which call produces each half.
+- **Reproduce:** `run_all.py --category known_issues -t interface_func_plain_loop_known_issue -j 1`
+  (XFAIL while the bug is present). `inst/interface_func_plain_loop_design.py` builds
+  the running sum above and asserts the values that feeding the value back gives.
+- **Workaround:** make the value a port: an `@interface` whose one field is a plain
+  stream (`stream: make_stream_t(T)`). It has no reverse half, and the wiring feeds it
+  back like any port. The RISC-V staged core's register write port (`reg_write_if_t` in
+  `include/pypeline/riscv/multi_cycle.py`) does this.
+
+### Issue #455
+
+**[An interface function rejects a module whose port halves come from two same-payload stream interfaces][i455]**
+
+- **Front end:** Python.
+- **Intended behavior:** one rule decides whether an argument and a return field of one
+  name pair. Pypeline types compare by name, so the halves of two
+  `make_stream_interface(T)` calls with one `T` pair, as `@hw_func` decoration and
+  `Inst[f]` decide; or, if interface functions keep matching interfaces by identity on
+  purpose, decoration rejects the same port with the same message.
+- **What happens:** `make_stream_interface` builds a new interface on each call. A module
+  whose port `in_if` takes `chan_if_t.fwd_t` as its argument and returns `twin_if_t.fb_t`
+  (both `make_stream_interface(uint8_t)`) is accepted when decorated
+  (`pypeline._check_partial_interface_ports`, through `_is_other_half`), as an `Inst[f]`
+  (`_global_inst_ports`) and in a plain call. An interface function that instantiates it
+  stops with `InterfaceFuncError: port 'in_if' of 'pass_on' mixes two different
+  interfaces`.
+- **Where to look:** `include/pypeline/interface_func.py` `callee_ports`: the
+  `arg_iface is not ret_iface` check, and its own copies of the lone-half and `_if`
+  checks that decoration already ran. The rest of `interface_func` matches a callee's
+  port to the caller's interface by identity too. `src/pypeline.py` `_is_other_half` is
+  the name-based rule.
+- **Reproduce:** `run_all.py --category known_issues -t interface_func_twin_interface_known_issue -j 1`
+  (XFAIL while the bug is present). `inst/interface_func_twin_interface_test.py`
+  declares the module, then builds and simulates an interface function around it.
+- **Workaround:** build each stream interface once and use its two halves
+  (`make_skid_buffer` takes an already-built interface for the same reason).
 
 ### Issue #439
 
@@ -1193,16 +1346,6 @@ example to place the entry.
   registered as `known_issues:sim_print_char_array_grid_known_issue`. Its cycle
   comparison reports XFAIL while GHDL rejects the module.
 - **Workaround:** interpolate one row, for example `sim_print(f"row=<{grid[0]}>")`.
-
-### Issue #421
-
-**[a called function defined at an indented level fails when a multi-line string in it starts further left][i421]**
-
-- **Front end:** Python.
-- **What happens:** elaborating a call re-parses the callee from `inspect.getsource()` after `textwrap.dedent()`, which removes only the whitespace common to every line, the lines of multi-line strings included. When the callee is defined at an indented level (under a module-level `if`, or inside a factory function) and a multi-line string in its body has lines further left than its `def`, the `def` stays indented and elaboration stops with `IndentationError: unexpected indent`. Raw `vhdl()` text written from column 0 is the usual case, for example in a module that picks a part's PLL primitive under an `if`; a docstring continued at column 0 fails the same way. Native simulation re-parses a function with `Reg` state the same way, gives up on the `SyntaxError`, and runs the untransformed body, which stops with a misleading `UnboundLocalError` on the first register read.
-- **Where to look:** `FuncElaborator._elaborate_live_func` (`src/PY_TO_LOGIC.py`) for the elaboration error, and `pypeline._build_reg_sim_func` for native simulation. Other `textwrap.dedent(inspect.getsource(...))` sites skip such a function silently: `PY_TO_LOGIC._parsed_func_def`, `pypeline._raw_vhdl_keeps_state` and `pypeline._capture_annotation_closure`; `include/pypeline/interface_func.py`'s `_parse` raises. Taking the `FunctionDef` from a parse of the whole source file at the function's first line (`inspect.getsourcelines`) would avoid re-indenting.
-- **Reproduce:** `run_all.py --category known_issues -t indented_func_string_if_block_known_issue -j 1`; the `factory` and `docstring` forms have registrations of the same pattern, and `indented_func_string_stateful_native_known_issue` runs native simulation.
-- **Workaround:** indent every line of the string at least as far as the `def` (VHDL ignores the extra whitespace), or define the function at module level.
 
 ### Issue #366
 
@@ -1244,7 +1387,9 @@ example to place the entry.
   - `o: pair_t = pair_t(lo=1, hi=2)` then `o.lo = x` raises `AttributeError: can't set attribute`, because a `NamedTuple` field can't be assigned. A string-subscript store such as
     `o['lo'] = x` raises `TypeError` for the same immutable record.
 
-  Strict and loose modes run all five. Library code uses the first form, so raw mode can't run a design that calls `make_stream_fifo` (`stream_fifo` declares `o: stream_fifo_t`).
+  - the rewriter also lowers unpacking onto fields (`o.lo, o.hi = x, y`), the port form of `INTRF_ASSIGN(o.out_if, in_if)` and the shorter `hs_xfer(o, in_if)` form. Raw mode leaves them to Python: the unpacking raises `AttributeError`, `INTRF_ASSIGN` raises its `RuntimeError` for a call it was never lowered for, and `hs_xfer` raises `TypeError: incompatible handshake operands`.
+
+  Strict and loose modes run all eight. Library code uses the first form, so raw mode can't run a design that calls `make_stream_fifo` (`stream_fifo` declares `o: stream_fifo_t`).
 - **Where to look:** `_build_reg_sim_func` in `src/pypeline.py` (`if not SIM_RAW_INTS:` around `_TypedAnnAssignRewriter`) and [Raw Mode Detail](pypeline_sim_DESIGN.md#raw-mode-detail). Keeping the rewriter's zero-initialization and whole-value field and element writes in raw mode, and skipping only its casts, is the likely fix.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t raw_mode_compound_local_known_issue -j 1` (XFAIL while the bug is present). `inst/raw_mode_compound_local_test.py` has one test per form. Once it passes, also add `"raw"` to the `stateless_caller_sim_state` modes in `native_sim_tests.py`.
 - **Workaround:** `--mode loose`, which keeps the rewriter and skips only the width masking.
@@ -1374,6 +1519,31 @@ example to place the entry.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t area_estimate_build_report_test -j 1` (XFAIL while the bug is present; needs yosys and GHDL; mode 1 builds `inst/leaf_1ll_cap_design.py`) fails with "mode-1 build left leaf areas uncached after its own forced remeasure pass", on commit `deac5d21` too. The test stops there, so its modes 2 and 3 do not run while the bug is present. It is registered in `known_issues`; once fixed, it moves back to `build_report_device_models`.
 - **Workaround:** none known. The estimate reports how many leaf areas it is missing.
 
+### Issue #457
+
+**[Vivado can retain state used only by simulation-control operations][i457]**
+
+- **Front end:** Python. The observed designs use Pypeline's simulation-control functions.
+- **What happens:** Vivado 2019.2 can preserve state whose only observable fanout is a
+  `sim_finish()` or assertion-only simulation observer after synthesis removes the
+  simulation-control logic. In the RISC-V design, the mailbox's two finish-delay
+  registers and one completion bit remained. A standalone report UART also retained
+  seven character bits and one valid bit used only by its stalled-output assertion.
+  This is extra hardware and can affect timing; it does not show a functional mismatch
+  by itself.
+- **Where to look:** inspect the synthesized cell path and generated VHDL around state
+  that feeds simulation-control calls. The RISC-V workaround is in
+  `include/pypeline/riscv/tohost.py`; the UART test checks its valid/data behavior under
+  backpressure outside the synthesized UART.
+- **Reproduced:** on the M6 working tree based on
+  `d2003a61e50763988874e9c11ddf734426d84752`, using Vivado 2019.2 on the Arty A7-100T
+  (`xc7a100tcsg324-1`) out-of-context synthesis. The issue contains the reproducer.
+- **Workaround:** put simulation-only state and its sequential process inside raw VHDL
+  `-- synthesis translate_off` directives and attach an equivalent `@sim_model` for
+  native simulation. For assertion-only monitors, remove the in-design state and
+  verify the protocol in a testbench. Check native simulation, GHDL and the synthesized
+  netlist: raw VHDL needs a model, and Vivado may otherwise retain observer registers.
+
 ### Issue #372
 
 **[`AUTO_PIPELINE(func, latency=N)` adds cuts its `@pipeline_latency` calls make unnecessary][i372]**
@@ -1457,13 +1627,11 @@ example to place the entry.
 [i415]: https://github.com/JulianKemmerer/PipelineC/issues/415
 [i416]: https://github.com/JulianKemmerer/PipelineC/issues/416
 [i420]: https://github.com/JulianKemmerer/PipelineC/issues/420
-[i421]: https://github.com/JulianKemmerer/PipelineC/issues/421
 [i422]: https://github.com/JulianKemmerer/PipelineC/issues/422
 [i425]: https://github.com/JulianKemmerer/PipelineC/issues/425
 [i436]: https://github.com/JulianKemmerer/PipelineC/issues/436
 [i438]: https://github.com/JulianKemmerer/PipelineC/issues/438
 [i439]: https://github.com/JulianKemmerer/PipelineC/issues/439
-[i440]: https://github.com/JulianKemmerer/PipelineC/issues/440
 [i441]: https://github.com/JulianKemmerer/PipelineC/issues/441
 [i442]: https://github.com/JulianKemmerer/PipelineC/issues/442
 [i443]: https://github.com/JulianKemmerer/PipelineC/issues/443
@@ -1471,6 +1639,11 @@ example to place the entry.
 [i445]: https://github.com/JulianKemmerer/PipelineC/issues/445
 [i446]: https://github.com/JulianKemmerer/PipelineC/issues/446
 [i447]: https://github.com/JulianKemmerer/PipelineC/issues/447
+[i451]: https://github.com/JulianKemmerer/PipelineC/issues/451
+[i454]: https://github.com/JulianKemmerer/PipelineC/issues/454
+[i455]: https://github.com/JulianKemmerer/PipelineC/issues/455
+[i456]: https://github.com/JulianKemmerer/PipelineC/issues/456
+[i457]: https://github.com/JulianKemmerer/PipelineC/issues/457
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

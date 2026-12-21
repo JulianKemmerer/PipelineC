@@ -5,10 +5,10 @@ each, and array fields keep their dimensions in order.
 field (interface._derive_wire). A nested interface's field is its own
 `.wire_t`, and an array of them an array of its `.wire_t` of the same shape:
 
-- nested: `wr_req: req_if_t`, a stream interface, holds `stream` and
-  `ready`; `rd: rsp_if_t`, whose response comes back, holds `rsp`,
+- nested: `wr_req_if: req_if_t`, a stream interface, holds `stream` and
+  `ready`; `rd_if: rsp_if_t`, whose response comes back, holds `rsp`,
   `rsp_valid` and `rsp_ready`.
-- array: `chans: req_if_t[2]` holds `stream` and `ready` in each element.
+- array: `chans_if: req_if_t[2]` holds `stream` and `ready` in each element.
 
 Taking one half of each field instead (the forward one, else the reverse
 one) loses `ready` and the response. The module also checks:
@@ -52,15 +52,15 @@ class rsp_if_t(NamedTuple):
 
 @interface
 class bus_if_t(NamedTuple):
-    wr_req: req_if_t
-    rd: rsp_if_t
-    chans: req_if_t[2]
+    wr_req_if: req_if_t
+    rd_if: rsp_if_t
+    chans_if: req_if_t[2]
 
 
 # 2-D array fields: one of interfaces, one plain.
 @interface
 class grid_if_t(NamedTuple):
-    reqs: req_if_t[2][3]
+    reqs_if: req_if_t[2][3]
     data: uint8_t[2][3]
 
 
@@ -81,7 +81,11 @@ def main():
 
     # Each nested interface field holds both halves
     wire = bus_if_t.wire_t.__annotations__
-    for name, inner in (("wr_req", req_if_t), ("rd", rsp_if_t), ("chans", req_if_t)):
+    for name, inner in (
+        ("wr_req_if", req_if_t),
+        ("rd_if", rsp_if_t),
+        ("chans_if", req_if_t),
+    ):
         _check(
             failures,
             f"bus_if_t.wire_t.{name} fields",
@@ -90,8 +94,8 @@ def main():
         )
     _check(
         failures,
-        "bus_if_t.wire_t.chans",
-        str(wire["chans"]),
+        "bus_if_t.wire_t.chans_if",
+        str(wire["chans_if"]),
         str(req_if_t.wire_t[2]),
     )
 
@@ -102,7 +106,9 @@ def main():
         ("wire_t", req_if_t.wire_t[2][3]),
     ):
         ann = getattr(grid_if_t, half).__annotations__
-        _check(failures, f"grid_if_t.{half}.reqs", str(ann["reqs"]), str(want_reqs))
+        _check(
+            failures, f"grid_if_t.{half}.reqs_if", str(ann["reqs_if"]), str(want_reqs)
+        )
         if half != "fb_t":
             _check(
                 failures, f"grid_if_t.{half}.data", str(ann["data"]), str(uint8_t[2][3])

@@ -10,43 +10,123 @@ import sys
 
 import SYN
 import VHDL
-from utilities import GET_SHELL_CMD_OUTPUT, GET_TOOL_PATH, OSS_CAD_SUITE_PATH
+from utilities import (
+    DEFAULT_OSS_CAD_SUITE_PATH,
+    GET_SHELL_CMD_OUTPUT,
+    GET_TOOL_PATH,
+    OSS_CAD_SUITE_ENV_PATH,
+)
 
 # Tool names
 YOSYS_EXE = "yosys"
 NEXT_PNR_EXE = "nextpnr-ecp5"
 GHDL_EXE = "ghdl"
 
-# Exe paths: OSS CAD Suite's bin/ (OSS_CAD_SUITE_PATH, the OSS_CAD_SUITE environment
-# variable or utilities.py's default install path) when it has the tool, else PATH.
-YOSYS_BIN_PATH = None
-GHDL_BIN_PATH = None
-NEXTPNR_BIN_PATH = None
+
+def _YOSYS_PLUGIN_WORKS(yosys_bin_path, plugin=None):
+    """True if yosys starts and recognizes `ghdl` (built-in when plugin is None,
+    or loaded via `-m <plugin>`)."""
+    if yosys_bin_path is None:
+        return False
+    yosys_exe = os.path.join(yosys_bin_path, YOSYS_EXE)
+    if not os.path.exists(yosys_exe):
+        return False
+    cmd = [yosys_exe]
+    if plugin is not None:
+        cmd += ["-m", plugin]
+    cmd += ["-p", "ghdl --help"]
+    try:
+        result = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=15,
+        )
+        out = result.stdout
+        return (
+            b"Running command" in out
+            and b"No such command: ghdl" not in out
+            and b"ERROR: Can't load module" not in out
+        )
+    except Exception:
+        return False
+
+
+def _YOSYS_SUPPORTS_GHDL(yosys_bin_path):
+    """True if this yosys can load ghdl (built-in, via PYPELINEC_YOSYS_GHDL_PLUGIN,
+    or via `-m ghdl`)."""
+    if _YOSYS_PLUGIN_WORKS(yosys_bin_path, None):
+        return True
+    env_plugin = os.environ.get("PYPELINEC_YOSYS_GHDL_PLUGIN")
+    if env_plugin and _YOSYS_PLUGIN_WORKS(yosys_bin_path, env_plugin):
+        return True
+    return _YOSYS_PLUGIN_WORKS(yosys_bin_path, "ghdl")
+
+
+def _RESOLVE_BIN_PATH(exe_name, validator=None):
+    """Resolve executable directory: explicit OSS_CAD_SUITE env var first, then
+    PATH (preferring a tool passing validator), then the default OSS CAD Suite
+    fallback path, then an unvalidated PATH match."""
+    if OSS_CAD_SUITE_ENV_PATH:
+        env_bin = os.path.join(OSS_CAD_SUITE_ENV_PATH, "bin")
+        if os.path.exists(os.path.join(env_bin, exe_name)):
+            return env_bin
+    path_exe = GET_TOOL_PATH(exe_name)
+    path_bin = None
+    if path_exe is not None:
+        path_bin = os.path.abspath(os.path.dirname(path_exe))
+        if validator is None or validator(path_bin):
+            return path_bin
+    default_bin = os.path.join(DEFAULT_OSS_CAD_SUITE_PATH, "bin")
+    if os.path.exists(os.path.join(default_bin, exe_name)):
+        return default_bin
+    return path_bin
+
+
+def GET_GHDL_PREFIX(ghdl_bin_path):
+    """The GHDL_PREFIX under which yosys's ghdl plugin finds the VHDL standard
+    libraries (`std`, `ieee`) of the ghdl in ghdl_bin_path. OSS CAD Suite keeps
+    them in <bin>/../lib/ghdl; Debian and Ubuntu keep them in
+    lib/ghdl/<backend>/vhdl (such as /usr/lib/ghdl/mcode/vhdl), so that ghdl is
+    asked where its libraries are. Without a library directory found, falls back
+    to <bin>/../lib/ghdl."""
+    suite_prefix = os.path.abspath(os.path.join(ghdl_bin_path, "..", "lib", "ghdl"))
+    if os.path.isdir(os.path.join(suite_prefix, "std")):
+        return suite_prefix
+    # A GHDL_PREFIX already in the environment would be echoed back, not ghdl's own.
+    env = {k: v for k, v in os.environ.items() if k != "GHDL_PREFIX"}
+    try:
+        out = subprocess.run(
+            [os.path.join(ghdl_bin_path, GHDL_EXE), "--disp-config"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=15,
+            env=env,
+            text=True,
+        ).stdout
+    except Exception:
+        return suite_prefix
+    for line in out.splitlines():
+        if line.startswith("library prefix:"):
+            prefix = line.split(":", 1)[1].strip()
+            if os.path.isdir(os.path.join(prefix, "std")):
+                return prefix
+    return suite_prefix
+
+
+# Exe paths: explicit OSS_CAD_SUITE env var, else PATH, else default OSS CAD Suite fallback.
+YOSYS_BIN_PATH = _RESOLVE_BIN_PATH(YOSYS_EXE, validator=_YOSYS_SUPPORTS_GHDL)
+GHDL_BIN_PATH = _RESOLVE_BIN_PATH(GHDL_EXE)
+NEXTPNR_BIN_PATH = _RESOLVE_BIN_PATH(NEXT_PNR_EXE)
 GHDL_PREFIX = None
-
-if os.path.exists(OSS_CAD_SUITE_PATH):
-    YOSYS_BIN_PATH = OSS_CAD_SUITE_PATH + "/bin"
-    GHDL_BIN_PATH = OSS_CAD_SUITE_PATH + "/bin"
-    GHDL_PREFIX = OSS_CAD_SUITE_PATH + "/lib/ghdl"
-    NEXTPNR_BIN_PATH = OSS_CAD_SUITE_PATH + "/bin"
-
-if YOSYS_BIN_PATH is None or not os.path.exists(YOSYS_BIN_PATH + "/" + YOSYS_EXE):
-    YOSYS_EXE_PATH = GET_TOOL_PATH(YOSYS_EXE)
-    if YOSYS_EXE_PATH is not None:
-        YOSYS_BIN_PATH = os.path.abspath(os.path.dirname(YOSYS_EXE_PATH))
-
-if GHDL_BIN_PATH is None or not os.path.exists(GHDL_BIN_PATH + "/" + GHDL_EXE):
-    GHDL_EXE_PATH = GET_TOOL_PATH(GHDL_EXE)
-    if GHDL_EXE_PATH is not None:
-        GHDL_BIN_PATH = os.path.abspath(os.path.dirname(GHDL_EXE_PATH))
-        GHDL_PREFIX = os.path.abspath(os.path.dirname(GHDL_EXE_PATH) + "/../lib/ghdl")
-
-if NEXTPNR_BIN_PATH is None or not os.path.exists(
-    NEXTPNR_BIN_PATH + "/" + NEXT_PNR_EXE
-):
-    NEXTPNR_EXE_PATH = GET_TOOL_PATH(NEXT_PNR_EXE)
-    if NEXTPNR_EXE_PATH is not None:
-        NEXTPNR_BIN_PATH = os.path.abspath(os.path.dirname(NEXTPNR_EXE_PATH))
+if GHDL_BIN_PATH is not None:
+    GHDL_PREFIX = GET_GHDL_PREFIX(GHDL_BIN_PATH)
+elif YOSYS_BIN_PATH is not None:
+    candidate_prefix = os.path.abspath(os.path.join(YOSYS_BIN_PATH, "..", "lib", "ghdl"))
+    if os.path.exists(candidate_prefix):
+        GHDL_PREFIX = candidate_prefix
 
 
 # Part used when this tool is selected without a part (--syn_tool/SYN_TOOL()
@@ -71,22 +151,7 @@ def _GHDL_PLUGIN_IS_BUILT_IN(yosys_bin_path):
     bounded timeout, same pattern as every other yosys invocation in this
     codebase, so a hung/misbehaving yosys can't stall startup.
     """
-    if yosys_bin_path is None:
-        return False
-    yosys_exe = os.path.join(yosys_bin_path, YOSYS_EXE)
-    if not os.path.exists(yosys_exe):
-        return False
-    try:
-        result = subprocess.run(
-            [yosys_exe, "-p", "ghdl --help"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=15,
-        )
-        return b"No such command: ghdl" not in result.stdout
-    except Exception:
-        return False
+    return _YOSYS_PLUGIN_WORKS(yosys_bin_path, None)
 
 
 GHDL_PLUGIN_BUILT_IN = _GHDL_PLUGIN_IS_BUILT_IN(YOSYS_BIN_PATH)
@@ -96,6 +161,12 @@ def GET_GHDL_PLUGIN_FLAGS():
     if GHDL_PLUGIN_BUILT_IN:
         return ""
     plugin = os.environ.get("PYPELINEC_YOSYS_GHDL_PLUGIN", "ghdl")
+    if (
+        "PYPELINEC_YOSYS_GHDL_PLUGIN" in os.environ
+        and not _YOSYS_PLUGIN_WORKS(YOSYS_BIN_PATH, plugin)
+        and _YOSYS_PLUGIN_WORKS(YOSYS_BIN_PATH, "ghdl")
+    ):
+        plugin = "ghdl"
     return f"-m {shlex.quote(plugin)} "
 
 
@@ -707,9 +778,9 @@ def SYN_AND_REPORT_TIMING_NEW(
     if not os.path.exists(output_directory):
         os.makedirs(output_directory)
 
-    nextpnr_seed = int(os.environ.get("PIPELINEC_OPEN_TOOLS_SEED", "1"))
+    nextpnr_seed = int(os.environ.get("PYPELINEC_OPEN_TOOLS_SEED", "1"))
     if nextpnr_seed < 1:
-        raise ValueError("PIPELINEC_OPEN_TOOLS_SEED must be a positive integer")
+        raise ValueError("PYPELINEC_OPEN_TOOLS_SEED must be a positive integer")
     if nextpnr_seed != 1:
         log_file_name = log_file_name[:-4] + f"_seed{nextpnr_seed}.log"
     log_path = output_directory + "/" + log_file_name

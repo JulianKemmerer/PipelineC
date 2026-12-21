@@ -1,7 +1,9 @@
-"""Check a load that waits for acceptance and then for its answer in both simulators.
+"""Check a load that waits for acceptance and then for its response in both simulators.
 
-The fixture connects a late device directly to the selected core's stream port and
-checks each row in docs/cpu_planning.md#measuring-and-testing before the exit store.
+The fixture connects a late device directly to the selected core's stream ports. From
+the load's first request to its completion it checks every cycle: the request and its
+payload held until ready, no request after, the PC held, and the load completing at
+the configured distance from its response. The exit store then checks the loaded word.
 The riscv_stalled_load_test and riscv_stalled_load_staged registrations cover
 the FSM and staged cores; per-table registrations cover the other configurations.
 The riscv_stalled_load_reset_<point>_<core>_<table> registrations reset with
@@ -13,11 +15,12 @@ from typing import NamedTuple
 
 from pypeline import *
 
-from cpu.mem_map import AddressMap
-from cpu.mem_map_port import mem_map_req_t, mem_map_rsp_t
-from cpu.mem_map_stream import (
+from cpu.mem_map import (
+    AddressMap,
     mem_map_req_if_t,
+    mem_map_req_t,
     mem_map_resp_if_t,
+    mem_map_rsp_t,
     mem_map_stream_resp_t,
 )
 from riscv import firmware
@@ -35,16 +38,16 @@ CORE_STYLE = param(
 # The multi-cycle core's clock-edge configuration.
 CORE_CONFIG = param("CORE_CONFIG", "REGFILE_BRAM", choices=tuple(TABLES))
 # Optionally reset while the load is in flight.
-RESET_AT = param("RESET_AT", "", choices=("", "request", "answer", "execute"))
+RESET_AT = param("RESET_AT", "", choices=("", "request", "response", "execute"))
 
 # Default map, with a device word beyond the two-word exit mailbox.
 layout = AddressMap()
 LATE_WORD = layout.mmio_base + 16
 TOHOST = layout.tohost
-# The load waits two cycles to be accepted and three more for its answer.
+# The load waits two cycles to be accepted and three more for its response.
 READY_HOLD = 2
-ANSWER_HOLD = 3
-# Watch the port after the exit store resolves.
+RESPONSE_HOLD = 3
+# Watch the port after the exit store completes.
 HALTED_CYCLES = 4
 
 # The one load in the fixture follows the assembler's expansion of `li`.
@@ -61,14 +64,19 @@ LOAD_PC = layout.imem_base + 4 * LOAD_INDEX
 EXIT_INDEX = next(i for i, word in enumerate(fw.imem_init) if word & 0x7F == 0x23)
 EXIT_PC = layout.imem_base + 4 * EXIT_INDEX
 table = TABLES[CORE_CONFIG]
+# The registered write-back edge delays completion after a response is consumed.
+WRITE_BACK_DELAY = int(table.write_back_reg)
+# Response and retirement cycles relative to the first valid load request.
+LOAD_RESPONSE_AGE = READY_HOLD + RESPONSE_HOLD
+LOAD_COMPLETION_AGE = LOAD_RESPONSE_AGE + WRITE_BACK_DELAY
 load_request = schedule(table, [None] * LOAD_INDEX + ["device"], 1)[-1].request
 # The checker's resettable counter is zero on the first released cycle.
-first_resolve = schedule(table, [None], 1)[0].resolve - 1
+first_completion = schedule(table, [None], 1)[0].completion - 1
 first_request = load_request - 1
 reset_cycles = {
     "": 0,
     "request": load_request + 1,
-    "answer": load_request + READY_HOLD + 1,
+    "response": load_request + READY_HOLD + 1,
 }
 RESET_CYCLE = (
     execute_reset_cycle(table, load_request)
@@ -81,7 +89,7 @@ DEADLINE = (
     (EXIT_INDEX + 1) * TABLES[CORE_CONFIG].cycles_per_instruction
     + 1
     + READY_HOLD
-    + ANSWER_HOLD
+    + RESPONSE_HOLD
     + HALTED_CYCLES
     + RESET_CYCLE
     + 1
@@ -119,9 +127,9 @@ def late_device(
         rv.req_if.ready = rv.req_if.ready & (waited == READY_HOLD)
         if waited < READY_HOLD:
             waited += 1
-    accepted = request.valid & rv.req_if.ready
+    accepted = hs_xfer(request, rv.req_if)
 
-    # Return the answer from a pending request, then update the delay.
+    # Return the response to a pending request, then update the delay.
     rv.resp_if.stream = mem_map_resp_if_t.stream_t(
         mem_map_stream_resp_t(mem_map_rsp_t(addr_is_mapped=1, rd_data=1), exit_pending),
         (remaining == 1) | exit_pending,
@@ -134,7 +142,7 @@ def late_device(
 
     if accepted:
         if late:
-            remaining = ANSWER_HOLD
+            remaining = RESPONSE_HOLD
         else:
             sim_assert(request.data.addr == TOHOST, "unexpected device address")
             sim_assert(
@@ -172,32 +180,37 @@ def stalled_load():
     taken_count: Reg[uint8_t]
     rows_seen: Reg[uint8_t]
     exit_count: Reg[uint8_t]
-    seen_resolve: Reg[uint1_t]
+    saved_exit_response: Reg[uint1_t]
+    seen_completion: Reg[uint1_t]
     halted_cycles: Reg[uint8_t]
     halt_seen: Reg[uint1_t]
     last_ticks: Reg[uint32_t]
     req_ready: Feedback[uint1_t]
-    answer: Feedback[mem_map_resp_if_t.stream_t]
+    response: Feedback[mem_map_resp_if_t.stream_t]
 
-    # Join the core and device, then observe both sides of their stream port.
+    # Join the core and device, then observe both sides of their stream ports. The core
+    # takes every response in the cycle it comes, so its response port is a plain
+    # stream, and the device's response is taken when it is valid.
     cpu = core(
-        mem_map_req_if=mem_map_req_if_t.fb_t(ready=req_ready),
-        mem_map_resp_if=mem_map_resp_if_t.fwd_t(stream=answer),
+        mem_map_req_if=mem_map_req_if_t.fb_t(ready=req_ready), mem_map_resp=response
     )
-    device = late_device(cpu.mem_map_req_if, cpu.mem_map_resp_if)
+    device = late_device(cpu.mem_map_req_if, mem_map_resp_if_t.fb_t(ready=1))
     req_ready = device.req_if.ready
-    answer = device.resp_if.stream
+    response = device.resp_if.stream
     request = cpu.mem_map_req_if.stream
     is_load = request.valid & (request.data.addr == LATE_WORD)
-    taken = answer.valid & cpu.mem_map_resp_if.ready
+    taken = response.valid
 
-    if cpu.resolved & ~seen_resolve:
+    if cpu.completed & ~seen_completion:
         sim_assert(
-            local_cycle == first_resolve, "first resolve after reset at wrong cycle"
+            local_cycle == first_completion,
+            "first completion after reset at wrong cycle",
         )
-        sim_assert(cpu.pc == layout.imem_base, "first resolve after reset at wrong PC")
-        seen_resolve = 1
-    if request.valid & req_ready & (request.data.addr == TOHOST):
+        sim_assert(
+            cpu.pc == layout.imem_base, "first completion after reset at wrong PC"
+        )
+        seen_completion = 1
+    if hs_xfer(request, req_ready) & (request.data.addr == TOHOST):
         exit_count += 1
         sim_assert(exit_count == 1, "exit accepted more than once")
 
@@ -209,13 +222,13 @@ def stalled_load():
     if is_load & req_ready:
         accepted_count += 1
         sim_assert(accepted_count == 1, "load accepted more than once")
-    if taken & ~answer.data.halt:
+    if taken & ~response.data.halt:
         taken_count += 1
-        sim_assert(taken_count == 1, "load answer taken more than once")
+        sim_assert(taken_count == 1, "load response taken more than once")
 
     # Check each cycle relative to the first valid request (T).
     age = local_cycle - first_cycle
-    if saw_request & (age <= READY_HOLD + ANSWER_HOLD):
+    if saw_request & (age <= LOAD_COMPLETION_AGE):
         rows_seen += 1
         if age <= READY_HOLD:
             sim_assert(is_load, f"load request missing at T+{age}")
@@ -236,30 +249,38 @@ def stalled_load():
         else:
             sim_assert(~request.valid, f"request repeated at T+{age}")
         sim_assert(cpu.pc == LOAD_PC, f"load PC changed at T+{age}")
-        if age < READY_HOLD + ANSWER_HOLD:
-            sim_assert(~cpu.resolved & ~answer.valid, f"load finished early at T+{age}")
+        if age == LOAD_RESPONSE_AGE:
+            sim_assert(taken & ~response.data.halt, f"load response missing at T+{age}")
         else:
-            sim_assert(
-                taken & ~answer.data.halt & cpu.resolved & cpu.retired,
-                f"load answer did not resolve at T+{age}",
-            )
+            sim_assert(~taken, f"unexpected response at T+{age}")
+        if age == LOAD_COMPLETION_AGE:
+            sim_assert(cpu.completed & cpu.retired, f"load did not retire at T+{age}")
+        else:
+            sim_assert(~cpu.completed & ~cpu.retired, f"load retired early at T+{age}")
 
     # The exit store proves write-back used the loaded value.
     sim_assert(cycle < DEADLINE, f"stalled load timed out at cycle {cycle}")
-    if cpu.halt & cpu.resolved:
-        sim_assert(taken & answer.data.halt, "exit did not resolve with its answer")
+    exit_response = taken & response.data.halt
+    expected_exit_completion = exit_response
+    if WRITE_BACK_DELAY:
+        expected_exit_completion = saved_exit_response
+        saved_exit_response = exit_response
+    exit_completion = cpu.halt & cpu.completed
+    sim_assert(
+        exit_completion == expected_exit_completion,
+        "exit did not complete at the configured delay after its response",
+    )
+    if exit_completion:
         sim_assert(accepted_count == 1, "expected exactly one load acceptance")
-        sim_assert(taken_count == 1, "expected exactly one load answer")
-        sim_assert(
-            rows_seen == READY_HOLD + ANSWER_HOLD + 1, "missing stalled-load cycles"
-        )
+        sim_assert(taken_count == 1, "expected exactly one load response")
+        sim_assert(rows_seen == LOAD_COMPLETION_AGE + 1, "missing stalled-load cycles")
         sim_assert(device.stored_word == 1, "exit store did not write the loaded value")
-        sim_assert(cpu.pc == EXIT_PC, "exit resolved at the wrong PC")
+        sim_assert(cpu.pc == EXIT_PC, "exit completed at the wrong PC")
         sim_assert(exit_count == 1, "expected one exit acceptance")
         halt_seen = 1
         last_ticks = device.ticks
     elif halt_seen:
-        sim_assert(cpu.halt & ~cpu.resolved, "halted core resolved again")
+        sim_assert(cpu.halt & ~cpu.completed, "halted core completed again")
         sim_assert(~request.valid, "halted core sent a request")
         sim_assert(cpu.pc == EXIT_PC, "halted core changed PC")
         sim_assert(device.ticks == last_ticks + 1, "device stopped while core halted")

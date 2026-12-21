@@ -51,7 +51,7 @@ def build(out_dir, start_latency, extra=(), memory=False, reused=False, hint=Fal
     print("Running:", " ".join(cmd), flush=True)
     result = subprocess.run(
         cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-        env=dict(os.environ, PIPELINEC_INTERNAL_NO_LATENCY_MEMORY="0" if memory else "1")
+        env=dict(os.environ, PYPELINEC_INTERNAL_NO_LATENCY_MEMORY="0" if memory else "1")
     )
     out = result.stdout
     print(out)
@@ -105,7 +105,7 @@ def check_replay(out_dir, base_dir, store):
     print("Running:", " ".join(cmd), flush=True)
     result = subprocess.run(
         cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-        env=dict(os.environ, PIPELINEC_INTERNAL_NO_LATENCY_MEMORY="0"))
+        env=dict(os.environ, PYPELINEC_INTERNAL_NO_LATENCY_MEMORY="0"))
     out = result.stdout
     print(out)
     if result.returncode != 0:

@@ -8,8 +8,8 @@ in a valid/ready stream.
 
 from pypeline import (
     NamedTuple,
-    _auto_pipeline_with_io_regs,
     hw_func,
+    make_auto_pipeline_with_io_regs,
     struct,
     uint1_t,
 )
@@ -120,8 +120,7 @@ def make_magnitude(
         ) -> magnitude_t:
             o: magnitude_t
             sp_o = sp_func(stream_in_if, stream_out_if)
-            o.stream_out_if = sp_o.stream_out_if
-            o.stream_in_if.ready = sp_o.stream_in_if.ready
+            o.stream_out_if, o.stream_in_if = sp_o.stream_out_if, sp_o.stream_in_if
             return o
 
         _core_ap = None  # no AUTO_PIPELINE core in elastic mode (make_stream_auto_pipeline)
@@ -138,7 +137,7 @@ def make_magnitude(
             rv.valid = x.valid
             return rv
 
-        magnitude_core_ap = _auto_pipeline_with_io_regs(
+        magnitude_core_ap = make_auto_pipeline_with_io_regs(
             magnitude_core_stream,
             has_input_reg=True,
             has_output_reg=True,

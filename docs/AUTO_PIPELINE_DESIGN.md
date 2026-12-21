@@ -693,7 +693,7 @@ arguments:
   `make_moving_avg` and `make_magnitude`.
 
 They pass the arguments unchanged into that core's tag through
-`pypeline._auto_pipeline_with_io_regs`, so the core becomes an ordinary constrained
+`pypeline.make_auto_pipeline_with_io_regs`, so the core becomes an ordinary constrained
 region. Its boundary registers stay outside the count. A stream wrapper exposes no
 `.latency` of its own, since valid/ready is not a fixed latency. It sizes its FIFO from the
 core tag's `.latency`. That is S during a sweep build's bootstrap with
@@ -905,8 +905,9 @@ Supported synthesis targets are Vivado (validated on `xc7a200tffg1156-2`) and
 ECP5 with `OPEN_TOOLS` (GHDL, Yosys, nextpnr-ecp5), tested on
 `LFE5U-85F-6BG381C`. A synthesis build using another backend is rejected.
 Native simulation and VHDL emission do not
-require an FPGA tool. The manual `make_ram` and `make_stream_ram` factories
-retain their existing implementations and semantics.
+require an FPGA tool. Manual `make_ram` and `make_stream_ram` retain their
+memory implementation and timing semantics, with the named/array port surface
+documented below.
 
 ### RAM API and ordering
 
@@ -921,10 +922,10 @@ from ram import make_auto_pipeline_ram
 from stream.stream_ram import make_stream_auto_pipeline_ram
 
 ram = make_auto_pipeline_ram(
-    uint32_t, 65536, ports=("w", "r"), max_latency=9,
+    uint32_t, 65536, ports={"write": "w", "read": "r"}, max_latency=9,
 )
 stream_ram = make_stream_auto_pipeline_ram(
-    uint32_t, 65536, ports=("w", "r"), max_latency=9,
+    uint32_t, 65536, ports={"write": "w", "read": "r"}, max_latency=9,
 )
 ```
 
@@ -939,9 +940,15 @@ simulation, HDL-only builds, and synthesis. Without a fixed latency, plain
 native simulation and builds without a sweep use one cycle.
 
 Port structures, request-field echoes, signed/compound element packing,
-initialization, and byte-write-enable types match `make_ram`. All raw RAM ports
-have the same fixed response latency, available as `.latency`. Each physical
-instance owns independent memory. The `.plan` value describes the chosen
+initialization, and byte-write-enable types match `make_ram`. A port mapping
+keeps named roles separate; a shorthand sequence groups repeated kinds into
+arrays. For example, `ports=("r", "r", "w")` uses `r: ram.r.in_t[2]` and
+`w: ram.w.in_t`, with responses at `.r[0]`, `.r[1]`, and `.w`. Both raw RAM
+factories expose `<name>.in_t` and `<name>.out_t`; stream factories expose
+`<name>.req_t`, `<name>.resp_t`, and the corresponding interface types. Their
+returned stream struct has flat `<name>_resp_if` and `<name>_req_if` fields.
+All raw RAM ports have the same fixed response latency, available as `.latency`.
+Each physical instance owns independent memory. The `.plan` value describes the chosen
 implementation for inspection; build reports include its fields as well.
 
 `.read_after_write_gap` is a conservative guaranteed separation between
@@ -1135,7 +1142,7 @@ python3 src/tests/pypeline_tests/run_all.py -j 5 --no_timeout
 
 The benchmark compares 16K/64K x 32 memories at latencies 1, 3, 5, 7, and 9
 over placement seeds 1–3. It retains mapped-cell counts and per-seed results
-in `ram_qor.json`. `PIPELINEC_OPEN_TOOLS_SEED` selects the nextpnr seed and is
+in `ram_qor.json`. `PYPELINEC_OPEN_TOOLS_SEED` selects the nextpnr seed and is
 included in the synthesis log cache name; the default remains one.
 
 Historical seed-1 measurements on `LFE5U-85F-6BG381C`, with one write

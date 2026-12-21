@@ -46,6 +46,7 @@ comb = make_stream_ram(uint8_t, 4, ports=("w", "r"), read_latency=0)
 
 # Write port + read port with an input register and a BRAM read: latency 2.
 sdp = make_stream_ram(uint8_t, 16, ports=("w", "r"), read_latency=1, in_regs=1)
+array_rom = make_stream_ram(uint8_t, 8, ports=("r", "r"), read_latency=0, init=[9, 13])
 
 
 # Synchronous reset pin (pulsed in cycle 0 by the simulators): every @MAIN
@@ -55,42 +56,51 @@ rst: Input[uint1_t] = make_reset()
 
 @MAIN(reset=rst, reset_registers="all")
 def stream_ram_test_bram(
-    p0_req_if: bram.p0_req_if_t.fwd_t, p0_resp_if: bram.p0_resp_if_t.fb_t
+    rw_req_if: bram.rw.req_if_t.fwd_t, rw_resp_if: bram.rw.resp_if_t.fb_t
 ) -> bram.return_t:
-    return bram(p0_req_if, p0_resp_if)
+    return bram(rw_req_if, rw_resp_if)
 
 
 @MAIN(reset=rst, reset_registers="all")
 def stream_ram_test_comb(
-    p0_req_if: comb.p0_req_if_t.fwd_t,
-    p0_resp_if: comb.p0_resp_if_t.fb_t,
-    p1_req_if: comb.p1_req_if_t.fwd_t,
-    p1_resp_if: comb.p1_resp_if_t.fb_t,
+    w_req_if: comb.w.req_if_t.fwd_t,
+    w_resp_if: comb.w.resp_if_t.fb_t,
+    r_req_if: comb.r.req_if_t.fwd_t,
+    r_resp_if: comb.r.resp_if_t.fb_t,
 ) -> comb.return_t:
-    return comb(p0_req_if, p0_resp_if, p1_req_if, p1_resp_if)
+    return comb(w_req_if, w_resp_if, r_req_if, r_resp_if)
 
 
 @MAIN(reset=rst, reset_registers="all")
 def stream_ram_test_sdp(
-    p0_req_if: sdp.p0_req_if_t.fwd_t,
-    p0_resp_if: sdp.p0_resp_if_t.fb_t,
-    p1_req_if: sdp.p1_req_if_t.fwd_t,
-    p1_resp_if: sdp.p1_resp_if_t.fb_t,
+    w_req_if: sdp.w.req_if_t.fwd_t,
+    w_resp_if: sdp.w.resp_if_t.fb_t,
+    r_req_if: sdp.r.req_if_t.fwd_t,
+    r_resp_if: sdp.r.resp_if_t.fb_t,
 ) -> sdp.return_t:
-    return sdp(p0_req_if, p0_resp_if, p1_req_if, p1_resp_if)
+    return sdp(w_req_if, w_resp_if, r_req_if, r_resp_if)
+
+
+@MAIN(reset=rst, reset_registers="all")
+def stream_ram_test_array_rom(
+    r_req_if: array_rom.r.req_if_t.fwd_t[2],
+    r_resp_if: array_rom.r.resp_if_t.fb_t[2],
+) -> array_rom.return_t:
+    return array_rom(r_req_if, r_resp_if)
 
 
 # ── Helpers ──
 
 
-def request(sram, i, valid, **payload):
-    req_if_t = getattr(sram, f"p{i}_req_if_t")
-    data = getattr(sram, f"p{i}_req_t")(**payload)
-    return req_if_t.fwd_t(stream=req_if_t.stream_t(data=data, valid=valid))
+def request(sram, port_name, valid, **payload):
+    port = getattr(sram, port_name)
+    data = port.req_t(**payload)
+    return port.req_if_t.fwd_t(stream=port.req_if_t.stream_t(data=data, valid=valid))
 
 
-def ready(sram, i, value):
-    return getattr(sram, f"p{i}_resp_if_t").fb_t(ready=value)
+def ready(sram, port_name, value):
+    port = getattr(sram, port_name)
+    return port.resp_if_t.fb_t(ready=value)
 
 
 def fields(v):
@@ -100,11 +110,11 @@ def fields(v):
 def bram_step(addr=0, wd=0, we=0, valid=0, rdy=1):
     r = sim_call(
         bram,
-        request(bram, 0, valid, addr=addr, wr_data=wd, wr_en=we),
-        ready(bram, 0, rdy),
+        request(bram, "rw", valid, addr=addr, wr_data=wd, wr_en=we),
+        ready(bram, "rw", rdy),
     )
-    s = r.p0_resp_if.stream
-    return int(r.p0_req_if.ready), int(s.valid), fields(s.data)
+    s = r.rw_resp_if.stream
+    return int(r.rw_req_if.ready), int(s.valid), fields(s.data)
 
 
 # ── Tests ──
@@ -113,11 +123,14 @@ def bram_step(addr=0, wd=0, we=0, valid=0, rdy=1):
 def test_attributes():
     assert (bram.latency, comb.latency, sdp.latency) == (2, 0, 2)
     assert not hasattr(bram, "_pipeline_latency") or bram._pipeline_latency is None
-    assert bram.p0_req_t._fields == ("addr", "wr_data", "wr_en")
-    assert bram.p0_resp_t._fields == ("addr", "wr_data", "wr_en", "rd_data")
-    assert comb.p1_req_t._fields == ("addr",) and comb.p1_resp_t._fields == ("addr", "rd_data")
-    assert comb.p0_resp_t._fields == ("addr", "wr_data", "wr_en")
-    assert bram.return_t._fields == ("p0_resp_if", "p0_req_if")
+    assert bram.rw.req_t._fields == ("addr", "wr_data", "wr_en")
+    assert bram.rw.resp_t._fields == ("addr", "wr_data", "wr_en", "rd_data")
+    assert comb.r.req_t._fields == ("addr",) and comb.r.resp_t._fields == (
+        "addr",
+        "rd_data",
+    )
+    assert comb.w.resp_t._fields == ("addr", "wr_data", "wr_en")
+    assert bram.return_t._fields == ("rw_resp_if", "rw_req_if")
 
 
 def test_steady_flow_one_response_per_cycle():
@@ -167,35 +180,49 @@ def test_write_executes_once_per_accepted_request():
     finally advances; a request refused while stalled never writes at all."""
     sim_reset()
 
-    def step(p0_valid, p0_addr, p0_data, p0_rdy, p1_valid=0, p1_addr=0):
+    def step(
+        write_valid, write_addr, write_data, write_ready, read_valid=0, read_addr=0
+    ):
         return sim_call(
             sdp,
-            request(sdp, 0, p0_valid, addr=p0_addr, wr_data=p0_data, wr_en=1),
-            ready(sdp, 0, p0_rdy),
-            request(sdp, 1, p1_valid, addr=p1_addr),
-            ready(sdp, 1, 1),
+            request(
+                sdp, "w", write_valid, addr=write_addr, wr_data=write_data, wr_en=1
+            ),
+            ready(sdp, "w", write_ready),
+            request(sdp, "r", read_valid, addr=read_addr),
+            ready(sdp, "r", 1),
         )
 
-    def read_all(addrs, p0_rdy):
+    def read_all(addrs, write_ready):
         got = []
         for addr in addrs:
-            r = step(0, 0, 0, p0_rdy, 1, addr)
-            if int(r.p1_resp_if.stream.valid):
-                got.append((int(r.p1_resp_if.stream.data.addr), int(r.p1_resp_if.stream.data.rd_data)))
+            r = step(0, 0, 0, write_ready, 1, addr)
+            if int(r.r_resp_if.stream.valid):
+                got.append(
+                    (
+                        int(r.r_resp_if.stream.data.addr),
+                        int(r.r_resp_if.stream.data.rd_data),
+                    )
+                )
         for _ in range(sdp.latency):
-            r = step(0, 0, 0, p0_rdy)
-            if int(r.p1_resp_if.stream.valid):
-                got.append((int(r.p1_resp_if.stream.data.addr), int(r.p1_resp_if.stream.data.rd_data)))
+            r = step(0, 0, 0, write_ready)
+            if int(r.r_resp_if.stream.valid):
+                got.append(
+                    (
+                        int(r.r_resp_if.stream.data.addr),
+                        int(r.r_resp_if.stream.data.rd_data),
+                    )
+                )
         return got
 
     # Write port latency 2 (input register + registered read): with ready low,
     # (5, 11) and (6, 22) are accepted while the last stage is still empty;
     # then (5, 11) reaches the last stage and the port freezes with (6, 22)
     # sitting in the RAM stage. (7, 33) is refused for the whole stall.
-    assert int(step(1, 5, 11, 0).p0_req_if.ready) == 1
-    assert int(step(1, 6, 22, 0).p0_req_if.ready) == 1
+    assert int(step(1, 5, 11, 0).w_req_if.ready) == 1
+    assert int(step(1, 6, 22, 0).w_req_if.ready) == 1
     for _ in range(4):
-        assert int(step(1, 7, 33, 0).p0_req_if.ready) == 0
+        assert int(step(1, 7, 33, 0).w_req_if.ready) == 0
     # The read port is independent: (5, 11) wrote on entering the last stage,
     # (6, 22) is still held in the RAM stage and has not written.
     assert read_all([5, 6, 7], 0) == [(5, 11), (6, 0), (7, 0)]
@@ -212,36 +239,56 @@ def test_combinational_stream_ram():
     sim_reset()
     r = sim_call(
         comb,
-        request(comb, 0, 1, addr=2, wr_data=42, wr_en=1),
-        ready(comb, 0, 0),
-        request(comb, 1, 1, addr=2),
-        ready(comb, 1, 1),
+        request(comb, "w", 1, addr=2, wr_data=42, wr_en=1),
+        ready(comb, "w", 0),
+        request(comb, "r", 1, addr=2),
+        ready(comb, "r", 1),
     )
-    assert int(r.p0_req_if.ready) == 0, "latency 0: req_ready is resp_ready"
-    assert int(r.p0_resp_if.stream.valid) == 1 and int(r.p1_resp_if.stream.data.rd_data) == 0
+    assert int(r.w_req_if.ready) == 0, "latency 0: req_ready is resp_ready"
+    assert (
+        int(r.w_resp_if.stream.valid) == 1 and int(r.r_resp_if.stream.data.rd_data) == 0
+    )
     r = sim_call(
         comb,
-        request(comb, 0, 0, addr=0, wr_data=0, wr_en=0),
-        ready(comb, 0, 1),
-        request(comb, 1, 1, addr=2),
-        ready(comb, 1, 1),
+        request(comb, "w", 0, addr=0, wr_data=0, wr_en=0),
+        ready(comb, "w", 1),
+        request(comb, "r", 1, addr=2),
+        ready(comb, "r", 1),
     )
-    assert int(r.p1_resp_if.stream.data.rd_data) == 0, "the refused write did not land"
+    assert int(r.r_resp_if.stream.data.rd_data) == 0, "the refused write did not land"
     sim_call(
         comb,
-        request(comb, 0, 1, addr=2, wr_data=42, wr_en=1),
-        ready(comb, 0, 1),
-        request(comb, 1, 0, addr=0),
-        ready(comb, 1, 1),
+        request(comb, "w", 1, addr=2, wr_data=42, wr_en=1),
+        ready(comb, "w", 1),
+        request(comb, "r", 0, addr=0),
+        ready(comb, "r", 1),
     )
     r = sim_call(
         comb,
-        request(comb, 0, 0, addr=0, wr_data=0, wr_en=0),
-        ready(comb, 0, 1),
-        request(comb, 1, 1, addr=2),
-        ready(comb, 1, 1),
+        request(comb, "w", 0, addr=0, wr_data=0, wr_en=0),
+        ready(comb, "w", 1),
+        request(comb, "r", 1, addr=2),
+        ready(comb, "r", 1),
     )
-    assert int(r.p1_resp_if.stream.data.rd_data) == 42
+    assert int(r.r_resp_if.stream.data.rd_data) == 42
+
+
+def test_repeated_read_ports_are_arrays():
+    sim_reset()
+    req_if_t = array_rom.r.req_if_t
+    resp_if_t = array_rom.r.resp_if_t
+    reqs = [
+        req_if_t.fwd_t(
+            stream=req_if_t.stream_t(data=array_rom.r.req_t(addr=0), valid=1)
+        ),
+        req_if_t.fwd_t(
+            stream=req_if_t.stream_t(data=array_rom.r.req_t(addr=1), valid=1)
+        ),
+    ]
+    readys = [resp_if_t.fb_t(ready=1), resp_if_t.fb_t(ready=1)]
+    result = sim_call(array_rom, r_req_if=reqs, r_resp_if=readys)
+    assert int(result.r_resp_if[0].stream.data.rd_data) == 9
+    assert int(result.r_resp_if[1].stream.data.rd_data) == 13
 
 
 def test_random_backpressure_soak():
@@ -255,11 +302,11 @@ def test_random_backpressure_soak():
         valid = rng.randrange(3) != 0
         rdy = rng.randrange(3) != 0
         req = dict(addr=rng.randrange(8), wr_data=rng.randrange(1 << 16), wr_en=rng.randrange(2))
-        r = sim_call(bram, request(bram, 0, valid, **req), ready(bram, 0, rdy))
-        if valid and int(r.p0_req_if.ready):
+        r = sim_call(bram, request(bram, "rw", valid, **req), ready(bram, "rw", rdy))
+        if valid and int(r.rw_req_if.ready):
             accepted.append(req)
-        if rdy and int(r.p0_resp_if.stream.valid):
-            responses.append(fields(r.p0_resp_if.stream.data))
+        if rdy and int(r.rw_resp_if.stream.valid):
+            responses.append(fields(r.rw_resp_if.stream.data))
     expected = []
     for req in accepted:
         expected.append((req["addr"], req["wr_data"], req["wr_en"], mem[req["addr"]]))

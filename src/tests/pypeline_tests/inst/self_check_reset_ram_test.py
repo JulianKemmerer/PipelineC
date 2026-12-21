@@ -50,9 +50,9 @@ aram = make_auto_pipeline_ram(uint8_t, 8, ports=("rw",), latency=2)
 clk = make_clock(100.0)
 gen_rst: Wire[uint1_t] = make_reset()
 t_out: Wire[uint8_t]
-ram_in: Wire[ram.p0_in_t]
-ram_out: Wire[ram.p0_out_t]
-aram_out: Wire[aram.p0_out_t]
+ram_in: Wire[ram.rw.in_t]
+ram_out: Wire[ram.rw.out_t]
+aram_out: Wire[aram.rw.out_t]
 
 
 @MAIN(clk)
@@ -66,35 +66,35 @@ def rst_gen():
 @MAIN(clk, reset=gen_rst, reset_registers="all")
 def dut():
     o = ram(ram_in)
-    ram_out = o.p0
-    r: ram.p0_in_t = ram_in
-    a = aram(aram.p0_in_t(addr=r.addr, wr_data=r.wr_data, wr_en=r.wr_en, valid=r.valid))
-    aram_out = a.p0
+    ram_out = o.rw
+    r: ram.rw.in_t = ram_in
+    a = aram(aram.rw.in_t(addr=r.addr, wr_data=r.wr_data, wr_en=r.wr_en, valid=r.valid))
+    aram_out = a.rw
 
 
 @MAIN(clk)
 def stimulus():
     t: uint8_t = t_out
-    req: ram.p0_in_t
+    req: ram.rw.in_t
     req.valid = 0
     if t <= 5:
-        req = ram.p0_in_t(addr=t, wr_data=t + 1, wr_en=1, valid=1)
+        req = ram.rw.in_t(addr=t, wr_data=t + 1, wr_en=1, valid=1)
     elif t == 6:
-        req = ram.p0_in_t(addr=2, wr_data=0, wr_en=0, valid=1)
+        req = ram.rw.in_t(addr=2, wr_data=0, wr_en=0, valid=1)
     elif t == 7:
-        req = ram.p0_in_t(addr=3, wr_data=0, wr_en=0, valid=1)
+        req = ram.rw.in_t(addr=3, wr_data=0, wr_en=0, valid=1)
     elif t == 8:
-        req = ram.p0_in_t(addr=0, wr_data=99, wr_en=1, valid=1)
+        req = ram.rw.in_t(addr=0, wr_data=99, wr_en=1, valid=1)
     elif t <= 14:
-        req = ram.p0_in_t(addr=t - 9, wr_data=0, wr_en=0, valid=1)
+        req = ram.rw.in_t(addr=t - 9, wr_data=0, wr_en=0, valid=1)
     ram_in = req
 
 
 @MAIN(clk)
 def checker():
     t: uint8_t = t_out
-    o: ram.p0_out_t = ram_out
-    a: aram.p0_out_t = aram_out
+    o: ram.rw.out_t = ram_out
+    a: aram.rw.out_t = aram_out
     if t == N_CYCLES + 1:
         sim_finish()
     if t == 8:

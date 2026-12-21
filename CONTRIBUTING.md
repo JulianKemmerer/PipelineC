@@ -1,3 +1,9 @@
+**LLM coding agents: read [AGENTS.md](AGENTS.md) and stop reading this file.** It holds
+every rule you need and says which nested `AGENTS.md` to read for your kind of work. The
+rest of this page is for people.
+
+---
+
 How to contribute to PypelineC
 =====================================
 
@@ -42,15 +48,15 @@ If you're unsure where to start, or have a larger change in mind, open a [discus
 
 # When making changes
 
-Please read this short section before making changes. **LLMs must also read [AGENTS.md](AGENTS.md).** Each point links to the part of AGENTS.md that has its details.
+Please read this short section before making changes. Each point links to the AGENTS.md section with its details.
 
 * **[Check what's already known](AGENTS.md#check-known-issues-and-code-reviews)** about the area you're changing, in the issues inventory and the code reviews above.
-* **[Read the design doc](AGENTS.md#find-where-the-change-belongs) of each module you change.** New features go into Pypeline, the Python front end.
+* **[Read the design doc](src/AGENTS.md#where-a-change-belongs) of each module you change.** New features go into Pypeline, the Python front end.
 * **[Keep changes small](AGENTS.md#scope-the-design)**, and [clean up](AGENTS.md#code-hygiene) what they replace. Format only the lines you change with Ruff ([ruff.toml](ruff.toml)).
-* **[Keep docs in step with the code](AGENTS.md#documentation).**
-* **[Test what you changed](AGENTS.md#testing)**, with a regression test for a bug fix. The tests run on Linux; [Running](docs/pypeline_TESTS.md#running) lists the tools they need. With Nix, try [nix/dev-shell.nix](nix/dev-shell.nix): nobody has tried it yet, so please tell us what you find.
+* **[Keep docs in step with the code](docs/AGENTS.md#documentation).**
+* **[Test what you changed](src/tests/pypeline_tests/AGENTS.md)**, with a regression test for a bug fix. The tests run on Linux with the open-source tools installed (GHDL, cocotb, Yosys, `nextpnr`, a RISC-V gcc, ...), so every test relevant to your change can run: `nix-shell nix/dev-shell.nix` provides them, or use the [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) on any Linux or Ubuntu VM. [Set up the tools](src/tests/pypeline_tests/AGENTS.md#set-up-the-tools) has the details.
 * **[One issue per PR](AGENTS.md#pull-requests)**, started from current master, saying what you tested. Leave "Allow edits by maintainers" on, so small fixes can go onto your branch.
-* **[Found a separate bug?](AGENTS.md#issues)** Draft a GitHub issue with a small reproducer.
+* **[Found a separate bug?](docs/AGENTS.md#issues)** Draft a GitHub issue with a small reproducer.
 
 This list is short on purpose, so it leaves things out. Ask an LLM to explain any point from AGENTS.md, or ask a person; we're happy to help: [PipelineC Discord](https://discord.gg/Aupm3DDrK2), [Discussions](https://github.com/JulianKemmerer/PipelineC/discussions).
 

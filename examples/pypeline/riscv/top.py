@@ -1,10 +1,11 @@
 """Simulation top of the RISC-V example: the SoC on a simulated board.
 
-hardware/soc.py builds the CPU with its memory map, devices and firmware. This top
-adds the clock and reset, the device pin files for its ports, the `passed` output and a
-cycle deadline. Build it with pypelinec to simulate or synthesize the example
-(README.md#example-commands); the board tops in examples/pypeline/arty/riscv and
-examples/pypeline/pico_ice/riscv run the same SoC on real pins.
+hardware/soc.py defines the SoC: the CPU with its memory map, devices and firmware. This
+top instantiates it, and adds the clock and reset, the device pin files for its ports,
+the `passed` output and a cycle deadline. Build it with pypelinec to simulate or
+synthesize the example (README.md#example-commands); the board tops in
+examples/pypeline/arty/riscv and examples/pypeline/pico_ice/riscv run the same SoC on
+real pins.
 """
 
 from pypeline import *
@@ -12,6 +13,8 @@ from pypeline import *
 # This example's modules
 import console.hardware.console_device as console
 import hardware.soc as soc
+
+from riscv.tohost import FINISH_DELAY_CYCLES
 
 # The device pin files: each connects its device's wires to this top's ports.
 import console.hardware.console_pins as console_pins
@@ -21,8 +24,10 @@ import gpio.hardware.gpio_pins as gpio_pins
 # Clock rate of the CPU, its devices and the simulation checks.
 CLK_MHZ = param("CLK_MHZ", 25.0, help="Clock rate in MHz")
 # Four times the longest program's single-cycle event count, scaled by the
-# configuration (docs/cpu_planning.md#measuring-and-testing).
-MAX_CYCLES = param("MAX_CYCLES", 4020 * soc.cycles_per_instruction)
+# longest RAM or MMIO instruction, plus the mailbox finish delay.
+MAX_CYCLES = param(
+    "MAX_CYCLES", 4020 * soc.cycles_per_instruction + FINISH_DELAY_CYCLES
+)
 # The UART MAC's minimum bit period keeps serial frames short in simulation.
 UART_CLKS_PER_BIT = param("UART_CLKS_PER_BIT", 2)
 
@@ -47,9 +52,11 @@ def console_main():
 passed: Output[uint1_t]
 
 
-@MAIN(clk)
-def passed_pin():
-    passed = soc.cpu_status.exit_code == 1
+# The SoC, and its `passed` output.
+@MAIN(clk, reset_registers="all")
+def soc_main():
+    cpu = soc.soc()
+    passed = cpu.exit_code == 1
 
 
 # Fail a simulation that runs past MAX_CYCLES, in both simulators.
