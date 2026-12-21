@@ -10,11 +10,14 @@ base._replace(a=300, lanes=[1, 2]) and pair_t._make([300, [1, 2]]) all hold
 44 and 513. The design tests assert the hardware's answer for each place such
 a value can land: a whole-wire write, a typed local and a Reg. The in-process
 tests check what the typed _make keeps from NamedTuple's: its errors, and a
-field write (_sim_lens_set) that stores the value as given.
+field write (_sim_lens_set) that does not rebuild the other fields.
 
-Elaboration rejects `_replace` inside a hardware function, so this reaches
-only code that runs in native simulation alone (sim-only MAINs, @sim_input
-functions, testbench helpers).
+Elaboration rejects `_replace` inside a hardware function, so inside a function
+this reaches code that runs in native simulation alone (sim-only MAINs,
+@sim_input functions, testbench helpers). Hardware functions also read
+module-level constants built with `_replace` or `_make`:
+inst/struct_replace_const_test.py checks that form against GHDL
+(native_vs_vhdl_sim:struct_replace_const_test_comb).
 """
 
 import functools
@@ -155,13 +158,14 @@ def test_make_and_replace_keep_the_struct_type_and_untouched_fields():
     assert (replaced.a, list(replaced.lanes)) == (7, [1, 2]), replaced
 
 
-def test_field_write_stores_the_value_as_given():
+def test_field_write_does_not_rebuild_the_other_fields():
     import pypeline
 
     pair_t = _pair_t()
     base = pair_t(a=1, lanes=[0, 0])
-    written = pypeline._sim_lens_set(base, ["a"], 300)
-    assert type(written) is pair_t and written.a == 300, written
+    written = pypeline._sim_lens_set(base, ["a"], 7)
+    assert type(written) is pair_t and written.a == 7, written
+    # A rebuilt struct would hold a new list (as the constructor makes one).
     assert written.lanes is base.lanes
     # A name that is not a field (count is a tuple method) raises as before.
     got = _raised(lambda: pypeline._sim_lens_set(base, ["count"], 1))

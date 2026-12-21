@@ -52,6 +52,11 @@ COMB_TEST_FILES = [
     # std_logic_vector_word_t (#383): each converts to std_logic_vector with
     # its own helper, not as the VHDL scalar its name starts like.
     ("struct_signed_prefix_test.py", INST_DIR, []),
+    # Module-level struct constants built with _replace() and _make() (#401),
+    # read by a hardware function through typed locals: native simulation
+    # holds 300 in a uint8_t field as 44 and packs the lanes [1, 2] of a
+    # uint8_t[2] field to 0x0201, as GHDL does.
+    ("struct_replace_const_test.py", INST_DIR, []),
     # Library factories build n values of an array element type with
     # make_array_t (#378): a shift window, a kept-data bus, a serializer ->
     # deserializer loopback and a zero_pad deserializer. A wrong shape, or a
