@@ -3685,12 +3685,13 @@ Moved to another category:
 
 Gained cases:
 
+- `auto_pipeline_ram_test`: the memory contract with interleaved ports `("r", "w", "r")`, whose two readers share one array argument
 - `cocotb_verdict_test`: a `sim_assert` failing on the `sim_finish()` cycle
 - `device_models_sta_test`: the abc script (`-fast` or plain) selecting model versions and recipe
 - `diagram_render_test`: its feedback-data case draws the wire `diagram_test`'s second new case adds
 - `diagram_test`: two cases, the second a wire of an interface nesting an interface, whose forward data is not feedback
 - `doc_links_test`: a complete `## Table of Contents` in every Markdown file of 400 or more lines, not only the design docs
-- `double_parse_file_test`: two (a factory that holds a module, and a factory's struct and interface specialized on closures)
+- `double_parse_file_test`: three (a factory that holds a module, a factory's struct and interface specialized on closures, and RAM role names that change spelling in VHDL)
 - `example_riscv_compute_tb_sim`: the byte-swap device and firmware operand values
 - `factory_closure_naming_test`: two (struct keys for callable and object factory arguments that differ, and for closures that match)
 - `global_inst_api_unit_test`: an interface port whose halves come from two `make_stream_interface` calls with one payload
@@ -3701,6 +3702,7 @@ Gained cases:
 - `interface_type_error_test`: a global wire of a 2-D array of `.fwd_t`; a `Reg`, `Feedback` and local of a 2-D array of halves, a local typed by an alias of a half, a copy of a port's half (an argument, an instance's return, an unpacking) and a call returning a bare half bound to a name, next to copies of its fields that elaborate; the `_if` naming lint on global wires holding an interface
 - `module_compound_const_known_issue`: its design gained a fifth form (a struct taken from a module-level table by a loop)
 - `openxc7_unit_test`: `PATH` vs `OSS_CAD_SUITE` resolution precedence and `PYPELINEC_YOSYS_GHDL_PLUGIN` fallback to `-m ghdl`; `GHDL_PREFIX` for OSS CAD Suite's and Debian's GHDL library layouts
+- `ram_test`: named RAM role mappings, repeated-kind arrays, interleaved physical port ordering, model keyword binding and hardware (signal, loop parameter and predefined VHDL) and metadata name conflicts; init contents kept out of the name descriptions of all four RAM factories
 - `raw_mode_compound_local_known_issue`: unpacking onto struct fields, the port form of `INTRF_ASSIGN` and the shorter `hs_xfer(o, in_if)` form (#415)
 - `reset_sim_timeline_test`: the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset
 - `reset_sweep_path_test`: one case
@@ -3711,9 +3713,14 @@ Gained cases:
 - `riscv_records_test`: the extra device cycle in the SoC's registered map
 - `riscv_report_uart_test`: the report's held values appear two cycles after halt
 - `scoped_operator_registration_known_issue`: a third design, `scoped_operator_memo_design.py` (a scoped comparator flavor shadowed by an earlier unscoped lookup of the same types; #385)
+- `self_check_auto_pipeline_ram_target_test`: a reserved VHDL word as a read role
+- `self_check_auto_pipeline_ram_test`: two repeated read streams connected through one array port
 - `self_check_global_inst_test` (both registrations): an instance whose interface port nests interfaces
+- `self_check_ram_test`: VHDL spelling of raw and stream roles
 - `sim_print_test` (`native_sim`): one case
 - `src_module_import_test`: two (`SYN_TOOL is None` cache helpers returning `None`, and default `--comb` fallback without `pyrtl` or synthesis tools installed)
+- `stream_ram_test`: repeated read request/response interface arrays
+- `valid_join_test`: homogeneous branch arrays, equivalent factory types and reserved or colliding branch-name validation
 - `waves_native_vcd`, `waves_native_fst`: the `hs_wave` signals of a wire of a stream interface and of a 1-bit valid and ready
 
 ### Review provenance

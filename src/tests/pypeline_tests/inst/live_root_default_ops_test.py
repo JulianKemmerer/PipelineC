@@ -69,8 +69,8 @@ def make_rom_caller(signed):
         lim: s_t = 3
         big: uint8_t = 100
         res: uint8_t = held
-        r = rom(rom.p0_in_t(addr=x, valid=1))
-        held = r.p0.rd_data
+        r = rom(rom.r.in_t(addr=x, valid=1))
+        held = r.r.rd_data
         if s > lim:
             res = big
         return res
@@ -87,8 +87,8 @@ def make_pure_rom_caller():
         # runs inside the aligned graph as a soft-compare entity.
         lim: int8_t = 3
         big: uint8_t = 100
-        r = rom(rom.p0_in_t(addr=x, valid=1))
-        res: uint8_t = r.p0.rd_data
+        r = rom(rom.r.in_t(addr=x, valid=1))
+        res: uint8_t = r.r.rd_data
         if s > lim:
             res = big
         return res

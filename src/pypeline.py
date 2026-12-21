@@ -162,14 +162,14 @@ _VHDL_RESERVED_WORDS = frozenset(
 
 # Names of ports the compiler adds to entities (the synchronous reset port
 # RESET, see make_reset), which VHDL reads as one with a user identifier of any
-# case: _sanitize_vhdl_name renames such identifiers like reserved words
+# case: sanitize_vhdl_name renames such identifiers like reserved words
 _IMPLICIT_PORT_NAMES = frozenset({"reset"})
 
 # Runs of underscores, which a VHDL basic identifier cannot contain
 _CONSEC_UNDERSCORES_RE = _re.compile(r"_{2,}")
 
 
-def _sanitize_vhdl_name(name: str) -> str:
+def sanitize_vhdl_name(name: str) -> str:
     """Mangle a Python identifier so it is a legal VHDL basic identifier.
 
     Rules (applied in order):
@@ -212,7 +212,7 @@ def _hw_func_name(mod_prefix, name):
     that collides after this elision is still caught by PARSE_FILE Step 6's
     `_hw_name_lower_to_orig` guard, which raises naming both functions.
     """
-    safe_name = _sanitize_vhdl_name(name)
+    safe_name = sanitize_vhdl_name(name)
     if not mod_prefix:
         return safe_name
     if safe_name == mod_prefix or safe_name.startswith(mod_prefix + "_"):
@@ -7284,7 +7284,7 @@ def _global_inst_main_name(module_name, bare_name, ann):
     and VHDL-safe as PY_TO_LOGIC._discover_global_wires makes it, plus the
     kind's suffix (rx_FIFO, alu0_INST)."""
     prefix = _module_prefix(module_name)
-    key = _sanitize_vhdl_name(bare_name)
+    key = sanitize_vhdl_name(bare_name)
     return f"{prefix + '_' if prefix else ''}{key}{ann.main_suffix}"
 
 

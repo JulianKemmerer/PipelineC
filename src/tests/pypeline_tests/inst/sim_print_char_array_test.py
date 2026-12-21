@@ -143,8 +143,8 @@ def print_chars():
             sim_finish()
     elif CASE == "line_buffer":
         blank_line: char_t[8]
-        rx = line_rom(line_rom.p0_in_t(addr=position, valid=1))
-        byte: uint8_t = rx.p0.rd_data
+        rx = line_rom(line_rom.r.in_t(addr=position, valid=1))
+        byte: uint8_t = rx.r.rd_data
         if byte != ord("\r"):
             if byte == ord("\n") or length == 8:
                 sim_print(f"line=<{line}>", debug=True)

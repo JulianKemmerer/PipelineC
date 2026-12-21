@@ -100,7 +100,7 @@ Adds to the [root AGENTS.md](../AGENTS.md) for changes under `src/`.
 - **A generated name is legal VHDL as a whole:** letters, digits and single underscores,
   starting with a letter and not ending in `_`. Build each part made from user text (a
   Python name, a file name) with the one helper for that kind of text
-  (`_sanitize_vhdl_name` for a Python identifier), never a local `.replace()`, and check
+  (`sanitize_vhdl_name` for a Python identifier), never a local `.replace()`, and check
   the joined name: a part that starts or ends with `_` doubles against its separator. A
   fix to such a rule fixes every copy of it (grep the old expression), and its test runs
   GHDL.

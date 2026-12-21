@@ -91,8 +91,10 @@ def make_lut_atan2(in_val_t, *, join_depth=32):
         minor: norm_t
         meta: meta_t
 
-    recip_join = make_valid_join((reciprocal_meta_t, reciprocal_t), join_depth)
-    angle_join = make_valid_join((meta_t, angle_t), join_depth)
+    recip_join = make_valid_join(
+        {"metadata": reciprocal_meta_t, "reciprocal": reciprocal_t}, join_depth
+    )
+    angle_join = make_valid_join({"metadata": meta_t, "angle": angle_t}, join_depth)
 
     @hw_func
     def lut_atan2(
@@ -117,18 +119,22 @@ def make_lut_atan2(in_val_t, *, join_depth=32):
         index: Reg[index_t]
         imeta: Reg[meta_t]
 
-        rr = recip(recip.p0_in_t(addr=c_major[15:4], valid=c_meta.valid & ~rst))
-        ar = atan(atan.p0_in_t(addr=index, valid=imeta.valid & ~rst))
+        rr = recip(recip.r.in_t(addr=c_major[15:4], valid=c_meta.valid & ~rst))
+        ar = atan(atan.r.in_t(addr=index, valid=imeta.valid & ~rst))
         rj = recip_join(
-            reciprocal_meta_t(minor=c_minor, meta=c_meta),
-            c_meta.valid,
-            rr.p0.rd_data,
-            rr.p0.valid,
-            rst,
+            metadata=reciprocal_meta_t(minor=c_minor, meta=c_meta),
+            reciprocal=rr.r.rd_data,
+            valids=[c_meta.valid, rr.r.valid],
+            rst=rst,
         )
-        aj = angle_join(imeta, imeta.valid, ar.p0.rd_data, ar.p0.valid, rst)
-        final_meta: meta_t = aj.p0
-        base: wide_angle_t = aj.p1
+        aj = angle_join(
+            metadata=imeta,
+            angle=ar.r.rd_data,
+            valids=[imeta.valid, ar.r.valid],
+            rst=rst,
+        )
+        final_meta: meta_t = aj.metadata
+        base: wide_angle_t = aj.angle
         if final_meta.diagonal:
             base = 8192
         if final_meta.axis:
@@ -153,8 +159,8 @@ def make_lut_atan2(in_val_t, *, join_depth=32):
         ratio: product_t = product >> 22
         index = 4095 if ratio > 4095 else ratio[11:0]
         imeta = pmeta
-        product = rj.p0.minor * rj.p1
-        pmeta = rj.p0.meta
+        product = rj.metadata.minor * rj.reciprocal
+        pmeta = rj.metadata.meta
         pmeta.valid = rj.valid
         major_shifted: mag_t = shift(b_major, b_shift)
         minor_shifted: mag_t = shift(b_minor, b_shift)

@@ -148,7 +148,7 @@ def make_lut_nco(
     rom = factory(
         tab_t,
         1 << N,
-        ports=("r", "r"),
+        ports={"cos": "r", "sin": "r"},
         **constraints,
         init=TABLE,
     )
@@ -174,7 +174,9 @@ def make_lut_nco(
         cos: tab_t
         sin: tab_t
 
-    join = make_valid_join((amplitudes_t, table_pair_t), join_depth)
+    join = make_valid_join(
+        {"amplitudes": amplitudes_t, "tables": table_pair_t}, join_depth
+    )
 
     @struct
     class lut_nco_t(NamedTuple):
@@ -238,29 +240,28 @@ def make_lut_nco(
         s_sin: samp_t = amp_n if neg_sin else amp_w
 
         r = rom(
-            rom.p0_in_t(addr=a_cos, valid=valid_in & ~rst),
-            rom.p1_in_t(addr=a_sin, valid=valid_in & ~rst),
+            cos=rom.cos.in_t(addr=a_cos, valid=valid_in & ~rst),
+            sin=rom.sin.in_t(addr=a_sin, valid=valid_in & ~rst),
         )
 
         # Both ports have the same RAM plan and answer the same request.
         # Queue the complete response as well as the signed amplitudes.
         j = join(
-            amplitudes_t(cos=s_cos, sin=s_sin),
-            valid_in,
-            table_pair_t(cos=r.p0.rd_data, sin=r.p1.rd_data),
-            r.p0.valid & r.p1.valid,
-            rst,
+            amplitudes=amplitudes_t(cos=s_cos, sin=s_sin),
+            tables=table_pair_t(cos=r.cos.rd_data, sin=r.sin.rd_data),
+            valids=[valid_in, r.cos.valid & r.sin.valid],
+            rst=rst,
         )
-        t_cos: tabs_t = j.p1.cos
-        t_sin: tabs_t = j.p1.sin
+        t_cos: tabs_t = j.tables.cos
+        t_sin: tabs_t = j.tables.sin
 
         # Register updates in reverse pipeline order: each stage reads its
         # predecessor's value from before that predecessor is updated.
         o_i_r = sat_i[A - 1 : 0]
         o_q_r = sat_q[A - 1 : 0]
         o_v_r = p_v_r
-        p_i_r = j.p0.cos * t_cos
-        p_q_r = j.p0.sin * t_sin
+        p_i_r = j.amplitudes.cos * t_cos
+        p_q_r = j.amplitudes.sin * t_sin
         p_v_r = j.valid
         overflow_r = j.overflow
         if rst:

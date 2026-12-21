@@ -17,7 +17,7 @@ if KIND == "plain":
     ram = make_ram(uint32_t, 4096, ports=("w", "r"), read_latency=1, in_regs=1, out_regs=1)
 else:
     ram = make_auto_pipeline_ram(uint32_t, 4096, ports=("w", "r"), latency=3)
-p0_t, p1_t = ram.p0_in_t, ram.p1_in_t
+w_t, r_t = ram.w.in_t, ram.r.in_t
 out_t = ram.return_t
 
 rst: Input[uint1_t] = make_reset()
@@ -25,5 +25,5 @@ clk = make_clock(80.0, reset=rst)
 
 
 @MAIN(clk, reset_registers="all")
-def ram_reset_inference_design(p0: p0_t, p1: p1_t) -> out_t:
-    return ram(p0, p1)
+def ram_reset_inference_design(w: w_t, r: r_t) -> out_t:
+    return ram(w, r)

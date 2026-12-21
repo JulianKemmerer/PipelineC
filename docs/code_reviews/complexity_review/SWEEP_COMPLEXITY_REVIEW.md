@@ -2,7 +2,7 @@
 
 The largest concentration of decision complexity: physical placement planning, report attribution, timing refinement, trimming, locks and latency memory. [SWEEP design](../../SWEEP_DESIGN.md) documents the intended decision order and conservative treatment of missing evidence.
 
-Source: [SWEEP.py](../../../src/SWEEP.py). Reviewed on the working tree based on `9eafa7d8`, including concurrent multi-clock changes. Locations refer to that snapshot. Failure scenarios are hypotheses unless explicitly confirmed.
+Source: [SWEEP.py](../../../src/SWEEP.py). The timing-evidence paths were rechecked on the working tree based on `f5f07d17`; line counts and unrelated findings remain from the review snapshot based on `9eafa7d8`. Failure scenarios are hypotheses unless explicitly confirmed.
 
 ## Table of Contents
 

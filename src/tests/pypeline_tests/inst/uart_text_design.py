@@ -24,8 +24,8 @@ def make_text_source(text, clks_per_bit):
     def text_source() -> uint1_t:
         position: Reg[rom.addr_t]
         done: Reg[uint1_t]
-        read = rom(p0=rom.p0_in_t(addr=position, valid=1))
-        byte = _stream_if_t.stream_t(data=read.p0.rd_data, valid=~done)
+        read = rom(r=rom.r.in_t(addr=position, valid=1))
+        byte = _stream_if_t.stream_t(data=read.r.rd_data, valid=~done)
         ports = tx_mac(in_stream_if=_stream_if_t.fwd_t(stream=byte))
         if hs_xfer(byte, ports.in_stream_if):
             if position == last:
@@ -48,11 +48,11 @@ def make_text_check(text, clks_per_bit):
         position: Reg[rom.addr_t]
         done: Reg[uint1_t]
         ports = rx_mac(rx=rx, out_stream_if=_stream_if_t.fb_t(ready=1))
-        read = rom(p0=rom.p0_in_t(addr=position, valid=1))
+        read = rom(r=rom.r.in_t(addr=position, valid=1))
         sim_assert(ports.overflow == 0, "UART checker overflow")
         byte = ports.out_stream_if.stream
         if byte.valid:
-            expected = read.p0.rd_data
+            expected = read.r.rd_data
             sim_print(
                 f"UART divisor={clks_per_bit} byte={hex(byte.data)} pos={position}",
                 debug=True,

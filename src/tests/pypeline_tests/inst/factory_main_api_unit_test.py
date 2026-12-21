@@ -251,7 +251,7 @@ def test_name_helpers_are_shared_with_the_compiler():
     import PY_TO_LOGIC
 
     assert PY_TO_LOGIC.HW_FUNC_NAME is pypeline._hw_func_name
-    assert PY_TO_LOGIC._sanitize_vhdl_name is pypeline._sanitize_vhdl_name
+    assert PY_TO_LOGIC._sanitize_vhdl_name is pypeline.sanitize_vhdl_name
     assert PY_TO_LOGIC.HW_FUNC_NAME("io", "_main") == "io_v_main"
     assert pypeline._module_prefix("pypeline_design") is None
     assert pypeline._module_prefix("__main__") is None

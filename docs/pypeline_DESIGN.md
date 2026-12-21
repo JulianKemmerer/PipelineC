@@ -454,9 +454,13 @@ documentation.
   - the name must match `_USER_NAME_RE` (a VHDL basic identifier) and be at most 64
     characters;
   - it must not be a VHDL reserved word. `_VHDL_RESERVED_WORDS` lives here, and
-    PY_TO_LOGIC uses the same set for identifier mangling. So do `_sanitize_vhdl_name`
+    PY_TO_LOGIC uses the same set for identifier mangling. So do `sanitize_vhdl_name`
     and `_hw_func_name` (PY_TO_LOGIC's `HW_FUNC_NAME`), which name @MAINs without the
-    compiler.
+    compiler. `sanitize_vhdl_name` is public because library factories that put user
+    names into raw VHDL use it too: the RAM generators spell each complete argument and
+    field with it (a role `report` is the raw port `report_v`, while the stream core's
+    request `report_req` is unchanged) and check role names for collisions after it, as
+    `make_valid_join` does for branch names.
   - it must not end in a suffix the compiler generates (`_USER_NAME_ROLE_SUFFIX_RE`).
 
   A bad name raises; it is never sanitized.
@@ -1457,7 +1461,7 @@ clock_primaries)` returns `(reset, reset_registers)` from a `_MainInfo` and its 
 `_global_inst_main_reset(clock_identity, clock_primaries)` gives a global instance's MAIN
 its clock's primary reset under `"all"`.
 
-`_sanitize_vhdl_name` renames an identifier `reset` (any case, `_IMPLICIT_PORT_NAMES`)
+`sanitize_vhdl_name` renames an identifier `reset` (any case, `_IMPLICIT_PORT_NAMES`)
 like a VHDL reserved word, since VHDL reads it as the `RESET` port the compiler adds. A
 global `Input`/`Output` named `reset` is not affected: top-level ports and record fields
 do not collide with an entity's port.

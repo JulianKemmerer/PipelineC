@@ -170,16 +170,21 @@ def checker():
         got += 1
     # Write t + 1 to address t for 8 cycles, then read the addresses back
     writing: uint1_t = t < 8
-    mem.p0 = ram.p0_in_t(addr=t & 7, wr_data=t + 1, wr_en=writing, valid=1)
+    mem.rw = ram.rw.in_t(addr=t & 7, wr_data=t + 1, wr_en=writing, valid=1)
     if (t >= 9) & (t <= 16):
-        sim_assert(mem.out.p0.rd_data == t - 8, f"mem: got {mem.out.p0.rd_data} at {t}")
+        sim_assert(mem.out.rw.rd_data == t - 8, f"mem: got {mem.out.rw.rd_data} at {t}")
     sim_assert(dev.bus_if.wr_req_if.ready == t[1], f"dev: wr_req_if.ready at {t}")
     sim_assert(dev.bus_if.chans_if[0].ready == ~t[0], f"dev: chans_if[0].ready at {t}")
     sim_assert(dev.bus_if.chans_if[1].ready == t[0], f"dev: chans_if[1].ready at {t}")
     sim_assert(dev.total == t + t + t + 3, f"dev: total {dev.total} at {t}")
     checksum = (
-        adder.out ^ c1.out ^ c2.out ^ piped.out ^ sb.stream_out_if.stream.data
-        ^ mem.out.p0.rd_data ^ dev.total
+        adder.out
+        ^ c1.out
+        ^ c2.out
+        ^ piped.out
+        ^ sb.stream_out_if.stream.data
+        ^ mem.out.rw.rd_data
+        ^ dev.total
     )
     # No debug print on the sim_finish() cycle -- whether a same-cycle VHDL
     # write flushes before std.env.finish kills GHDL is a process-ordering
@@ -189,7 +194,7 @@ def checker():
             f"t={t} sum={adder.out} c1={c1.out} c2={c2.out} piped={piped.out} "
             f"sb_valid={sb.stream_out_if.stream.valid} "
             f"sb_data={sb.stream_out_if.stream.data} "
-            f"sb_ready={sb.stream_in_if.ready} mem={mem.out.p0.rd_data} "
+            f"sb_ready={sb.stream_in_if.ready} mem={mem.out.rw.rd_data} "
             f"dev={dev.total} dev_ready={dev.bus_if.wr_req_if.ready}"
             f"{dev.bus_if.chans_if[0].ready}{dev.bus_if.chans_if[1].ready}",
             debug=True,

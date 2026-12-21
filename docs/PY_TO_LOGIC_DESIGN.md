@@ -3507,11 +3507,11 @@ indexed and bit accesses also resolve correctly.
 All hardware functions in sub-files — both `@MAIN` entry points and plain hardware
 helper functions (`def adder_extra(a: T, b: T) -> T`) — are elaborated under a
 module-prefixed name, via the single source of truth `HW_FUNC_NAME(mod_prefix, name)`
-(defined in `pypeline.py` as `_hw_func_name`, with `_sanitize_vhdl_name`, so native sim
+(defined in `pypeline.py` as `_hw_func_name`, with `sanitize_vhdl_name`, so native sim
 names @MAINs the same way without the compiler):
 
 ```python
-safe_name = _sanitize_vhdl_name(name)
+safe_name = sanitize_vhdl_name(name)
 hw_name = safe_name if not mod_prefix else (
     safe_name if safe_name == mod_prefix or safe_name.startswith(mod_prefix + "_")
     else f"{mod_prefix}_{safe_name}"
@@ -6815,7 +6815,8 @@ VHDL basic identifiers are more restrictive than Python identifiers:
 - Case-insensitive (`foo` and `FOO` are the same identifier)
 - Reserved words cannot be used as identifiers (`signal`, `process`, `begin`, etc.)
 
-`_sanitize_vhdl_name(name)` transforms a Python name into a legal VHDL identifier:
+`sanitize_vhdl_name(name)` (in `pypeline.py`, which `PY_TO_LOGIC.py` imports as
+`_sanitize_vhdl_name`) transforms a Python name into a legal VHDL identifier:
 
 1. Strip leading underscores; prepend `v_` if any were removed (e.g. `_foo` → `v_foo`, `__init__` → `v_init`).
 2. Strip trailing underscores (e.g. `foo_` → `foo`, `class_` → `class`).
@@ -6844,7 +6845,7 @@ VHDL basic identifiers are more restrictive than Python identifiers:
   `_inst`/`_inst_name` already passes a compiler-synthesized, already-legal tag
   (e.g. `UNARY_OP_...`, `mux_tag`), so this is a no-op for them.
 - **VHDL entity names / `FuncLogicLookupTable` keys** (`HW_FUNC_NAME(mod_prefix, name)`):
-  a single helper, defined next to `_sanitize_vhdl_name` in `pypeline.py`
+  a single helper, defined next to `sanitize_vhdl_name` in `pypeline.py`
   (`_hw_func_name`), that sanitizes `name` and applies the `<mod_prefix>_` convention.
   It is the sole source of truth for this name — called identically from **eight**
   places that must all resolve to the same

@@ -1173,7 +1173,7 @@ def _bin_func_name(op_name, l_type, r_type, parser_state=None):
 # The set and the two name functions below live in pypeline.py, which
 # validates user names= and names @MAINs without the compiler.
 _VHDL_RESERVED_WORDS = _pypeline_mod._VHDL_RESERVED_WORDS
-_sanitize_vhdl_name = _pypeline_mod._sanitize_vhdl_name
+_sanitize_vhdl_name = _pypeline_mod.sanitize_vhdl_name
 HW_FUNC_NAME = _pypeline_mod._hw_func_name
 
 

@@ -47,8 +47,8 @@ def uart_loopback():
     odd_done = odd_check(rx=odd_line)
     if cycle < frame_rom.size:
         addr: frame_rom.addr_t = cycle
-        expected = frame_rom(p0=frame_rom.p0_in_t(addr=addr, valid=1))
-        sim_assert(min_line == expected.p0.rd_data, f"UART pin timing at cycle {cycle}")
+        expected = frame_rom(frame_rom.r.in_t(addr=addr, valid=1))
+        sim_assert(min_line == expected.r.rd_data, f"UART pin timing at cycle {cycle}")
     sim_assert(cycle < DEADLINE, "UART loopback timed out")
     if min_done & odd_done:
         sim_finish()

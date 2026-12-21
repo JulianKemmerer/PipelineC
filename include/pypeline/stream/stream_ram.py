@@ -5,9 +5,9 @@ stream and one response stream per port.
     sram = make_stream_ram(uint32_t, 1024, ports=("w", "r"), read_latency=1)
 
     @MAIN
-    def top(p0_req_if: sram.p0_req_if_t.fwd_t, p0_resp_if: sram.p0_resp_if_t.fb_t,
-            p1_req_if: sram.p1_req_if_t.fwd_t, p1_resp_if: sram.p1_resp_if_t.fb_t) -> sram.return_t:
-        return sram(p0_req_if, p0_resp_if, p1_req_if, p1_resp_if)
+    def top(w_req_if: sram.w.req_if_t.fwd_t, w_resp_if: sram.w.resp_if_t.fb_t,
+            r_req_if: sram.r.req_if_t.fwd_t, r_resp_if: sram.r.resp_if_t.fb_t) -> sram.return_t:
+        return sram(w_req_if, w_resp_if, r_req_if, r_resp_if)
 
 This is the pypeline answer to old PipelineC's `DECL_STREAM_RAM_DP_W_R_1`, for
 any `make_ram` shape. Backpressure is **ready used as a clock enable**, not a
@@ -36,12 +36,17 @@ auto-pipelined BRAM, with response FIFOs and credits instead of per-port
 pipeline stalls. Its `.latency` is the core latency; `.min_response_latency`
 includes the FIFO. See docs/AUTO_PIPELINE_DESIGN.md.
 """
+
+from types import SimpleNamespace
+
 import pypeline as py
+
 from fifo import make_fifo
 
 from pypeline import (
     _exec_generated_func,
     _finalize_hw_name,
+    make_array_t,
     hw_func,
     sim_model,
     uint1_t,
@@ -78,14 +83,14 @@ def make_stream_ram(
     from Python values, byte write enables).
 
     Returns stream_ram, with its complete return type at stream_ram.return_t:
-        stream_ram(p0_req_if: .p0_req_if_t.fwd_t, p0_resp_if: .p0_resp_if_t.fb_t,
-                   p1_req_if: ..., p1_resp_if: ..., ...) -> stream_ram_t
-        stream_ram_t fields: .p{i}_resp_if (.p{i}_resp_if_t.fwd_t),
-                             .p{i}_req_if  (.p{i}_req_if_t.fb_t)
+        stream_ram(w_req_if: stream_ram.w.req_if_t.fwd_t,
+                   w_resp_if: stream_ram.w.resp_if_t.fb_t, ...) -> stream_ram_t
+        stream_ram_t fields: .w_resp_if (.w.resp_if_t.fwd_t),
+                             .w_req_if  (.w.req_if_t.fb_t)
 
-    Per port i:
-        request payload  .p{i}_req_t   addr [, wr_data, wr_en]
-        response payload .p{i}_resp_t  addr [, wr_data, wr_en] [, rd_data]
+    Per named port:
+        request payload  .w.req_t   addr [, wr_data, wr_en]
+        response payload .w.resp_t  addr [, wr_data, wr_en] [, rd_data]
     The response echoes the request (write ports' wr_data/wr_en included), plus
     the read data for "rw"/"r" ports. A write happens when a valid request
     with wr_en set advances through the RAM stage.
@@ -97,7 +102,8 @@ def make_stream_ram(
     attrs: .elem_t .size .addr_t .ports .read_latency .in_regs .out_regs
            .latency .byte_write_enables .we_t .core .out_t
            .req_if_ts .resp_if_ts .req_ts .resp_ts
-           .p{i}_req_if_t .p{i}_resp_if_t .p{i}_req_t .p{i}_resp_t
+           .<port_name>.req_if_t .<port_name>.resp_if_t
+           .<port_name>.req_t .<port_name>.resp_t
     """
     cfg = RamConfig(
         "make_stream_ram",
@@ -113,7 +119,6 @@ def make_stream_ram(
     cached = _STREAM_RAM_CACHE.get(cfg.key)
     if cached is not None:
         return cached
-    n = len(cfg.ports)
 
     # One request/response interface per port kind: ports of the same kind
     # share the interface objects (and so their payload types).
@@ -138,16 +143,34 @@ def make_stream_ram(
 
     # The raw handshake core: plain stream structs and ready bits.
     core_fields = []
-    for i in range(n):
-        core_fields += [(f"p{i}_resp", resp_stream_ts[i]), (f"p{i}_req_ready", uint1_t)]
+    core_params = []
+    core_arg_types = []
+    for group, (port_name, _, count, indices) in enumerate(cfg.logical_ports):
+        req_stream_t = req_stream_ts[indices[0]]
+        req_arg_t = make_array_t(req_stream_t, count) if count > 1 else req_stream_t
+        ready_arg_t = make_array_t(uint1_t, count) if count > 1 else uint1_t
+        core_arg_types.extend((req_arg_t, ready_arg_t))
+        core_params.extend(
+            (
+                f"{port_name}_req: P{group}_REQ_T",
+                f"{port_name}_resp_ready: P{group}_READY_T",
+            )
+        )
+        resp_stream_t = resp_stream_ts[indices[0]]
+        core_fields.extend(
+            (
+                (
+                    f"{port_name}_resp",
+                    make_array_t(resp_stream_t, count) if count > 1 else resp_stream_t,
+                ),
+                (f"{port_name}_req_ready", ready_arg_t),
+            )
+        )
     core_out_t = make_ram_struct("stream_ram_core_out_t", core_fields)
     core_name = _finalize_hw_name(f"stream_ram_core_{cfg.name_fragment}_h{cfg.digest}")
-    core_params = ", ".join(
-        f"p{i}_req: P{i}_REQ_STREAM_T, p{i}_resp_ready: uint1_t" for i in range(n)
-    )
     core_src = (
         "@hw_func\n"
-        f"def {core_name}({core_params}) -> CORE_OUT_T:\n"
+        f"def {core_name}({', '.join(core_params)}) -> CORE_OUT_T:\n"
         '    vhdl(VHDL_TEXT, reset="sync")\n'
     )
     core_ns = {
@@ -157,47 +180,103 @@ def make_stream_ram(
         "CORE_OUT_T": core_out_t,
         "VHDL_TEXT": ram_vhdl_text(cfg, handshake=True),
     }
-    for i in range(n):
-        core_ns[f"P{i}_REQ_STREAM_T"] = req_stream_ts[i]
-    ram_exec_globals(core_ns, cfg.elem_t, core_out_t, *req_stream_ts)
+    for group, (req_t, ready_t) in enumerate(
+        zip(core_arg_types[::2], core_arg_types[1::2])
+    ):
+        core_ns[f"P{group}_REQ_T"] = req_t
+        core_ns[f"P{group}_READY_T"] = ready_t
+    ram_exec_globals(core_ns, cfg.elem_t, core_out_t, *req_stream_ts, *core_arg_types)
     # Generated entities are described from this frame's arguments: name them
     # after the init contents' digest, never the contents (see make_ram).
     init = cfg.init_desc  # noqa: F841
-    core = _exec_generated_func(core_name, core_src, core_ns, folder=RAM_GENERATED_FOLDER)
-    sim_model(core)(make_ram_model_class(cfg, True, None, core_out_t, resp_stream_ts))
+    core = _exec_generated_func(
+        core_name, core_src, core_ns, folder=RAM_GENERATED_FOLDER
+    )
+    sim_model(core)(
+        make_ram_model_class(cfg, True, None, core_out_t, resp_ts, resp_stream_ts)
+    )
 
     # The interface face.
     out_fields = []
-    for i in range(n):
-        out_fields += [
-            (f"p{i}_resp_if", resp_if_ts[i].fwd_t),
-            (f"p{i}_req_if", req_if_ts[i].fb_t),
-        ]
-    stream_ram_t = make_ram_struct("stream_ram_t", out_fields)
-    wrap_name = _finalize_hw_name(f"stream_ram_{cfg.name_fragment}_h{cfg.digest}")
-    wrap_params = ", ".join(
-        f"p{i}_req_if: P{i}_REQ_FWD_T, p{i}_resp_if: P{i}_RESP_FB_T" for i in range(n)
-    )
-    core_args = ", ".join(f"p{i}_req_if.stream, p{i}_resp_if.ready" for i in range(n))
-    lines = [
-        "@hw_func",
-        f"def {wrap_name}({wrap_params}) -> STREAM_RAM_T:",
-        "    o: STREAM_RAM_T",
-        f"    core_out: CORE_OUT_T = CORE({core_args})",
-    ]
-    for i in range(n):
-        lines.append(f"    o.p{i}_resp_if.stream = core_out.p{i}_resp")
-        lines.append(f"    o.p{i}_req_if.ready = core_out.p{i}_req_ready")
-    lines.append("    return o")
+    wrap_params = []
+    core_args = []
+    wrapper_setup = []
+    wrapper_outputs = []
     wrap_ns = {
         "hw_func": hw_func,
         "CORE": core,
         "CORE_OUT_T": core_out_t,
-        "STREAM_RAM_T": stream_ram_t,
+        "STREAM_RAM_T": None,
     }
-    for i in range(n):
-        wrap_ns[f"P{i}_REQ_FWD_T"] = req_if_ts[i].fwd_t
-        wrap_ns[f"P{i}_RESP_FB_T"] = resp_if_ts[i].fb_t
+    for group, (port_name, _, count, indices) in enumerate(cfg.logical_ports):
+        req_if_t = req_if_ts[indices[0]]
+        resp_if_t = resp_if_ts[indices[0]]
+        req_fwd_t = make_array_t(req_if_t.fwd_t, count) if count > 1 else req_if_t.fwd_t
+        resp_fb_t = make_array_t(resp_if_t.fb_t, count) if count > 1 else resp_if_t.fb_t
+        resp_fwd_t = (
+            make_array_t(resp_if_t.fwd_t, count) if count > 1 else resp_if_t.fwd_t
+        )
+        req_fb_t = make_array_t(req_if_t.fb_t, count) if count > 1 else req_if_t.fb_t
+        wrap_ns[f"P{group}_REQ_FWD_T"] = req_fwd_t
+        wrap_ns[f"P{group}_RESP_FB_T"] = resp_fb_t
+        wrap_params.extend(
+            (
+                f"{port_name}_req_if: P{group}_REQ_FWD_T",
+                f"{port_name}_resp_if: P{group}_RESP_FB_T",
+            )
+        )
+        out_fields.extend(
+            ((f"{port_name}_resp_if", resp_fwd_t), (f"{port_name}_req_if", req_fb_t))
+        )
+        if count > 1:
+            req_streams_name = f"{port_name}_req_streams"
+            ready_name = f"{port_name}_response_ready"
+            req_streams_t = make_array_t(req_if_t.stream_t, count)
+            ready_t = make_array_t(uint1_t, count)
+            wrap_ns[f"P{group}_REQ_STREAM_T"] = req_streams_t
+            wrap_ns[f"P{group}_READY_T"] = ready_t
+            wrapper_setup.extend(
+                (
+                    f"    {req_streams_name}: P{group}_REQ_STREAM_T",
+                    f"    {ready_name}: P{group}_READY_T",
+                )
+            )
+            for lane in range(count):
+                wrapper_setup.append(
+                    f"    {req_streams_name}[{lane}] = {port_name}_req_if[{lane}].stream"
+                )
+                wrapper_setup.append(
+                    f"    {ready_name}[{lane}] = {port_name}_resp_if[{lane}].ready"
+                )
+                wrapper_outputs.append(
+                    f"    o.{port_name}_resp_if[{lane}].stream = core_out.{port_name}_resp[{lane}]"
+                )
+                wrapper_outputs.append(
+                    f"    o.{port_name}_req_if[{lane}].ready = core_out.{port_name}_req_ready[{lane}]"
+                )
+            core_args.extend((req_streams_name, ready_name))
+        else:
+            core_args.extend(
+                (f"{port_name}_req_if.stream", f"{port_name}_resp_if.ready")
+            )
+            wrapper_outputs.extend(
+                (
+                    f"    o.{port_name}_resp_if.stream = core_out.{port_name}_resp",
+                    f"    o.{port_name}_req_if.ready = core_out.{port_name}_req_ready",
+                )
+            )
+    stream_ram_t = make_ram_struct("stream_ram_t", out_fields)
+    wrap_ns["STREAM_RAM_T"] = stream_ram_t
+    wrap_name = _finalize_hw_name(f"stream_ram_{cfg.name_fragment}_h{cfg.digest}")
+    lines = [
+        "@hw_func",
+        f"def {wrap_name}({', '.join(wrap_params)}) -> STREAM_RAM_T:",
+        "    o: STREAM_RAM_T",
+    ]
+    lines.extend(wrapper_setup)
+    lines.append(f"    core_out: CORE_OUT_T = CORE({', '.join(core_args)})")
+    lines.extend(wrapper_outputs)
+    lines.append("    return o")
     ram_exec_globals(wrap_ns, stream_ram_t, core_out_t)
     stream_ram = _exec_generated_func(
         wrap_name, "\n".join(lines) + "\n", wrap_ns, folder=RAM_GENERATED_FOLDER
@@ -207,6 +286,12 @@ def make_stream_ram(
     stream_ram.size = cfg.size
     stream_ram.addr_t = cfg.addr_t
     stream_ram.ports = cfg.ports
+    stream_ram.port_names = cfg.port_names
+    stream_ram.port_kinds = cfg.port_kinds
+    stream_ram.port_counts = cfg.port_counts
+    stream_ram.port_indices = cfg.port_indices
+    stream_ram.physical_ports = cfg.physical_ports
+    stream_ram.logical_ports = cfg.logical_ports
     stream_ram.read_latency = cfg.read_latency
     stream_ram.in_regs = cfg.in_regs
     stream_ram.out_regs = cfg.out_regs
@@ -219,11 +304,21 @@ def make_stream_ram(
     stream_ram.resp_if_ts = tuple(resp_if_ts)
     stream_ram.req_ts = tuple(req_ts)
     stream_ram.resp_ts = tuple(resp_ts)
-    for i in range(n):
-        setattr(stream_ram, f"p{i}_req_if_t", req_if_ts[i])
-        setattr(stream_ram, f"p{i}_resp_if_t", resp_if_ts[i])
-        setattr(stream_ram, f"p{i}_req_t", req_ts[i])
-        setattr(stream_ram, f"p{i}_resp_t", resp_ts[i])
+    for port_name, kind, count, indices in cfg.logical_ports:
+        req_if_t = req_if_ts[indices[0]]
+        resp_if_t = resp_if_ts[indices[0]]
+        setattr(
+            stream_ram,
+            port_name,
+            SimpleNamespace(
+                req_t=req_ts[indices[0]],
+                resp_t=resp_ts[indices[0]],
+                req_if_t=req_if_t,
+                resp_if_t=resp_if_t,
+                kind=kind,
+                count=count,
+            ),
+        )
     _STREAM_RAM_CACHE[cfg.key] = stream_ram
     return stream_ram
 
@@ -261,81 +356,111 @@ def make_stream_auto_pipeline_ram(
     depth = 1 << (core.latency + 2).bit_length()  # ceil_pow2(L + 3)
     counter_t = py.make_uint_t(depth.bit_length())
     req_ts, resp_ts, req_if_ts, resp_if_ts, fifos = [], [], [], [], []
+    by_kind = {}
     for kind in core.ports:
-        req, resp = ram_port_payload_fields(core, kind)
-        req_t = make_ram_struct(f"ram_{kind}_req_t", req)
-        resp_t = make_ram_struct(f"ram_{kind}_resp_t", resp)
+        if kind not in by_kind:
+            req, resp = ram_port_payload_fields(core, kind)
+            req_t = make_ram_struct(f"ram_{kind}_req_t", req)
+            resp_t = make_ram_struct(f"ram_{kind}_resp_t", resp)
+            by_kind[kind] = (
+                req_t,
+                resp_t,
+                make_stream_interface(req_t),
+                make_stream_interface(resp_t),
+            )
+    for kind in core.ports:
+        req_t, resp_t, req_if_t, resp_if_t = by_kind[kind]
         req_ts.append(req_t)
         resp_ts.append(resp_t)
-        req_if_ts.append(make_stream_interface(req_t))
-        resp_if_ts.append(make_stream_interface(resp_t))
+        req_if_ts.append(req_if_t)
+        resp_if_ts.append(resp_if_t)
         fifos.append(make_fifo(resp_t, depth))
+
     fields = []
-    for i in range(len(core.ports)):
-        fields += [
-            (f"p{i}_resp_if", resp_if_ts[i].fwd_t),
-            (f"p{i}_req_if", req_if_ts[i].fb_t),
-        ]
-    out_t = make_ram_struct("stream_auto_pipeline_ram_t", fields)
-    name = f"stream_auto_pipeline_ram_h{core._auto_pipeline_ram['key'][:12]}_p{core.plan.fingerprint}"
-    params = ", ".join(
-        f"p{i}_req_if: P{i}_REQ_FWD_T, p{i}_resp_if: P{i}_RESP_FB_T"
-        for i in range(len(core.ports))
-    )
-    lines = ["@hw_func", f"def {name}({params}) -> OUT_T:", "    o: OUT_T"]
+    params = []
     ns = dict(
         hw_func=py.hw_func,
         hs_xfer=py.hs_xfer,
         Reg=py.Reg,
         uint1_t=py.uint1_t,
         COUNTER_T=counter_t,
-        OUT_T=out_t,
         CORE=core,
         CORE_T=core.return_t,
         DEPTH=depth,
     )
-    for i, kind in enumerate(core.ports):
-        ns.update(
-            {
-                f"P{i}_REQ_FWD_T": req_if_ts[i].fwd_t,
-                f"P{i}_RESP_FB_T": resp_if_ts[i].fb_t,
-                f"P{i}_IN_T": core.in_ts[i],
-                f"P{i}_RESP_T": resp_ts[i],
-                f"FIFO{i}": fifos[i],
-                f"FIFO{i}_T": fifos[i].return_t,
-            }
+    for group, (port_name, _, count, indices) in enumerate(core.logical_ports):
+        req_if_t = req_if_ts[indices[0]]
+        resp_if_t = resp_if_ts[indices[0]]
+        req_fwd_t = make_array_t(req_if_t.fwd_t, count) if count > 1 else req_if_t.fwd_t
+        resp_fb_t = make_array_t(resp_if_t.fb_t, count) if count > 1 else resp_if_t.fb_t
+        resp_fwd_t = (
+            make_array_t(resp_if_t.fwd_t, count) if count > 1 else resp_if_t.fwd_t
         )
-        lines += [
-            f"    count{i}: Reg[COUNTER_T]",
-            f"    ready{i}: Reg[uint1_t]",
-            f"    o.p{i}_req_if.ready = ready{i}",
-            f"    x{i}: P{i}_IN_T",
-            f"    x{i}.valid = hs_xfer(p{i}_req_if, ready{i})",
-        ]
-        for field, _ in ram_port_payload_fields(core, kind)[0]:
-            lines.append(f"    x{i}.{field} = p{i}_req_if.stream.data.{field}")
-    lines.append(
-        f"    r: CORE_T = CORE({', '.join(f'x{i}' for i in range(len(core.ports)))})"
-    )
-    for i, kind in enumerate(core.ports):
-        lines.append(f"    payload{i}: P{i}_RESP_T")
-        for field, _ in ram_port_payload_fields(core, kind)[1]:
-            lines.append(f"    payload{i}.{field} = r.p{i}.{field}")
-        lines += [
-            f"    f{i}: FIFO{i}_T = FIFO{i}(p{i}_resp_if.ready, payload{i}, r.p{i}.valid)",
-            f"    o.p{i}_resp_if.stream.data = f{i}.data_out",
-            f"    o.p{i}_resp_if.stream.valid = f{i}.data_out_valid",
-            f"    accepted{i}: uint1_t = x{i}.valid",
-            f"    retired{i}: uint1_t = hs_xfer(o.p{i}_resp_if, p{i}_resp_if)",
-            f"    ready{i} = count{i} < DEPTH",
-            f"    if accepted{i} & ~retired{i}:",
-            f"        ready{i} = count{i} < (DEPTH - 1)",
-            f"        count{i} += 1",
-            f"    elif retired{i} & ~accepted{i}:",
-            f"        ready{i} = 1",
-            f"        count{i} -= 1",
-        ]
+        req_fb_t = make_array_t(req_if_t.fb_t, count) if count > 1 else req_if_t.fb_t
+        fields.extend(
+            ((f"{port_name}_resp_if", resp_fwd_t), (f"{port_name}_req_if", req_fb_t))
+        )
+        params.extend(
+            (
+                f"{port_name}_req_if: P{group}_REQ_FWD_T",
+                f"{port_name}_resp_if: P{group}_RESP_FB_T",
+            )
+        )
+        ns[f"P{group}_REQ_FWD_T"] = req_fwd_t
+        ns[f"P{group}_RESP_FB_T"] = resp_fb_t
+        ns[f"P{group}_IN_T"] = (
+            make_array_t(core.in_ts[indices[0]], count)
+            if count > 1
+            else core.in_ts[indices[0]]
+        )
+    out_t = make_ram_struct("stream_auto_pipeline_ram_t", fields)
+    name = f"stream_auto_pipeline_ram_h{core._auto_pipeline_ram['config_key']}_p{core.plan.fingerprint}"
+    lines = ["@hw_func", f"def {name}({', '.join(params)}) -> OUT_T:", "    o: OUT_T"]
+    core_inputs = []
+    for group, (port_name, kind, count, indices) in enumerate(core.logical_ports):
+        core_input = f"x_{port_name}"
+        lines.append(f"    {core_input}: P{group}_IN_T")
+        core_inputs.append(core_input)
+        for lane, i in enumerate(indices):
+            suffix = f"[{lane}]" if count > 1 else ""
+            ns[f"P{i}_RESP_T"] = resp_ts[i]
+            ns[f"FIFO{i}"] = fifos[i]
+            ns[f"FIFO{i}_T"] = fifos[i].return_t
+            req_ref = f"{port_name}_req_if{suffix}"
+            x_ref = f"{core_input}{suffix}"
+            lines += [
+                f"    count{i}: Reg[COUNTER_T]",
+                f"    ready{i}: Reg[uint1_t]",
+                f"    o.{port_name}_req_if{suffix}.ready = ready{i}",
+                f"    {x_ref}.valid = hs_xfer({req_ref}, ready{i})",
+            ]
+            for field, _ in ram_port_payload_fields(core, kind)[0]:
+                lines.append(f"    {x_ref}.{field} = {req_ref}.stream.data.{field}")
+    lines.append(f"    r: CORE_T = CORE({', '.join(core_inputs)})")
+    for port_name, kind, count, indices in core.logical_ports:
+        for lane, i in enumerate(indices):
+            suffix = f"[{lane}]" if count > 1 else ""
+            resp_ref = f"{port_name}_resp_if{suffix}"
+            core_ref = f"r.{port_name}{suffix}"
+            lines.append(f"    payload{i}: P{i}_RESP_T")
+            for field, _ in ram_port_payload_fields(core, kind)[1]:
+                lines.append(f"    payload{i}.{field} = {core_ref}.{field}")
+            lines += [
+                f"    f{i}: FIFO{i}_T = FIFO{i}({resp_ref}.ready, payload{i}, {core_ref}.valid)",
+                f"    o.{port_name}_resp_if{suffix}.stream.data = f{i}.data_out",
+                f"    o.{port_name}_resp_if{suffix}.stream.valid = f{i}.data_out_valid",
+                f"    accepted{i}: uint1_t = x_{port_name}{suffix}.valid",
+                f"    retired{i}: uint1_t = hs_xfer(o.{port_name}_resp_if{suffix}, {resp_ref})",
+                f"    ready{i} = count{i} < DEPTH",
+                f"    if accepted{i} & ~retired{i}:",
+                f"        ready{i} = count{i} < (DEPTH - 1)",
+                f"        count{i} += 1",
+                f"    elif retired{i} & ~accepted{i}:",
+                f"        ready{i} = 1",
+                f"        count{i} -= 1",
+            ]
     lines.append("    return o")
+    ns["OUT_T"] = out_t
     ram_exec_globals(ns, elem_t, out_t, core.return_t, *req_ts, *resp_ts)
     init = core._auto_pipeline_ram["key"]  # avoid large init values in generated names
     wrapped = py._exec_generated_func(
@@ -362,18 +487,31 @@ def make_stream_auto_pipeline_ram(
         "plan",
     ):
         setattr(wrapped, attr, getattr(core, attr))
+    wrapped.port_names = core.port_names
+    wrapped.port_kinds = core.port_kinds
+    wrapped.port_counts = core.port_counts
+    wrapped.port_indices = core.port_indices
+    wrapped.physical_ports = core.physical_ports
+    wrapped.logical_ports = core.logical_ports
     wrapped.core, wrapped.out_t = core, out_t
     wrapped._sim_clocked_pipeline_boundary = True
     wrapped.min_response_latency = core.latency + 2
     wrapped.fifo_depth = depth
     wrapped.req_ts, wrapped.resp_ts = tuple(req_ts), tuple(resp_ts)
     wrapped.req_if_ts, wrapped.resp_if_ts = tuple(req_if_ts), tuple(resp_if_ts)
-    for i in range(len(core.ports)):
-        for attr, values in (
-            ("req_t", req_ts),
-            ("resp_t", resp_ts),
-            ("req_if_t", req_if_ts),
-            ("resp_if_t", resp_if_ts),
-        ):
-            setattr(wrapped, f"p{i}_{attr}", values[i])
+    for port_name, kind, count, indices in core.logical_ports:
+        req_if_t = req_if_ts[indices[0]]
+        resp_if_t = resp_if_ts[indices[0]]
+        setattr(
+            wrapped,
+            port_name,
+            SimpleNamespace(
+                req_t=req_ts[indices[0]],
+                resp_t=resp_ts[indices[0]],
+                req_if_t=req_if_t,
+                resp_if_t=resp_if_t,
+                kind=kind,
+                count=count,
+            ),
+        )
     return wrapped

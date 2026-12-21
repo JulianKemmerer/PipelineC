@@ -2,7 +2,7 @@
 
 GHDL/Yosys/nextpnr and device-specific open-tool flows, plus ECP5 primitive rendering. [SYN design](../../SYN_DESIGN.md) is its architectural reference.
 
-Source: [OPEN_TOOLS.py](../../../src/OPEN_TOOLS.py). Reviewed on the working tree based on `9eafa7d8`, including concurrent multi-clock changes. Potential failures are not reproduced defects unless stated.
+Source: [OPEN_TOOLS.py](../../../src/OPEN_TOOLS.py). The timing-evidence paths were rechecked on the working tree based on `f5f07d17`; line counts and unrelated findings remain from the review snapshot based on `9eafa7d8`. Failure scenarios are hypotheses unless explicitly confirmed.
 
 ## Table of Contents
 

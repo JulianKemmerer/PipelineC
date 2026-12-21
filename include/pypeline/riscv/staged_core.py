@@ -324,8 +324,8 @@ def make_rv32i_staged_core(
     trap_unit = units.trap_unit
     stages = units.stages
     # Short names for the units' port types.
-    imem_req_if_t = imem.p0_req_if_t
-    imem_resp_if_t = imem.p0_resp_if_t
+    imem_req_if_t = imem.r.req_if_t
+    imem_resp_if_t = imem.r.resp_if_t
     rf_read_req_if_t = register_file.read_req_if_t
     rf_read_resp_if_t = register_file.read_resp_if_t
     ex_req_if_t = execute_unit.req_if_t
@@ -371,7 +371,7 @@ def make_rv32i_staged_core(
     )
 
     def fetch_stage(in_if: write_back_to_fetch_if_t) -> fetch_stage_out_if_t:
-        control = fetch_control(in_if, rom.p0_resp_if)
+        control = fetch_control(in_if, rom.r_resp_if)
         rom = imem(control.req_if)
         return fetch_stage_out_if_t(out_if=control.out_if, pc=control.held)
 

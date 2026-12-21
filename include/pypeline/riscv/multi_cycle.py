@@ -104,7 +104,7 @@ def make_register_file(read_latency, out_regs):
     regs = make_stream_ram(
         uint32_t,
         32,
-        ports=("r", "r", "w"),
+        ports={"rs1": "r", "rs2": "r", "rd": "w"},
         read_latency=read_latency,
         out_regs=out_regs,
     )
@@ -120,45 +120,45 @@ def make_register_file(read_latency, out_regs):
         read_resp_if: reg_read_resp_if_t.fb_t,
         write_if: reg_write_if_t.fwd_t,
     ) -> register_file_out_t:
-        # The RAM's two read ports get the same valid and ready, so they advance
-        # together: port 0 reads rs1 and port 1 reads rs2.
-        rs1_req: regs.p0_req_if_t.stream_t
+        # The rs1 and rs2 read ports share valid and ready, so they advance
+        # together.
+        rs1_req: regs.rs1.req_if_t.stream_t
         rs1_req.data.addr = read_req_if.stream.data.rs1
         rs1_req.valid = read_req_if.stream.valid
-        rs2_req: regs.p1_req_if_t.stream_t
+        rs2_req: regs.rs2.req_if_t.stream_t
         rs2_req.data.addr = read_req_if.stream.data.rs2
         rs2_req.valid = read_req_if.stream.valid
-        # Port 2 writes. Its response only echoes the write, so it is always taken,
+        # The rd response only echoes the write, so it is always taken
         # and the write is always accepted.
         write = write_if.stream
-        rd_req: regs.p2_req_if_t.stream_t
+        rd_req: regs.rd.req_if_t.stream_t
         rd_req.data.addr = write.data.rd
         rd_req.data.wr_data = write.data.write_data
         rd_req.data.wr_en = 1
         rd_req.valid = write.valid & (write.data.rd != 0)
         ram = regs(
-            regs.p0_req_if_t.fwd_t(rs1_req),
-            regs.p0_resp_if_t.fb_t(read_resp_if.ready),
-            regs.p1_req_if_t.fwd_t(rs2_req),
-            regs.p1_resp_if_t.fb_t(read_resp_if.ready),
-            regs.p2_req_if_t.fwd_t(rd_req),
-            regs.p2_resp_if_t.fb_t(ready=1),
+            rs1_req_if=regs.rs1.req_if_t.fwd_t(rs1_req),
+            rs1_resp_if=regs.rs1.resp_if_t.fb_t(read_resp_if.ready),
+            rs2_req_if=regs.rs2.req_if_t.fwd_t(rs2_req),
+            rs2_resp_if=regs.rs2.resp_if_t.fb_t(read_resp_if.ready),
+            rd_req_if=regs.rd.req_if_t.fwd_t(rd_req),
+            rd_resp_if=regs.rd.resp_if_t.fb_t(ready=1),
         )
         rv: register_file_out_t
-        rv.read_req_if.ready = ram.p0_req_if.ready
-        rv.read_resp_if.stream.data.read_data1 = ram.p0_resp_if.stream.data.rd_data
-        rv.read_resp_if.stream.data.read_data2 = ram.p1_resp_if.stream.data.rd_data
-        rv.read_resp_if.stream.valid = ram.p0_resp_if.stream.valid
+        rv.read_req_if.ready = ram.rs1_req_if.ready
+        rv.read_resp_if.stream.data.read_data1 = ram.rs1_resp_if.stream.data.rd_data
+        rv.read_resp_if.stream.data.read_data2 = ram.rs2_resp_if.stream.data.rd_data
+        rv.read_resp_if.stream.valid = ram.rs1_resp_if.stream.valid
         sim_assert(
-            ram.p0_req_if.ready == ram.p1_req_if.ready,
+            ram.rs1_req_if.ready == ram.rs2_req_if.ready,
             "register read ports must accept together",
         )
         sim_assert(
-            ram.p0_resp_if.stream.valid == ram.p1_resp_if.stream.valid,
+            ram.rs1_resp_if.stream.valid == ram.rs2_resp_if.stream.valid,
             "register read ports must respond together",
         )
         sim_assert(
-            ~rd_req.valid | ram.p2_req_if.ready, "register write was not accepted"
+            ~rd_req.valid | ram.rd_req_if.ready, "register write was not accepted"
         )
         return rv
 
@@ -272,23 +272,24 @@ def make_data_memory(dmem, mem_request_t):
 
         # The data RAM's request: the word index, the store data in its byte lanes and
         # the lanes to write.
-        ram_req: dmem.p0_req_if_t.stream_t
+        ram_req: dmem.rw.req_if_t.stream_t
         ram_req.data.addr = request.ram_index
         ram_req.data.wr_data = request.lane_data
         ram_req.data.wr_en = uint_to_array_le(request.ram_write, 1)
         ram_req.valid = sending & ~to_device
         ram = dmem(
-            dmem.p0_req_if_t.fwd_t(ram_req), dmem.p0_resp_if_t.fb_t(resp_if.ready)
+            rw_req_if=dmem.rw.req_if_t.fwd_t(ram_req),
+            rw_resp_if=dmem.rw.resp_if_t.fb_t(resp_if.ready),
         )
         # The device port's request.
         rv.mem_map_req_if.stream.data = request.mem_map_req
         rv.mem_map_req_if.stream.valid = sending & to_device
         rv.req_if.ready = ~busy & (
-            mem_map_req_if.ready if to_device else ram.p0_req_if.ready
+            mem_map_req_if.ready if to_device else ram.rw_req_if.ready
         )
 
         # The response, from the data RAM or the device port.
-        ram_resp = ram.p0_resp_if.stream
+        ram_resp = ram.rw_resp_if.stream
         rv.resp_if.stream.data = mem_map_resp_if.stream.data
         if ram_resp.valid:
             rv.resp_if.stream.data = mem_map_stream_resp_t(

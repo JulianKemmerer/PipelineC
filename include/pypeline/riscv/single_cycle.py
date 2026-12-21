@@ -124,7 +124,12 @@ def make_rv32i_single_cycle_core(
         read_latency=0,
         init=imem_init,
     )
-    regs = make_ram(elem_t=uint32_t, size=32, ports=("r", "r", "w"), read_latency=0)
+    regs = make_ram(
+        elem_t=uint32_t,
+        size=32,
+        ports={"rs1": "r", "rs2": "r", "rd": "w"},
+        read_latency=0,
+    )
     dmem = make_ram(
         elem_t=uint32_t,
         size=layout.dmem_size // 4,
@@ -159,9 +164,9 @@ def make_rv32i_single_cycle_core(
     def fetch_stage(pc: uint32_t) -> fetch_out_t:
         """FETCH: read the instruction at the PC, and compute PC + 4."""
         fetch_address = stages.check_fetch_address(pc)
-        rom = imem(imem.p0_in_t(addr=fetch_address.imem_index, valid=1))
+        rom = imem(imem.r.in_t(addr=fetch_address.imem_index, valid=1))
         pc_plus4: uint32_t = pc + 4
-        return fetch_out_t(pc, rom.p0.rd_data, pc_plus4, fetch_address.fault)
+        return fetch_out_t(pc, rom.r.rd_data, pc_plus4, fetch_address.fault)
 
     @hw_func
     def register_file(
@@ -175,9 +180,9 @@ def make_rv32i_single_cycle_core(
         """
         wr_en = running & rd_write.reg_write & (rd_write.rd != 0)
         ram = regs(
-            p0=regs.p0_in_t(addr=rs1, valid=1),
-            p1=regs.p1_in_t(addr=rs2, valid=1),
-            p2=regs.p2_in_t(
+            rs1=regs.rs1.in_t(addr=rs1, valid=1),
+            rs2=regs.rs2.in_t(addr=rs2, valid=1),
+            rd=regs.rd.in_t(
                 addr=rd_write.rd,
                 wr_data=rd_write.write_data,
                 wr_en=wr_en,
@@ -185,8 +190,8 @@ def make_rv32i_single_cycle_core(
             ),
         )
         rv: reg_file_out_t
-        rv.read_data1 = ram.p0.rd_data
-        rv.read_data2 = ram.p1.rd_data
+        rv.read_data1 = ram.rs1.rd_data
+        rv.read_data2 = ram.rs2.rd_data
         return rv
 
     @hw_func
@@ -232,7 +237,7 @@ def make_rv32i_single_cycle_core(
         """MEM: load or store through the data RAM, or through the device."""
         route = stages.route_load_store(address, write_data, decoded, running)
         ram = dmem(
-            dmem.p0_in_t(
+            dmem.rw.in_t(
                 addr=route.ram_index,
                 wr_data=route.lane_data,
                 wr_en=uint_to_array_le(route.ram_write, 1),
@@ -240,7 +245,7 @@ def make_rv32i_single_cycle_core(
             )
         )
         # The word read: the device's for an address in the MMIO region.
-        word: uint32_t = mem_map_rsp.rd_data if route.access.in_mmio else ram.p0.rd_data
+        word: uint32_t = mem_map_rsp.rd_data if route.access.in_mmio else ram.rw.rd_data
         faults = stages.check_mem_access(
             decoded, running, route.access, mem_map_rsp.addr_is_mapped
         )

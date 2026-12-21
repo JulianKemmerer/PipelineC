@@ -21,7 +21,9 @@ ram = make_stream_ram(uint8_t, 8, ports=("r",), read_latency=1)
 @MAIN
 def read_word(addr: ram.addr_t) -> uint8_t:
     rv = ram(
-        ram.p0_req_if_t.fwd_t(ram.p0_req_if_t.stream_t(ram.p0_req_t(addr), valid=1)),
-        ram.p0_resp_if_t.fb_t(ready=1),
+        r_req_if=ram.r.req_if_t.fwd_t(
+            ram.r.req_if_t.stream_t(ram.r.req_t(addr), valid=1)
+        ),
+        r_resp_if=ram.r.resp_if_t.fb_t(ready=1),
     )
-    return rv.p0_resp_if.stream.data.rd_data
+    return rv.r_resp_if.stream.data.rd_data

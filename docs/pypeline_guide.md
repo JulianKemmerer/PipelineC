@@ -1922,7 +1922,7 @@ factories. Struct and enum factories return the type itself; they do not need a
 | Stream AUTO_PIPELINE, MCP, AUTO_FSM, and combinational-optimization wrappers | `.in_if_t`, `.out_if_t` and all four directional halves; AUTO_PIPELINE adds `.auto_pipeline`, `.max_in_flight`; automatic MCP adds `.mcp`; AUTO_FSM adds `.fsm` |
 | Stream FIFO and skid buffers, including probed variants | `.stream_if_t`, `.fwd_t`, `.fb_t`; FIFO sizing uses `.depth`, `.capacity_beats`; skid sizing uses `.n_slots`, `.mode`, `.latency`; probed variants add `.tap_name`, `.capacity_beats` |
 | AXIS width converters | Widening: `.narrow_in_if_t`, `.wide_out_if_t`; narrowing: `.wide_in_if_t`, `.narrow_out_if_t`; each interface exposes `.fwd_t` and `.fb_t` |
-| Raw and stream RAM | Element/address/port metadata and timing; raw `.p{i}_in_t`/`.p{i}_out_t`, stream `.p{i}_req_if_t`/`.p{i}_resp_if_t`; `.return_t` is the whole multi-port result |
+| Raw and stream RAM | Element/address/port metadata and timing; raw `.<name>.in_t`/`.<name>.out_t`, stream `.<name>.req_if_t`/`.<name>.resp_if_t` for each port name; `.return_t` is the whole multi-port result |
 | DSP blocks | Payload, arithmetic, and timing metadata described in the DSP guide; `.out_t` is distinct from `.return_t`; FIR core additionally exposes `.accum_t` |
 | `make_fixed_t`, `make_float_t` | The numeric type, including `.as_const`; fixed-point types also expose `.int_bits`, `.frac_bits`, `.signed` |
 | `register_fixed_ops`, `register_float_ops` | One operations object with `.operand_t`, `.add`, `.subtract`, `.multiply`, plus fixed `.negate` or float `.divide`; each operation has its own `.return_t` |
@@ -3334,8 +3334,8 @@ response `.valid` and data describe the request from `.latency` enabled clocks a
 
 ```python
 addr_t = ram.addr_t
-write_t = ram.p0_in_t
-read_t = ram.p1_in_t
+write_t = ram.w.in_t
+read_t = ram.r.in_t
 
 @hw_func
 def access_ram(write_addr: addr_t, write_data: uint32_t,
@@ -3350,7 +3350,7 @@ def access_ram(write_addr: addr_t, write_data: uint32_t,
     read.addr = read_addr
     read.valid = 1
 
-    return ram(write, read)  # caller uses .p1.valid and .p1.rd_data
+    return ram(w=write, r=read)  # caller uses .r.valid and .r.rd_data
 ```
 
 The stream factory takes the request-forward and response-feedback halves for every
@@ -3359,20 +3359,20 @@ port. A request transfers on `hs_xfer(request, result.*_req_if)`
 `hs_xfer(result.*_resp_if.stream, response_ready)`:
 
 ```python
-write_req_fwd_t = stream_ram.p0_req_if_t.fwd_t
-write_resp_fb_t = stream_ram.p0_resp_if_t.fb_t
-read_req_fwd_t = stream_ram.p1_req_if_t.fwd_t
-read_resp_fb_t = stream_ram.p1_resp_if_t.fb_t
+write_req_fwd_t = stream_ram.w.req_if_t.fwd_t
+write_resp_fb_t = stream_ram.w.resp_if_t.fb_t
+read_req_fwd_t = stream_ram.r.req_if_t.fwd_t
+read_resp_fb_t = stream_ram.r.resp_if_t.fb_t
 
 @hw_func
-def access_stream_ram(write_req: write_req_fwd_t, write_response_ready: uint1_t,
-                      read_req: read_req_fwd_t, read_response_ready: uint1_t
+def access_stream_ram(w_req_if: write_req_fwd_t, w_response_ready: uint1_t,
+                      r_req_if: read_req_fwd_t, r_response_ready: uint1_t
                       ) -> stream_ram.return_t:
     return stream_ram(
-        write_req,
-        write_resp_fb_t(ready=write_response_ready),
-        read_req,
-        read_resp_fb_t(ready=read_response_ready),
+        w_req_if,
+        write_resp_fb_t(ready=w_response_ready),
+        r_req_if,
+        read_resp_fb_t(ready=r_response_ready),
     )
 ```
 
@@ -4479,36 +4479,52 @@ from pypeline import uint32_t, MAIN
 from ram import make_ram
 
 ram = make_ram(uint32_t, 1024, ports=("w", "r"), read_latency=1)
-ram_wr_t = ram.p0_in_t
-ram_rd_t = ram.p1_in_t
+ram_wr_t = ram.w.in_t
+ram_rd_t = ram.r.in_t
 
 @MAIN
-def memory(wr: ram_wr_t, rd: ram_rd_t) -> ram.return_t:
-    return ram(wr, rd)
+def memory(w: ram_wr_t, r: ram_rd_t) -> ram.return_t:
+    return ram(w, r)
 ```
 
-Inside a design, pass one struct per port and read the output struct per port:
+Inside a design, pass one struct per named role and read the output struct by role:
 
 ```python
-o = ram(ram.p0_in_t(addr=wa, wr_data=wd, wr_en=we, valid=1),
-        ram.p1_in_t(addr=ra, valid=1))
-x = o.p1.rd_data      # the response to the request made ram.latency clocks earlier
+o = ram(w=ram.w.in_t(addr=wa, wr_data=wd, wr_en=we, valid=1),
+        r=ram.r.in_t(addr=ra, valid=1))
+x = o.r.rd_data      # the response to the request made ram.latency clocks earlier
 ```
 
 ### Ports
 
 `make_ram(elem_t, size, ports=("rw",), read_latency=1, in_regs=0, out_regs=0, init=None,
-byte_write_enables=False)` returns `ram`, with its complete return type at `ram.return_t`. `ram` takes one struct argument per
-entry of `ports` (`p0`, `p1`, ...) and returns `ram_out_t`, which has one field per port.
+byte_write_enables=False)` returns `ram`, with its complete return type at `ram.return_t`.
+`ports` can be a mapping from role names to kinds, or a sequence of kinds. A mapping keeps
+each named role separate, even when two roles have the same kind. A sequence groups repeated
+kinds into arrays; `ports=("r", "r", "w")` takes `r: ram.r.in_t[2]` and `w: ram.w.in_t`,
+then returns `.r[0]`, `.r[1]`, and `.w`. Array lane order follows the occurrence order of that
+kind in the sequence. The underlying physical port order remains the sequence order.
+For example, with `ports=("r", "w", "r")`, pass `ram(r=[a, b], w=write)`. The first
+and last physical ports return `out.r[0]` and `out.r[1]`. The descriptor `ram.r`
+gives the element types and `ram.r.count` gives the number of lanes.
 
-| Port kind | Input: `ram.p{i}_in_t` | Output: `ram_out_t.p{i}` (`ram.p{i}_out_t`) |
+A role name is an ASCII Python identifier starting with a letter. The factory rejects
+two roles that become one VHDL name, since VHDL ignores case and Pypeline collapses
+repeated underscores, drops trailing underscores and adds `_v` to reserved words: `report`
+works as a role, but `report` and `report_v` cannot share a RAM. It also rejects a role
+named like a factory attribute (`latency`, `ports`, ...) or a name in the generated VHDL
+(`clk`, `ram_mem`, ...).
+
+| Port kind | Input: `ram.<name>.in_t` | Output: `ram_out_t.<name>` (`ram.<name>.out_t`) |
 |---|---|---|
 | `"rw"` | `addr`, `wr_data`, `wr_en`, `valid` | `addr`, `wr_data`, `wr_en`, `valid`, `rd_data` |
 | `"w"` | `addr`, `wr_data`, `wr_en`, `valid` | `addr`, `wr_data`, `wr_en`, `valid` |
 | `"r"` | `addr`, `valid` | `addr`, `valid`, `rd_data` |
 
-`("rw",)` is a single-port RAM, `("w", "r")` a simple dual-port RAM, `("rw", "rw")` a true
-dual-port RAM, and `("r", "r", "w")` a register file.
+`ports=("rw",)` is a single-port RAM whose field is `.rw`. `ports=("w", "r")` gives
+`.w` and `.r`. `ports=("rw", "rw")` groups the two read/write ports as `.rw[0]` and
+`.rw[1]`. For separate roles, use `ports={"rs1": "r", "rs2": "r", "rd": "w"}`; the
+result fields are `.rs1`, `.rs2`, and `.rd`.
 
 - `addr` is `ram.addr_t`, a `uintN_t` just wide enough for `size`.
 - A write happens when `wr_en & valid`.
@@ -4516,7 +4532,7 @@ dual-port RAM, and `("r", "r", "w")` a register file.
   it arrives on the same clock as that request's `rd_data`. Use these instead of delaying
   your own copies. Fields you don't use cost nothing after synthesis.
 - Constructing a port struct needs every field, as for any `@struct`. If you build one field
-  by field instead (`req: ram.p0_in_t`, then `req.addr = ...`), set `valid`: an unassigned
+  by field instead (`req: ram.w.in_t`, then `req.addr = ...`), set `valid`: an unassigned
   field is zero, so that port would neither write nor mark its output valid.
 
 ### Latency: `read_latency`, `in_regs`, `out_regs`
@@ -4533,7 +4549,7 @@ function is declared [`@pipeline_latency(ram.latency)`](#fixed-user-pipelines). 
 means for your code:
 
 - **Pure caller** (no `Reg`/`Feedback`): the compiler delays your other signals to meet the
-  RAM's outputs. With `o = ram(...)`, `o.p0.rd_data + x` adds the `x` from `ram.latency`
+  RAM's outputs. With `o = ram(...)`, `o.rw.rd_data + x` adds the `x` from `ram.latency`
   clocks ago.
 - **Stateful caller**: you get the RAM's physical outputs in the current clock. `rd_data`
   responds to the request made `ram.latency` clocks earlier, and the piped-through `addr`/`valid`
@@ -4548,8 +4564,9 @@ holds it. There is no per-port read enable. For a port that must stall on its ow
 - **Read-first.** A read sees the memory as it was at the start of the cycle. A write and a
   read of the same address on the same edge, from one port or two, read the old value.
 - **Write collisions.** When several ports write the same address in one cycle, the
-  highest-numbered port wins (bit by bit, with byte write enables). Vendor block RAM leaves
-  this undefined, so don't rely on it in hardware.
+  highest physical port index in declaration order wins (bit by bit, with byte write enables).
+  For repeated shorthand kinds, logical array order is separate from physical order.
+  Vendor block RAM leaves this undefined, so don't rely on it in hardware.
 - **Out-of-range addresses.** If `size` is not a power of two, an `addr` value can exceed
   `size - 1`. Simulation wraps it modulo `size`. Hardware behaviour is undefined.
 - **Byte write enables.** `byte_write_enables=True` makes `wr_en` a `uint1_t[N // 8]` for a
@@ -4599,18 +4616,26 @@ from stream.stream_ram import make_stream_ram
 sram = make_stream_ram(uint32_t, 1024, ports=("w", "r"), read_latency=1)
 
 @MAIN
-def memory(p0_req_if: sram.p0_req_if_t.fwd_t, p0_resp_if: sram.p0_resp_if_t.fb_t,
-           p1_req_if: sram.p1_req_if_t.fwd_t, p1_resp_if: sram.p1_resp_if_t.fb_t) -> sram.return_t:
-    return sram(p0_req_if, p0_resp_if, p1_req_if, p1_resp_if)
+def memory(w_req_if: sram.w.req_if_t.fwd_t, w_resp_if: sram.w.resp_if_t.fb_t,
+           r_req_if: sram.r.req_if_t.fwd_t, r_resp_if: sram.r.resp_if_t.fb_t) -> sram.return_t:
+    return sram(w_req_if, w_resp_if, r_req_if, r_resp_if)
 ```
 
 `make_stream_ram` takes the same arguments and has the same memory semantics as `make_ram`.
-Each port `i` gets a request stream `p{i}_req_if` and a response stream `p{i}_resp_if`:
+Each named role gets a request stream argument `<name>_req_if` and a response feedback
+argument `<name>_resp_if`. The returned struct has flat `<name>_resp_if` and `<name>_req_if`
+fields, while each descriptor groups the interface and payload types:
 
 | Stream | Payload type | Fields |
 |---|---|---|
-| request | `sram.p{i}_req_t` | `addr`, plus `wr_data` and `wr_en` for writable ports |
-| response | `sram.p{i}_resp_t` | the request's fields, plus `rd_data` for readable ports |
+| request | `sram.<name>.req_t` | `addr`, plus `wr_data` and `wr_en` for writable ports |
+| response | `sram.<name>.resp_t` | the request's fields, plus `rd_data` for readable ports |
+
+Repeated kinds in a sequence become arrays of interface halves and flat result signals. For
+example, `ports=("r", "r", "w")` takes `r_req_if: sram.r.req_if_t.fwd_t[2]` and
+`r_resp_if: sram.r.resp_if_t.fb_t[2]`; responses are `out.r_resp_if[0]` and
+`out.r_resp_if[1]`. A mapping such as `{"rs1": "r", "rs2": "r"}` keeps two separately
+named read roles and returns `out.rs1_resp_if` and `out.rs2_resp_if`.
 
 Backpressure uses **ready as a clock enable**, not a skid FIFO:
 

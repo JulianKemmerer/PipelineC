@@ -1851,17 +1851,20 @@ Automatic RAM coverage (`make_auto_pipeline_ram` and `make_stream_auto_pipeline_
   ECP5/Vivado geometry boundaries, consecutive native-run target isolation,
   latency constraints, resource parsing and ranking
   without BRAM subtotal double-counting, byte enables, two writers, replicated readers,
-  native memory ordering, randomized stream stalls and sustained throughput.
+  repeated raw read-port arrays with consecutive and interleaved readers, native memory
+  ordering, randomized stream stalls and sustained throughput.
   Measured-search tests cover joint trimming, per-group fallback and restoration
   of the selected graph and reports after losing probes.
 - `self_check_auto_pipeline_ram_test` (`native_vs_vhdl_sim`): cycle parity for banked
   RAM, a pure caller's bypass alignment, two byte-enabled writers, clock-enable
-  pauses and stream backpressure. The `selected_plan` and `selected_plan_vivado`
-  variants repeat parity after a full synthesis sweep installs the winning plans.
+  pauses, stream backpressure, and two repeated read streams on one array port. The
+  `selected_plan` and `selected_plan_vivado` variants repeat parity after a full
+  synthesis sweep installs the winning plans.
 - `self_check_auto_pipeline_ram_target_test` and its CLI-target variant
   (`native_vs_vhdl_sim`): fixed-latency banking and write visibility agree with
   Vivado geometry even when `PART` is declared after the RAM factory, or only
-  supplied by `--part`. Native target reconciliation requires no FPGA tools.
+  supplied by `--part`. A read role named `report` exercises the VHDL spelling in the
+  data path and collision checks. Native target reconciliation requires no FPGA tools.
 - `auto_pipeline_ram_build_test` (`build_report_open_tools`) and
   `auto_pipeline_ram_build_vivado_test` (`build_report_vivado`): actual BRAM mapping
   for ROMs, single and dual writers, replicated readers, initialization and byte
@@ -1880,7 +1883,13 @@ VHDL generator and one simulation model. Coverage:
 - **`ram_test.py`** (`native_sim` and `synth_device_models --comb`).
   - Six `@MAIN` shapes, each with its own generated raw VHDL: single port, struct elements
     with a non-power-of-two size, two ports with input/output registers, an array register
-    file, byte write enables, and a string ROM.
+    file with repeated read ports, byte write enables, and a string ROM.
+  - Named role mappings, automatic repeated-kind arrays, interleaved physical write order,
+    named keyword calls (including `self`), and rejection of conflicts with factory
+    metadata, RAM signals, a loop parameter, predefined VHDL names (`boolean`) and other
+    roles after VHDL name conversion.
+  - Init contents stay out of the generated functions' name descriptions, for all four RAM
+    factories (each describes its function by a digest of the contents).
   - `sim_call` tests: latency and pass-through fields, read-first reads, write collisions,
     init forms and validation, instance independence and `sim_reset`, same-cycle
     re-evaluation, stateful versus pure (aligned) callers.
@@ -1889,7 +1898,11 @@ VHDL generator and one simulation model. Coverage:
   - A `PARSE_FILE` check that every generated RAM carries its `func_fixed_latency`.
 - **`stream_ram_test.py`** (`native_sim` and `synth_device_models --comb`): ready-as-clock-enable stall
   hold, bubble fill, exactly one write per accepted request, independent ports, latency 0,
-  and a random-backpressure replay.
+  repeated read ports as interface arrays, and a random-backpressure replay.
+- **`valid_join_test.py`** (`native_sim` and `native_vs_vhdl_sim`): named heterogeneous
+  branches, homogeneous branch arrays, array valid flags and counters, independent arrival
+  order, clock-enable pauses, reset/drain and overflow. Native checks also cover
+  equivalent types from separate factory calls and collisions with generated FIFO names.
 - **`ram_sim_model_test.py`** (`native_sim` via `pypeline_sim.py --run 30`): convergence
   safety of the shared-memory model. RAM accumulators are closed through wires, so every
   cycle re-evaluates them with stale inputs. Mutation-checked: a model that writes from
@@ -1899,7 +1912,12 @@ VHDL generator and one simulation model. Coverage:
     2-D array, `char_t[8]`, fixed, float);
   - latency-3 traffic and byte write enables;
   - a pure `@MAIN(100.0)` aligned around the RAM;
-  - a stream RAM under backpressure.
+  - a stream RAM under backpressure;
+  - a raw port named by a reserved VHDL word and a stream port with repeated underscores,
+    in the generated ports, raw VHDL and returned fields.
+
+  `double_parse_file_test` (`elab_introspect`) parses this design twice and checks that
+  its function and struct names match.
 
   The checker MAIN returns a value on purpose. A design with no top-level outputs synthesizes
   to nothing, and a pipelined build then fails with a clear "no timing paths" error (see

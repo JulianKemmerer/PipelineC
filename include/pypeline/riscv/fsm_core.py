@@ -108,8 +108,8 @@ def make_rv32i_fsm_core(
     trap_unit = units.trap_unit
     stages = units.stages
     # Short names for the units' port types.
-    imem_req_if_t = imem.p0_req_if_t
-    imem_resp_if_t = imem.p0_resp_if_t
+    imem_req_if_t = imem.r.req_if_t
+    imem_resp_if_t = imem.r.resp_if_t
     rf_read_req_if_t = register_file.read_req_if_t
     rf_read_resp_if_t = register_file.read_resp_if_t
     ex_req_if_t = execute_unit.req_if_t
@@ -184,12 +184,12 @@ def make_rv32i_fsm_core(
         fetch_taken = (
             (state.stage == cpu_stage_t.FETCH)
             & ~state.is_start
-            & imem_out.p0_resp_if.stream.valid
+            & imem_out.r_resp_if.stream.valid
         )
         if fetch_taken:
             fetched = fetch_out_t(
                 pc,
-                imem_out.p0_resp_if.stream.data.rd_data,
+                imem_out.r_resp_if.stream.data.rd_data,
                 pc_plus4,
                 fetch_address.fault,
             )
@@ -414,7 +414,7 @@ def make_rv32i_fsm_core(
         # FETCH, START, continued: the IMEM accepts the PC, so wait in END for the
         # instruction. This comes last because without a PC register stage, NEXT_PC
         # above starts the next fetch in its own cycle.
-        if hs_xfer(imem_req, imem_out.p0_req_if):
+        if hs_xfer(imem_req, imem_out.r_req_if):
             next_state = cpu_state_t(cpu_stage_t.FETCH, is_start=0)
         state = next_state
 
@@ -429,7 +429,7 @@ def make_rv32i_fsm_core(
         # Every response port is tied ready, so a response must come while its END
         # waits for it.
         sim_assert(
-            ~imem_out.p0_resp_if.stream.valid | fetch_taken,
+            ~imem_out.r_resp_if.stream.valid | fetch_taken,
             "unexpected instruction memory response",
         )
         sim_assert(
