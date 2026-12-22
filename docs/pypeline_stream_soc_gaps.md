@@ -394,7 +394,7 @@ Pypeline hardware is Python, so a C program cannot call it. Options:
   ([pypeline_sim_DESIGN.md](pypeline_sim_DESIGN.md)). StreamSoC has dozens of MAINs and a
   CPU that needs millions of cycles just for camera setup (each `wait_ms(3)` is 187,500
   cycles), so native simulation will probably be far slower than that. This has not been
-  measured for StreamSoC, but the single-cycle CPU's top alone runs only a few cycles
+  measured for StreamSoC, but a multi-cycle CPU's top alone runs only about ten cycles
   per second natively ([CPU plan](cpu_planning.md#simulation-and-test-cost)). The
   generated-VHDL flows (`--verilator`, `--cxxrtl`) exist and are the likely route, but their conversion to Verilog or C++ drops `sim_print` output and
   `sim_finish()` ([Other HDL simulators](README.md#other-hdl-simulators)), and

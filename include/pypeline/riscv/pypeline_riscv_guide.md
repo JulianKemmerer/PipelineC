@@ -10,12 +10,20 @@ Select a multi-cycle configuration with `-D CORE_CONFIG=NAME` ([configurations](
 ## Table of Contents
 
 - [The datapath](#the-datapath)
+  - [Two versions of execute](#two-versions-of-execute)
 - [The multi-cycle units](#the-multi-cycle-units)
+  - [When an instruction finishes](#when-an-instruction-finishes)
 - [The FSM core](#the-fsm-core)
 - [The staged core](#the-staged-core)
 - [Cores and configurations](#cores-and-configurations)
+  - [Writing a configuration](#writing-a-configuration)
 - [Address map and reset](#address-map-and-reset)
 - [Core and device port](#core-and-device-port)
+  - [Joining a memory map](#joining-a-memory-map)
+  - [Connecting devices yourself](#connecting-devices-yourself)
+  - [Status and halting](#status-and-halting)
+  - [The exit mailbox](#the-exit-mailbox)
+  - [The run report](#the-run-report)
 - [Memory map](#memory-map)
 - [Console](#console)
 - [C header](#c-header)
@@ -269,6 +277,42 @@ for each response it asks for, so a core ties each unit's response ready to 1. E
 one-entry buffer then never loads, and synthesis removes it. The cores still wait for
 each unit's request ready.
 
+Both cores also follow these rules:
+
+- Each unit is instantiated once, outside any `if`, and a cycle that doesn't use it
+  gives it a request with `valid` 0. An `if` around the instance would
+  [clock-enable it](../../../docs/pypeline_guide.md#clock-enable-via-if-around-a-call).
+- Each accepted request gets one response, a store's included, and every store waits for
+  its response. An access in a device's window that no device claims faults there, and
+  the exit store halts there, so a store's line has the data memory's latency between
+  `MEM$start` and `MEM$end` as a load's does.
+- A `make_stream_ram` port with a latency of 0, such as a register file's read port in
+  LUTs or flip-flops, passes its response ready through to its request ready. A consumer
+  of your own that waits for the request to be accepted before it raises response ready
+  deadlocks.
+- Fetch sends the next PC in the cycle the last instruction finishes, or the cycle after
+  with `PC$start | PC$end`. The IMEM's response ready stays 1, so no `ready` or `valid`
+  loops combinationally around the core.
+
+### When an instruction finishes
+
+Both cores settle an instruction's effects in the single-cycle core's order:
+
+1. **Candidates.** `WRITE_BACK` gives the candidate register write and next PC.
+2. **One decision.** `TRAP` takes the candidates and returns the final register write
+   and next PC. The trap unit runs every cycle and acts in one, once per instruction,
+   when it also updates its CSRs. With traps off, the
+   [halt rules](#status-and-halting) apply instead.
+3. **One effect.** `NEXT_PC` applies the decision. A trap or `rd` 0 writes no register,
+   and on a halt the core keeps the PC it stopped at. Memory effects happen once, when
+   the access is accepted.
+
+A fault found before the data memory (a misaligned address, one outside both the RAM and
+MMIO, or a fetch fault) sends it no request, and the instruction goes on to `TRAP`. A
+load to x0 still makes its access and can fault. Decode flags every SYSTEM instruction
+but ECALL and EBREAK as illegal, and the trap unit accepts the CSR instructions, MRET and
+WFI, so a core acts on the flag only at `TRAP`.
+
 ## The FSM core
 
 The textbook multi-cycle processor (Harris & Harris, section 7.4) in one function,
@@ -355,6 +399,14 @@ decode, execute, memory and write-back, which sends the next PC back to fetch. T
 is no state register in the source: the stage that holds the instruction is the
 state, and the stages' valid bits encode it one-hot. Each stage reads like one column
 of the textbook's pipelined datapath, though only one instruction is in flight.
+
+| Stage | Blocks | Unit |
+|---|---|---|
+| `fetch_stage` | `PC`, `FETCH$start`, `FETCH$end` | The IMEM |
+| `decode_stage` | `DECODE`, `REG_RD$start`, `REG_RD$end` | The register file |
+| `execute_stage` | `EXE$start`, `EXE$end` | Execute |
+| `memory_stage` | `MEM$start`, `MEM$end` | The data memory, with the device port behind it |
+| `write_back_stage` | `WRITE_BACK`, `TRAP`, `NEXT_PC` | The trap unit. It sends the register write to the register file and the next PC to fetch |
 
 `make_stage` builds the control of fetch, decode, execute and memory: the register that
 holds the stage's instruction, and the stage's handshakes. Each arrow is a valid/ready
@@ -478,6 +530,14 @@ Every top importing the example SoC accepts `-D CORE_CONFIG=NAME`, defaulting
 to `REGFILE_BRAM`. A non-default configuration requires `-D CORE=fsm` or
 `-D CORE=staged`.
 
+A configuration's cycles per instruction are its longest line's register stages, so they
+don't depend on the program, and its instructions per second are its clock rate divided
+by that count. The IMEM and the data memory read on a clock edge, so the fewest is 2:
+one for other instructions and two for loads and stores, with the register file in LUTs
+or flip-flops. With the register file in block RAM it is 3. Decode and the register
+file's read request run side by side, since `rs1` and `rs2` sit at fixed bits of the
+instruction.
+
 ### Writing a configuration
 
 A configuration is written as instruction lines in
@@ -503,27 +563,29 @@ clock edge (`FETCH$start | FETCH$end`), the register file reads on one in block 
 one is written by its bare name (`PC`, `REG_RD`, `EXE`). Register stages after a unit
 are its output registers. Each place becomes this hardware:
 
-| Place | Hardware |
-|---|---|
-| `PC$start \| PC$end` | The IMEM reads the current PC from the PC register, one cycle after the previous instruction writes it. With bare `PC`, the next PC goes straight to the IMEM's address register on the edge that also writes the PC register |
-| `FETCH$start \| FETCH$end` | The IMEM's registered read |
-| `FETCH$end \| ...` | IMEM output registers |
-| `REG_RD$start \| REG_RD$end` | The register file's block RAM read |
-| `REG_RD$end \| ...` | Register file output registers |
-| `EXE$input \|` | The execute input register captures the PC, decoded instruction, operands and request valid |
-| `EXE$start \| ... EXE$end` | Pipeline registers inside execute's `AUTO_PIPELINE` |
-| `EXE$end \|` | Execute's output register |
-| `EXE \| MEM$start`, on the load and store lines only | The memory stage's input register holds the execute result for the request |
-| `MEM$start \| MEM$end` | The data memory's registered read |
-| `MEM$end \| ...` | Data memory output registers |
-| `WRITE_BACK \|` | Register the default write-back, next PC and memory faults before trap selection. All instruction classes wait one cycle |
+| Place | Hardware | The path it shortens |
+|---|---|---|
+| `PC$start \| PC$end` | The IMEM reads the current PC from the PC register, one cycle after the previous instruction writes it. With bare `PC`, the next PC goes straight to the IMEM's address register on the edge that also writes the PC register | Next PC and trap selection into the IMEM's address |
+| `FETCH$start \| FETCH$end` | The IMEM's registered read | Always there |
+| `FETCH$end \| ...` | IMEM output registers | The block RAM's clock-to-output, into decode |
+| `REG_RD$start \| REG_RD$end` | The register file's block RAM read | The register read, off the path from the IMEM to execute |
+| `REG_RD$end \| ...` | Register file output registers | The register read, off the path through execute |
+| `EXE$input \|` | The execute input register captures the PC, decoded instruction, operands and request valid | Register values, decode and request control, off execute's first stage |
+| `EXE$start \| ... EXE$end` | Pipeline registers inside execute's `AUTO_PIPELINE` | The ALU and branch compare |
+| `EXE$end \|` | Execute's output register | Execute into write-back, the next PC and the data address |
+| `EXE \| MEM$start`, on the load and store lines only | The memory stage's input register holds the execute result for the request | The address add, off the data memory's and memory map's address decode |
+| `MEM$start \| MEM$end` | The data memory's registered read | Always there |
+| `MEM$end \| ...` | Data memory output registers | The data RAM's clock-to-output, into write-back |
+| `WRITE_BACK \|` | Register the default write-back, next PC and memory faults before trap selection. All instruction classes wait one cycle | Write-back's results and memory faults, off the path through trap selection |
 
 The PC stage takes at most one cycle. The original spelling `PC |` also parses as
 `PC$start | PC$end`. Write `EXE$input |` immediately before `EXE` or `EXE$start`
 to add one execute input register. The cores build at most one register after execute
 and write-back, and none after decode, trap or next PC. Every line has the same
 register stages, except that the load and store lines may add the memory stage's
-input register.
+input register. A register on only some lines, at a place every line passes, would be a
+register with a bypass around it: static timing would still time the path through the
+bypass, so the clock would not improve.
 `parse_configuration` rejects any other line, with an error that names the
 configuration and quotes the line.
 
@@ -779,18 +841,10 @@ core completes the store, then ends simulation two cycles later.
 
 ### The run report
 
-To use the report in your own design, instantiate `cpu.run_report`'s
-`run_report(rst, halt, pc, exit_code, completed, retired)` in a `@MAIN` with
-that reset and `reset_registers="all"`. Pass the core's `completed` and `retired` outputs.
-The report counts active cycles and retired instructions, folds each completed
-instruction's PC into a signature, and holds the result at the first halt. It samples
-all inputs together, prints the halt-cycle values one cycle after the halt, and exposes
-the held result two cycles after the halt. Two displays show the record. [`make_report_uart(repeat_cycles=...)`](../cpu/run_report.py)
-builds a function whose return bit drives a UART TX pin, and
-[`report_vga(results)`](../cpu/run_report.py) returns 640x480 VGA pins
-that show it as hex digits, instantiated in a `@MAIN` on the 25 MHz pixel clock.
-The Arty board top always builds this bring-up hardware. The pico-ice top builds
-it for ISA tests only, and `-D RUN_REPORT=0` or `1` overrides that.
+The [run report](../cpu/README.md#run-report) counts a core's active cycles and retired
+instructions, signs the PCs it completed, and shows the values over UART or VGA after the
+first halt, so a board can be compared with simulation. It takes the core's `halt`, `pc`,
+`completed` and `retired` outputs.
 
 ## Memory map
 
