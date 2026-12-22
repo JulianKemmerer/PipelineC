@@ -586,15 +586,17 @@ def get_tests() -> list:
                 requires=["ghdl"],
             )
         )
-    # Native simulation's `==` returns a Python bool, so `~` on a comparison,
-    # held in a local or applied directly, is -1 or -2 instead of a one-bit
-    # NOT: true in an `if` and in `|`. The native/GHDL comparison of the
-    # printed values differs while the bug is present. Needs GHDL. Issue #444.
+    # `==` on an @enum member, a struct or an array is that Python type's own
+    # and returns a bool in native simulation, so `~` of such a comparison is
+    # -1 or -2 instead of a one-bit NOT: true in an `if`. The native/GHDL
+    # comparison of the printed values differs while the bug is present.
+    # Needs GHDL. Issue #444 (SimVal comparisons are fixed).
     tests.append(
         Test(
-            name="invert_comparison_known_issue",
+            name="invert_enum_struct_array_comparison_known_issue",
             category="known_issues",
-            cmd=[PYPELINE_SIM_DEBUG, INST_DIR / "invert_comparison_design.py",
+            cmd=[PYPELINE_SIM_DEBUG,
+                 INST_DIR / "invert_enum_struct_array_comparison_design.py",
                  "--sim", "--comb", "--run", "all"],
             needs_out_dir=True,
             expect_fail=True,

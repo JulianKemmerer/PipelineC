@@ -240,6 +240,9 @@ COMB_TEST_FILES = [
     # declared again in an unrolled loop, and declared again after a write
     # (the scalar forms of #425).
     ("local_scalar_zero_test.py", INST_DIR, []),
+    # `~` on a comparison, held in an untyped local or applied directly to
+    # ==, != and <, is a one-bit NOT in an `|`, an `if` and a print (#444).
+    ("invert_comparison_test.py", INST_DIR, []),
     # A reset wire read in an `if` through a module that a library factory is
     # given in a tuple: the wire, not the truthy reset object.
     ("module_value_bound_wire_test.py", INST_DIR, []),

@@ -117,7 +117,7 @@ example to place the entry.
 | [#355](#issue-355) | Python | `@sim_input` ignores its arguments and call site within a cycle | Yes |
 | [#379](#issue-379) | Python | Native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module | Yes, in process |
 | [#438](#issue-438) | Python | A store through a struct or array local bound without an annotation changes the original array, or crashes, in native simulation | Yes, native and GHDL |
-| [#444](#issue-444) | Python | `~` on a comparison is Python's integer NOT in native simulation (-1 or -2, true in an `if`) | Yes, native and GHDL |
+| [#444](#issue-444) | Python | `~` on a comparison of an `@enum` member, two structs or two arrays is Python's integer NOT in native simulation (-1 or -2, true in an `if`) | Yes, native and GHDL |
 | [#356](#issue-356) | Both | String literals containing `_` produce invalid VHDL | Yes, GHDL |
 | [#357](#issue-357) | Both | A `char` register with an integer initial value: invalid VHDL in C, rejected in Python | Yes, GHDL |
 | [#371](#issue-371) | Both | `@pipeline_latency`/`FUNC_LATENCY` on a wire-only body produces invalid VHDL | Yes, GHDL |
@@ -770,27 +770,23 @@ example to place the entry.
 - **Front ends:** Python, native simulation only.
 - **Intended behavior:** the hardware's value: a comparison is `uint1_t`, so `~` of it
   is a one-bit NOT, 1 or 0.
-- **What happens:** `SimVal` inherits `int`'s `==` and `!=`, which return a Python
-  `bool`, so `~(a == b)` is -2 or -1. Both are true in an `if` and in `|`: with an
-  unannotated `checked = count == 3`, `sim_assert(~checked | ok, ...)` can never fail
-  natively. Inside `&` with a one-bit value the result happens to match the hardware.
-  Printed, an `==` or `!=` result shows `True` or `False` natively and `1` or `0` in
-  GHDL, bound to a local or written in the f-string, so `pypeline_sim_debug.py`
-  reports every line that prints one as a mismatch (an ordering, `count < 2`, printed
-  `1` or `0` in the same design).
-  An AST scan of `include/pypeline`, `examples/pypeline` and the test fixtures found
-  no other `~` of a comparison or of a local bound to one.
-- **Where to look:** `SimVal` in `src/pypeline.py`: `__eq__` and `__ne__` come from
-  `int`, and `__lt__` and the other orderings return a plain `bool` when no soft
-  comparator handles them. Returning a `uint1_t` `SimVal` from every comparison fixes
-  `~` and the printed value; check the cost on the native hot path (`SIM_RAW_INTS`).
-- **Reproduce:** `run_all.py --category known_issues -t invert_comparison_known_issue -j 1`
+- **What happens:** a comparison whose left operand is not a `SimVal` runs that
+  Python type's own `==`, which returns a `bool`: an `@enum` member on the left
+  (`state_t.IDLE == state`), two structs (`p == q`, the `NamedTuple`'s) or two arrays
+  (`x == y`, the list's). `~` of it is -2 or -1, both true in an `if` and in `|`, and
+  a printed struct or array comparison shows `True` or `False` where GHDL shows 1 or 0.
+  Other comparisons of hardware values, enum registers included, return a
+  `uint1_t` `SimVal` and are correct.
+- **Where to look:** `enum()`, `struct()` and `_sim_array_value` in
+  `src/pypeline.py`: an `@enum` class keeps `IntEnum`'s comparisons, a struct keeps
+  the `NamedTuple`'s `__eq__` and `__ne__`, and a native array is a Python list.
+  Returning `_SIM_BITS[...]` as `SimVal.__eq__` does would fix `~`; check the cost on
+  the native hot path.
+- **Reproduce:** `run_all.py --category known_issues -t invert_enum_struct_array_comparison_known_issue -j 1`
   (XFAIL while the bug is present; needs GHDL). `pypeline_sim_debug.py` compares native
-  simulation with GHDL on `inst/invert_comparison_design.py`. The printed form:
-  `sim_print(f"{count != 0}", debug=True)` in a design run through
-  `pypeline_sim_debug.py --sim --comb --run all`.
-- **Workaround:** annotate the local (`is_three: uint1_t = count == 3`), or compare
-  with `!=` instead of inverting. To print a comparison, print an annotated local.
+  simulation with GHDL on `inst/invert_enum_struct_array_comparison_design.py`.
+- **Workaround:** annotate the local (`same: uint1_t = p == q`), put the enum member
+  on the right (`state == state_t.IDLE`), or compare with `!=` instead of inverting.
 
 ## Invalid HDL, crashes and misleading errors
 
