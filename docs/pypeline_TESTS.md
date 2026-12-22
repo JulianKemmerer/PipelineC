@@ -1283,6 +1283,11 @@ The remaining global wire tests:
   `[1, 2]` packs to `0x0201`, on a wire, in a typed local and in a `Reg`. In process,
   `_make` and `_replace` raise `NamedTuple`'s own errors, and a field write
   (`_sim_lens_set`) does not rebuild the other fields.
+- `struct_postponed_annotations_test` (`native_sim`): `@struct` and `@interface` field
+  types that are quoted, postponed by `from __future__ import annotations`, or both
+  (#462). One design per form runs in native simulation and elaborates with `--no_synth`.
+  In process, the fields have the types they name, a factory's struct uses the factory's
+  argument, and an unknown name raises a `NameError` that names the field.
 - `struct_replace_const_test` (`native_vs_vhdl_sim`, `--comb`): module-level struct
   constants built with `_replace()` and `_make()`, which a hardware function reads
   through typed locals (the workaround for #402). Native simulation holds 300 in a

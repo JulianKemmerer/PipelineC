@@ -3654,6 +3654,7 @@ Added:
 - `stateless_caller_sim_state_loose_test` (`native_sim`)
 - `stateless_caller_sim_state_test_comb` (`native_vs_vhdl_sim`)
 - `struct_plain_value_alias_<form>_known_issue` (`known_issues`; forms `str_int`, `list_tuple` and `sanitized_str`)
+- `struct_postponed_annotations_test` (`native_sim`)
 - `struct_replace_const_test_comb` (`native_vs_vhdl_sim`)
 - `struct_signed_prefix_test_comb` (`native_vs_vhdl_sim`)
 - `top_global_shadows_library_known_issue` (`known_issues`)
