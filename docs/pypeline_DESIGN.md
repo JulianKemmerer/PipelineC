@@ -670,6 +670,15 @@ breaking `~`/other bit-width-sensitive ops on values read back out of such a fie
 [`pypeline_sim_DESIGN.md`](pypeline_sim_DESIGN.md#regt-simulation--stateful-registers-across-clock-cycles)
 for the full mechanism, including the matching `_make_sim_zero`/Rule 4 handling).
 
+**4. Overrides `_make`** with `_typed_make`, which calls `_typed_new` with the values.
+`NamedTuple._make` builds its tuple with `tuple.__new__`, and `_replace` builds its result
+with `_make`, so without it a struct built with `_make()` or `_replace()` would keep the
+Python values it was given (`base._replace(a=300)` holding 300 in a `uint8_t` field).
+`_typed_make` calls `_typed_new` directly, as `deepcopy` does, so a one-field struct is
+never taken for a cast, and raises `NamedTuple`'s `TypeError` for a wrong number of values.
+A native-simulation field write copies the struct with `_untyped_replace` instead
+(see [`pypeline_sim_DESIGN.md`](pypeline_sim_DESIGN.md#_sim_lens_setobj-path-value--immutable-aware-deep-set)).
+
 **Hardware transparency:** `SimVal` subclasses `int`, and `_RawField` subclasses `int`, so
 struct instances returned by `as_const` or any constant helper are seen as plain integers by
 `_elab_compound_init_from_pyval` in the elaborator.

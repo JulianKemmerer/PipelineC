@@ -191,18 +191,6 @@ def get_tests() -> list:
                 expect_fail=True,
             )
         )
-    # Native sim keeps the Python values of a struct built with _replace() or
-    # _make(): a uint8_t field set to 300 holds 300 (hardware: 44) and a
-    # uint8_t[2] field set to [1, 2] packs to 5 (hardware: 0x0201), on a wire,
-    # in a typed local and in a Reg. The constructor types them. Issue #401.
-    tests.append(
-        Test(
-            name="native_struct_replace_cast_known_issue",
-            category="known_issues",
-            cmd=[INST_DIR / "native_struct_replace_cast_test.py"],
-            expect_fail=True,
-        )
-    )
     # A @sim_input's once-per-cycle cache is keyed by the function alone: its
     # calls in one cycle all get the first call's result, whatever their
     # arguments, and a body with Reg state advances only the registers of the

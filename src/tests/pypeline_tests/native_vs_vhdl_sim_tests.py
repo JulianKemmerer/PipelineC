@@ -52,6 +52,11 @@ COMB_TEST_FILES = [
     # std_logic_vector_word_t (#383): each converts to std_logic_vector with
     # its own helper, not as the VHDL scalar its name starts like.
     ("struct_signed_prefix_test.py", INST_DIR, []),
+    # Module-level struct constants built with _replace() and _make() (#401),
+    # read by a hardware function through typed locals: native simulation
+    # holds 300 in a uint8_t field as 44 and packs the lanes [1, 2] of a
+    # uint8_t[2] field to 0x0201, as GHDL does.
+    ("struct_replace_const_test.py", INST_DIR, []),
     # A source file named with a leading '_' and a '-' (#440): the sim-control
     # entities and a merged instance are named after it, and GHDL accepts them.
     ("_sim-control_test.py", INST_DIR, []),

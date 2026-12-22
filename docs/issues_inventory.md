@@ -116,7 +116,6 @@ example to place the entry.
 | [#353](#issue-353) | Python | Two calls to one stateful function on one line share state in native simulation | Yes, GHDL |
 | [#355](#issue-355) | Python | `@sim_input` ignores its arguments and call site within a cycle | Yes |
 | [#379](#issue-379) | Python | Native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module | Yes, in process |
-| [#401](#issue-401) | Python | Native simulation keeps the Python values of a struct built with `_replace()` or `_make()` | Yes |
 | [#438](#issue-438) | Python | A store through a struct or array local bound without an annotation changes the original array, or crashes, in native simulation | Yes, native and GHDL |
 | [#444](#issue-444) | Python | `~` on a comparison is Python's integer NOT in native simulation (-1 or -2, true in an `if`) | Yes, native and GHDL |
 | [#356](#issue-356) | Both | String literals containing `_` produce invalid VHDL | Yes, GHDL |
@@ -734,16 +733,6 @@ example to place the entry.
 - **Where to look:** the bare-name lookup in `FuncElaborator._elab_call` uses the module-prefixed name only when that name is already in `FuncLogicLookupTable`. `PARSE_FILE` Step 6 puts a stub there for every top-level hardware def of a discovered file. `ELABORATE_LIVE_ROOTS`, which `PREPARE_PIPELINE_LATENCY_SIM` calls, has no such stubs and elaborates callees on demand, so the first call keeps the bare name.
 - **Reproduce:** `src/tests/pypeline_tests/inst/live_root_submodule_labels_test.py` (registered in `known_issues_tests.py`) prints the native-simulation instance names the build does not have.
 - **Workaround:** define a `@MAIN` that reaches a `@pipeline_latency` function in the top design file.
-
-### Issue #401
-
-**[native simulation keeps the Python values of a struct built with `_replace()` or `_make()`][i401]**
-
-- **Front ends:** Python, native simulation only. Elaboration rejects `_replace` in a hardware function (`'base' is not a module in call 'base._replace'`), so only code that runs in native simulation alone builds such a value: sim-only MAINs, `@sim_input` functions and testbench helpers. A hardware MAIN that reads the value in native simulation sees it as built.
-- **What happens:** `@struct`'s constructor casts each field to its declared type. `NamedTuple._replace` and `_make` build the struct without it, so the fields keep the Python values they were given, and native simulation stores a struct value as given on a wire, in a typed local and in a `Reg`. For a struct with a `uint8_t` field `a` and a `uint8_t[2]` field `lanes`, `w = base._replace(a=300, lanes=[1, 2])` gives `w.a == 300` (`~w.a == -301`) and `array_to_uint_le(w.lanes) == 5`. The hardware holds 44 and packs `0x0201` (513), as native simulation does for `pair_t(a=300, lanes=[1, 2])`.
-- **Where to look:** `struct()` in `src/pypeline.py` replaces `__new__` with `_typed_new`, which types the fields. Python 3.8's `_replace` builds its result with `_make`, and `_make` calls `tuple.__new__` directly, so neither reaches `_typed_new`. `_sim_cast_deep` returns a struct value unchanged, and `_GlobalWireRewriter._cast_to_wire_type` does not wrap a struct-typed write at all. One fix is a `_make` on each `@struct` class that goes through `_typed_new`, which also covers `_replace`. `_sim_lens_set` builds every struct field write with `_replace`, so that fix re-types every field on every field write: measure the native simulation cost on a wire-heavy design such as `pdw_tb`.
-- **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t native_struct_replace_cast_known_issue -j 1` (XFAIL while the bug is present). `src/tests/pypeline_tests/inst/native_struct_replace_cast_test.py` asserts the hardware's values for a wire, a typed local and a `Reg`.
-- **Workaround:** build the struct with its constructor (`pair_t(a=..., lanes=...)`), or write the field (`w.a = 300`), which native simulation casts to the field's type. WireGuard needs no workaround: its sources call neither `_replace` nor `_make`.
 
 ### Issue #438
 
@@ -1627,7 +1616,6 @@ example to place the entry.
 [i396]: https://github.com/JulianKemmerer/PipelineC/issues/396
 [i397]: https://github.com/JulianKemmerer/PipelineC/issues/397
 [i398]: https://github.com/JulianKemmerer/PipelineC/issues/398
-[i401]: https://github.com/JulianKemmerer/PipelineC/issues/401
 [i402]: https://github.com/JulianKemmerer/PipelineC/issues/402
 [i403]: https://github.com/JulianKemmerer/PipelineC/issues/403
 [i405]: https://github.com/JulianKemmerer/PipelineC/issues/405

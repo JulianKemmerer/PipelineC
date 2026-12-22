@@ -3592,6 +3592,7 @@ Added:
 - `module_prefix_build_test` (`build_report_device_models`)
 - `module_prefix_unit_test` (`unit`)
 - `module_value_bound_wire_test_comb` (`native_vs_vhdl_sim`)
+- `native_struct_replace_cast_test` (`native_sim`)
 - `native_untyped_array_store_known_issue` (`known_issues`; #438)
 - `pipelined_unit_synth_top` (`synth_device_models`)
 - `raw_mode_compound_local_known_issue` (`known_issues`)
@@ -3647,6 +3648,7 @@ Added:
 - `stateless_caller_sim_state_loose_test` (`native_sim`)
 - `stateless_caller_sim_state_test_comb` (`native_vs_vhdl_sim`)
 - `struct_plain_value_alias_<form>_known_issue` (`known_issues`; forms `str_int`, `list_tuple` and `sanitized_str`)
+- `struct_replace_const_test_comb` (`native_vs_vhdl_sim`)
 - `struct_signed_prefix_test_comb` (`native_vs_vhdl_sim`)
 - `top_global_shadows_library_known_issue` (`known_issues`)
 - `top_level_reader_order_test` (`build_report_device_models`)
@@ -3670,6 +3672,7 @@ Fixed and promoted out of `known_issues`:
 - `local_one_type_fresh_scalar_known_issue` (added after the snapshot), now `native_vs_vhdl_sim:local_scalar_zero_test_comb`
 - `module_value_wire_ref_<form>_known_issue` (three registrations, added after the snapshot, shared-bus spike reproducers; forms `tuple`, `loop` and `closure`), now `native_vs_vhdl_sim:module_value_wire_ref_<form>_comb`, plus three new forms: `alias`, `index` and `field` (their design was renamed to `inst/module_value_wire_ref_test.py`)
 - `native_bit_store_known_issue` (added after the snapshot), now `native_vs_vhdl_sim:bit_store_test_comb` (its design, `inst/native_bit_store_design.py`, is removed)
+- `native_struct_replace_cast_known_issue` (added after the snapshot; #401), now `native_sim:native_struct_replace_cast_test`, which also checks that `_make` and `_replace` keep `NamedTuple`'s errors and that a field write does not rebuild the other fields
 - `nested_interface_wire_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `unit:nested_interface_wire_test`
 - `reserved_module_name_<form>_known_issue` (two registrations, added after the snapshot, shared-bus spike reproducers), now `native_vs_vhdl_sim:reserved_module_name_<form>_comb` (their design was renamed to `inst/reserved_module_name_test.py`)
 - `sim_control_hyphen_known_issue` (added after the snapshot; #440), now `native_vs_vhdl_sim:_sim-control_test_comb` (its design was renamed to `inst/_sim-control_test.py`)
