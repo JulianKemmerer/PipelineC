@@ -88,6 +88,21 @@ def get_tests() -> list:
             needs_out_dir=True,
         )
     )
+    # A struct declared under `from __future__ import annotations`, as a MAIN's
+    # parameter, with arithmetic on a field (issue #462).
+    tests.append(
+        Test(
+            name="postponed_struct_fields",
+            category="elab",
+            cmd=[
+                PYPELINEC,
+                INST_DIR / "postponed_struct_fields_design.py",
+                "--comb",
+                "--no_synth",
+            ],
+            needs_out_dir=True,
+        )
+    )
     # A --no_synth build with simulation hooks, and a MAIN calling
     # a hook failing elaboration
     for variant in ("no_synth", "call_from_hw"):

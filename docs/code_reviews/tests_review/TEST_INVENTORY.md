@@ -3606,7 +3606,8 @@ Added:
 - `numeric_struct_method_test` (`native_sim`)
 - `numeric_struct_method_test_comb` (`native_vs_vhdl_sim`)
 - `pipelined_unit_synth_top` (`synth_device_models`)
-- `postponed_struct_fields_known_issue` (`known_issues`; #462)
+- `postponed_signature_annotations_<form>_known_issue` (`known_issues`; forms `main`, `param` and `return`)
+- `postponed_struct_fields` (`elab`; #462)
 - `quoted_struct_annotation_known_issue` (`known_issues`; #461)
 - `raw_mode_compound_local_known_issue` (`known_issues`)
 - `reversed_bit_slice_known_issue` (`known_issues`)
@@ -3696,6 +3697,7 @@ Fixed and promoted out of `known_issues`:
 - `native_bit_store_known_issue` (added after the snapshot), now `native_vs_vhdl_sim:bit_store_test_comb` (its design, `inst/native_bit_store_design.py`, is removed)
 - `native_struct_replace_cast_known_issue` (added after the snapshot; #401), now `native_sim:native_struct_replace_cast_test`, which also checks that `_make` and `_replace` keep `NamedTuple`'s errors and that a field write does not rebuild the other fields
 - `nested_interface_wire_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `unit:nested_interface_wire_test`
+- `postponed_struct_fields_known_issue` (added after the snapshot; #462), now `elab:postponed_struct_fields`; `native_sim:struct_postponed_annotations_test` covers the other forms
 - `reserved_module_name_<form>_known_issue` (two registrations, added after the snapshot, shared-bus spike reproducers), now `native_vs_vhdl_sim:reserved_module_name_<form>_comb` (their design was renamed to `inst/reserved_module_name_test.py`)
 - `sim_control_hyphen_known_issue` (added after the snapshot; #440), now `native_vs_vhdl_sim:_sim-control_test_comb` (its design was renamed to `inst/_sim-control_test.py`)
 - `sim_finish_debug_print_race_test` (its row says where)

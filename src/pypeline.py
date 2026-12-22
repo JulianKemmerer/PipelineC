@@ -2101,9 +2101,9 @@ class _CastDispatchMeta(type):
 
 def resolve_field_annotations(cls, frame, decorator):
     """Replace the postponed field types of the NamedTuple `cls` with the types
-    they name (issue #462). A quoted field type (`x: "uint8_t"`), and every
-    field type in a module with `from __future__ import annotations`, reaches
-    the decorator as a typing.ForwardRef, which has no width and no C type name.
+    they name (issue #462). Every field type in a module with
+    `from __future__ import annotations` reaches the decorator as a
+    typing.ForwardRef, which has no width and no C type name.
     `frame` is the decorator's caller, whose names the class body could use.
     `decorator` is the name for the error message."""
     annotations = cls.__annotations__
@@ -2112,16 +2112,15 @@ def resolve_field_annotations(cls, frame, decorator):
         return
     resolved = {}
     for field, ann in annotations.items():
-        # A type quoted in a module that also postpones annotations is quoted twice
-        while isinstance(ann, postponed):
+        if isinstance(ann, postponed):
             source = getattr(ann, "__forward_arg__", ann)
             try:
                 ann = eval(source, frame.f_globals, frame.f_locals)
             except NameError as e:
                 raise NameError(
-                    f"{decorator} {cls.__name__!r} field {field!r}: {e}. A quoted "
-                    "field type, or any with `from __future__ import annotations`, "
-                    "must name a type visible where the class is defined"
+                    f"{decorator} {cls.__name__!r} field {field!r}: {e}. With "
+                    "`from __future__ import annotations`, a field type must name "
+                    "a type visible where the class is defined"
                 ) from e
         resolved[field] = ann
     cls.__annotations__ = resolved

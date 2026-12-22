@@ -141,7 +141,6 @@ example to place the entry.
 | [#402](#issue-402) | Python | A module-level struct or array constant used directly in a hardware function does not elaborate | Yes |
 | [#458](#issue-458) | Python | A plain Python helper called inside an expression, or as an annotated local's value, elaborates as a hardware function and stops the build | Yes |
 | [#461](#issue-461) | Python | A quoted struct annotation elaborates as an unknown type | Yes |
-| [#462](#issue-462) | Python | `@struct` fields are `ForwardRef` under `from __future__ import annotations` | Yes |
 | [#463](#issue-463) | Python | A call to a hardware function defined later in the same file or module fails to elaborate | Yes |
 | [#464](#issue-464) | Python | A struct constructor as the value of a runtime-index element write stops the build | Yes |
 | [#465](#issue-465) | Python | A struct method called through its class (`point_t.total(p)`) does not elaborate | Yes |
@@ -1247,20 +1246,6 @@ example to place the entry.
 - **Reproduce:** `run_all.py --category known_issues -t quoted_struct_annotation_known_issue -j 1` (XFAIL while the bug is present).
 - **Workaround:** leave the annotation unquoted.
 
-### Issue #462
-
-**[`@struct` fields are `ForwardRef` under `from __future__ import annotations`][i462]**
-
-- **Front end:** Python.
-- **What happens:** `NamedTuple` turns the string annotations into `typing.ForwardRef`, which `@struct`
-  passes on as field types. Arithmetic on a field stops the build with `Is built in C
-  function named BIN_OP_PLUS_ForwardRef('uint8_t')_uint1_t`, and printing one with
-  `unsupported type "ForwardRef('uint8_t')"`.
-- **Where to look:** `_struct` (`src/pypeline.py`): resolve the field annotations in the class's module
-  namespace.
-- **Reproduce:** `run_all.py --category known_issues -t postponed_struct_fields_known_issue -j 1` (XFAIL while the bug is present).
-- **Workaround:** no postponed annotations in modules that define structs.
-
 ### Issue #463
 
 **[A call to a hardware function defined later in the same file fails to elaborate][i463]**
@@ -1772,7 +1757,6 @@ example to place the entry.
 [i459]: https://github.com/JulianKemmerer/PipelineC/issues/459
 [i460]: https://github.com/JulianKemmerer/PipelineC/issues/460
 [i461]: https://github.com/JulianKemmerer/PipelineC/issues/461
-[i462]: https://github.com/JulianKemmerer/PipelineC/issues/462
 [i463]: https://github.com/JulianKemmerer/PipelineC/issues/463
 [i464]: https://github.com/JulianKemmerer/PipelineC/issues/464
 [i465]: https://github.com/JulianKemmerer/PipelineC/issues/465

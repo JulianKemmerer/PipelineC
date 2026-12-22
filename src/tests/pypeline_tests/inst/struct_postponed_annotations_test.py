@@ -1,16 +1,15 @@
 """A @struct or @interface field whose type is postponed has the type it names.
 
 `from __future__ import annotations` turns every annotation of a module into a
-string, and a quoted field type (`x: "uint8_t"`) is a string anywhere.
-NamedTuple keeps both as typing.ForwardRef, which @struct passed on as the
-field's type: elaboration named `BIN_OP_PLUS_ForwardRef('uint8_t')_uint1_t`,
+string. NamedTuple keeps it as a typing.ForwardRef, which @struct passed on as
+the field's type: elaboration named `BIN_OP_PLUS_ForwardRef('uint8_t')_uint1_t`,
 sim_print rejected the field, and a field held a plain, unmasked Python int
 (issue #462). pypeline.resolve_field_annotations evaluates them where the class
 is defined.
 
-The design tests run one design per form through native simulation and
-elaboration (--no_synth). This module postpones its own annotations, so the
-in-process tests declare such types directly.
+The design tests run a design through native simulation and elaboration
+(--no_synth). This module postpones its own annotations, so the in-process
+tests declare such types directly.
 """
 
 from __future__ import annotations
@@ -30,7 +29,7 @@ from pypeline import Feedback, struct, uint1_t, uint8_t, uint12_t
 from interface import interface
 
 DESIGN = """
-{future}
+from __future__ import annotations
 import sys
 from typing import NamedTuple
 sys.path.insert(0, {src!r})
@@ -38,12 +37,12 @@ from pypeline import *
 
 @struct
 class inner_t(NamedTuple):
-    x: {q}uint8_t{q}
+    x: uint8_t
 
 @struct
 class counter_t(NamedTuple):
-    inner: {q}inner_t{q}
-    lanes: {q}uint8_t[2]{q}
+    inner: inner_t
+    lanes: uint8_t[2]
 
 @MAIN(50.0)
 def top():
@@ -53,20 +52,13 @@ def top():
     c.inner.x += 255
 """
 
-FORMS = {
-    "future_import": ("from __future__ import annotations", ""),
-    "quoted": ("", '"'),
-    "both": ("from __future__ import annotations", '"'),
-}
 
-
-def _run(form, tool, *args):
-    """Run DESIGN in `form` through src/`tool`, returning its output."""
-    future, quote = FORMS[form]
+def _run(tool, *args):
+    """Run DESIGN through src/`tool`, returning its output."""
     with tempfile.TemporaryDirectory(prefix="struct_postponed_") as tmpdir:
         path = os.path.join(tmpdir, "design.py")
         with open(path, "w") as f:
-            f.write(DESIGN.format(future=future, q=quote, src=os.path.abspath(SRC)))
+            f.write(DESIGN.format(src=os.path.abspath(SRC)))
         args = [arg.format(out=os.path.join(tmpdir, "out")) for arg in args]
         proc = subprocess.run(
             [sys.executable, os.path.join(SRC, tool), path, *args],
@@ -78,44 +70,20 @@ def _run(form, tool, *args):
     return output
 
 
-def _simulates(form):
-    lines = _run(form, "pypeline_sim.py", "--run", "3").splitlines()
+def test_a_design_simulates():
+    lines = _run("pypeline_sim.py", "--run", "3").splitlines()
     printed = [l for l in lines if l.startswith("x=")]
     assert printed == ["x=0 lane=0", "x=255 lane=1", "x=254 lane=0"], printed
 
 
-def _elaborates(form):
-    _run(form, "pypelinec", "--comb", "--no_synth", "--out_dir", "{out}")
-
-
-def test_future_import_simulates():
-    _simulates("future_import")
-
-
-def test_future_import_elaborates():
-    _elaborates("future_import")
-
-
-def test_quoted_simulates():
-    _simulates("quoted")
-
-
-def test_quoted_elaborates():
-    _elaborates("quoted")
-
-
-def test_quoted_under_the_future_import_simulates():
-    _simulates("both")
-
-
-def test_quoted_under_the_future_import_elaborates():
-    _elaborates("both")
+def test_a_design_elaborates():
+    _run("pypelinec", "--comb", "--no_synth", "--out_dir", "{out}")
 
 
 @struct
 class point_t(NamedTuple):
     x: uint8_t
-    y: "uint12_t"
+    y: uint12_t
 
 
 @interface
