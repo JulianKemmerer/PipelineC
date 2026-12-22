@@ -24,28 +24,23 @@ import gpio.hardware.gpio_pins as gpio_pins
 # Clock rate of the CPU, its devices and the simulation checks.
 CLK_MHZ = param("CLK_MHZ", 25.0, help="Clock rate in MHz")
 # Four times the longest program's single-cycle event count, scaled by the
-# longest RAM or MMIO instruction, plus the mailbox finish delay.
-MAX_CYCLES = param(
-    "MAX_CYCLES", 4020 * soc.cycles_per_instruction + FINISH_DELAY_CYCLES
+# longest RAM or MMIO instruction, plus the mailbox finish delay. The hello
+# program also gets room for its full UART output at the selected clock rate.
+UART_CONSOLE_CYCLES = (
+    64 * 10 * max(2, int(CLK_MHZ * 1_000_000 / 115_200))
+    if soc.PROGRAM.endswith(("hello.c", "echo.c"))
+    else 0
 )
-# The UART MAC's minimum bit period keeps serial frames short in simulation.
-UART_CLKS_PER_BIT = param("UART_CLKS_PER_BIT", 2)
-
-# The UART console at this top's bit period, run by console_main below.
-uart_console = console.make_console_device(UART_CLKS_PER_BIT)
-
+MAX_CYCLES = param(
+    "MAX_CYCLES",
+    4020 * soc.cycles_per_instruction + FINISH_DELAY_CYCLES + UART_CONSOLE_CYCLES,
+)
 # Synchronous reset of the CPU and its devices, pulsed in cycle 0 by both simulators.
 rst: Input[uint1_t] = make_reset()
 # The clock of every MAIN, with rst as its primary reset. Device MAINs that name no
 # clock take it through the wires they share with this top's MAINs
 # (docs/pypeline_guide.md#which-clock-a-bare-main-gets).
 clk = make_clock(CLK_MHZ, reset=rst)
-
-
-# The console's bit period depends on the top's clock, so each top runs the console.
-@MAIN(clk, reset_registers="all")
-def console_main():
-    uart_console()
 
 
 # High once the program stores the success code 1 to tohost, until reset.

@@ -34,20 +34,21 @@ def add_console(mm):
     mm.add_c_sources(sources=(directory / "console.c",), includes=(directory,))
 
 
-def make_console(clks_per_bit, tx_depth=16, rx_depth=16, line_chars=80):
+def make_console(clks_per_bit=None, tx_depth=16, rx_depth=16, line_chars=80, baud=None):
     """Return the console hardware for add_console's two byte registers.
 
     Its `uart_tx_if` argument takes the `uart_tx` register's stream and returns
     ready, and its `uart_rx_if` argument takes ready and returns the stream for
     the `uart_rx` register. TX and RX FIFOs of the given depths connect them to
-    UART MACs at `clks_per_bit` clocks per bit, on the `rx` and `tx` pins. In
+    UART MACs using `baud` and the enclosing MAIN's clock, or an explicit
+    `clks_per_bit` divisor, on the `rx` and `tx` pins. In
     native simulation it also prints each line the CPU sends, up to
     `line_chars` characters per line.
     """
     if type(line_chars) is not int or line_chars < 1:
         raise ValueError("line_chars must be a positive integer")
-    tx_mac = make_uart_tx_mac(clks_per_bit)
-    rx_mac = make_uart_rx_mac(clks_per_bit)
+    tx_mac = make_uart_tx_mac(clks_per_bit, baud)
+    rx_mac = make_uart_rx_mac(clks_per_bit, baud)
     tx_fifo = make_stream_fifo(uint8_t, depth=tx_depth)
     rx_fifo = make_stream_fifo(uint8_t, depth=rx_depth)
     stream_if_t = tx_fifo.stream_if_t

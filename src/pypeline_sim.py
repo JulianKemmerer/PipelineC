@@ -36,6 +36,7 @@ _sim_wire_state.
 
 import argparse
 import copy
+import contextlib
 import importlib.util
 import inspect
 import itertools
@@ -78,6 +79,21 @@ def parse_run_arg(s: str):
     return n
 
 
+@contextlib.contextmanager
+def _simulation_context():
+    """Limit native-only clock, replay and target bindings to one run."""
+    options = pypeline.CONTEXT_BUILD_OPTIONS()
+    clocks = pypeline.CONTEXT_INFERRED_MAIN_CLOCKS
+    replay = pypeline.CONTEXT_REPLAY_MAIN_VALUES
+    try:
+        yield
+    finally:
+        pypeline.SET_CONTEXT_BUILD_OPTIONS(**options)
+        pypeline.CONTEXT_INFERRED_MAIN_CLOCKS = clocks
+        pypeline.CONTEXT_REPLAY_MAIN_VALUES = replay
+
+
+@_simulation_context()
 def run_sim(
     design_file: str,
     num_cycles,
@@ -90,6 +106,7 @@ def run_sim(
     auto_pipeline_ram_plans=None,
     part=None,
     syn_tool=None,
+    context=None,
     built_hardware_from=None,
     design_params=None,
     unbuilt_latency_reads=None,
@@ -142,6 +159,13 @@ def run_sim(
     ("pnr": the clock's mhz, "syn": its syn_mhz) says the build chose goals
     (_run_goal_text).
     """
+    pypeline.SET_CONTEXT_BUILD_OPTIONS(part, syn_tool, True)
+    pypeline.CONTEXT_INFERRED_MAIN_CLOCKS = {}
+    pypeline.CONTEXT_REPLAY_MAIN_VALUES = (
+        (context or {}).get("main_values", {})
+        if built_hardware_from is not None
+        else {}
+    )
     # Apply sim mode before importing the design: @hw_func decorators read these
     # flags at decoration time, so they must be set before import_design runs.
     if sim_mode == "strict":
@@ -250,7 +274,57 @@ def run_sim(
     if not mains:
         print("No @MAIN functions found in design — nothing to simulate.")
         return
+    if (
+        replaying
+        and context
+        and not any(
+            (part, syn_tool, pypeline._part_registry, pypeline._syn_tool_registry)
+        )
+    ):
+        # A testbench need not repeat the hardware top's CLI target or pragmas.
+        pypeline.SET_CONTEXT_BUILD_OPTIONS(context["part"], context["syn_tool"], True)
+    current_part, current_tool = pypeline.RESOLVED_CONTEXT_TARGET()
+    analysis = pypeline.ContextAnalysis((current_part, current_tool), True)
+    try:
+        pypeline.CONTEXT_INFERRED_MAIN_CLOCKS = analysis.infer_main_clocks(
+            mains, pypeline.CONTEXT_REPLAY_MAIN_VALUES
+        )
+    except pypeline.ContextAccessError as exc:
+        sys.exit(f"ERROR: {exc}")
     _refuse_multi_clock(mains)
+    if replaying and context is not None:
+        fields_used = set(context.get("fields_used", ()))
+        if "part" in fields_used and current_part != context.get("part"):
+            raise pypeline.BuiltHardwareError(
+                f"context.part is {current_part!r} in this simulation, but the "
+                f"hardware in {built_hardware_from} used {context.get('part')!r}"
+            )
+        if "syn_tool" in fields_used and current_tool != context.get("syn_tool"):
+            raise pypeline.BuiltHardwareError(
+                f"context.syn_tool is {current_tool!r} in this simulation, but the "
+                f"hardware in {built_hardware_from} used {context.get('syn_tool')!r}"
+            )
+        if "clock" in fields_used:
+            current_mains = _mains_by_name(mains)
+            for name, saved in (context.get("main_values") or {}).items():
+                fn = current_mains.get(name)
+                if fn is None:
+                    continue
+                clock = fn._pypeline_main.clock
+                if clock is None and name not in pypeline.CONTEXT_INFERRED_MAIN_CLOCKS:
+                    # A bare MAIN that never reads the clock needs no prepass.
+                    continue
+                identity = (
+                    clock.identity
+                    if clock is not None
+                    else pypeline.CONTEXT_INFERRED_MAIN_CLOCKS[name]
+                )
+                if list(identity) != list(saved.get("clock", (None, None))):
+                    raise pypeline.BuiltHardwareError(
+                        f"@MAIN '{name}' has clock {identity!r} in this simulation, "
+                        f"but the hardware in {built_hardware_from} used "
+                        f"{saved.get('clock')!r}"
+                    )
     # Each MAIN's name is its root instance frame (_call_main), so two MAINs
     # with one name would share state, as their hardware cannot
     duplicate = pypeline._duplicate_main_names(mains)
@@ -420,15 +494,17 @@ def _refuse_multi_clock(mains) -> None:
     """Stop when the @MAINs name more than one clock: each cycle steps every
     MAIN once, so different clocks would run in lockstep (issue #354). Clocks
     are told apart as everywhere: by rate, then by name, so two named clocks
-    of one rate are two clocks. Bare @MAINs (a global instance's or FIFO's
-    MAIN among them) name no clock and do not count."""
+    of one rate are two clocks. Include clocks inferred for bare MAINs that
+    need context.clock, even when only the wires name the clocks."""
     by_clock = {}
     for fn in mains:
         info = fn._pypeline_main
-        if info.clock is not None:
-            by_clock.setdefault(info.clock.identity, (info.clock, []))[1].append(
-                info.name
-            )
+        clock = info.clock
+        if clock is None and info.name in pypeline.CONTEXT_INFERRED_MAIN_CLOCKS:
+            mhz, name = pypeline.CONTEXT_INFERRED_MAIN_CLOCKS[info.name]
+            clock = pypeline.make_clock(mhz, name=name)
+        if clock is not None:
+            by_clock.setdefault(clock.identity, (clock, []))[1].append(info.name)
     if len(by_clock) > 1:
         clocks = "; ".join(
             f"{clock.port_name}: {', '.join(names)}"
@@ -533,12 +609,15 @@ def _call_main(main_fn, arg_types: tuple):
         (pypeline._SIM_MAIN_FRAME_PREFIX + main_fn._pypeline_main.name, None)
     )
     try:
-        region = pypeline._sim_pipelined_main_info.get(main_fn)
-        if region is None:
-            return pypeline.sim_call(main_fn, *args)
-        # A pipelined pure MAIN: its global writes go to its collector, its
-        # own reads see its own writes (see pypeline._sim_region_for)
-        return pypeline._sim_run_in_region(region, pypeline.sim_call, main_fn, *args)
+        with pypeline.BIND_MAIN_CONTEXT(main_fn):
+            region = pypeline._sim_pipelined_main_info.get(main_fn)
+            if region is None:
+                return pypeline.sim_call(main_fn, *args)
+            # A pipelined pure MAIN: its global writes go to its collector, its
+            # own reads see its own writes (see pypeline._sim_region_for)
+            return pypeline._sim_run_in_region(
+                region, pypeline.sim_call, main_fn, *args
+            )
     finally:
         pypeline._sim_inst_stack.pop()
 
@@ -771,14 +850,23 @@ def _sim_reset_table(mains, inst_mains, design_wires) -> None:
         sys.exit(f"ERROR: {conflict}")
     primaries = pypeline._clock_primary_resets(clocks)
     named = {fn._pypeline_main.clock.identity for fn in mains if fn._pypeline_main.clock}
-    run_clock = next(iter(named)) if len(named) == 1 else (None, None)
+    inferred = set(pypeline.CONTEXT_INFERRED_MAIN_CLOCKS.values())
+    run_clock = (
+        next(iter(named))
+        if len(named) == 1
+        else (next(iter(inferred)) if len(inferred) == 1 else (None, None))
+    )
     wire_of = {id(reset): name for name, reset, _kind in design_wires.resets}
     for name, _reset, kind in design_wires.resets:
         if kind == "Input":
             pypeline._sim_reset_inputs[name] = False
     for fn in mains:
         info = fn._pypeline_main
-        identity = info.clock.identity if info.clock is not None else run_clock
+        identity = (
+            info.clock.identity
+            if info.clock is not None
+            else pypeline.CONTEXT_INFERRED_MAIN_CLOCKS.get(info.name, run_clock)
+        )
         if fn in inst_mains:
             reset, policy = pypeline._global_inst_main_reset(identity, primaries)
         else:

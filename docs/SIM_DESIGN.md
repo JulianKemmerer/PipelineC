@@ -135,7 +135,23 @@ params exist, `DO_OPTIONAL_SIM` passes `pypeline_sim.run_sim` what
   ([Fixed User Pipelines](pypeline_sim_DESIGN.md#fixed-user-pipelines));
 - the AUTO_MULTI_CYCLE counts actually constrained
   (`AUTO_MULTI_CYCLE.HARVEST_AUTO_MULTI_CYCLE_NCYCLES`);
-- the CLI `--part` / `--syn_tool`.
+- the CLI `--part` / `--syn_tool`;
+- the elaboration context: selected part/backend, `is_sim`, the fields used by hardware
+  bodies, and the clock/target/mode values for each MAIN.
+
+During a fresh native `--sim` run, and while compiling HDL for a `--sim` run, context
+`is_sim` is true. A later native replay binds built MAINs to the recorded context values,
+including their recorded simulation mode; new testbench MAINs have `is_sim=True`. The
+record compares `context.is_sim` with build inputs only when a hardware body read it, and
+replay checks the recorded part, backend and clock identities when those fields were used.
+An omitted target inherits the built part and backend. A bare clock reader can use its
+recorded clock if the testbench omits the board wiring that supplied it.
+
+`SIMULATION_CONTEXT` also recognizes the comparison runner's internal simulation setting
+when compiling simulation HDL. A pin build ignores that setting. For `--sim --pins` the
+driver handles waveform options in the simulation phase and clears them before the
+device build. The internal setting is excluded from general environment comparisons
+because the build record already tracks mode for hardware that reads it.
 
 Before that, `CHECK_PIPELINED_NATIVE_SIM_SUPPORTED` exits with an error, listing
 `PIPELINED_NATIVE_SIM_PROBLEMS`, if a pipelined region (a pure `@MAIN` with latency, or an AUTO_PIPELINE call site with latency) uses a

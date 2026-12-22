@@ -138,8 +138,8 @@ example to place the entry.
 | [#443](#issue-443) | Python | A shift by a variable amount gives invalid VHDL unless the amount has ceil(log2(width)) bits, and native simulation truncates a wider amount | Yes, GHDL |
 | [#391](#issue-391) | Python | `AUTO_PIPELINE(f, latency=2)` of a function with a variable multiply cannot realize 2 clocks | Yes |
 | [#402](#issue-402) | Python | A module-level struct or array constant used directly in a hardware function does not elaborate | Yes |
+| [#458](#issue-458) | Python | A plain Python helper called inside an expression, or as an annotated local's value, elaborates as a hardware function and stops the build | Yes |
 | [#362](#issue-362) | Python | Unsupported constructs crash with internal errors | Yes |
-| [#412](#issue-412) | Python | A boolean used as a hardware constant breaks VHDL generation | Yes |
 | [#414](#issue-414) | Python | An operator implementation with `Reg` state crashes elaboration, and native simulation gives all its uses one state | Yes |
 | [#445](#issue-445) | Python | `register_inferred_ops(cmp=True)` stops every build that compares integers | Yes |
 | [#454](#issue-454) | Python | An interface function doesn't feed back a plain value used before the call that produces it: the generated function reads it before it exists, so native simulation raises `UnboundLocalError` and elaboration stops | Yes, native simulation and elaboration |
@@ -160,6 +160,7 @@ example to place the entry.
 | [#457](#issue-457) | Python | Vivado can retain state used only by simulation-control operations as hardware registers | Yes, Vivado 2019.2 |
 | [#372](#issue-372) | Python | `AUTO_PIPELINE(latency=N)` adds N cuts when `@pipeline_latency` calls already supply N cycles | Yes |
 | [#389](#issue-389) | Python | A path inside an imported helper is blamed on the function around it | Yes, in process |
+| [#459](#issue-459) | Python | `run_all.py`'s `pdw_tb` leaves a `pipelinec_output_*` folder in the directory it was started from | Yes |
 | [#403](#issue-403) | C | The top level's `#pragma INST_ARRAY` connections come out in a hash-dependent order, so `top.vhd` changes between builds | Yes |
 
 ## Wrong hardware, or simulation disagrees with hardware
@@ -1185,6 +1186,30 @@ example to place the entry.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t module_compound_const_known_issue -j 1` (XFAIL while the bug is present). The design, `src/tests/pypeline_tests/inst/module_compound_const_design.py`, has one line of each form; the build stops at the first.
 - **Workaround:** bind the constant to a typed local (`t: uint8_t[2] = T`, `k: pair_t = K`, or `r: pair_t = row` inside the loop) and use the local. WireGuard's synthesizable testbenches do this for every test-vector table they index with a register or write to a port ([`encrypt_syn_tb.py`](https://github.com/chili-chips/wireguard-fpga/blob/main/3.build/pypeline_build/src/chacha20poly1305/encrypt_syn_tb.py), [`decrypt_syn_tb.py`](https://github.com/chili-chips/wireguard-fpga/blob/main/3.build/pypeline_build/src/chacha20poly1305/decrypt_syn_tb.py), [`mac_components_tb.py`](https://github.com/chili-chips/wireguard-fpga/blob/main/3.build/pypeline_build/src/poly1305/mac_components_tb.py)), and `examples/pypeline/dsp/pdw/pdw_reset_test.py` binds its tables the same way.
 
+### Issue #458
+
+**[A plain Python helper called inside a hardware expression elaborates as a hardware function][i458]**
+
+- **Front end:** Python.
+- **Intended behavior:** a call to a plain Python function (not `@hw_func`, not a factory
+  result, not a simulation-only function) behaves alike wherever its result is used.
+  Native simulation runs it, and the guide's elaboration context says hardware bodies can
+  call Python helpers. The issue asks first whether such calls should fold to constants;
+  if not, the build should say to assign the result to an untyped local.
+- **What happens:** elaboration folds the call only as the whole value of an untyped
+  local (`v = one()`) or an `if` condition. `x + one()`, `uint8_t(one())`,
+  `v: uint8_t = one()`, `return one()` and a `@hw_func` argument `add(x, one())` stop the
+  build with `Function 'one' has no return type annotation but contains a 'return'
+  statement`.
+- **Where to look:** `FuncElaborator._elab_assign` runs `_try_eval_const` on the whole
+  value of an untyped `Name` target. A call nested in an expression, or an annotated
+  local's value, reaches `_elab_call`, which elaborates any callable as hardware.
+- **Reproduce:** `run_all.py --category known_issues -k helper_in_expression -j 1` (XFAIL
+  while the bug is present; one registration per form of
+  `inst/helper_in_expression_design.py`). A fix that rejects these calls with a new
+  message changes the registrations to assert that message.
+- **Workaround:** assign the result to an untyped local first (`v = one()`), then use `v`.
+
 ### Issue #362
 
 **[unsupported Python constructs crash with internal errors][i362]**
@@ -1198,7 +1223,7 @@ example to place the entry.
   | `state_t(...)` inside a hardware function, even `state_t(1)` | `TypeError: <enum 'state_t'> is a built-in class` | `_elab_call` (`src/PY_TO_LOGIC.py:5058`) treats the enum class as a function and calls `inspect.getsourcelines` on it (`:5634`) |
   | An array of enums, `state_t[4]` | `KeyError: 4` when the module is imported | `@enum` (`src/pypeline.py:1330`) installs no `__class_getitem__`, so the subscript is `IntEnum` member lookup |
   | `@struct` on a class that does not subclass `NamedTuple` | `AttributeError: type object … has no attribute '_fields'` | `struct` (`src/pypeline.py:1305`) |
-  | A string literal inside a struct constructor or a list of rows, in an annotated initializer, a whole assignment or a `return`: `rec = record_t(name="AB")` for a `char_t[4]` field, `grid: char_t[2][4] = ["AB", "CD"]` or `grid = ["AB", "CD"]`. The same constructor passed as a call argument elaborates, as does a row store `grid[1] = "CD"`. Native simulation runs every form | `NotImplementedError: Unsupported constant value: 'AB'` | `_elab_compound_init`, which `_elab_ann_assign`, `_elab_assign` and `_elab_return` call, sends the leaf expression to `_elab_expr` without its target type, so it reaches `_elab_constant` instead of the typed `_elab_str_literal` path |
+  | A string literal inside a struct constructor or a list of rows, in an annotated initializer, a whole assignment or a `return`: `rec = record_t(name="AB")` for a `char_t[4]` field, `grid: char_t[2][4] = ["AB", "CD"]` or `grid = ["AB", "CD"]`. The same constructor passed as a call argument elaborates, as does a row store `grid[1] = "CD"`. Native simulation runs every form | `NotImplementedError: Unsupported constant value: 'AB'` | `_elab_compound_init`, which `_elab_ann_assign`, `_elab_assign` and `_elab_return` call, sends the leaf expression to `_elab_expr` without its target type, so it reaches the untyped constant branch of `_elab_expr` instead of the typed `_elab_str_literal` path |
   | A bit store into a struct field or an array element, `s.f[3:0] = v` or `a[1][0] = v` | `ValueError: substring not found` | `FuncElaborator._try_elab_bit_slice_assign` handles a bare-name base only, so the store reaches `_emit_var_ref_assign`, which takes the bit index for an array index (newer than the baseline). Native simulation fails too: `_sim_lens_set` raises a `TypeError` naming the form for a single bit; for a slice, `_TypedAnnAssignRewriter` Rule 4 puts the slice node in its lens path, the rewritten body does not compile, and the function runs unrewritten |
   | A function annotated `-> None` with no `return`, which native simulation runs | `ElaborationError: Function '…' has return type 'None' but its return value was never wired to a driver … a 'return' statement's expression failed to elaborate`, though there is no `return` | the undriven-return check at the end of `FuncElaborator`'s body elaboration (`self._return_type is not None`) takes the `None` annotation for a return type (newer than the baseline) |
 
@@ -1209,16 +1234,6 @@ example to place the entry.
   constructor) and `known_issues:char_array_compound_literal_grid_known_issue` (a
   list of rows), each as a whole assignment.
 - **Workarounds:** `x[i]`: `bits: uint1_t[8] = uint_to_array_le(x, 1)`, then `bits[i]`. A bit store into a field or an element: copy it to a local, store into the local and write it back. Enums: use the members (`state_t.RUN`), and wrap an enum in a `@struct` to make an array of it. Structs: subclass `NamedTuple`. A string literal in a compound value: declare the value, then assign the literal to each field or row. `-> None`: leave the return annotation off.
-
-### Issue #412
-
-**[A Python boolean used as a hardware constant breaks VHDL generation][i412]**
-
-- **Front end:** Python.
-- **What happens:** On `69be5ff8`, a boolean-valued `param` used in a hardware expression such as `ENABLED & signal_bit` reaches the VHDL writer as the string `False`. Number conversion raises `ValueError` during a `--comb --no_synth` build. The RISC-V core encountered this when combining a trace-enable parameter with a runtime condition.
-- **Where to look:** `FuncElaborator._elab_python_value` embeds the Python spelling in the constant wire name. The VHDL writer recovers that text and expects a numeric literal. Check literal constants in `_elab_constant` as well when normalizing booleans to 0 and 1.
-- **Reproduce:** [bool_constant_design.py](../src/tests/pypeline_tests/inst/bool_constant_design.py), registered as `known_issues:bool_constant_known_issue`.
-- **Workaround:** Use a separate elaboration-time `if ENABLED:` around the runtime test, or pass an integer constant. After a fix, compare both boolean values in native and generated HDL simulation.
 
 ### Issue #414
 
@@ -1560,6 +1575,23 @@ example to place the entry.
 - **Reproduce:** the two-module design is in the issue. `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t imported_helper_attribution_known_issue -j 1` (XFAIL while the bug is present) runs it in process, with no synthesis tool (`inst/imported_helper_attribution_test.py`).
 - **Workaround:** call the helper from a function in its own module: a same-module call is labeled with the module-prefixed name.
 
+### Issue #459
+
+**[`run_all.py`'s `pdw_tb` leaves a `pipelinec_output_*` folder in the repository root][i459]**
+
+- **Front end:** Python (test registrations).
+- **What happens:** every `run_all.py` run that includes `native_sim:pdw_tb` leaves
+  `pipelinec_output_pdw_tb.py_<pid>/software/pypeline_host_types.py` in the directory it
+  was started from. Each run adds a folder, and `.gitignore` does not cover them.
+- **Where to look:** `native_sim_tests.py`. `pdw_tb` sets no `needs_out_dir=True`, so
+  `pypelinec` uses `./pipelinec_output_<file>_<pid>`, and `pypeline_sim.run_sim` exports
+  the design's host types there. Other `PYPELINEC` registrations without it leave nothing
+  only because their designs export no host types. Add `needs_out_dir=True` to all.
+- **Reproduce:** `run_all.py --category known_issues -t native_sim_output_dir_known_issue -j 1`
+  (XFAIL while a `native_sim` registration runs `pypelinec` with no output folder; it
+  lists them without running them).
+- **Workaround:** delete the folders.
+
 ### Issue #403
 
 **[the top level's `#pragma INST_ARRAY` connections come out in a hash-dependent order][i403]**
@@ -1618,7 +1650,6 @@ example to place the entry.
 [i406]: https://github.com/JulianKemmerer/PipelineC/issues/406
 [i410]: https://github.com/JulianKemmerer/PipelineC/issues/410
 [i411]: https://github.com/JulianKemmerer/PipelineC/issues/411
-[i412]: https://github.com/JulianKemmerer/PipelineC/issues/412
 [i414]: https://github.com/JulianKemmerer/PipelineC/issues/414
 [i415]: https://github.com/JulianKemmerer/PipelineC/issues/415
 [i416]: https://github.com/JulianKemmerer/PipelineC/issues/416
@@ -1640,6 +1671,8 @@ example to place the entry.
 [i455]: https://github.com/JulianKemmerer/PipelineC/issues/455
 [i456]: https://github.com/JulianKemmerer/PipelineC/issues/456
 [i457]: https://github.com/JulianKemmerer/PipelineC/issues/457
+[i458]: https://github.com/JulianKemmerer/PipelineC/issues/458
+[i459]: https://github.com/JulianKemmerer/PipelineC/issues/459
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

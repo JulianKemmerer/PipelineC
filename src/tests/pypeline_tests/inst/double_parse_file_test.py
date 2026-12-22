@@ -86,6 +86,18 @@ def parse_twice_and_compare(design_path):
     return ps1, ps2
 
 
+def test_context_specialization_reparses():
+    first, second = parse_twice_and_compare(
+        os.path.join(INST_DIR, "context_sim_test.py")
+    )
+    assert first.pypeline_context_specializations
+    assert (
+        first.pypeline_context_specializations
+        == second.pypeline_context_specializations
+    )
+    print("test_context_specialization_reparses PASS")
+
+
 def test_multi_file_design_reparses():
     # import_test.py imports design sub-files ('import file_a' style) whose
     # @MAINs must survive a re-parse
@@ -333,6 +345,7 @@ print("FROZEN OK")
 
 
 if __name__ == "__main__":
+    test_context_specialization_reparses()
     test_multi_file_design_reparses()
     test_stream_auto_pipeline_design_reparses()
     test_ram_ports_reparse()

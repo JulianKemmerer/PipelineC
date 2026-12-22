@@ -128,6 +128,22 @@ def test_identical_inputs_are_up_to_date():
     print("test_identical_inputs_are_up_to_date PASS")
 
 
+def test_build_mode_matters_only_when_read():
+    with tempfile.TemporaryDirectory() as tmp, built(tmp) as design:
+        path = write_record(design, make_args(sim=True))
+        with open(path) as f:
+            record = json.load(f)
+        for fields in (["clock"], ["clock", "is_sim"]):
+            record["context"] = {"fields_used": fields, "is_sim": True}
+            with open(path, "w") as f:
+                json.dump(record, f)
+            if "is_sim" in fields:
+                expect_build(design, make_args(), "context.is_sim")
+            else:
+                assert is_current(design, make_args())[0]
+    print("test_build_mode_matters_only_when_read PASS")
+
+
 def test_each_input_makes_the_build_run():
     with tempfile.TemporaryDirectory() as tmp, built(tmp) as design:
         with open(design, "a") as f:
@@ -280,6 +296,7 @@ def test_file_changed_between_imports_keeps_first_contents():
 
 if __name__ == "__main__":
     test_identical_inputs_are_up_to_date()
+    test_build_mode_matters_only_when_read()
     test_each_input_makes_the_build_run()
     test_operational_settings_are_not_inputs()
     test_only_a_plain_build_of_the_recorded_top_can_be_up_to_date()

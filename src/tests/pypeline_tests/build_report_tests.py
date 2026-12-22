@@ -261,6 +261,16 @@ def get_tests() -> list:
             needs_out_dir=True,
         )
     )
+    # The first --sim phase sees simulation-only hardware; the second phase
+    # re-elaborates the device design with context.is_sim=False.
+    tests.append(
+        Test(
+            name="context_sim_pins_build_test",
+            category=DM,
+            cmd=[INST_DIR / "context_sim_pins_build_test.py"],
+            needs_out_dir=True,
+        )
+    )
     # start_latency= is only a starting guess: a ChaCha-shaped repeated
     # helper inside a start_latency=1 region takes the same mini-sweep lock
     # and reaches the same depth as the untagged call site. Then the latency

@@ -84,7 +84,7 @@ Python design files into PypelineC's internal `Logic()` graph representation. Fo
   - [Implementation mapping](#implementation-mapping-1)
 - [Global instances (`Inst[f]`, `Fifo[T]`)](#global-instances-instf-fifot)
   - [Instance discovery](#instance-discovery)
-  - [Instance MAINs: Step 7.1](#instance-mains-step-71)
+  - [Instance MAINs: Step 6.1](#instance-mains-step-61)
   - [Checking users: `_check_global_insts`](#checking-users-_check_global_insts)
   - [Async global FIFOs](#async-global-fifos)
   - [Pipelines: `func_no_added_latency`](#pipelines-func_no_added_latency)
@@ -154,6 +154,7 @@ Python design files into PypelineC's internal `Logic()` graph representation. Fo
 - [Pypeline Pragmas (`PART` / `MAIN_MHZ`)](#pypeline-pragmas-part--main_mhz)
   - [`PART(...)` — FPGA Target Device](#part--fpga-target-device)
   - [`@MAIN` clocks](#main-clocks)
+  - [Context-aware elaboration](#context-aware-elaboration)
   - [Clock domains](#clock-domains)
   - [Clock bindings, markers and clock names](#clock-bindings-markers-and-clock-names)
   - [Clock assignment (`_assign_clocks`)](#clock-assignment-_assign_clocks)
@@ -384,9 +385,9 @@ emitted. This prevents spurious `BIN_OP_minus` submodule instances from appearin
 Logic() graph for expressions that are entirely compile-time constants, even when the LHS
 variable being assigned to is already a hardware wire in `self.env`.
 
-A Python boolean that survives as a hardware operand retains its Python spelling in
-the constant wire name. VHDL emission expects a numeric literal there. See the
-[boolean constant reproducer (#412)](issues_inventory.md#issue-412).
+`_elab_expr` routes literal integers and booleans through the same `_elab_python_value`
+path as evaluated constants. Both paths encode a Boolean operand as `0` or `1` in the
+constant wire name so the VHDL writer can parse it as a number.
 
 **Value-context subscript/attribute reads:** bare-name reads (`_elab_name`) resolve a
 name that isn't a declared hardware variable by checking `const_env`, then
@@ -2340,6 +2341,7 @@ initializer must be a compile-time constant"). The evaluated value is passed to
 `isinstance(init, (int, list, tuple, dict))` before the C AST fallback and calls
 `INIT_PYTHON_VAL_TO_VHDL_INIT_STR(init, c_type, ...)`:
 
+- `bool` → `0` or `1` before scalar conversion, including each leaf of an aggregate
 - `int` → `CONST_VAL_STR_TO_VHDL(str(init), c_type, ...)` — e.g.
   `signal cnt : uint32_t := to_unsigned(10, 32);`
 - `list` / non-NamedTuple `tuple` → `(0 => val, 1 => val, others => null)` aggregate
@@ -2923,7 +2925,7 @@ producer `wr.stream`, its consumer `rd.ready`), and the MAIN drives the outputs 
 | | `Inst[f]` | `Fifo[T]` |
 |---|---|---|
 | declaration in `ParserState.pypeline_global_insts` | `GlobalInstDecl` | `GlobalFifoDecl` |
-| its MAIN | `<key>_INST`, registered at PARSE_FILE Step 7.1 | `<key>_FIFO`, added by `_check_global_insts` after clock assignment; across clocks, `<key>_FIFO_wr` and `<key>_FIFO_rd` |
+| its MAIN | `<key>_INST`, registered at PARSE_FILE Step 6.1 | `<key>_FIFO`, added by `_check_global_insts` after clock assignment; across clocks, `<key>_FIFO_wr` and `<key>_FIFO_rd` |
 | the MAIN's clock | assigned: a bare MAIN that `_assign_clocks` reaches through the wire | its ends' clock (each side MAIN its end's); clock assignment does not pass through the wire (`joins_clocks` False) |
 | the MAIN's `func_no_added_latency` reason | `"global instance"` | `"global FIFO"` |
 | a handshake user's reason | `"global instance handshake"` | `"global FIFO handshake"` |
@@ -2953,10 +2955,13 @@ register MAINs.
 a FIFO's name is also bound to its initializer at module level, and so is a
 `make_clock` wire's.
 
-### Instance MAINs: Step 7.1
+### Instance MAINs: Step 6.1
 
-`_register_global_inst_mains`, right before Step 7.2, registers each `Inst` declaration's
-MAIN. It resolves `decl.hardware()` (`ann.hardware`; a `GlobalInstError` becomes an
+`_register_global_inst_mains`, after Step 6's stubs and before Step 7, registers each
+`Inst` declaration's MAIN. Registering it before context clock inference lets an `Inst` of
+a function that reads `context.clock` inherit its users' clock
+([Context-aware elaboration](#context-aware-elaboration)).
+It resolves `decl.hardware()` (`ann.hardware`; a `GlobalInstError` becomes an
 `ElaborationError` with the declaration's line), builds the MAIN with `decl.make_main`
 (`pypeline._make_global_inst_main`, passing `top_level_module_globals` as `reserved`),
 and calls `pypeline._register_main(main, None, "<key>_INST", decl.loc)`. It records
@@ -2999,7 +3004,7 @@ points to `make_stream_auto_pipeline`.
 Then `decl.realize(parser_state, hardware, ends)` gives the `LateMain`s that hold each
 declaration's hardware, and `_add_late_mains` adds them
 ([MAINs added after clock assignment](#mains-added-after-clock-assignment-_add_late_mains)).
-An `Inst` gives none: its MAIN exists since Step 7.1. A FIFO decides its kind from its
+An `Inst` gives none: its MAIN exists since Step 6.1. A FIFO decides its kind from its
 ends' MAINs' clocks:
 
 | Ends | `global_fifo` | `global_sync_fifo` | `global_async_fifo` | module initializer |
@@ -3367,9 +3372,11 @@ registered while global declarations are discovered (Steps 4.5/4.6) are included
   names are unknown to the hardware. A second copy of the top file, imported by name from
   a sub-module, is caught the same way. A pure-factory module has no content and needs no
   discovery: its closures are elaborated on demand anyway.
-- **Elaboration.** `_elaborate_main(parser_state, fn, name, owner)` first refuses a name
-  that a table key already has, ignoring case (an `ElaborationError` naming `owner`), then
-  calls `_elaborate_live_func(name, fn, key=name)`. The Logic is keyed by the MAIN name
+- **Elaboration.** `_elaborate_main(parser_state, fn, name, owner, context_values)` first
+  refuses a name that a table key already has, ignoring case (an `ElaborationError` naming
+  `owner`), then calls `_elaborate_live_func(name, fn, key=name)` with the caller's
+  context values (Step 7.2 passes `_context_values` of `_MainInfo.clock`, or of the clock
+  inferred for a bare MAIN). The Logic is keyed by the MAIN name
   whatever key its function would otherwise get (a closure's canonical name, a def's own
   name). Step 7.2 then puts it on `_MainInfo.clock` with `_set_main_clock` (a bare MAIN on
   `(None, None)` until clock assignment).
@@ -3377,7 +3384,8 @@ registered while global declarations are discovered (Steps 4.5/4.6) are included
 A MAIN's name is its table key, its entity name and its port prefix. Being in `main_mhz`
 makes it protected in `EmissionNames`, so it is emitted verbatim.
 
-`ELABORATE_LIVE_ROOTS` has no lost-MAIN check: it elaborates the roots it is given. A
+`ELABORATE_LIVE_ROOTS` has no lost-MAIN check: it elaborates the roots it is given, each
+with the context native simulation runs it with (`pypeline.NATIVE_SIM_CONTEXT_VALUES`). A
 root in `HARDWARE_MAINS()` goes through `_elaborate_main` under its MAIN name, so native
 sim's pipeline models are keyed like the build's MAINs; a root marked
 `_pypeline_global_inst` (a global instance's or FIFO's MAIN) also gets that kind as its
@@ -3390,7 +3398,8 @@ names; other generated roots are parsed from their own source.
 `_add_late_mains(parser_state, late_mains)` adds MAINs that cannot exist before clock
 assignment, such as a global FIFO's, whose kind depends on its ends' clocks. Each
 `LateMain(fn, name, clock, reason, owner)` is elaborated by `_elaborate_main` under
-`name`. It goes on `clock`, a clock identity `(mhz, name)`, with `_set_main_clock`, gets
+`name`, with `clock`'s context values: `fn` is a plain function, not a registered
+`@MAIN`. It goes on `clock`, a clock identity `(mhz, name)`, with `_set_main_clock`, gets
 `func_no_added_latency[name] = reason`, and takes no part in clock assignment. Then the functions added get what
 PARSE_FILE gives the others, in its order:
 
@@ -5275,6 +5284,29 @@ a bare MAIN starts on `(None, None)`. `_add_late_mains` does it for the MAINs it
 `name` is the MAIN's name: the module-prefixed function name (`file_a_main` for imported
 sub-files, bare name for the top file), or its `name=`.
 
+### Context-aware elaboration
+
+Before Step 7 elaborates MAIN bodies,
+[`pypeline.ContextAnalysis.infer_main_clocks`](pypeline_DESIGN.md#elaboration-context)
+resolves any bare MAIN whose body or statically named helper reads `context.clock`,
+including a global instance's `<key>_INST` MAIN ([Step 6.1](#instance-mains-step-61)). It
+uses the plain-wire connection graph, in which an `Inst` wire joins its MAIN to its users,
+explicit MAIN clocks and clock-marked wires.
+Clock-dependent branches, ASYNC wires and non-joining instances provide no edge. A reader with no independent source
+or more than one clock is an `ElaborationError` recommending `@MAIN(clk)`. The ordinary
+`_assign_clocks` pass remains authoritative for `main_mhz` and crossing checks.
+If its result after trimming disagrees with the clock used for elaboration, the compiler
+reports the mismatch and recommends an explicit clock.
+
+`FuncElaborator.context_values` supplies the declared `(mhz, name)` identity, reconciled
+part/backend names and build `is_sim` value while `BIND_CONTEXT` is active. The context
+dependency scanner follows static Python helper calls and prunes constant `if` and
+conditional-expression branches. Context-dependent functions have no context-free Step 6
+stub. On first call, `_elaborate_live_func` keys them by a digest of the context tuple, so
+the same live `@hw_func` gets distinct logic when called from different clock domains or
+build modes. `parser_state.pypeline_context_fields_used` records those reads for build
+records and replay checks.
+
 ### Clock domains
 
 The user guide's [Part IV](pypeline_guide.md#part-iv--multiple-clock-domains) is the
@@ -6973,6 +7005,10 @@ top.py  (single-file or multi-file entry point)
   ├─ Register stubs: FuncLogicLookupTable[hw_name] = stub
   │   (hw_name = 'file_a_main' for sub-file, bare name for top-file)
   │
+  ├─ _register_global_inst_mains()      Step 6.1: register each Inst[f]'s <key>_INST MAIN
+  │
+  ├─ infer_main_clocks()                ContextAnalysis: the clock of each bare MAIN reading context.clock
+  │
   ├─ FuncElaborator ×N  (all files; sub-file elaborators carry module_prefix='file_a')
   │   ├─ _setup_inputs()
   │   ├─ _setup_outputs()
@@ -6991,7 +7027,7 @@ top.py  (single-file or multi-file entry point)
   │       └─ _elab_return               error if void; error if bare return in non-void; error if already driven; connect result wire
   │           ├─ compound form          _elab_compound_init writes sub-field aliases; _connect_compound_return assembles via CONST_REF_RD → drives return_output
   │           └─ _elab_expr:
-  │               ├─ _elab_constant     _infer_const_ctype → CONST wire
+  │               ├─ _elab_python_value   _infer_const_ctype → CONST wire
   │               ├─ _elab_binop        BIN_OP built-in or registered binary operator submodule
   │               ├─ _elab_unary        registered unary overload (ret type from func) or UNARY_OP built-in
   │               ├─ module-attr RHS    file_a.o  →  _module_wire_key → 'file_a_o'
@@ -7006,8 +7042,6 @@ top.py  (single-file or multi-file entry point)
   │                                   ast.Attribute: module-qualified call (mod.func(args)) →
   │                                     getattr lookup + FuncLogicLookupTable (sub-files pre-elaborated)
   │                   └─ bit_dup/rotl/rotr/bswap/bit_assign/array_uint/concat → BIT_MANIP submodules
-  │
-  ├─ _register_global_inst_mains()      Step 7.1: register each Inst[f]'s <key>_INST MAIN
   │
   ├─ Registered MAINs (Step 7.2)        every other @MAIN elaborated under its MAIN name;
   │                                     duplicate names and lost MAINs are ElaborationErrors

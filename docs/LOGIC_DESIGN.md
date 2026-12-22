@@ -129,6 +129,11 @@ rules must match `pypeline.py`'s; see
 
 ## 3. `ParserState` — the global compiler context
 
+`pypeline_context_analysis` holds the imported design's
+[`ContextAnalysis`](pypeline_DESIGN.md#elaboration-context). `DEEPCOPY` shares that
+analysis and its per-function cache across copies of the same design. A new import
+creates a fresh analysis.
+
 AUTO_FSM declares its tables here: call-site tags, constant specializations,
 soft-operator and width-halving equivalents, independent measurement and
 operand-mux callables, and the delays `AUTO._resolve_delay_du` derived, each with

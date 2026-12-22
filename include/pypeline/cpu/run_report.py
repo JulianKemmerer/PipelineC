@@ -35,11 +35,14 @@ line its native simulation prints. Equal signatures mean the board ran the
 same instructions, up to a 2^-32 chance of aliasing.
 
 The report as a line on a UART, as used by the pico-ice board top:
-`make_report_uart(clks_per_bit, repeat_cycles)` builds a hardware function
+`make_report_uart(repeat_cycles=...)` builds a hardware function
 from the run report to a UART TX bit. After the first halt it sends the
 report's sim_print line above with CR LF, then sends it again every
 `repeat_cycles` cycles, so a terminal opened after programming still sees
 it. Before the halt it sends nothing, and the line idles high.
+By default the UART MAC uses 115200 baud and the enclosing MAIN's clock; an
+explicit `clks_per_bit` retains the fixed-divisor form, and `baud` selects
+another baud rate.
 `report_char` is the formatter: a character index walks a fixed template
 (LINE_CODES), whose entries are constant characters or hex digits of the
 report's values, the most significant digit first. Registers hold the template code and formatted character ahead of the UART MAC,
@@ -223,12 +226,11 @@ def report_char(index: index_t, results: run_report_t) -> uint8_t:
     return report_code_char(code, results)
 
 
-def make_report_uart(clks_per_bit, repeat_cycles):
-    """The report's line on a UART at `clks_per_bit` clocks per bit, sent at
-    the first halt and then every `repeat_cycles` cycles after a line ends."""
+def make_report_uart(clks_per_bit=None, repeat_cycles=None, baud=None):
+    """Build the report UART with an inferred clock divisor or an explicit one."""
     if type(repeat_cycles) is not int or repeat_cycles < 1:
         raise ValueError("repeat_cycles must be a positive integer")
-    tx_mac = make_uart_tx_mac(clks_per_bit)
+    tx_mac = make_uart_tx_mac(clks_per_bit, baud)
     countdown_t = make_uint_t(max(repeat_cycles - 1, 1).bit_length())
 
     @hw_func

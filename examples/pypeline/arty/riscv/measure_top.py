@@ -16,7 +16,6 @@ import board.arty.rgb_led0 as rgb_led_pins
 import board.arty.switches as switch_pins
 import board.arty.usb_uart as usb_uart
 from cpu.run_report import run_report
-from uart.uart_mac import uart_clks_per_bit
 
 # This example's modules, from the shared RISC-V example directory.
 RISCV_EXAMPLE_DIR = str(Path(__file__).resolve().parents[2] / "riscv")
@@ -47,9 +46,6 @@ if mismatches:
         "(WITH_TRAPS=1). Got " + ", ".join(mismatches)
     )
 
-# The console at the USB-UART's 115200 baud.
-uart_console = console.make_console_device(uart_clks_per_bit(100.0))
-
 # Power-on reset. The pin clock has no PLL lock to release it.
 rst: Wire[uint1_t] = make_reset()
 # The unnamed 100 MHz clock bound by board.arty.clocks to CLK100MHZ.
@@ -64,12 +60,6 @@ def power_on_reset():
     rst = ~s1
     s1 = s0
     s0 = 1
-
-
-# The console's bit period depends on the top's clock.
-@MAIN(clk, reset_registers="all")
-def console_main():
-    uart_console()
 
 
 # The SoC. RGB LED 0 shows the run state. This top has no display for the counts and

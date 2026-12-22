@@ -10,6 +10,7 @@ the flags are documented for users in docs/README.md.
 import argparse
 import atexit
 import os
+import subprocess
 import sys
 from timeit import default_timer as timer
 
@@ -505,6 +506,38 @@ if args.sim and args.comb:
 if args.sim_comb:
     args.sim = True
     args.comb = True
+
+# Context values are finalized by the Pypeline parser after it executes the
+# design's PART(...) and SYN_TOOL(...) declarations.
+pypeline.SET_CONTEXT_BUILD_OPTIONS(
+    args.part, args.syn_tool, SIM.SIMULATION_CONTEXT(args)
+)
+
+# A request to simulate and write a bitstream has two elaborations. Keep the
+# simulation implementation in its own sibling output directory, then continue
+# this process as a regular hardware build with context.is_sim=False.
+if args.sim and args.pins and src_file.endswith(".py"):
+    simulation_out_dir = SYN.SYN_OUTPUT_DIRECTORY + "_sim"
+    print(
+        "Running the requested simulation first with context.is_sim=True.",
+        flush=True,
+    )
+    simulation_result = subprocess.run(
+        [
+            sys.executable,
+            os.path.abspath(__file__),
+            *SIM.SIMULATION_FIRST_PHASE_ARGS(sys.argv[1:], simulation_out_dir),
+        ],
+        check=False,
+    )
+    if simulation_result.returncode:
+        sys.exit(simulation_result.returncode)
+    args.sim = False
+    args.sim_comb = False
+    # The simulation process already validated and recorded any waveform.
+    args.wave = None
+    args.wave_signals = []
+    pypeline.SET_CONTEXT_BUILD_OPTIONS(args.part, args.syn_tool, False)
 
 # Apply arguments to global modules
 

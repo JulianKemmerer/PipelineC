@@ -21,7 +21,6 @@ import board.arty.switches as switch_pins
 import board.arty.usb_uart as usb_uart
 import board.arty.vga_pmod_ja_jb as vga_pins
 from cpu.run_report import PIXEL_CLK_MHZ, report_vga, run_report
-from uart.uart_mac import uart_clks_per_bit
 
 # This example's modules, from the shared RISC-V example directory.
 RISCV_EXAMPLE_DIR = str(Path(__file__).resolve().parents[2] / "riscv")
@@ -43,8 +42,6 @@ if PIXEL_CLK_MHZ != CLK_MHZ:
         f"the VGA pixel clock, {PIXEL_CLK_MHZ} MHz, must be the CPU clock, {CLK_MHZ} MHz"
     )
 
-# The console at the USB-UART's 115200 baud.
-uart_console = console.make_console_device(uart_clks_per_bit(CLK_MHZ))
 # In simulation the switches and buttons step through every value, one step every
 # SWITCH_STEP_CYCLES.
 SWITCH_STEP_CYCLES = 64
@@ -68,12 +65,6 @@ def lock_sync():
     rst = ~s1
     s1 = s0
     s0 = pll_locked
-
-
-# The console's bit period depends on the top's clock, so each top runs the console.
-@MAIN(clk, reset_registers="all")
-def console_main():
-    uart_console()
 
 
 # The SoC, with its run report on RGB LED 0 and the VGA monitor.

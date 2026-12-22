@@ -16,7 +16,17 @@ two lines back and compares them with the text computed here from the
 report's rule. EXIT_CODE and the halt PC hold all 16 hex digits.
 """
 
-from pypeline import MAIN, Input, Reg, Wire, make_reset, param, sim_assert, sim_finish
+from pypeline import (
+    MAIN,
+    Input,
+    Reg,
+    Wire,
+    make_clock,
+    make_reset,
+    param,
+    sim_assert,
+    sim_finish,
+)
 from pypeline import uint1_t, uint32_t
 
 import cpu.run_report as run_report
@@ -24,6 +34,8 @@ from uart_text_design import make_text_check
 
 # The UART divisor and the gap between lines, both short for simulation.
 CLKS_PER_BIT = 2
+CLK_MHZ = param("CLK_MHZ", 0.2304)
+clk = make_clock(CLK_MHZ)
 REPEAT_CYCLES = param("REPEAT_CYCLES", 40)
 # The stand-in core halts in this cycle after the reset release.
 HALT_CYCLE = 40
@@ -56,9 +68,7 @@ assert len(expected_line()) == run_report.LINE_CHARS
 # Expected held values are also checked when halted first becomes visible.
 EXPECTED_SIGNATURE = int(expected_line().split()[2].split("=")[1], 16)
 EXPECTED_RETIRED = int(expected_line().split()[4].split("=")[1], 16)
-report_tx = run_report.make_report_uart(
-    clks_per_bit=CLKS_PER_BIT, repeat_cycles=REPEAT_CYCLES
-)
+report_tx = run_report.make_report_uart(repeat_cycles=REPEAT_CYCLES)
 check_text = make_text_check(expected_line() * 2, CLKS_PER_BIT)
 
 # Pulsed in cycle 0 by both simulators.
@@ -69,7 +79,7 @@ uart_txd: Wire[uint1_t]
 
 # The halt cycle already shows the exit code, as the core's tohost register
 # does when it is read after the store.
-@MAIN(reset=rst, reset_registers="all")
+@MAIN(clk, reset=rst, reset_registers="all")
 def stand_in_core():
     cycle: Reg[uint32_t]
     elapsed: Reg[uint32_t]

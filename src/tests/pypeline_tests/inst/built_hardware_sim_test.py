@@ -87,6 +87,13 @@ def test_testbench_runs_on_the_built_latencies(designs, hw):
     record = json.loads((hw / "built_hardware.json").read_text())
     body = record["auto_pipeline_latencies"]["built_hardware_body"]
     (fsm,) = record["auto_fsm_schedules"].values()
+    assert record["context"]["is_sim"] is False
+    assert set(record["context"]["fields_used"]) == {
+        "clock",
+        "is_sim",
+        "syn_tool",
+        "part",
+    }
     # Plain `abc` (no -fast) times the divide inside the 10 ns budget, so it needs no slices
     if DEVICE_MODELS.ABC_SUPPORTS_FAST():
         assert body > 0, "the 100 MHz goal should cut the divide on sky130"

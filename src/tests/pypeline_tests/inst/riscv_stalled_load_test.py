@@ -83,8 +83,8 @@ RESET_CYCLE = (
     if RESET_AT == "execute"
     else reset_cycles[RESET_AT]
 )
-# A hardware boolean constant breaks VHDL generation (docs/issues_inventory.md#issue-412).
-RESET_ENABLED = int(RESET_AT != "")
+# Gate the optional reset pulse with the compile-time enable.
+RESET_ENABLED = RESET_AT != ""
 DEADLINE = (
     (EXIT_INDEX + 1) * TABLES[CORE_CONFIG].cycles_per_instruction
     + 1

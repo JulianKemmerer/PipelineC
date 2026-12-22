@@ -471,6 +471,8 @@ first token of its name), `None` without one (always for the C front end).
   field of every stage of `raw_hdl_variables_t`: vectors to `(others => '0')`, named types
   by the operator's C wire type. Under `"all"` the I/O bank becomes a process that resets
   it to `io_registers_NULL`.
+  For Pypeline register initializers, `INIT_PYTHON_VAL_TO_VHDL_INIT_STR` converts each
+  Boolean to a numeric literal, including leaves of nested arrays and records.
 - **Names.** An entity with the port holds its policy's reset logic, so
   `AUTO_PIPELINE.TimingParams.RECURSIVE_GET_IO_REGS_AND_NO_SUBMODULE_SLICES` adds
   `("reset", RESET_IMPLEMENTATION_VERSION, policy)` to its hash: one function reset under

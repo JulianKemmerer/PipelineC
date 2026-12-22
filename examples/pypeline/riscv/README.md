@@ -139,7 +139,7 @@ and the [generated header](../../../include/pypeline/riscv/pypeline_riscv_guide.
 
 | File in your copy | What to change |
 |---|---|
-| [`top.py`](top.py) | Clock (`-D CLK_MHZ=25.0` by default, port `clk_25p0`), reset, simulation pin imports, UART bit period, the `passed` pin and the simulation deadline. |
+| [`top.py`](top.py) | Clock (`-D CLK_MHZ=25.0` by default, port `clk_25p0`), reset, simulation pin imports, the `passed` pin and the simulation deadline. |
 | [`hardware/soc.py`](hardware/soc.py) | Core selection, memory regions, peripheral registration and firmware selection. Its `soc()` wires device status and incoming streams to the CPU, then routes controls and outgoing streams back. Each top instantiates `soc()` and reads halt, PC and exit code from its result. |
 | Device directories | [Cycle counter](clock/), [GPIO](gpio/), [byte swap](compute/), [FIFO loopback](fifo_loopback/) and [UART console](console/). Shared register types live at each device's root, beside its `hardware/` and any `software/` programs. |
 | [`software/`](software/) | CPU-only programs, including the default checksum, the ECALL test and the [capacity program](software/capacity.c). |
@@ -157,8 +157,8 @@ and the [generated header](../../../include/pypeline/riscv/pypeline_riscv_guide.
    that board: `gpio_pins.py` in `top.py`, `gpio_arty_pins.py` in the Arty top,
    and so on. A pin file connects the device's wires to the board's pin modules
    in `include/pypeline/board/`. Bare device `@MAIN`s inherit the clock and
-   primary reset through the wires they share with the top. The console's top
-   supplies the UART bit period and instantiates the console in its own `@MAIN`.
+   primary reset through the wires they share with the top. The console owns a
+   bare `@MAIN` and derives its UART divisor from the inferred clock domain.
 
 For a small peripheral you can follow end to end, compare the
 [byte-swap hardware](compute/hardware/compute_device.py) with the
@@ -190,7 +190,7 @@ These commands use the repository copy. Substitute the path to your own
 | LED blinky in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run 160 -D PROGRAM=gpio/software/blinky.c -D BLINK_CYCLES=32 --out_dir "$OUT/blinky"` |
 | MMIO byte swap | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=compute/software/compute.c --out_dir "$OUT/compute"` |
 | FIFO loopback | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=fifo_loopback/software/loopback.c --out_dir "$OUT/loopback"` |
-| UART hello in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=console/software/hello.c --out_dir "$OUT/hello"` |
+| UART hello in native simulation | `./src/pypelinec examples/pypeline/riscv/top.py --sim --comb --run all -D PROGRAM=console/software/hello.c -D CLK_MHZ=0.2304 --out_dir "$OUT/hello"` |
 | Build the UART echo design | `./src/pypelinec examples/pypeline/riscv/top.py --comb --no_synth -D PROGRAM=console/software/echo.c --out_dir "$OUT/echo"` |
 | Synthesize with sky130 timing | `./src/pypelinec examples/pypeline/riscv/top.py --comb --syn_tool device_models --out_dir "$OUT/synth"` |
 | Synthesize the checksum demo for Arty A7-35T | `./src/pypelinec examples/pypeline/riscv/top.py --comb --part xc7a35ticsg324-1l --syn_tool vivado --out_dir "$OUT/arty-demo"` |
@@ -232,10 +232,11 @@ the same loop without the banner, for small memories. With no traffic on
 The [pin-level test](../../../src/tests/pypeline_tests/inst/riscv_console_test.py)
 drives input and checks the resulting UART bytes in both simulators.
 
-The console uses the `uart_txd` and `uart_rxd` pins. The simulation top's
-default `UART_CLKS_PER_BIT=2` keeps serial frames short. Set
-`-D UART_CLKS_PER_BIT=...` on that top to choose another bit period. The
-board tops derive their divisors from their clock rates for 115,200 baud.
+The console uses the `uart_txd` and `uart_rxd` pins. Its UART MACs use the
+clock domain's rate to choose a divisor for 115,200 baud. The RISC-V example
+keeps its 25 MHz default; set `-D CLK_MHZ=0.2304` for two clocks per bit in a
+fast simulation. For compatibility, `-D UART_CLKS_PER_BIT=...` on the console
+device overrides the inferred divisor when a specific frame length is needed.
 
 To rebuild or disassemble the firmware, copy the exported project and run
 its Makefile. Put the cross compiler on PATH or set `RISCV_GCC` for `make`.

@@ -62,6 +62,12 @@ the first NUL, and nothing but their comments ties them together: a change to on
 made to the other. `native_vs_vhdl_sim:sim_print_char_array_nul_comb` compares them for
 padded, full-width, all-NUL and embedded-NUL arrays.
 
+Register constants reach `INIT_PYTHON_VAL_TO_VHDL_INIT_STR` as Python objects, while
+operand constants reach `CONST_VAL_STR_TO_VHDL` through wire names (working tree based
+on `f5f07d17`). Scalar conversion must agree at every leaf of an aggregate initializer
+and at every operand. `bool_constant_test_comb` compares both paths against native
+simulation using a Boolean array, a register and expressions on that register.
+
 ## Validation
 
 The original review reproduced no VHDL miscompile. The enum-default regression above establishes package elaboration legality and default values, including sparse, signed, wide one-hot and nested aggregate cases; it does not establish other HDL behavior. Compile generated VHDL with GHDL for enum conversions, CE, fixed/automatic pipelines and supported FIFO crossings. Compare native/HDL cycle behavior where native simulation supports the design. Render the same entity twice from equivalent physical inputs under different planner states and require identical bytes.

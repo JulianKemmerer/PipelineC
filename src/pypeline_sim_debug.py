@@ -50,10 +50,13 @@ _DEBUG_LINE_RE = re.compile(r"^\[SIM DEBUG PRINT: .*\]: ")
 _DEFAULT_CONTEXT_CYCLES = 10
 
 
-def _run_pypelinec(extra_args, label):
+def _run_pypelinec(extra_args, label, context_is_sim=False):
     cmd = [sys.executable, _PYPELINEC] + extra_args
     print(f"--- running {label} sim: {' '.join(cmd)}", file=sys.stderr)
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    run_env = os.environ.copy()
+    if context_is_sim:
+        run_env["PYPELINEC_INTERNAL_SIM_CONTEXT"] = "1"
+    proc = subprocess.run(cmd, capture_output=True, text=True, env=run_env)
     if proc.returncode != 0:
         print(
             f"--- WARNING: {label} sim exited with code {proc.returncode} -- "
@@ -226,7 +229,7 @@ def main():
         build_out_dir = os.path.join(out_dir, "build")
         no_sim_args = [a for a in pypelinec_args if a not in ("--sim", "--sim_comb")]
         build_args = no_sim_args + ["--out_dir", build_out_dir]
-        _, build_returncode = _run_pypelinec(build_args, "build")
+        _, build_returncode = _run_pypelinec(build_args, "build", context_is_sim=True)
         for sim_out_dir in (native_out_dir, vhdl_out_dir):
             if os.path.lexists(sim_out_dir):
                 shutil.rmtree(sim_out_dir)

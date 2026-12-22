@@ -48,6 +48,7 @@ category per synthesis tool -- one pair for every backend `pypelinec` can select
 - [Wiring-only leaf coverage](#wiring-only-leaf-coverage)
 - [Conditional import coverage](#conditional-import-coverage)
 - [Design parameter coverage](#design-parameter-coverage)
+- [Elaboration context coverage](#elaboration-context-coverage)
 - [Synthesis cache coverage](#synthesis-cache-coverage)
 - [Output directory coverage](#output-directory-coverage)
 - [Design diagram coverage](#design-diagram-coverage)
@@ -905,7 +906,8 @@ any rate, so these tests check the rate itself.
   `PIPELINEC_*` environment variable and a record without build inputs each make the run
   build, naming what changed. `-j`, `--out_dir`, `--syn_cache`, `--syn_cache_prune`,
   simulation options (`--run`, `--cocotb`, `--wave`, `--wave_signals`), `-D` order and
-  other environment variables don't. A `--sim` or
+  other environment variables don't. A difference in the recorded simulation mode
+  invalidates a build only when the hardware reads `context.is_sim`. A `--sim` or
   `--rebuild` run, another top and a C top are never up to date. A file declared with
   `depends_on` joins `DESIGN_SOURCE_HASHES` and makes the run build once edited; one
   edited between two declarations warns once and keeps its first hash.
@@ -923,6 +925,8 @@ any rate, so these tests check the rate itself.
   built from a copy, so one case can edit a source. It checks that:
   - the testbench run parses and synthesizes nothing and leaves the directory unchanged,
     and results arrive after the recorded AUTO_PIPELINE depth and AUTO_FSM latency;
+  - replayed hardware sees its recorded part, backend and non-simulation mode, while
+    the testbench sees simulation mode;
   - the testbench's stateless simulation-only `@MAIN` (`@MAIN` over `@sim_output`) runs,
     although the build never held it, where a hardware `@MAIN` the sweep could pipeline
     would be refused;
@@ -946,7 +950,7 @@ any rate, so these tests check the rate itself.
 | Test | Category | What it covers |
 |---|---|---|
 | `uart_loopback_test`, `uart_loopback_test_comb` | `native_sim`, `native_vs_vhdl_sim` | independent TX-to-RX loopbacks at divisors 2 and 5, with all-zero, all-one, alternating and ASCII bytes. The minimum-divisor lane checks each pin level of the first frame against a reference waveform. The factories reject a divisor of 1 |
-| `uart_synth_top` | `synth_device_models` | UART TX and RX with observable byte-stream and serial ports at the divisor for 100 MHz and 115200 baud |
+| `uart_synth_top` | `synth_device_models` | UART TX and RX with observable byte-stream and serial ports; the MACs derive their 100 MHz, 115200-baud divisor from `context.clock` |
 
 ## Stream performance measurement coverage
 
@@ -1752,6 +1756,16 @@ packing runs.
   rows (read vs built, match, sites) and their printed table. An in-process parse of
   `stream_auto_multi_cycle_test.py` checks that the multi-cycle wrapper's hardware-body
   read names `stream_multi_cycle.py` at that line, never the elaborator's `<const_eval>`.
+
+## Elaboration context coverage
+
+| Test | Category | What it covers |
+|---|---|---|
+| `bool_constant_test_comb` | `native_vs_vhdl_sim` | Boolean literals, parameters and `context.is_sim` as hardware operands, plus scalar and array register initializers |
+| `context_elab_test` | `elab_introspect` | Clock rate and name, part, synthesis backend and `is_sim` specialize one helper by context; bare-MAIN inference accepts one independent wire clock, gives an `Inst[f]` its users' clock in elaboration and native simulation, and rejects ambiguous or circular wiring; direct `sim_call` sees simulation mode without inventing a clock and reaches the same state with or without an outer binding; native replay retains the recorded hardware context; out-of-body reads fail clearly. Checks include clock-dependent helpers and locals, equal-rate named clocks, branch selection without side effects, per-context register widths and cleanup after replay |
+| `context_sim_test_comb` | `native_vs_vhdl_sim` | A bare MAIN infers its clock from an independent wire, then a Python helper sees the current clock name and `is_sim=True` in native and GHDL simulation, called directly and from a function aligned around a `@pipeline_latency` callee, which native simulation evaluates from an elaborated graph |
+| `context_sim_pins_build_test` | `build_report_device_models` | `--sim --pins --comb --no_synth --wave` writes a native waveform with `is_sim=True`, then emits device VHDL with `is_sim=False` on the output pin. The simulation phase's arguments drop the pin file and output directory, abbreviated spellings included |
+| `double_parse_file_test` | `elab_introspect` | Two parses produce the same names for context-specialized callees |
 
 ## Synthesis cache coverage
 

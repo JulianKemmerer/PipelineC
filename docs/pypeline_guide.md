@@ -575,6 +575,58 @@ they must describe a compatible pair. See [Synthesis backends and target
 selection](README.md#synthesis-backends-and-target-selection) for supported backend
 names, default parts, and command-line selection rules.
 
+### Elaboration context: clock and target information
+
+Inside a `@hw_func`, a `@MAIN`, or a Python helper evaluated from one of their bodies,
+read the current build context through `context`:
+
+```python
+from pypeline import context, hw_func, uint32_t
+from uart.uart_mac import uart_clks_per_bit
+
+@hw_func
+def bit_period() -> uint32_t:
+    clocks_per_bit = uart_clks_per_bit(context.clock.mhz, 115200)
+    return clocks_per_bit
+```
+
+`context.clock.mhz` and `context.clock.name` describe the MAIN's declared clock domain.
+`context.part` is the selected part string or `None`; `context.syn_tool` is the selected
+backend name (for example, `"vivado"`), or `"pyrtl"` when no target selects another
+backend. Target values include source `PART()` / `SYN_TOOL()` declarations and compatible
+`--part` / `--syn_tool` options. `context.is_sim` is `True` in a fresh native or HDL
+`--sim` run and `False` in a regular build.
+
+These are read-only Python values used while the compiler elaborates a hardware body.
+They do not become hardware ports. A hardware function that reads context, directly or
+through a Python helper, is specialized automatically for each context that uses it, so
+one ordinary `@hw_func` can serve MAINs in different clock domains without receiving the
+device information as a hardware argument. A `make_*` factory called at module import
+does not have a context; use a factory only when the design needs explicit configuration
+or distinct source-level functions.
+
+`context.clock` needs a resolved clock. An explicitly clocked `@MAIN(clk)` always has
+one. A bare `@MAIN` can inherit one from independent plain-wire connections to an
+explicitly clocked MAIN or a wire with a clock marker, and a global instance `Inst[f]`
+gets its users' clock the same way. Inference follows statically
+named helpers. Use an explicit clock if Python selects the wiring dynamically.
+If the clock itself selects the only possible source, or the wire graph reaches more
+than one clock, elaboration reports a circular or ambiguous clock and recommends
+`@MAIN(clk)`.
+
+Use context for physical implementation details such as UART divisors and wrappers around
+device primitives. Keep general algorithm and area/latency choices independent of the
+clock rate. Pypeline explores those tradeoffs automatically using measured timing.
+`context.clock.mhz` keeps the declared domain rate even when the compiler uses a
+different timing goal to measure the design.
+
+Fresh native simulations and GHDL `--sim` elaborations see `context.is_sim=True`. A native
+simulation that replays a built design keeps the recorded value for that hardware.
+Testbench-only code sees `True`. A testbench that omits the target inherits the recorded
+part and backend. When `--sim` and `--pins` are combined, the driver first
+elaborates and simulates with `True`, then elaborates again with `False` for the device
+build, so a simulation-only implementation cannot be carried into the bitstream.
+
 ### Naming a clock with `make_clock`
 
 By default the clock of `@MAIN(mhz)` is a top-level port named after its rate, such as
@@ -5493,9 +5545,10 @@ An `Input[T, ASYNC]` pin's rows read `pin -> clk_100p0`.
 
 Native simulation runs one clock. A design whose `@MAIN`s name more than one clock, two
 rates or two named clocks of one rate, is refused with a message that names the clocks and
-their `@MAIN`s. A bare `@MAIN` names no clock and simulates with the others; the build, not
-native simulation, says when it would put such a `@MAIN` on the default clock. Single-clock
-designs with global FIFOs simulate natively, through the library FIFO's
+their `@MAIN`s. A bare `@MAIN` that reads `context.clock` counts toward this limit
+using its inferred clock. Other bare MAINs run on the same simulation clock. The build
+reports when it assigns one to the default clock. Single-clock designs with global
+FIFOs simulate natively through the library FIFO's
 [`@sim_model`](#sim_model--python-simulation-models-for-hardware-functions). Simulating
 several clocks, natively or with a generated VHDL testbench, is listed under
 [Limitations](#limitations--not-yet-supported).

@@ -859,6 +859,12 @@ build prints each parameter's value and where it came from, records them in
 `<out_dir>/source_provenance.json`, and uses the same values in every pass and in the
 simulation of a `--sim` build.
 
+For physical configuration that should follow the MAIN using a hardware function, read
+the scoped [`context`](pypeline_guide.md#elaboration-context-clock-and-target-information)
+inside its body. It exposes the current clock, part, synthesis backend and simulation
+mode, so reusable peripherals can choose settings without threading device values through
+every factory argument.
+
 ### Automatic pipelining
 
 ```sh

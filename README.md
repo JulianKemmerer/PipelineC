@@ -89,6 +89,7 @@ uint1_t blink()
 | Easy to understand software-like syntax | [Yes](docs/pypeline_guide.md#what-is-pypeline) | Yes |
 | Timing feedback from synthesis+pnr tools | [Yes](docs/pypeline_guide.md#top-level-entry-points) | Yes |
 | Automatic pipelining of comb. logic | [Yes](docs/pypeline_guide.md#automatic-hls-like-implementation) | Yes |
+| Clock- and target-aware hardware context | [Yes](docs/pypeline_guide.md#elaboration-context-clock-and-target-information) | No |
 | Dev board specific support packages | [Yes](docs/pypeline_guide.md#worked-example-vga-test-pattern) | Yes |
 | VHDL Output | Yes (human readable) | Yes (human readable) |
 | VHDL based existing module import | [Yes](docs/pypeline_guide.md#raw-vhdl-passthrough-vhdl) | Yes |

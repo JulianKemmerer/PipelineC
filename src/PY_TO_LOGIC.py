@@ -2141,6 +2141,7 @@ class FuncElaborator:
         module_prefix=None,
         scope_globals=None,
         port_annotations=None,
+        context_values=None,
     ):
         self.func_def = func_def
         # Hardware function name: mangled with module prefix for sub-file functions
@@ -2160,6 +2161,15 @@ class FuncElaborator:
         # unrelated same-named global. _setup_inputs/_setup_outputs use these
         # resolved values instead (the same objects @hw_func's simulation casts to).
         self.port_annotations = port_annotations or {}
+        if context_values is None:
+            context_values = _context_values(parser_state)
+        self.context_values = dict(context_values)
+        self.context_analysis = parser_state.pypeline_context_analysis
+        if self.context_analysis is None:
+            self.context_analysis = _pypeline_mod.ContextAnalysis(
+                parser_state.pypeline_context_target,
+                parser_state.pypeline_context_is_sim,
+            )
         # scope_globals: only the names Python itself lets this function see (its
         # own module's globals + its closure). module_globals can be wider: a
         # function reached through _elaborate_live_func also gets the top design
@@ -2452,6 +2462,8 @@ class FuncElaborator:
                 ),
                 node,
             ) from None
+        except _pypeline_mod.ContextAccessError as e:
+            raise ElaborationError(str(e), node) from None
         except Exception:
             return None
         finally:
@@ -2824,6 +2836,10 @@ class FuncElaborator:
         return []
 
     def elaborate(self):
+        with _pypeline_mod.BIND_CONTEXT(**self.context_values):
+            return self._elaborate_bound()
+
+    def _elaborate_bound(self):
         self.logic.ast_meta = LOGIC.ASTMeta(
             src_file=self.src_file,
             line=self.func_def.lineno,
@@ -4591,7 +4607,9 @@ class FuncElaborator:
         if isinstance(expr, ast.Name):
             return self._elab_name(expr)
         elif isinstance(expr, ast.Constant):
-            return self._elab_constant(expr)
+            if not isinstance(expr.value, int):
+                raise NotImplementedError(f"Unsupported constant value: {expr.value!r}")
+            return self._elab_python_value(expr.value, expr)
         elif isinstance(expr, ast.UnaryOp):
             return self._elab_unary(expr)
         elif isinstance(expr, ast.BinOp):
@@ -4724,17 +4742,10 @@ class FuncElaborator:
         else:
             typ = _infer_const_ctype(val)
         coord_str = _loc_str(self.src_file, ast_node)
-        const_wire = f"{LOGIC.CONST_PREFIX}{val}_{coord_str}"
-        _add_wire(self.logic, const_wire, typ)
-        return const_wire, typ
-
-    def _elab_constant(self, expr):
-        val = expr.value
-        if not isinstance(val, (int, bool)):
-            raise NotImplementedError(f"Unsupported constant value: {val!r}")
-        typ = _infer_const_ctype(val)
-        coord_str = _loc_str(self.src_file, expr)
-        const_wire = f"{LOGIC.CONST_PREFIX}{val}_{coord_str}"
+        # The VHDL writer parses this part of the name as a number, including
+        # for bool literals, parameters and context.is_sim.
+        literal = int(val) if isinstance(val, bool) else val
+        const_wire = f"{LOGIC.CONST_PREFIX}{literal}_{coord_str}"
         _add_wire(self.logic, const_wire, typ)
         return const_wire, typ
 
@@ -5211,7 +5222,7 @@ class FuncElaborator:
         Covers ast.Constant literals, ast.Name references into const_env/module_globals,
         and arbitrary arithmetic expressions (e.g. 1 << i where i is in const_env)."""
         if isinstance(expr, ast.Constant) and isinstance(expr.value, int):
-            return expr.value
+            return int(expr.value)
         if isinstance(expr, ast.Name):
             name = expr.id
             # A declared hardware local shadows both, same rule as _elab_name --
@@ -5565,7 +5576,9 @@ class FuncElaborator:
             callee_name = HW_FUNC_NAME(actual, attr_name)
             # Check if already pre-elaborated (top-level def from sub-file)
             callee_def = self.parser_state.FuncLogicLookupTable.get(callee_name)
-            if callee_def is None:
+            if callee_def is None or (
+                callee_def.ast_meta is None and self.context_analysis.fields(live_func)
+            ):
                 callee_def = self._elaborate_live_func(callee_name, live_func)
         elif isinstance(expr.func, ast.Name) and expr.func.id not in self.const_env:
             # Simple name call: abs_int32(a)
@@ -5592,6 +5605,8 @@ class FuncElaborator:
                 entity = getattr(
                     self.parser_state, "pypeline_entity_callables", {}
                 ).get(key)
+                if callable(bound) and self.context_analysis.fields(bound):
+                    return None
                 if entry is not None and (
                     bound is None or entity is None or entity is bound
                 ):
@@ -6683,6 +6698,21 @@ class FuncElaborator:
                 if canonical is not None
                 else self._top_level_func_key(func_for_source)
             )
+        context_fields = self.context_analysis.fields(func_for_source)
+        if context_fields:
+            self.parser_state.pypeline_context_fields_used.update(context_fields)
+            context_identity = (
+                self.context_values["clock"],
+                self.context_values["part"],
+                self.context_values["syn_tool"],
+                self.context_values["is_sim"],
+            )
+            context_digest = hashlib.sha256(
+                json.dumps(context_identity, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()[:10]
+            if not forced_key:
+                key = f"{key}_ctx_{context_digest}"
+            self.parser_state.pypeline_context_specializations[key] = context_identity
         if canonical is None and getattr(
             func_for_source, "_pypeline_generated_origin", False
         ):
@@ -6752,6 +6782,8 @@ class FuncElaborator:
                 f"name {key!r}. This is a compiler identity collision."
             )
         specialization = _specialization_identity(func_for_source, closure_ns)
+        if context_fields:
+            specialization = (specialization, context_identity)
         identities = self.parser_state.pypeline_specialization_identities
         prior_identity = identities.setdefault(key, specialization)
         if prior_identity != specialization:
@@ -6855,6 +6887,7 @@ class FuncElaborator:
                 ),
                 scope_globals={**func_own_globals, **closure_ns},
                 port_annotations=getattr(func_for_source, "__annotations__", {}),
+                context_values=self.context_values,
             )
             # The table key from the start, not the def name: global wires
             # record their users (used_in_funcs) under it while elaborating
@@ -7783,7 +7816,7 @@ class GlobalInstDecl:
     """One global instance declaration, Inst[f] (this class) or Fifo[T]
     (GlobalFifoDecl), in ParserState.pypeline_global_insts[key]. Found by
     _discover_global_wires; an Inst's MAIN is registered by PARSE_FILE Step
-    7.1 (_register_global_inst_mains), and _check_global_insts checks the
+    6.1 (_register_global_inst_mains), and _check_global_insts checks the
     functions using its wire."""
 
     joins_clocks = True  # clock inference passes through its wire
@@ -7851,7 +7884,7 @@ class GlobalInstDecl:
         """Check the functions using its wire, `users` ({func: ({path: loc}
         written, {path: loc} read)}): none drives a leaf the instance drives,
         and all of them, with its MAIN, run on one clock. Returns None: the
-        MAIN was registered at Step 7.1 and clock inference gave it its
+        MAIN was registered at Step 6.1 and clock inference gave it its
         users' clock through the wire."""
         _module, ports, bindings = hardware
         driven = _global_inst_driven_paths(ports, bindings)
@@ -7895,7 +7928,7 @@ class GlobalInstDecl:
 
     def realize(self, parser_state, hardware, ends):
         """The LateMains holding its hardware, added after clock assignment:
-        none, an Inst[f]'s MAIN being registered at Step 7.1."""
+        none, an Inst[f]'s MAIN being registered at Step 6.1."""
         return []
 
 
@@ -8071,7 +8104,11 @@ class GlobalFifoDecl(GlobalInstDecl):
         parser_state.global_vars[crossing] = var_info
         for stub, name in ((parts.write_stub, w_stub), (parts.read_stub, r_stub)):
             logic = _elaborate_main(
-                parser_state, stub, name, f"{self.describe()}: its crossing function"
+                parser_state,
+                stub,
+                name,
+                f"{self.describe()}: its crossing function",
+                _context_values(parser_state),
             )
             logic.is_clock_crossing = True
             # Never sliced or synthesized alone: the clk_cross entity is its hardware
@@ -8183,7 +8220,7 @@ def _discover_global_wires(tree, module_globals, parser_state, name_prefix=None)
     Fifo[T] one that must have one, its hardware; each also goes into
     parser_state.pypeline_global_insts (a GlobalInstDecl / GlobalFifoDecl).
     Only declarations are recorded here: ELABORATE_LIVE_ROOTS runs this too,
-    and must not register MAINs (PARSE_FILE Step 7.1 registers Inst MAINs).
+    and must not register MAINs (PARSE_FILE Step 6.1 registers Inst MAINs).
 
     name_prefix: if given, registers wires as "{name_prefix}_{bare_name}" to allow
     multiple imported design files to share the same parser_state without collisions.
@@ -8562,7 +8599,22 @@ def _build_inst_lookup(parser_state, mains=None):
         _walk_instances(main_name, main_logic, parser_state)
 
 
-def _elaborate_main(parser_state, fn, name, owner):
+def _context_values(parser_state, clock=None, main_name=None):
+    """The Python values bound to one hardware body's elaboration context."""
+    part, syn_tool = parser_state.pypeline_context_target
+    if clock is None and main_name is not None:
+        clock = parser_state.pypeline_context_main_clocks.get(main_name)
+    if isinstance(clock, _Clock):
+        clock = clock.identity
+    return {
+        "clock": clock,
+        "part": part,
+        "syn_tool": syn_tool,
+        "is_sim": parser_state.pypeline_context_is_sim,
+    }
+
+
+def _elaborate_main(parser_state, fn, name, owner, context_values):
     """Elaborate the hw_func `fn` as the @MAIN entity `name`: its Logic is
     keyed `name`, whatever key its function would otherwise get (a factory
     closure's canonical name, a top-level def's own name). For every MAIN
@@ -8572,7 +8624,10 @@ def _elaborate_main(parser_state, fn, name, owner):
     names the back end looks them up by (GlobalFifoDecl._realize_async).
 
     `owner` names the MAIN in the error for a name some other function
-    already has, compared ignoring case as VHDL does."""
+    already has, compared ignoring case as VHDL does. `context_values` are
+    the context its body is elaborated with: each caller knows the clock,
+    and a late MAIN or crossing function is a plain function, not a
+    registered @MAIN."""
     clash = [
         f for f in parser_state.FuncLogicLookupTable if f.lower() == name.lower()
     ]
@@ -8584,7 +8639,11 @@ def _elaborate_main(parser_state, fn, name, owner):
     source = inspect.unwrap(fn)
     dummy = ast.parse(f"def {name}(): pass").body[0]
     elab = FuncElaborator(
-        dummy, parser_state, inspect.getsourcefile(source), source.__globals__
+        dummy,
+        parser_state,
+        inspect.getsourcefile(source),
+        source.__globals__,
+        context_values=context_values,
     )
     logic = elab._elaborate_live_func(name, fn, key=name)
     assert logic.func_name == name, (logic.func_name, name)
@@ -8637,7 +8696,13 @@ def _elaborate_registered_mains(parser_state, elaborated_ids, files_to_elaborate
                     f"module at module level in a design file."
                 )
         print(f"  elaborating func: {info.name}")
-        _elaborate_main(parser_state, fn, info.name, f"The @MAIN made at {info.origin}")
+        _elaborate_main(
+            parser_state,
+            fn,
+            info.name,
+            f"The @MAIN made at {info.origin}",
+            _context_values(parser_state, info.clock, main_name=info.name),
+        )
         _set_main_clock(parser_state, info.name, _clock_identity(info.clock))
 
 
@@ -8670,7 +8735,13 @@ def _add_late_mains(parser_state, late_mains):
     before = set(table)
     new_mains = []
     for late in late_mains:
-        _elaborate_main(parser_state, late.fn, late.name, late.owner)
+        _elaborate_main(
+            parser_state,
+            late.fn,
+            late.name,
+            late.owner,
+            _context_values(parser_state, late.clock),
+        )
         _set_main_clock(parser_state, late.name, late.clock)
         parser_state.func_no_added_latency[late.name] = late.reason
         new_mains.append(late.name)
@@ -8803,7 +8874,7 @@ def _global_inst_input_paths(ports, bindings):
 
 
 def _register_global_inst_mains(parser_state):
-    """PARSE_FILE Step 7.1: register each Inst[f] declaration's MAIN as a
+    """PARSE_FILE Step 6.1: register each Inst[f] declaration's MAIN as a
     made @MAIN named <key>_INST, made at the declaration's line, so Step 7.2
     elaborates it like any other: a bare MAIN that clock inference reaches
     through the wire it shares with its users. It takes no added latency
@@ -10559,6 +10630,9 @@ def ELABORATE_LIVE_ROOTS(roots):
 
     Roots may be closures and need not be MAINs. Only reachable functions are
     elaborated; module discovery supplies types/global declarations and naming.
+    Each root is elaborated with the context native simulation runs it with
+    (pypeline.NATIVE_SIM_CONTEXT_VALUES), so the aligned graph takes the same
+    context branches as the simulated bodies.
     """
     saved = _push_default_operator_lowerings()
     try:
@@ -10576,6 +10650,13 @@ def _elaborate_live_roots(roots):
     first = inspect.unwrap(roots[0])
     parser_state = _new_parser_state(first.__globals__)
     parser_state.pypeline_live_sim = True
+    # Native simulation's target: each root's context values come from
+    # NATIVE_SIM_CONTEXT_VALUES, as sim_call and run_sim bind them
+    parser_state.pypeline_context_target = _pypeline_mod.RESOLVED_CONTEXT_TARGET()
+    parser_state.pypeline_context_is_sim = True
+    parser_state.pypeline_context_analysis = _pypeline_mod.ContextAnalysis(
+        parser_state.pypeline_context_target, True
+    )
     files = []
     seen_files = set()
     for root in roots:
@@ -10621,7 +10702,13 @@ def _elaborate_live_roots(roots):
         if id(root) in registered:
             # A @MAIN: its build entity and timing are keyed by its MAIN name
             name = root._pypeline_main.name
-            logic = _elaborate_main(parser_state, root, name, f"@MAIN '{name}'")
+            logic = _elaborate_main(
+                parser_state,
+                root,
+                name,
+                f"@MAIN '{name}'",
+                _pypeline_mod.NATIVE_SIM_CONTEXT_VALUES(root),
+            )
             # A global instance's or FIFO's MAIN takes no added latency, as
             # in a build, so no pipeline_latency model aligns around it
             kind = getattr(root, "_pypeline_global_inst", None)
@@ -10630,7 +10717,13 @@ def _elaborate_live_roots(roots):
         else:
             source = inspect.unwrap(root)
             filename = os.path.abspath(inspect.getsourcefile(source))
-            elab = FuncElaborator(dummy, parser_state, filename, source.__globals__)
+            elab = FuncElaborator(
+                dummy,
+                parser_state,
+                filename,
+                source.__globals__,
+                context_values=_pypeline_mod.NATIVE_SIM_CONTEXT_VALUES(root),
+            )
             logic = elab._elaborate_live_func(root.__name__, root)
         parser_state.main_mhz[logic.func_name] = None
         parser_state.main_syn_mhz[logic.func_name] = None
@@ -10791,6 +10884,24 @@ def _PARSE_FILE_ONCE(py_file, resolved_part=None):
     if pypeline._syn_tool_registry is not None:
         parser_state.syn_tool_name = pypeline._syn_tool_registry
 
+    # Resolve the context visible to hardware bodies after the design has had a
+    # chance to register its own PART/SYN_TOOL declarations. Target selection
+    # deliberately avoids checking tool installations or starting synthesis.
+    import SYN
+
+    context_options = pypeline.CONTEXT_BUILD_OPTIONS()
+    parser_state.pypeline_context_target = SYN.RESOLVE_CONTEXT_TARGET(
+        cli_part=context_options["part"],
+        cli_tool=context_options["syn_tool"],
+        src_part=parser_state.part,
+        src_tool=pypeline._syn_tool_registry,
+    )
+    parser_state.pypeline_context_is_sim = context_options["is_sim"]
+    analysis = pypeline.ContextAnalysis(
+        parser_state.pypeline_context_target, parser_state.pypeline_context_is_sim
+    )
+    parser_state.pypeline_context_analysis = analysis
+
     # ── Step 2: discover structs and enums from live module namespace ──
     _discover_structs_from_module(module, parser_state)
     _discover_enums_from_module(module, parser_state)
@@ -10918,7 +11029,9 @@ def _PARSE_FILE_ONCE(py_file, resolved_part=None):
                 f"name '{hw_name}', which conflicts with function "
                 f"'{existing_orig[1]}' (module {existing_orig[0]!r})"
             )
-        if hw_name not in parser_state.FuncLogicLookupTable:
+        live = _fg.get(node.name)
+        context_dependent = callable(live) and analysis.fields(live)
+        if not context_dependent and hw_name not in parser_state.FuncLogicLookupTable:
             stub = LOGIC.Logic()
             stub.func_name = hw_name
             parser_state.FuncLogicLookupTable[hw_name] = stub
@@ -10928,17 +11041,49 @@ def _PARSE_FILE_ONCE(py_file, resolved_part=None):
         # during Step 7 so the table is complete BEFORE any elaboration runs --
         # AUTO_FSM code generation happens mid-elaboration and needs to look up
         # units that may not have been elaborated yet.
-        _live = _fg.get(node.name)
-        if callable(_live):
-            parser_state.pypeline_entity_callables.setdefault(hw_name, _live)
-            _register_pipeline_latency(parser_state, hw_name, _live)
+        if callable(live) and not context_dependent:
+            parser_state.pypeline_entity_callables.setdefault(hw_name, live)
+            _register_pipeline_latency(parser_state, hw_name, live)
+
+    # ── Step 6.1: register each global instance's MAIN (Inst[f]) ──
+    # Here, not in _discover_global_wires, which ELABORATE_LIVE_ROOTS also runs,
+    # and before clock inference, which reads the registry: an Inst of a
+    # function reading context.clock gets its users' clock like a bare MAIN.
+    _register_global_inst_mains(parser_state)
+
+    try:
+        parser_state.pypeline_context_main_clocks = analysis.infer_main_clocks(
+            pypeline.HARDWARE_MAINS()
+        )
+    except pypeline.ContextAccessError as exc:
+        raise ElaborationError(str(exc)) from None
 
     # ── Step 7: elaborate all functions ──
     for node, file_path, fglobals, mod_prefix in all_func_defs:
         hw_name = HW_FUNC_NAME(mod_prefix, node.name)
+        live_func = fglobals.get(node.name)
+        fields = analysis.fields(live_func)
+        if fields and id(live_func) not in main_func_ids:
+            print(f"  deferring context-dependent func: {hw_name}")
+            continue
+        parser_state.pypeline_context_fields_used.update(fields)
         print(f"  elaborating func: {hw_name}")
+        body_context = (
+            _context_values(
+                parser_state,
+                live_func._pypeline_main.clock,
+                main_name=hw_name,
+            )
+            if id(live_func) in main_func_ids
+            else None
+        )
         elab = FuncElaborator(
-            node, parser_state, file_path, fglobals, module_prefix=mod_prefix
+            node,
+            parser_state,
+            file_path,
+            fglobals,
+            module_prefix=mod_prefix,
+            context_values=body_context,
         )
         logic = elab.elaborate()
         parser_state.FuncLogicLookupTable[hw_name] = logic
@@ -10950,10 +11095,6 @@ def _PARSE_FILE_ONCE(py_file, resolved_part=None):
                 hw_name,
                 _clock_identity(fglobals[node.name]._pypeline_main.clock),
             )
-
-    # ── Step 7.1: register each global instance's MAIN (Inst[f]) ──
-    # Here, not in _discover_global_wires, which ELABORATE_LIVE_ROOTS also runs
-    _register_global_inst_mains(parser_state)
 
     # ── Step 7.2: every other registered @MAIN, under its MAIN name ──
     # Running the design registered it, so native sim runs it: one made by a
@@ -11004,6 +11145,14 @@ def _PARSE_FILE_ONCE(py_file, resolved_part=None):
     # ── Give every MAIN its clock: named, inferred through plain wires, or the
     # default clock (_assign_clocks) ──
     _assign_clocks(parser_state)
+    for name, inferred in parser_state.pypeline_context_main_clocks.items():
+        actual = _main_clock(parser_state, name)
+        if actual != inferred:
+            raise ElaborationError(
+                f"Bare @MAIN '{name}' used context.clock {inferred}, but its "
+                f"elaborated wires select {actual}. Give it a clock explicitly "
+                "with @MAIN(clk)."
+            )
 
     # ── Global instances: check their users, add each FIFO's MAINs ──
     _check_global_insts(parser_state)

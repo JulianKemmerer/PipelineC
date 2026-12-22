@@ -11,6 +11,7 @@ from pypeline import (
     AUTO_PIPELINE,
     MAIN,
     Reg,
+    context,
     hw_func,
     param,
     sim_assert,
@@ -52,6 +53,7 @@ _sim_only_runs = []  # one entry per cycle the simulation-only @MAIN ran
 @MAIN
 @sim_output
 def built_hardware_tb_log():
+    assert context.is_sim, "testbench inherited the hardware build mode"
     if not _sim_only_runs:
         print("built_hardware_tb: simulation-only MAIN ran")
     _sim_only_runs.append(1)

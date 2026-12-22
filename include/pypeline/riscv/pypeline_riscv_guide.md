@@ -785,7 +785,7 @@ that reset and `reset_registers="all"`. Pass the core's `completed` and `retired
 The report counts active cycles and retired instructions, folds each completed
 instruction's PC into a signature, and holds the result at the first halt. It samples
 all inputs together, prints the halt-cycle values one cycle after the halt, and exposes
-the held result two cycles after the halt. Two displays show the record. [`make_report_uart(clks_per_bit, repeat_cycles)`](../cpu/run_report.py)
+the held result two cycles after the halt. Two displays show the record. [`make_report_uart(repeat_cycles=...)`](../cpu/run_report.py)
 builds a function whose return bit drives a UART TX pin, and
 [`report_vga(results)`](../cpu/run_report.py) returns 640x480 VGA pins
 that show it as hex digits, instantiated in a `@MAIN` on the 25 MHz pixel clock.
@@ -898,7 +898,7 @@ names must be unique C identifiers.
 Call [`add_console(mm)`](../cpu/console.py) before building the memory map.
 It adds the `uart_tx` write handshake and the `uart_rx` read handshake for
 bytes, and registers the console's C library. Build the hardware with
-`make_console(clks_per_bit=2, tx_depth=16, rx_depth=16, line_chars=80)`. The
+`make_console(baud=115200, tx_depth=16, rx_depth=16, line_chars=80)`. The
 returned hardware function connects each handshake to a FIFO and a
 [UART MAC](../uart/uart_mac.py). Its `uart_tx_if` argument takes the TX
 forward stream and returns ready in the matching result field. Its
@@ -909,23 +909,23 @@ Each handshake register can hold one additional byte.
 
 The example's [`console_device.py`](../../../examples/pypeline/riscv/console/hardware/console_device.py)
 uses one `Wire[stream_if_t]` for TX and one for RX between the memory map
-and the console device. Each top configures the device with
-`make_console_device(clks_per_bit)` and instantiates it in its own module-level
-`console_main`, decorated with `@MAIN` and running on the CPU's clock and
-reset. Each top's console pin file connects `uart_txd` and `uart_rxd` to its
-pins; the pico-ice top's run report shares TX, so that top connects them itself. Set
-`-D UART_CLKS_PER_BIT=...` on the simulation top to choose the bit period.
-It defaults to the MAC's minimum of 2. The board tops compute their
-divisors with `uart_clks_per_bit(clock_mhz, baud=115200)`. RX waits for a high
-sample after synchronization. The shared top can therefore simulate with
+and the console device. It builds the device once and owns one bare `@MAIN`;
+the MAIN inherits its clock from the handshake wires shared with the CPU.
+Each top's console pin file connects `uart_txd` and `uart_rxd` to its pins;
+the pico-ice top's run report shares TX, so that top connects them itself. The
+UART MAC derives its divisor from `context.clock.mhz` and the 115200 baud
+default. Set `-D UART_CLKS_PER_BIT=...` on the console device to override that
+divisor for a specific frame length. RX waits for a high sample after
+synchronization. The shared top can therefore simulate with
 its receive pin undriven, which reads as zero natively and `'U'` in GHDL.
 
 The native simulation console collects bytes when the TX FIFO accepts them.
 A newline prints the current line, a carriage return is skipped, and a
 full line prints before the next byte is appended. The output callback and
 its line buffer are outside the generated hardware. GHDL runs the serial
-transmitter at the selected baud divisor, and the pin-level tests check the
-bytes it sends.
+transmitter at the selected baud divisor. The CPU example can finish on
+`TOHOST` while bytes are still queued or on the wire. The pin-level console
+tests wait for the complete serial message and check the bytes it sends.
 
 C firmware includes [`console.h`](../cpu/console.h) for the nonblocking
 `try_write_uart` and `try_read_uart` helpers, the blocking `putchar`,
@@ -1199,12 +1199,6 @@ These extensions are not built yet.
   sharply; limiting ABC's gate list to AND, OR, XOR and MUX avoids gates that Pypeline
   must build from two operators (NAND, NOR, XNOR, ANDNOT, ORNOT). Judge fine-grained
   gate netlists with the sweep, not `--coarse`.
-- **A device that reads its clock rate** (needs a compiler feature): each top computes the
-  console's bit period from its own clock and passes it to `make_console_device`, because
-  a device module can't read the clock its hardware will run on when it is built. If
-  elaboration could tell a module its instance's clock rate, the console device could
-  compute its bit period from a baud rate, and own its instance and MAIN, so a top would
-  import the console in one line.
 - **Single-cycle implementation review:** review the instruction encodings, decoder and
   execute selectors as idiomatic Pypeline. Compare alternative byte-lane steering for
   stores and sign extension for loads, preserving alignment faults, exact window bounds

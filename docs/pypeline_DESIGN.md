@@ -50,6 +50,7 @@ one paragraph per change.
 ## Table of Contents
 
 - [Overview](#overview)
+- [Elaboration Context](#elaboration-context)
 - [C Type System](#c-type-system)
   - [`_CTypeMeta` Metaclass](#_ctypemeta-metaclass)
   - [Type Factories](#type-factories)
@@ -179,6 +180,42 @@ from pypeline import (
 
 Hardware design files import user-facing names (`uint32_t`, `Reg`, `@struct`, etc.).
 The simulation layer uses `SimVal`, `_sim_cast`, and the operator registries at runtime.
+
+## Elaboration Context
+
+`context` is the public, read-only view of the values for the hardware body currently
+being elaborated or simulated. `_ElaborationContext` exposes `clock.mhz`, `clock.name`,
+`part`, `syn_tool` and `is_sim`; `_ContextClock` contains the clock identity only. The
+singleton has no stored design state. `BIND_CONTEXT` installs a fresh values mapping
+in `_context_binding` for one call and resets the `ContextVar` token in `finally`, so nested
+hardware calls inherit their caller's context and exception paths cannot leak it.
+
+`pipelinec` installs its CLI part, backend and simulation mode with
+`SET_CONTEXT_BUILD_OPTIONS` before it imports a Pypeline design. After the design has run
+its module-level `PART()` and `SYN_TOOL()` declarations, `SYN.RESOLVE_CONTEXT_TARGET`
+reconciles those declarations with the CLI and selects names without checking tool
+installations or synthesizing. `PY_TO_LOGIC` stores that target in `ParserState` and passes
+the clock and target values into each `FuncElaborator`. Standalone native simulation
+installs the same target selection and `is_sim=True` before importing the design.
+
+`ContextAnalysis` caches each function's context fields and independent wire references
+for one design import. It follows statically named helpers and simple aliases without
+calling the helpers or invoking property getters. The compiler and native simulator use
+its `infer_main_clocks` method. The compiler also uses the fields for specialization
+and build records. Context-reading functions skip the ordinary context-free stub in
+`FuncLogicLookupTable`. The compiler elaborates each live call with its caller's values
+and includes a digest of that context in the key.
+MAIN roots keep their declared names. The selected `if` / conditional-expression branch
+is scanned when its condition is a Python constant, so `make_uart_tx_mac(2)` does not
+become clock-dependent merely because the default-baud branch reads `context.clock`.
+
+A bare MAIN that reads `context.clock` gets a pre-elaboration clock inference pass. It
+builds a graph from plain-wire references, explicit MAIN clocks and clock-marked wires;
+ASYNC wires and non-joining instances do not join that graph. The build rejects a reader
+with no independent source or with more than one clock. A conditional branch selected by
+the unread clock, even through a helper or a local, cannot supply that clock. This pass
+supplies the context clock. The compiler's normal `_assign_clocks` pass still owns clock
+assignment and crossing validation.
 
 ---
 
@@ -1275,7 +1312,7 @@ FIFO"), `main_suffix` (`_INST` / `_FIFO`), `stem` (the generated MAIN's local na
   prefix, the VHDL-safe bare name and the kind's suffix, as `PY_TO_LOGIC`'s wire key plus
   the suffix. Native sim names the MAINs it registers with it.
 - **Registration.** An `Inst`'s MAIN is a made `@MAIN` (`_register_main`, never
-  `MAIN()`, so its name skips the user-name check): `PY_TO_LOGIC`'s PARSE_FILE Step 7.1
+  `MAIN()`, so its name skips the user-name check): `PY_TO_LOGIC`'s PARSE_FILE Step 6.1
   and `pypeline_sim.run_sim` register it
   ([`PY_TO_LOGIC_DESIGN.md`](PY_TO_LOGIC_DESIGN.md#global-instances-instf-fifot),
   [`pypeline_sim_DESIGN.md`](pypeline_sim_DESIGN.md#the-mains-that-run-global-instances-root-frames-refusals)).

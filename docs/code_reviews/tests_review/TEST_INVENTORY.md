@@ -3562,6 +3562,9 @@ Added:
 - `compound_target_type_known_issue` (`known_issues`)
 - `conditional_feedback_known_issue` (`known_issues`; issue #146's Pypeline `Feedback` form)
 - `conditional_global_decl_test` (`elab_introspect`)
+- `context_elab_test` (`elab_introspect`)
+- `context_sim_pins_build_test` (`build_report_device_models`)
+- `context_sim_test_comb` (`native_vs_vhdl_sim`)
 - `efinity_retiming_timing_top_known_issue` (`known_issues`; `efinity`; issue #447)
 - `example_riscv_compute_tb_sim` (`native_sim`; the example's standalone compute device testbench, without a CPU or firmware)
 - `example_riscv_top_blinky_comb` (`native_vs_vhdl_sim`; the example's blinky trace for a fixed 160 cycles)
@@ -3573,6 +3576,7 @@ Added:
 - `global_wire_unshared_readback_test_comb` (`native_vs_vhdl_sim`)
 - `handshake_syntax_error_test` (`elab_introspect`)
 - `handshake_syntax_test` (`native_sim`, `elab`, `native_vs_vhdl_sim`)
+- `helper_in_expression_<form>_known_issue` (`known_issues`; issue #458, forms `typed_add`, `cast`, `typed_local`, `return` and `hw_func_arg`)
 - `hw_func_default_arg` (`elab`)
 - `hw_func_default_arg_error_test` (`elab_introspect`)
 - `ice40_wide_operator_ports_known_issue` (`known_issues`; `open_tools`; issue #446)
@@ -3593,6 +3597,7 @@ Added:
 - `module_prefix_build_test` (`build_report_device_models`)
 - `module_prefix_unit_test` (`unit`)
 - `module_value_bound_wire_test_comb` (`native_vs_vhdl_sim`)
+- `native_sim_output_dir_known_issue` (`known_issues`; issue #459)
 - `native_struct_replace_cast_test` (`native_sim`)
 - `native_untyped_array_store_known_issue` (`known_issues`; #438)
 - `pipelined_unit_synth_top` (`synth_device_models`)
@@ -3659,6 +3664,7 @@ Added:
 
 Fixed and promoted out of `known_issues`:
 
+- `bool_constant_known_issue` (added after the snapshot, #412), now `native_vs_vhdl_sim:bool_constant_test_comb` in `inst/bool_constant_test.py`, with literal and evaluated operands and register initializers
 - `canonical_callable_struct_known_issue` (added after the snapshot; #437), now `elab:canonical_callable_struct`, whose design also elaborates an `@interface` form
 - `factory_module_closure_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `unit:factory_module_closure_test`
 - `global_wire_bit_select_<form>_known_issue` (four registrations, added after the snapshot; forms `imported_bit`, `imported_slice`, `imported_store` and `top_first_read`), now the one `native_vs_vhdl_sim:global_wire_bit_select_test_comb` (their design was renamed to `inst/global_wire_bit_select_test.py` and runs every form in one build)
@@ -3691,12 +3697,14 @@ Moved to another category:
 Gained cases:
 
 - `auto_pipeline_ram_test`: the memory contract with interleaved ports `("r", "w", "r")`, whose two readers share one array argument
+- `built_hardware_current_test` checks simulation-mode changes with and without a hardware read of `context.is_sim`
+- `built_hardware_sim_test` checks the recorded target and separate hardware and testbench simulation modes in its sky130 replay
 - `cocotb_verdict_test`: a `sim_assert` failing on the `sim_finish()` cycle
 - `device_models_sta_test`: the abc script (`-fast` or plain) selecting model versions and recipe
 - `diagram_render_test`: its feedback-data case draws the wire `diagram_test`'s second new case adds
 - `diagram_test`: two cases, the second a wire of an interface nesting an interface, whose forward data is not feedback
 - `doc_links_test`: a complete `## Table of Contents` in every Markdown file of 400 or more lines, not only the design docs
-- `double_parse_file_test`: three (a factory that holds a module, a factory's struct and interface specialized on closures, and RAM role names that change spelling in VHDL)
+- `double_parse_file_test`: four (a factory that holds a module, a factory's struct and interface specialized on closures, RAM role names that change spelling in VHDL, and stable context specializations)
 - `example_riscv_compute_tb_sim`: the byte-swap device and firmware operand values
 - `factory_closure_naming_test`: two (struct keys for callable and object factory arguments that differ, and for closures that match)
 - `global_inst_api_unit_test`: an interface port whose halves come from two `make_stream_interface` calls with one payload

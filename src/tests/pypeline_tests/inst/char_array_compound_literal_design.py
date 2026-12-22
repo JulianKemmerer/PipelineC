@@ -2,7 +2,7 @@
 """Reproduce the elaboration error for a string literal in a compound value.
 
 _elab_compound_init elaborates each leaf without its target type, so a string
-literal reaches _elab_constant and raises "Unsupported constant value". The
+literal reaches _elab_expr and raises "Unsupported constant value". The
 same function handles annotated initializers, whole assignments and returns.
 FORM=struct puts the literal in a struct constructor in an initializer.
 FORM=grid assigns a list of strings to a declared character grid. Native

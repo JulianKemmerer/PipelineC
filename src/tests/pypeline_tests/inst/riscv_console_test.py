@@ -11,6 +11,7 @@ from pypeline import (
     Wire,
     array_to_uint_le,
     hw_func,
+    make_clock,
     param,
     sim_assert,
     sim_finish,
@@ -35,7 +36,11 @@ table = TABLES[CORE_CONFIG]
 cycles_per_instruction = (
     1 if CORE_STYLE == "single_cycle" else table.cycles_per_instruction
 )
-# Exercise the shortest bit period in both simulators.
+# A deliberately slow physical clock keeps 115200-baud frames short in both
+# simulators while the console still derives its divisor from the domain.
+CLK_MHZ = param("CLK_MHZ", 0.2304)
+clk = make_clock(CLK_MHZ)
+# The checker and stimulus model the same two-clock UART frames.
 CLKS_PER_BIT = 2
 # Use the example's smaller CPU window with enough DMEM for constants and stack.
 layout = AddressMap(dmem_size=128)
@@ -68,7 +73,7 @@ mm = MemoryMap(layout=layout)
 mm.add("tohost", mailbox, base=layout.tohost, size=8)
 add_console(mm)
 mem_map = mm.build()
-console = make_console(clks_per_bit=CLKS_PER_BIT)
+console = make_console()
 software = (
     Path(__file__).resolve().parents[4] / "examples/pypeline/riscv/console/software"
 )
@@ -98,7 +103,7 @@ uart_txd: Wire[uint1_t]
 firmware_exit: Wire[uint32_t]
 
 
-@MAIN
+@MAIN(clk)
 def console_main():
     rx: uint1_t = 1
     if PROGRAM == "echo":

@@ -38,6 +38,37 @@ def SET_SIM_TOOL(cmd_line_args, source_file=None):
         SIM_TOOL = pypeline_sim
 
 
+def SIMULATION_CONTEXT(args):
+    """The comparison runner builds simulation HDL before running either simulator."""
+    return args.sim or (
+        not args.pins and os.environ.get("PYPELINEC_INTERNAL_SIM_CONTEXT") == "1"
+    )
+
+
+def SIMULATION_FIRST_PHASE_ARGS(argv, out_dir):
+    """CLI arguments for the simulation phase of a ``--sim --pins`` build:
+    argv without its pin file and output directory, writing to out_dir.
+    argparse accepted argv, so an option token that is a prefix of --pins or
+    --out_dir (an abbreviation such as --pin) is that option; a --pin left in
+    would make the simulation phase start another simulation phase."""
+
+    def is_option(token, name):
+        flag = token.split("=", 1)[0]
+        return flag.startswith("--") and len(flag) > 2 and name.startswith(flag)
+
+    filtered = []
+    skip_value = False
+    for token in argv:
+        if skip_value:
+            skip_value = False
+            continue
+        if is_option(token, "--pins") or is_option(token, "--out_dir"):
+            skip_value = "=" not in token
+            continue
+        filtered.append(token)
+    return filtered + ["--out_dir", out_dir]
+
+
 def NATIVE_SIM_SKIPS_BUILD(args) -> bool:
     """True when a comb-only native (.py) Pypeline simulation run can go straight
     against the design's Python source -- no VHDL elaboration or synthesis needed.
@@ -204,6 +235,24 @@ def NATIVE_SIM_HARDWARE(parser_state, multimain_timing_params):
         auto_fsm_schedules=pypeline.AUTO_FSM_SCHEDULE_CACHE() or None,
         pipeline_timing=pipeline_timing,
         auto_multi_cycle_latencies=auto_multi_cycle_latencies,
+        context={
+            "part": parser_state.pypeline_context_target[0],
+            "syn_tool": parser_state.pypeline_context_target[1],
+            "is_sim": parser_state.pypeline_context_is_sim,
+            "fields_used": sorted(parser_state.pypeline_context_fields_used),
+            "main_values": {
+                name: {
+                    "clock": [
+                        parser_state.main_mhz.get(name),
+                        parser_state.main_clk_group.get(name),
+                    ],
+                    "part": parser_state.pypeline_context_target[0],
+                    "syn_tool": parser_state.pypeline_context_target[1],
+                    "is_sim": parser_state.pypeline_context_is_sim,
+                }
+                for name in sorted(parser_state.main_mhz)
+            },
+        },
     )
 
 
@@ -211,7 +260,7 @@ def NATIVE_SIM_HARDWARE(parser_state, multimain_timing_params):
 # needs from that build (WRITE_BUILT_HARDWARE); present only once it met timing
 BUILT_HARDWARE_FILE = "built_hardware.json"
 # Format of BUILT_HARDWARE_FILE; a record of another version is not used
-BUILT_HARDWARE_VERSION = 2
+BUILT_HARDWARE_VERSION = 3
 # Command-line settings that never change what a build produces (where it runs,
 # how many jobs, where caches live, debug output, simulation-only options); every
 # other setting, including any new one, is one of the BUILD_INPUTS
@@ -280,13 +329,17 @@ def BUILD_INPUTS(args, src_file):
     environment = {
         name: value
         for name, value in os.environ.items()
-        if name.startswith(_BUILD_ENVIRONMENT_PREFIXES)
-        or name in _BUILD_ENVIRONMENT_NAMES
+        if name != "PYPELINEC_INTERNAL_SIM_CONTEXT"
+        and (
+            name.startswith(_BUILD_ENVIRONMENT_PREFIXES)
+            or name in _BUILD_ENVIRONMENT_NAMES
+        )
     }
     inputs = dict(
         compiler=SYN.COMPILER_SOURCE_HASH(),
         top=os.path.abspath(src_file),
         settings=settings,
+        context={"is_sim": SIMULATION_CONTEXT(args)},
         environment=environment,
     )
     return json.loads(json.dumps(inputs, sort_keys=True, default=str))
@@ -313,6 +366,11 @@ def _BUILD_INPUTS_DIFFERENCE(record, build_inputs):
     changed = _changed_sources(record["sources"])
     if changed:
         return changed[0]
+    fields_used = set((record.get("context") or {}).get("fields_used", ()))
+    if "is_sim" in fields_used and (record.get("context") or {}).get("is_sim") != (
+        build_inputs.get("context") or {}
+    ).get("is_sim"):
+        return "context.is_sim"
     return None
 
 
@@ -387,6 +445,7 @@ def WRITE_BUILT_HARDWARE(parser_state, multimain_timing_params, src_file, build_
             for key, plan in sorted(hardware["auto_pipeline_ram_plans"].items())
         },
         pipeline_timing=hardware["pipeline_timing"],
+        context=hardware["context"],
         # Which rate a MAIN's goal is (AUTO.GOAL_OF_MAIN): a clock's mhz, or on
         # a synthesis-only tool its syn_mhz. Results of a key used at several
         # goals are recorded per goal (pypeline.GOAL_BINDING); a simulation
@@ -521,6 +580,9 @@ def SIMULATE_BUILT_HARDWARE(args, src_file, build_inputs) -> bool:
                 built_hardware_from=out_dir,
                 design_params=record["design_params"],
                 unbuilt_latency_reads=record.get("unbuilt_latency_reads"),
+                context=record.get("context"),
+                part=args.part,
+                syn_tool=args.syn_tool,
                 wave=args.wave,
                 wave_signals=args.wave_signals,
             )

@@ -36,6 +36,13 @@ At this snapshot, RAM plan installation uses `plans or {}`, while AP/FSM/MCP cac
 
 Generalize the existing Logic pipeline interpreter into a reference simulator to reduce duplicated language semantics. Keep the fast Python path if measured performance warrants it, using differential tests to maintain equivalence.
 
+Replay associates context with a MAIN by name (working tree based on `f5f07d17`).
+The same source can have different branches in the recorded hardware and the testbench.
+`ContextAnalysis.infer_main_clocks` therefore needs the same recorded mode and target
+that `BIND_MAIN_CONTEXT` will install. A future change to how MAINs are named or matched
+must keep both lookups in sync. `built_hardware_sim_test` uses a real sky130 record,
+and `context_elab_test` checks a bare MAIN and the bindings after replay.
+
 ## Validation
 
 Test two runs in one process, empty overrides after populated overrides, hook failures, convergence failure cleanup, factory-shared MAINs and queued mutable aggregates. Compare final-pass effects and simultaneous register updates against VHDL. The finish request belongs to the clock cycle. `_run_clock_cycle` tests it after all MAINs return, and the outermost `sim_call` owns the equivalent boundary for single-call simulation. [sim_finish_print_test.py](../../../src/tests/pypeline_tests/inst/sim_finish_print_test.py) checks that both the requesting helper and its caller reach their final-pass probes (working tree based on `8cc47663`).

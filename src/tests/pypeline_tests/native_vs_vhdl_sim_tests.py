@@ -43,6 +43,10 @@ from riscv.configurations import TABLES
 # selects the full-build pipelined compare (pypeline_sim_debug.py builds once
 # then runs native + VHDL concurrently, each in its own copy of the warm build).
 COMB_TEST_FILES = [
+    # Boolean literals, parameters, initializers and the simulation flag (#412).
+    ("bool_constant_test.py", INST_DIR, []),
+    # A Python helper called from hardware sees the active clock and sim mode.
+    ("context_sim_test.py", INST_DIR, []),
     # Match case probes and self-checks across native simulation and generated VHDL.
     ("match_test.py", INST_DIR, []),
     # == and != between an unsigned integer and an enum: the generated

@@ -12,7 +12,6 @@ from pypeline import *
 import board.pico_ice.rgb_led as led_pins
 import board.pico_ice.uart as uart_pins
 from cpu.run_report import make_report_uart, run_report
-from uart.uart_mac import uart_clks_per_bit
 
 # This example's modules, from the shared RISC-V example directory.
 RISCV_EXAMPLE_DIR = str(Path(__file__).resolve().parents[2] / "riscv")
@@ -55,11 +54,10 @@ if soc.table.exe_latency:
         "MOST_REGISTERS_COMB_EXE"
     )
 
-# The console and run report share the RP2040's UART bridge at 115200 baud.
-UART_DIVISOR = uart_clks_per_bit(12.0)
-uart_console = console.make_console_device(UART_DIVISOR)
 # Repeat the report line about once a second.
-report_tx = make_report_uart(clks_per_bit=UART_DIVISOR, repeat_cycles=12_000_000)
+report_tx = make_report_uart(
+    clks_per_bit=console.UART_CLKS_PER_BIT, repeat_cycles=12_000_000
+)
 
 # Power-on reset. The pin clock has no PLL lock to release it.
 rst: Wire[uint1_t] = make_reset()
@@ -76,12 +74,6 @@ def power_on_reset():
     rst = ~s1
     s1 = s0
     s0 = 1
-
-
-# The console's bit period depends on the top's clock.
-@MAIN(clk, reset_registers="all")
-def console_main():
-    uart_console()
 
 
 # The SoC and its run report. The report shares TX and takes over the RGB LED, so

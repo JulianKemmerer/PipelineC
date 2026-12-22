@@ -326,19 +326,19 @@ def INIT_PYTHON_VAL_TO_VHDL_INIT_STR(py_val, c_type, logic, parser_state):
     Mirrors INIT_C_AST_NODE_TO_VHDL_INIT_STR but takes Python values instead of C AST nodes.
     SimVal (from @struct construction) subclasses int, so the scalar branch handles it.
     """
+    # A Python bool is an int whose string spelling is not a numeric literal.
+    # Convert each leaf, including booleans inside arrays and records.
+    if isinstance(py_val, bool):
+        py_val = int(py_val)
     # Enum: its member's VHDL literal, found by value (an IntEnum member's
     # str() is "color_t.BLUE", which VHDL cannot name)
-    if (
-        isinstance(py_val, int)
-        and not isinstance(py_val, bool)
-        and LOGIC.C_TYPE_IS_ENUM(c_type, parser_state)
-    ):
+    if isinstance(py_val, int) and LOGIC.C_TYPE_IS_ENUM(c_type, parser_state):
         members = parser_state.enum_info_dict[c_type].id_to_int_val
         literal = next(m for m, v in members.items() if v == int(py_val))
         return CONST_VAL_STR_TO_VHDL(literal, c_type, parser_state)
 
     # Scalar integer — also covers SimVal (subclass of int) and negatives (str(-5)=="-5")
-    if isinstance(py_val, int) and not isinstance(py_val, bool):
+    if isinstance(py_val, int):
         return CONST_VAL_STR_TO_VHDL(str(py_val), c_type, parser_state)
 
     # Array: list or plain tuple of values
@@ -445,7 +445,7 @@ def STATE_REG_TO_VHDL_INIT_STR(wire, logic, parser_state):
         return WIRE_TO_VHDL_NULL_STR(wire, logic, parser_state)
 
     # Python value stored by Pypeline _declare_state_reg (int/list/tuple/dict/NamedTuple)
-    if isinstance(init, (int, list, tuple, dict)) and not isinstance(init, bool):
+    if isinstance(init, (int, list, tuple, dict)):
         return INIT_PYTHON_VAL_TO_VHDL_INIT_STR(init, c_type, logic, parser_state)
 
     # Raw VHDL init string?

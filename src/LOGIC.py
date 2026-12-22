@@ -3522,6 +3522,17 @@ class ParserState:
         self.part = None
         # Set by pypeline's SYN_TOOL(...) / --syn_tool; no C pragma yet.
         self.syn_tool_name = None
+        # Resolved read-only context values for Pypeline hardware elaboration.
+        self.pypeline_context_target = (None, "pyrtl")
+        # One static context analysis per design import, shared across its logic copies.
+        self.pypeline_context_analysis = None
+        self.pypeline_context_is_sim = False
+        # Context field values used to create each specialized Pypeline entity.
+        self.pypeline_context_specializations = {}
+        # Context properties read by functions included in this hardware graph.
+        self.pypeline_context_fields_used = set()
+        # Clock identities inferred before elaborating context.clock users.
+        self.pypeline_context_main_clocks = {}
         self.inst_array_dict = dict()
         self.async_wires = set()
         # Pypeline Inst[f] / Fifo[T] declarations: global wire name ->
@@ -3692,6 +3703,14 @@ class ParserState:
         rv.marked_onehot = set(self.marked_onehot)
         rv.part = self.part
         rv.syn_tool_name = self.syn_tool_name
+        rv.pypeline_context_target = self.pypeline_context_target
+        rv.pypeline_context_analysis = self.pypeline_context_analysis
+        rv.pypeline_context_is_sim = self.pypeline_context_is_sim
+        rv.pypeline_context_specializations = dict(
+            self.pypeline_context_specializations
+        )
+        rv.pypeline_context_fields_used = set(self.pypeline_context_fields_used)
+        rv.pypeline_context_main_clocks = dict(self.pypeline_context_main_clocks)
         rv.io_pairs = set(self.io_pairs)
         rv.inst_array_dict = dict(self.inst_array_dict)
         rv.async_wires = set(self.async_wires)

@@ -3,16 +3,16 @@
 
 from typing import NamedTuple
 
-from pypeline import MAIN, Input, make_reset, struct, uint1_t, uint8_t
+from pypeline import MAIN, Input, make_clock, make_reset, struct, uint1_t, uint8_t
 from stream import make_stream_interface
-from uart.uart_mac import make_uart_rx_mac, make_uart_tx_mac, uart_clks_per_bit
+from uart.uart_mac import make_uart_rx_mac, make_uart_tx_mac
 
-# Use a 100 MHz board clock and the default 115200 baud.
-CLKS_PER_BIT = uart_clks_per_bit(100)
+# Use a 100 MHz board clock and let both UART MACs select their divisor.
+clk = make_clock(100.0)
 # Expose the ordinary byte-stream ports through the synthesis wrapper's IO regs.
 stream_if_t = make_stream_interface(uint8_t)
-tx_mac = make_uart_tx_mac(CLKS_PER_BIT)
-rx_mac = make_uart_rx_mac(CLKS_PER_BIT)
+tx_mac = make_uart_tx_mac()
+rx_mac = make_uart_rx_mac()
 rst: Input[uint1_t] = make_reset()
 
 
@@ -24,7 +24,7 @@ class uart_ports_t(NamedTuple):
     overflow: uint1_t
 
 
-@MAIN(reset=rst, reset_registers="all")
+@MAIN(clk, reset=rst, reset_registers="all")
 def uart_synth_top(
     in_stream_if: stream_if_t.fwd_t, rx: uint1_t, out_stream_if: stream_if_t.fb_t
 ) -> uart_ports_t:

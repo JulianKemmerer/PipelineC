@@ -55,6 +55,15 @@ def get_tests() -> list:
             cmd=[INST_DIR / "hw_func_default_arg_error_test.py"],
         )
     )
+    # Context fields specialize a helper by clock and is_sim, and a bare MAIN
+    # gets one clock from independent wire connections or a clear ambiguity error.
+    tests.append(
+        Test(
+            name="context_elab_test",
+            category="elab_introspect",
+            cmd=[INST_DIR / "context_elab_test.py"],
+        )
+    )
     # Keyword spelling and parameter port collisions are diagnosed during binding.
     tests.append(
         Test(

@@ -63,7 +63,15 @@ def check_line_breaks(root):
 
 def check_shared_top_hello(root):
     top = ROOT / "examples/pypeline/riscv/top.py"
-    lines = console_lines(top, root / "hello", "-D", "PROGRAM=console/software/hello.c")
+    # The README's clock rate: two clocks per UART bit at 115200 baud
+    lines = console_lines(
+        top,
+        root / "hello",
+        "-D",
+        "PROGRAM=console/software/hello.c",
+        "-D",
+        "CLK_MHZ=0.2304",
+    )
     # The text examples/pypeline/riscv/console/software/hello.c prints.
     expected = ["Hello from Pypeline CPU!", "-2147483648 0 1234567890 DEADBEEF"]
     assert lines == expected, lines

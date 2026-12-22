@@ -16,7 +16,6 @@ from pypeline import *
 import board.pico_ice.rgb_led as led_pins
 import board.pico_ice.uart as uart_pins
 from cpu.run_report import make_report_uart, run_report
-from uart.uart_mac import uart_clks_per_bit
 
 # This example's modules, from the shared RISC-V example directory.
 RISCV_EXAMPLE_DIR = str(Path(__file__).resolve().parents[2] / "riscv")
@@ -39,13 +38,10 @@ RUN_REPORT = param(
     help="Show the run report on the UART and RGB LED",
 )
 
-# The RP2040's UART bridge runs at 115200 baud. The console and the run report use the
-# same bit period.
-UART_DIVISOR = uart_clks_per_bit(PLL_CLK_MHZ)
-uart_console = console.make_console_device(UART_DIVISOR)
 # The report's line, about once a second.
 report_tx = make_report_uart(
-    clks_per_bit=UART_DIVISOR, repeat_cycles=int(PLL_CLK_MHZ * 1e6)
+    clks_per_bit=console.UART_CLKS_PER_BIT,
+    repeat_cycles=int(PLL_CLK_MHZ * 1e6),
 )
 
 # PLL 'locked' signal: low until pll_clk is stable. It is not synchronous to
@@ -66,12 +62,6 @@ def lock_sync():
     rst = ~s1
     s1 = s0
     s0 = pll_locked
-
-
-# The console's bit period depends on the top's clock, so each top runs the console.
-@MAIN(pll_clk, reset_registers="all")
-def console_main():
-    uart_console()
 
 
 if not RUN_REPORT:

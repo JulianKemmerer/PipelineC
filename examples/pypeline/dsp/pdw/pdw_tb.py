@@ -1071,10 +1071,11 @@ TOTAL_CYCLES = PRE_ROLL + TOTAL_SAMPLES
 #
 # Populated by the @initial hook in section 7, not here at import time.
 # Reason: `_build_reg_sim_func`'s decoration-time introspection
-# (`_local_const_ns`, see docs/pypeline_sim_DESIGN.md) speculatively
-# `eval()`s any bare `x = f(...)` assignment found in a later @sim_output
-# function's body, to resolve local-variable references in Reg[T]/
-# Feedback[T] annotations. `check_packet()`'s `result = _pkt_sb.check(got_pkt)`
+# (`_sim_annotation_locals`, see docs/pypeline_sim_DESIGN.md) speculatively
+# `eval()`s a bare `x = f(...)` assignment found in a later @sim_output
+# function's body when a typed declaration after it reads `x`, to resolve
+# local-variable references in Reg[T]/Feedback[T] annotations and typed
+# locals. `check_packet()`'s `result = _pkt_sb.check(got_pkt)`
 # is a fully-resolvable plain Python expression (both `_pkt_sb` and
 # `got_pkt` are ordinary already-evaluable objects, no wire dependency) --
 # so if the scoreboard were already populated at decoration time, that

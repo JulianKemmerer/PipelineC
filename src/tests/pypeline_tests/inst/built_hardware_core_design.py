@@ -11,9 +11,11 @@ from pypeline import (
     MAIN,
     NamedTuple,
     Wire,
+    context,
     hw_func,
     int16_t,
     param,
+    sim_assert,
     struct,
     uint16_t,
     Input,
@@ -75,6 +77,14 @@ rst: Input[uint1_t] = make_reset()
 
 @MAIN(GOAL_MHZ, reset=rst, reset_registers="all")
 def body_main():
+    # Replay must use the hardware build's mode, clock and CLI target.
+    if (
+        context.is_sim
+        or context.clock.mhz != GOAL_MHZ
+        or context.syn_tool != "device_models"
+        or context.part != "sky130"
+    ):
+        sim_assert(False, "replay changed hardware context")
     body_out = BODY(body_in)
 
 

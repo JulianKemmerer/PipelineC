@@ -20,6 +20,7 @@ For the shared pypeline.py type system and `SimVal` foundations, see
 - [`_sim_cast(val, ctype)`](#_sim_castval-ctype)
 - [`@hw_func` / `_sim_type_wrap` — Per-Function Type Propagation](#hw_func--_sim_type_wrap--per-function-type-propagation)
   - [The Wrapper: an Instance Frame on Every Call](#the-wrapper-an-instance-frame-on-every-call)
+  - [Context-dependent simulation bodies](#context-dependent-simulation-bodies)
   - [Hardware Transparency](#hardware-transparency)
   - [Usage in Factory Functions](#usage-in-factory-functions)
 - [`_sim_active` Guard — Elaborator-Probing Protection](#_sim_active-guard--elaborator-probing-protection)
@@ -201,6 +202,32 @@ expensive (it allocates per-bytecode tuples), so it is off by default, and two c
 line share state ([#353](issues_inventory.md#issue-353)).
 The frame costs every hardware-function call a `sys._getframe` and a push and pop
 ([5. One Wrapper per Mode](#5-one-wrapper-per-mode)).
+
+### Context-dependent simulation bodies
+
+Ordinary reads of `pypeline.context` use the current binding when the body runs.
+If evaluating a local type, register initializer or helper requires context during
+decoration, `_build_reg_sim_func` propagates `ContextAccessError`. `_sim_type_wrap`
+then defers rewriting until a call under `BIND_CONTEXT` and caches each rewritten
+body by clock identity, part, backend and simulation mode. This keeps, for example,
+the register widths of two specializations separate. Reading context outside a
+bound hardware body raises `ContextAccessError`.
+
+`sim_call` binds an explicit MAIN's context when it is the outermost call, and binds
+simulation mode without a clock for a direct hardware-function call
+(`NATIVE_SIM_CONTEXT_VALUES`). It calls the function from one line either way: that line
+names a top-level call's instance frame
+([The Wrapper](#the-wrapper-an-instance-frame-on-every-call)), so a call under an outer
+binding and one without reach the same state. The pipeline alignment of
+[Fixed User Pipelines](#fixed-user-pipelines) elaborates its roots with these same values,
+so its graph takes the same `context` branches as the bodies it aligns. The multi-MAIN
+runner infers clocks for bare context-reading MAINs from independent plain-wire
+connections, using the same single-clock and circular/ambiguous rules as elaboration.
+Native replay of built hardware loads each MAIN's recorded context, while newly imported
+testbench MAINs use the current simulation context. On return or exception,
+`_simulation_context` restores build options, inferred clocks and replay bindings. See
+[`context` in the user guide](pypeline_guide.md#elaboration-context-clock-and-target-information)
+and [built-hardware replay](SIM_DESIGN.md#simulating-built-hardware).
 
 ### Hardware Transparency
 
@@ -975,13 +1002,14 @@ function body and compiles it via `exec`. Returns `(transformed_fn_or_None, has_
    is a per-call local, not a module global or closure variable, so a bare `eval(..., _eval_ns)`
    raises `NameError` and the register would be silently skipped (`has_state` would come back
    `False`, leaving the same `UnboundLocalError` Rule 3 above fixes for bare
-   locals — but for the register itself). The walk accumulates a `_local_const_ns` dict in
-   parallel: for every plain `Assign` to a single `Name` target encountered before the current
-   statement, it tries to eval the RHS against `{**_eval_ns, **_local_const_ns}` and stores the
-   result on success (silently skipped on failure — most RHS expressions reference hardware
-   wires and can't evaluate as plain Python, same as the elaborator's `const_env`/
-   `_try_eval_const` in `PY_TO_LOGIC.py`). Each `AnnAssign` annotation is then evaluated
-   against the merged `{**_eval_ns, **_local_const_ns}` namespace instead of `_eval_ns` alone.
+   locals — but for the register itself). `_sim_annotation_locals` identifies the assignments
+   needed by local annotations and initializers and evaluates them in source order.
+   Step 5's `_TypedAnnAssignRewriter` and this step use the same snapshot of locals at
+   each annotation. This lets the cast on a later write use the register's actual width.
+   An assignment that needs a hardware wire usually cannot run as plain Python and is
+   skipped, like the elaborator's `const_env` / `_try_eval_const` in `PY_TO_LOGIC.py`.
+   A missing context instead defers rewriting as described under
+   [Context-dependent simulation bodies](#context-dependent-simulation-bodies).
 
 8. **If no Reg/Feedback/wires found and no typed- or loop-rewriter changes:** return
    `(None, False)`,
@@ -1864,10 +1892,11 @@ When they name more than one clock, `run_sim` exits non-zero with a message nami
 clock's port name and its `@MAIN`s by MAIN name: stepping every MAIN once per cycle would
 run different clocks in lockstep
 ([#354](https://github.com/JulianKemmerer/PipelineC/issues/354)). Two named clocks of one
-rate are two clocks. Bare `@MAIN`s, global instances' and FIFOs' MAINs among them, name no
-clock and do not count, so an async global FIFO, whose ends are on two clocks, never
-reaches native simulation. Both `pypeline_sim.py` and `pypelinec --sim` stop here.
-Clock markers and `ASYNC` mean nothing here beyond `ASYNC`'s `volatile`.
+rate are two clocks. A bare MAIN reading `context.clock` also counts if its clock
+was inferred from independent wires. Other bare MAINs, including generated FIFO MAINs,
+add no clock. Clock markers can supply a clock for inference. ASYNC wires and FIFO ends
+do not join domains, so an async global FIFO between two clocked MAINs still cannot run
+natively. Both `pypeline_sim.py` and `pypelinec --sim` stop here.
 
 **Global instances and FIFOs.** `_discover_wire_names` returns the `Inst[f]` and
 `Fifo[T]` declarations (`_GlobalInstType`) next to the wires: each is a compound wire, so
@@ -2172,8 +2201,9 @@ What a simulation-only MAIN is left out of:
 - `run_sim`'s pipeline-latency candidates (`PREPARE_PIPELINE_LATENCY_SIM` elaborates its
   candidates as live roots).
 
-`_refuse_multi_clock` and the run's clock goal (`_run_goal_text`) see it too, but they
-read only `_MainInfo.clock`, which a sim-only MAIN never names.
+`_refuse_multi_clock` and the run's clock goal (`_run_goal_text`) see it too. A sim-only
+MAIN never names a clock in `_MainInfo.clock`. The refusal check also counts inferred
+clocks of bare clock readers.
 
 ### `sim_print` — printf-style Console + Hardware Output
 
@@ -2711,6 +2741,10 @@ Each elaborated callable's port types come from its own resolved `__annotations_
 parameter typed through a factory argument (`p: src.pair_t`, `src` never a closure cell)
 elaborates here exactly as in a build (see **Port types** under
 [Specialised Functions](PY_TO_LOGIC_DESIGN.md#specialised-functions)).
+Each root is elaborated with the context native simulation runs it with
+(`pypeline.NATIVE_SIM_CONTEXT_VALUES`: the active binding, else a MAIN's own values as
+`BIND_MAIN_CONTEXT` binds them, recorded ones on replay, else the resolved target with
+no clock, simulating), never the default context a fresh `ParserState` holds.
 Integer compares, NEGATE, DIV, MOD and variable shifts get the default soft lowerings a
 build gets, installed for the elaboration only, so native-sim operator dispatch is the same
 afterwards as before (see
@@ -3047,7 +3081,7 @@ One trap when writing a design that will be diffed against real VHDL:
 
 - **Registers (`Reg[T]`)** — supported; functions must carry `@hw_func` (or `@MAIN`).
   `Reg[T, MULTI_CYCLE[...].start/.end]` tags are resolved even when the `MULTI_CYCLE[...]`
-  call is assigned to a local (`MC = MULTI_CYCLE[32]`) earlier in the same body (`_local_const_ns`).
+  call is assigned to a local (`MC = MULTI_CYCLE[32]`) earlier in the same body (`_sim_annotation_locals`).
 - **Multi-cycle paths (`MULTI_CYCLE[...]` / `AUTO_MULTI_CYCLE(...)`)** — never modeled as settling
   time: the launch->capture logic is ready the same cycle, so only handshake timing is
   simulated. An `AUTO_MULTI_CYCLE`'s `.latency` resolves at construction (cache, else `latency=`,

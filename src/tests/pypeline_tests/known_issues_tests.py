@@ -138,14 +138,6 @@ def get_tests() -> list:
             expect_fail=True,
             requires=["ghdl"],
         ),
-        # VHDL generation tries to parse Python's boolean spelling as a number.
-        Test(
-            "bool_constant_known_issue",
-            "known_issues",
-            [PYPELINEC, INST_DIR / "bool_constant_design.py", "--comb", "--no_synth"],
-            needs_out_dir=True,
-            expect_fail=True,
-        ),
         # Issue #411. A local first assigned inside a runtime if (if/else or ternary) is
         # unknown after the if; native simulation runs both as a mux.
         Test(
@@ -882,6 +874,40 @@ def get_tests() -> list:
             name="interface_func_twin_interface_known_issue",
             category="known_issues",
             cmd=[INST_DIR / "interface_func_twin_interface_test.py"],
+            expect_fail=True,
+        )
+    )
+    # A plain Python helper's call inside an expression, or as an annotated
+    # local's value, is elaborated as a hardware function and stops the build;
+    # it folds only as the whole value of an untyped local or as an `if`
+    # condition. Native simulation runs every form. One registration per form,
+    # since the first stops the build. Issue #458.
+    for form in ("typed_add", "cast", "typed_local", "return", "hw_func_arg"):
+        tests.append(
+            Test(
+                name=f"helper_in_expression_{form}_known_issue",
+                category="known_issues",
+                cmd=[
+                    PYPELINEC,
+                    INST_DIR / "helper_in_expression_design.py",
+                    "--comb",
+                    "--no_synth",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+            )
+        )
+    # native_sim registrations that run pypelinec with no --out_dir write into
+    # the directory run_all.py started from: pdw_tb leaves a
+    # pipelinec_output_* folder there on every run. Checks the registrations,
+    # without running them. Issue #459.
+    tests.append(
+        Test(
+            name="native_sim_output_dir_known_issue",
+            category="known_issues",
+            cmd=[INST_DIR / "native_sim_output_dir_test.py"],
             expect_fail=True,
         )
     )

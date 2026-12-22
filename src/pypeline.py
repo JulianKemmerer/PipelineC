@@ -16,6 +16,8 @@ import hashlib as _hashlib
 import typing
 import functools as _functools
 import warnings as _warnings
+import contextvars as _contextvars
+import contextlib as _contextlib
 from enum import IntEnum as _IntEnum, auto as _auto
 
 # If a fully-expanded struct/enum canonical name exceeds this length, it is
@@ -7684,6 +7686,287 @@ class _Clock:
         return f"make_clock({', '.join(args)})"
 
 
+class ContextAccessError(RuntimeError):
+    """A Pypeline context property was read outside a hardware body."""
+
+
+class _ContextClock:
+    """The immutable clock information visible from ``context.clock``."""
+
+    __slots__ = ("_mhz", "_name")
+
+    def __init__(self, mhz, name):
+        object.__setattr__(self, "_mhz", mhz)
+        object.__setattr__(self, "_name", name)
+
+    def __setattr__(self, name, value):
+        raise AttributeError("context.clock is read-only")
+
+    @property
+    def mhz(self):
+        return self._mhz
+
+    @property
+    def name(self):
+        return self._name
+
+
+# The immutable values bound while one hardware body is elaborated or simulated.
+_context_binding = _contextvars.ContextVar("pypeline_context_binding", default=None)
+# CLI target and simulation mode for the parse currently being run.
+_context_build_options = {"part": None, "syn_tool": None, "is_sim": False}
+# (CLI part, CLI tool, PART(), SYN_TOOL()) -> (part, syn_tool) last resolved.
+_resolved_context_target = (None, None)
+# Clock identities inferred for context-reading bare MAINs in native simulation.
+CONTEXT_INFERRED_MAIN_CLOCKS = {}  # MAIN name -> inferred (MHz, domain name)
+# Per-MAIN context values recorded by a build and reused during hardware replay.
+CONTEXT_REPLAY_MAIN_VALUES = {}  # recorded context for replayed hardware MAINs
+
+
+def SET_CONTEXT_BUILD_OPTIONS(part=None, syn_tool=None, is_sim=False):
+    """Record CLI target and simulation mode for the next Pypeline parse."""
+    _context_build_options.update(part=part, syn_tool=syn_tool, is_sim=bool(is_sim))
+
+
+def CONTEXT_BUILD_OPTIONS():
+    """The build options consumed after the design has registered PART/SYN_TOOL."""
+    return dict(_context_build_options)
+
+
+def RESOLVED_CONTEXT_TARGET():
+    """Resolve target names after a design has registered its PART/SYN_TOOL.
+    Native simulation binds every MAIN each cycle, so the last resolution is
+    reused until one of its four inputs changes."""
+    global _resolved_context_target
+    key = (
+        _context_build_options["part"],
+        _context_build_options["syn_tool"],
+        _part_registry,
+        _syn_tool_registry,
+    )
+    if _resolved_context_target[0] != key:
+        import SYN
+
+        _resolved_context_target = (
+            key,
+            SYN.RESOLVE_CONTEXT_TARGET(
+                cli_part=key[0], cli_tool=key[1], src_part=key[2], src_tool=key[3]
+            ),
+        )
+    return _resolved_context_target[1]
+
+
+def MAIN_CONTEXT_VALUES(main_fn, is_sim=None):
+    """The context values bound while a MAIN's body runs: the values a build
+    recorded for it when its hardware is replayed, else its clock (or the clock
+    inferred for a bare MAIN), the resolved target and is_sim (the build
+    option's when None). A clock is its (MHz, name) identity."""
+    recorded = CONTEXT_REPLAY_MAIN_VALUES.get(main_fn._pypeline_main.name)
+    if recorded is not None:
+        clock = recorded.get("clock")
+        return {
+            "clock": None if clock is None else tuple(clock),
+            "part": recorded.get("part"),
+            "syn_tool": recorded.get("syn_tool"),
+            "is_sim": recorded.get("is_sim", False),
+        }
+    part, syn_tool = RESOLVED_CONTEXT_TARGET()
+    if is_sim is None:
+        is_sim = _context_build_options["is_sim"]
+    clock = main_fn._pypeline_main.clock
+    if clock is None:
+        clock = CONTEXT_INFERRED_MAIN_CLOCKS.get(main_fn._pypeline_main.name)
+    else:
+        clock = clock.identity
+    return {"clock": clock, "part": part, "syn_tool": syn_tool, "is_sim": is_sim}
+
+
+def NATIVE_SIM_CONTEXT_VALUES(func):
+    """The context values a native-simulation call of func runs with: the
+    active binding, else a MAIN's own (MAIN_CONTEXT_VALUES, simulating), else
+    the resolved target with no clock. sim_call binds them, and native
+    pipeline alignment elaborates its roots with them
+    (PY_TO_LOGIC.ELABORATE_LIVE_ROOTS), so both see the same context."""
+    bound = _context_binding.get()
+    if bound is not None:
+        clock = bound["clock"]
+        return dict(bound, clock=None if clock is None else (clock.mhz, clock.name))
+    if getattr(func, "_pypeline_main", None) is not None:
+        return MAIN_CONTEXT_VALUES(func, is_sim=True)
+    part, syn_tool = RESOLVED_CONTEXT_TARGET()
+    return {"clock": None, "part": part, "syn_tool": syn_tool, "is_sim": True}
+
+
+@_contextlib.contextmanager
+def BIND_MAIN_CONTEXT(main_fn, is_sim=None):
+    """Bind a MAIN's clock and resolved target while its body runs
+    (MAIN_CONTEXT_VALUES)."""
+    with BIND_CONTEXT(**MAIN_CONTEXT_VALUES(main_fn, is_sim)):
+        yield
+
+
+class _ElaborationContext:
+    """Read-only target and clock details for the currently elaborated body."""
+
+    __slots__ = ()
+
+    def _values(self):
+        values = _context_binding.get()
+        if values is None:
+            raise ContextAccessError(
+                "Pypeline context is available only while a @hw_func or @MAIN "
+                "body, or a Python helper called from that body, is being "
+                "elaborated or simulated."
+            )
+        return values
+
+    @property
+    def clock(self):
+        values = self._values()
+        clock = values["clock"]
+        if clock is None:
+            raise ContextAccessError(
+                "context.clock is unavailable because no clock domain is bound. "
+                "Call from a clocked @MAIN to provide one."
+            )
+        return clock
+
+    @property
+    def part(self):
+        return self._values()["part"]
+
+    @property
+    def syn_tool(self):
+        return self._values()["syn_tool"]
+
+    @property
+    def is_sim(self):
+        return self._values()["is_sim"]
+
+
+# The public read-only view of the active hardware body's elaboration context.
+context = _ElaborationContext()
+
+
+def CONTEXT_STATIC_BOOLEAN(node, namespace, values=None):
+    """Value of a side-effect-free Python condition, or None when dynamic."""
+    literal_types = (type(None), bool, int, float, str, bytes)
+    unary_ops = (_ast.UAdd, _ast.USub, _ast.Not, _ast.Invert)
+    binary_ops = (
+        _ast.Add,
+        _ast.Sub,
+        _ast.Mult,
+        _ast.Div,
+        _ast.FloorDiv,
+        _ast.Mod,
+        _ast.LShift,
+        _ast.RShift,
+        _ast.BitOr,
+        _ast.BitXor,
+        _ast.BitAnd,
+    )
+    compare_ops = (
+        _ast.Eq,
+        _ast.NotEq,
+        _ast.Lt,
+        _ast.LtE,
+        _ast.Gt,
+        _ast.GtE,
+        _ast.Is,
+        _ast.IsNot,
+        _ast.In,
+        _ast.NotIn,
+    )
+
+    def is_static(expr):
+        if isinstance(expr, _ast.Constant):
+            return type(expr.value) in literal_types
+        if isinstance(expr, _ast.Name):
+            return expr.id in namespace and type(namespace[expr.id]) in literal_types
+        if isinstance(expr, _ast.Attribute):
+            return (
+                values is not None
+                and expr.attr in values
+                and _context_reference(expr.value, namespace) is context
+                and isinstance(expr.value, _ast.Name)
+            )
+        if isinstance(expr, _ast.UnaryOp):
+            return isinstance(expr.op, unary_ops) and is_static(expr.operand)
+        if isinstance(expr, _ast.BinOp):
+            return (
+                isinstance(expr.op, binary_ops)
+                and is_static(expr.left)
+                and is_static(expr.right)
+            )
+        if isinstance(expr, _ast.BoolOp):
+            return isinstance(expr.op, (_ast.And, _ast.Or)) and all(
+                is_static(value) for value in expr.values
+            )
+        if isinstance(expr, _ast.Compare):
+            return all(isinstance(op, compare_ops) for op in expr.ops) and all(
+                is_static(value) for value in (expr.left, *expr.comparators)
+            )
+        if isinstance(expr, _ast.IfExp):
+            return all(
+                is_static(value) for value in (expr.test, expr.body, expr.orelse)
+            )
+        if isinstance(expr, (_ast.Tuple, _ast.List, _ast.Set)):
+            return all(is_static(value) for value in expr.elts)
+        if isinstance(expr, _ast.Dict):
+            return all(key is None or is_static(key) for key in expr.keys) and all(
+                is_static(value) for value in expr.values
+            )
+        return False
+
+    if not is_static(node):
+        return None
+    try:
+        expression = _ast.Expression(body=node)
+        _ast.fix_missing_locations(expression)
+        names = {
+            sub.id: namespace[sub.id]
+            for sub in _ast.walk(node)
+            if isinstance(sub, _ast.Name)
+        }
+        if values is not None:
+            for name, obj in names.items():
+                if obj is context:
+                    names[name] = _types.SimpleNamespace(**values)
+        return bool(
+            eval(
+                compile(expression, "<context_static_condition>", "eval"),
+                {"__builtins__": {}},
+                names,
+            )
+        )
+    except Exception:
+        return None
+
+
+@_contextlib.contextmanager
+def BIND_CONTEXT(clock=None, part=None, syn_tool="pyrtl", is_sim=False):
+    """Temporarily bind immutable elaboration context values."""
+    bound_clock = (
+        None
+        if clock is None
+        else _ContextClock(clock.mhz, clock.name)
+        if isinstance(clock, _Clock)
+        else _ContextClock(clock[0], clock[1])
+    )
+    token = _context_binding.set(
+        {
+            "clock": bound_clock,
+            "part": part,
+            "syn_tool": syn_tool,
+            "is_sim": bool(is_sim),
+        }
+    )
+    try:
+        yield
+    finally:
+        _context_binding.reset(token)
+
+
 class _Reset:
     """A reset, made by make_reset(): bound to a module-level Input or Wire,
     whose name is then the reset's signal (see make_reset)."""
@@ -10902,7 +11185,12 @@ class _ModuleWireRefs:
         value = self._eval_ns[root.id]
         for step in reversed(steps):
             if isinstance(step, _ast.Attribute):
-                value = getattr(value, step.attr, None)
+                if value is context:
+                    return None
+                try:
+                    value = getattr(value, step.attr, None)
+                except ContextAccessError:
+                    return None
             elif isinstance(step.slice, _ast.Constant):
                 try:
                     value = value[step.slice.value]
@@ -11543,8 +11831,9 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
        name is a Python expression (for example, a loop variable).
     """
 
-    def __init__(self, eval_ns, ann_ctypes_out):
+    def __init__(self, eval_ns, ann_ctypes_out, annotation_locals):
         self._eval_ns = eval_ns
+        self._annotation_locals = annotation_locals
         self._ann_ctypes_out = ann_ctypes_out  # filled in-place: key → ctype_obj
         self._ann_serial = _itertools.count()
         self._sig_anns = {}
@@ -11689,7 +11978,10 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
             ann_val = eval(
                 compile(_ast.Expression(body=node.annotation), "<ann>", "eval"),
                 self._eval_ns,
+                self._annotation_locals.get(node),
             )
+        except ContextAccessError:
+            raise
         except Exception:
             return node
         if _is_compound_pypeline_type(ann_val):
@@ -12225,6 +12517,57 @@ class _SimLoopInstanceRewriter(_ast.NodeTransformer):
         return [ordinal_init, node]
 
 
+def _sim_annotation_locals(func_def, eval_ns):
+    """Earlier Python constants for each typed declaration, in source order.
+
+    A local type such as count_t = make_uint_t(width()) must be visible
+    both when inserting width casts and when constructing register state.
+    Resolve only assignments needed by an annotation or its initializer.
+    """
+    needed = set()
+    assignments = set()
+    for stmt in reversed(func_def.body):
+        if isinstance(stmt, _ast.AnnAssign):
+            needed.update(
+                node.id
+                for node in _ast.walk(stmt)
+                if isinstance(node, _ast.Name) and isinstance(node.ctx, _ast.Load)
+            )
+        elif (
+            isinstance(stmt, _ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], _ast.Name)
+            and stmt.targets[0].id in needed
+        ):
+            assignments.add(stmt)
+            needed.discard(stmt.targets[0].id)
+            needed.update(
+                node.id for node in _ast.walk(stmt.value) if isinstance(node, _ast.Name)
+            )
+    if not assignments:
+        return {}
+    locals_by_node = {}
+    constants = {}
+    for stmt in func_def.body:
+        if stmt in assignments:
+            name = stmt.targets[0].id
+            try:
+                with _ConstFolding():
+                    constants[name] = eval(
+                        compile(
+                            _ast.Expression(body=stmt.value), "<local_const>", "eval"
+                        ),
+                        {**eval_ns, **constants},
+                    )
+            except ContextAccessError:
+                raise
+            except Exception:
+                constants.pop(name, None)
+        elif isinstance(stmt, _ast.AnnAssign) and constants:
+            locals_by_node[stmt] = constants.copy()
+    return locals_by_node
+
+
 def _build_reg_sim_func(fn):
     """Build a simulation-mode function body for fn that manages Reg[T] and Feedback[T].
 
@@ -12399,10 +12742,13 @@ def _build_reg_sim_func(fn):
     # picks up the rewritten Assign nodes.
     # Skipped in SIM_RAW_INTS mode: no _sim_cast calls injected, plain Python
     # arithmetic flows through unchanged.
+    annotation_locals = _sim_annotation_locals(func_def, _eval_ns)
     ann_ctypes_out: dict = {}
     _typed_rewriter_modified = False
     if not SIM_RAW_INTS:
-        _typed_rewriter = _TypedAnnAssignRewriter(_eval_ns, ann_ctypes_out)
+        _typed_rewriter = _TypedAnnAssignRewriter(
+            _eval_ns, ann_ctypes_out, annotation_locals
+        )
         _typed_rewriter.track_params(
             func_def, getattr(orig_fn, "__annotations__", {})
         )
@@ -12430,38 +12776,19 @@ def _build_reg_sim_func(fn):
     reg_reset_modes = {}  # name → "reset" / "no_reset" (Reg[T, RESET] / NO_RESET)
     feedback_names = []
     feedback_zeros = {}  # name → typed zero bootstrap value (struct/array-aware)
-    # Locals assigned via plain `name = expr` earlier in the body (e.g.
-    # `MC = MULTI_CYCLE[32]`) aren't in _eval_ns (built before the function ran), but
-    # Reg[T, MC.start] annotations reference them. Accumulate pure-Python-evaluable
-    # locals here, in source order, mirroring the elaborator's const_env.
-    _local_const_ns = {}
     for stmt in func_def.body:
-        if (
-            isinstance(stmt, _ast.Assign)
-            and len(stmt.targets) == 1
-            and isinstance(stmt.targets[0], _ast.Name)
-        ):
-            try:
-                with _ConstFolding():
-                    _local_const_ns[stmt.targets[0].id] = eval(
-                        compile(
-                            _ast.Expression(body=stmt.value), "<local_const>", "eval"
-                        ),
-                        {**_eval_ns, **_local_const_ns},
-                    )
-            except Exception:
-                pass
-            continue
         if not (
             isinstance(stmt, _ast.AnnAssign) and isinstance(stmt.target, _ast.Name)
         ):
             continue
-        _merged_ns = {**_eval_ns, **_local_const_ns}
+        _merged_ns = {**_eval_ns, **annotation_locals.get(stmt, {})}
         try:
             ann_val = eval(
                 compile(_ast.Expression(body=stmt.annotation), "<ann>", "eval"),
                 _merged_ns,
             )
+        except ContextAccessError:
+            raise
         except Exception as _ann_exc:
             if (
                 isinstance(stmt.annotation, _ast.Subscript)
@@ -12506,6 +12833,8 @@ def _build_reg_sim_func(fn):
                     # for structs (passes through via the `_fields` fast path).
                     init_val = _sim_cast_deep(init_val, ann_val.inner_ctype)
                     reg_zeros[stmt.target.id] = init_val
+                except ContextAccessError:
+                    raise
                 except Exception:
                     reg_zeros[stmt.target.id] = _make_sim_zero(ann_val.inner_ctype)
             else:
@@ -13131,6 +13460,238 @@ def _check_partial_interface_ports(fn, ann, params, ret_t):
         )
 
 
+class _ContextUses(typing.NamedTuple):
+    fields: frozenset
+    # Independent (declaring module, wire name) -> stated clock or None.
+    wires: dict
+
+
+def _context_reference(node, namespace):
+    """Resolve a static reference without running a call, property or __getattr__."""
+    if isinstance(node, _ast.Name):
+        return namespace.get(node.id)
+    if isinstance(node, _ast.Attribute):
+        owner = _context_reference(node.value, namespace)
+        if isinstance(owner, _types.ModuleType):
+            return vars(owner).get(node.attr)
+        if owner is not None:
+            return _inspect.getattr_static(owner, node.attr, None)
+    if isinstance(node, _ast.Subscript) and isinstance(node.slice, _ast.Constant):
+        owner = _context_reference(node.value, namespace)
+        if type(owner) in (list, tuple, dict):
+            try:
+                return owner[node.slice.value]
+            except (IndexError, KeyError, TypeError):
+                pass
+    return None
+
+
+class ContextAnalysis:
+    """One design import's static context reads and independent wire references."""
+
+    def __init__(self, target, is_sim):
+        self.values = dict(part=target[0], syn_tool=target[1], is_sim=is_sim)
+        self._cache = {}
+        self._active = set()
+
+    def fields(self, fn):
+        return self._uses(fn).fields
+
+    def _uses(self, fn):
+        if not isinstance(fn, _types.FunctionType):
+            return _ContextUses(frozenset(), {})
+        fn = _inspect.unwrap(fn)
+        if fn in self._cache:
+            return self._cache[fn]
+        if fn in self._active:
+            return _ContextUses(frozenset(), {})
+        self._active.add(fn)
+        try:
+            try:
+                tree = parse_func_source(_inspect.getsource(fn))
+            except (OSError, TypeError, SyntaxError):
+                tree = _ast.Module(body=[], type_ignores=[])
+            root = next((n for n in tree.body if isinstance(n, _ast.FunctionDef)), None)
+            result = self._scan(fn, root) if root else _ContextUses(frozenset(), {})
+            self._cache[fn] = result
+            return result
+        finally:
+            self._active.remove(fn)
+
+    def _scan(self, fn, root):
+        namespace = dict(fn.__globals__)
+        namespace.update(
+            (key, value)
+            for key, value in _closure_values(fn).items()
+            if value is not _EMPTY_CELL
+        )
+        # A parameter or local shadows a same-named Python constant.
+        for name in fn.__code__.co_varnames:
+            namespace.pop(name, None)
+        fields = set()
+        wires = {}
+        clock_locals = set()
+
+        def wire(module_globals, name):
+            ann = _module_annotations(module_globals).get(name)
+            if (
+                isinstance(ann, (_WireType, _InputType, _OutputType))
+                and not isinstance(ann, _FifoType)
+                and not ann.is_async
+            ):
+                key = (module_globals["__name__"], name)
+                wires[key] = ann.clock.identity if ann.clock else None
+
+        def visit(node, independent=True):
+            """Collect all fields, but only wires independent of the clock read.
+            Return whether this expression depends on the as-yet unknown clock."""
+            if isinstance(
+                node, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)
+            ):
+                return False
+            if isinstance(node, (_ast.If, _ast.IfExp, _ast.Match)):
+                test = node.subject if isinstance(node, _ast.Match) else node.test
+                reads_clock_test = visit(test, independent)
+                reads_clock = reads_clock_test
+                if isinstance(node, _ast.Match):
+                    branches = node.cases
+                else:
+                    selected = CONTEXT_STATIC_BOOLEAN(test, namespace, self.values)
+                    branches = []
+                    for take, branch in ((True, node.body), (False, node.orelse)):
+                        if selected is None or selected == take:
+                            branches.extend(
+                                branch if isinstance(branch, list) else [branch]
+                            )
+                for child in branches:
+                    reads_clock |= visit(child, independent and not reads_clock_test)
+                return reads_clock
+            reads_clock = False
+            if isinstance(node, _ast.Name):
+                if independent:
+                    wire(fn.__globals__, node.id)
+                return node.id in clock_locals
+            if isinstance(node, _ast.Attribute):
+                owner = _context_reference(node.value, namespace)
+                if owner is context:
+                    fields.add(node.attr)
+                    return node.attr == "clock"
+                if independent and isinstance(owner, _types.ModuleType):
+                    wire(vars(owner), node.attr)
+            if isinstance(node, _ast.Call):
+                callee = _context_reference(node.func, namespace)
+                if isinstance(
+                    callee,
+                    (AUTO_PIPELINE, AUTO_COMB_AREA_OPT, AUTO_MULTI_CYCLE, AUTO_FSM),
+                ):
+                    callee = callee.func
+                if isinstance(callee, _types.FunctionType):
+                    child = self._uses(callee)
+                    fields.update(child.fields)
+                    reads_clock = "clock" in child.fields
+                    if independent:
+                        wires.update(child.wires)
+            for child in _ast.iter_child_nodes(node):
+                reads_clock |= visit(child, independent)
+            if isinstance(node, (_ast.Assign, _ast.AnnAssign, _ast.AugAssign)):
+                targets = (
+                    node.targets if isinstance(node, _ast.Assign) else [node.target]
+                )
+                for target in targets:
+                    if isinstance(target, _ast.Name):
+                        if reads_clock or not independent:
+                            clock_locals.add(target.id)
+                        if isinstance(node, _ast.Assign) and independent:
+                            ref = _context_reference(node.value, namespace)
+                            if ref is not None and (
+                                ref is context
+                                or isinstance(
+                                    ref, (_types.ModuleType, _types.FunctionType)
+                                )
+                            ):
+                                namespace[target.id] = ref
+            return reads_clock
+
+        for statement in root.body:
+            visit(statement)
+        return _ContextUses(frozenset(fields), wires)
+
+    def infer_main_clocks(self, mains, recorded=None):
+        """Resolve bare clock readers before elaboration and native simulation."""
+        by_name = {fn._pypeline_main.name: fn for fn in mains}
+        recorded = recorded or {}
+        analyses = {}
+
+        def uses_for(name):
+            saved = recorded.get(name)
+            if saved is None:
+                return self._uses(by_name[name])
+            key = (saved["part"], saved["syn_tool"], saved["is_sim"])
+            if key not in analyses:
+                analyses[key] = ContextAnalysis(key[:2], key[2])
+            return analyses[key]._uses(by_name[name])
+
+        readers = {
+            name
+            for name, fn in by_name.items()
+            if fn._pypeline_main.clock is None and "clock" in uses_for(name).fields
+        }
+        if not readers:
+            return {}
+        # Traverse from each reader. An explicit MAIN or marked wire ends a
+        # path, just as it does in PY_TO_LOGIC._assign_clocks.
+        main_wires = {}
+        wire_users = {}
+        stated = {}
+        for name in by_name:
+            uses = uses_for(name)
+            main_wires[name] = uses.wires
+            for key, clock in uses.wires.items():
+                wire_users.setdefault(key, set()).add(name)
+                if clock is not None:
+                    stated[key] = clock
+
+        result = {}
+        for name in sorted(readers):
+            clocks = set()
+            seen = set()
+            pending = [name]
+            while pending:
+                current = pending.pop()
+                if current in seen:
+                    continue
+                seen.add(current)
+                clock = by_name[current]._pypeline_main.clock
+                if clock is not None:
+                    clocks.add(clock.identity)
+                    continue
+                for key in main_wires[current]:
+                    if key in stated:
+                        clocks.add(stated[key])
+                    else:
+                        pending.extend(wire_users[key] - seen)
+            if not clocks and name in recorded:
+                # A replay testbench can omit the board wiring that supplied
+                # this MAIN's clock in the original build.
+                clocks.add(tuple(recorded[name]["clock"]))
+            if len(clocks) != 1:
+                if clocks:
+                    details = ", ".join(
+                        f"{mhz} MHz" + (f" ({domain})" if domain else "")
+                        for mhz, domain in sorted(clocks, key=str)
+                    )
+                    reason = f"its independent wire connections reach multiple clocks ({details})"
+                else:
+                    reason = "no clock source independent of that read reaches it"
+                raise ContextAccessError(
+                    f"Bare @MAIN '{name}' reads context.clock, but {reason}. "
+                    "Its clock-dependent wiring is circular or ambiguous. "
+                    "Give it a clock explicitly with @MAIN(clk)."
+                )
+            result[name] = clocks.pop()
+        return result
+
+
 def _sim_type_wrap(fn):
     """Wrap a pypeline hardware function for bit-accurate simulation.
 
@@ -13193,7 +13754,40 @@ def _sim_type_wrap(fn):
     # function's frame is what tells apart the stateful instances below it
     # (#382). A transformed source loop also pushes temporary iteration frames
     # inside sim_body_fn.
-    sim_body_fn, has_state = _build_reg_sim_func(fn)
+    try:
+        sim_body_fn, has_state = _build_reg_sim_func(fn)
+        deferred_bodies = None
+    except ContextAccessError:
+        # A local type or register initializer needed context (possibly
+        # through a Python helper). Rebuild it under the caller's binding.
+        deferred_bodies = {}
+        sim_body_fn = None
+        tree = parse_func_source(_inspect.getsource(_inspect.unwrap(fn)))
+        has_state = any(
+            isinstance(node, _ast.AnnAssign)
+            and isinstance(node.annotation, _ast.Subscript)
+            and getattr(node.annotation.value, "id", None) in ("Reg", "Feedback")
+            for node in _ast.walk(tree)
+        )
+
+    def _get_sim_body():
+        nonlocal has_state
+        if deferred_bodies is None:
+            return sim_body_fn
+        values = context._values()
+        clock = values["clock"]
+        key = (
+            (clock.mhz, clock.name) if clock is not None else None,
+            values["part"],
+            values["syn_tool"],
+            values["is_sim"],
+        )
+        if key not in deferred_bodies:
+            body, has_state = _build_reg_sim_func(fn)
+            deferred_bodies[key] = body
+            wrapper._pypeline_has_state = has_state
+        return deferred_bodies[key]
+
     # Whose body a wire access runs in, while a pipelined region is active
     # (_sim_region_for): this wrapper, or exempt for @sim_input/@sim_output.
     _sim_only_body = getattr(fn, "_pypeline_sim_only", False)
@@ -13242,7 +13836,7 @@ def _sim_type_wrap(fn):
                     result = _call_sim_model(
                         _model_cell[0], new_args, new_kwargs, _model_cell[1]
                     )
-            elif sim_body_fn is not None:
+            elif (sim_body_fn := _get_sim_body()) is not None:
                 if _sim_regions:
                     result = _sim_owned_body_call(
                         _SIM_ONLY_BODY if _sim_only_body else wrapper,
@@ -13317,6 +13911,7 @@ def _sim_type_wrap(fn):
                                 {},
                             )
                         return _call_sim_model(_model_cell[0], args, kwargs, _model_cell[1])
+                    sim_body_fn = _get_sim_body()
                     if sim_body_fn is None:
                         return fn(*args, **kwargs)
                     if _sim_regions:
@@ -13622,7 +14217,15 @@ def sim_call(func, *args, **kwargs):
     if not prev_active:
         _sim_finish_requested = False
     try:
-        result = func(*args, **kwargs)
+        binding = (
+            BIND_CONTEXT(**NATIVE_SIM_CONTEXT_VALUES(func))
+            if not prev_active and _context_binding.get() is None
+            else _contextlib.nullcontext()
+        )
+        # One call line, bound or not: this line names func's instance frame
+        # (_sim_capture_call_loc), so both reach the same state
+        with binding:
+            result = func(*args, **kwargs)
         if not prev_active and _sim_finish_requested:
             raise SimFinish()
         return result

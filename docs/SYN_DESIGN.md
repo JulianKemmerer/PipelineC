@@ -80,7 +80,13 @@ come from `PART("...")` in the source or `--part` on the command line; the tool
 from `SYN_TOOL("...")` in the source or `--syn_tool`. `RESOLVE_PART_AND_TOOL()`
 settles all four in one place, right after the design is parsed.
 
-A build calls it through `RESOLVE_BUILD_TARGET`, before any file is written.
+Pypeline's scoped `context` uses `RESOLVE_CONTEXT_TARGET` during elaboration. Both
+resolvers use `_select_target` to reconcile source declarations and command-line flags.
+`RESOLVE_CONTEXT_TARGET` returns the selected part and backend names. It
+does not check whether a backend is installed, change `SYN_TOOL`, or start a synthesis
+run. A `--no_synth` build therefore exposes the same target choice to hardware bodies.
+
+A build calls `RESOLVE_PART_AND_TOOL` through `RESOLVE_BUILD_TARGET` before writing files.
 That function first clears the `SYN_TOOL` that `src/pipelinec` set from
 `--syn_tool` or `--part` alone before parsing (so in-parse `PART_SET_TOOL` calls
 see the right tool), so the resolver has the final say. It then plans a `.py`
@@ -912,6 +918,12 @@ no design document of its own; this subsection describes it.
   `C_TO_LOGIC.MULT_STYLE`, `OPEN_TOOLS.YOSYS_JSON_ONLY`, `AUTO.FORCE_ABSTRACT_AREA`,
   `pypeline.SET_AUTO_PIPELINE_BUILD_MODE`, `SIM.SET_SIM_TOOL`, ...);
 - dispatch on those arguments: a top-level sequence of named calls.
+
+For a Pypeline `--sim --pins` request, the driver first re-executes itself with the pin
+file removed and a sibling `<out_dir>_sim` output directory. That process elaborates with
+`context.is_sim=True` and runs the requested simulator. If it succeeds, the original
+process clears simulation mode and proceeds with the pin build using
+`context.is_sim=False`; a failed simulation stops before the device build.
 
 It defines no functions and no loops. A step with logic of its own is a function
 in the module whose feature it serves. Before importing any compiler module, it

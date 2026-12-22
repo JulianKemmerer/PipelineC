@@ -450,6 +450,36 @@ def _RECONCILE(axis, cli_value, cli_flag, src_value, src_call):
     return cli_value if cli_value is not None else src_value
 
 
+def _select_target(cli_part, cli_tool, src_part, src_tool, announce=False):
+    """Select one compatible part and backend before probing installations."""
+    part = _RECONCILE("FPGA part", cli_part, "--part", src_part, 'PART("...")')
+    tool_name = _RECONCILE(
+        "synthesis tool", cli_tool, "--syn_tool", src_tool, 'SYN_TOOL("...")'
+    )
+
+    if tool_name is not None:
+        tool = GET_TOOL_MODULE(tool_name)
+        if part is None:
+            # Tool named on its own: it supplies the part it is normally used with.
+            part = tool.DEFAULT_PART
+            if announce and part is not None:
+                print(
+                    f"Using {tool_name} default part:", part, flush=True
+                )
+        elif not TOOL_MATCHES_PART(tool, part):
+            implied = PART_TO_TOOL(part)
+            implied_name = TOOL_NAME(implied) if implied else "no known tool"
+            raise Exception(
+                f"Part '{part}' selects {implied_name}, but the synthesis tool "
+                f"was set to '{tool_name}'. A part and a tool cannot contradict: "
+                f"either drop the tool and let the part choose it, or pass a part "
+                f"{tool_name} supports (ex. --part {tool.DEFAULT_PART})."
+            )
+    else:
+        tool = PART_TO_TOOL(part)
+    return part, tool
+
+
 def RESOLVE_PART_AND_TOOL(
     cli_part=None, cli_tool=None, src_part=None, src_tool=None, allow_fail=False
 ):
@@ -465,36 +495,12 @@ def RESOLVE_PART_AND_TOOL(
     installed and allow_fail is set. Sets the SYN_TOOL global.
     """
     global SYN_TOOL
-    part = _RECONCILE("FPGA part", cli_part, "--part", src_part, 'PART("...")')
-    tool_name = _RECONCILE(
-        "synthesis tool", cli_tool, "--syn_tool", src_tool, 'SYN_TOOL("...")'
-    )
-
-    if tool_name is not None:
-        tool = GET_TOOL_MODULE(tool_name)
-        if part is None:
-            # Tool named on its own: it supplies the part it is normally used with.
-            part = tool.DEFAULT_PART
-            if part is not None:
-                print(
-                    f"Using {tool_name} default part:", part, flush=True
-                )
-        elif not TOOL_MATCHES_PART(tool, part):
-            implied = PART_TO_TOOL(part)
-            implied_name = TOOL_NAME(implied) if implied else "no known tool"
-            raise Exception(
-                f"Part '{part}' selects {implied_name}, but the synthesis tool "
-                f"was set to '{tool_name}'. A part and a tool cannot contradict: "
-                f"either drop the tool and let the part choose it, or pass a part "
-                f"{tool_name} supports (ex. --part {tool.DEFAULT_PART})."
-            )
-    else:
-        tool = PART_TO_TOOL(part)
-        if tool is None:
-            if not allow_fail:
-                print("No known synthesis tool for FPGA part:", part, flush=True)
-                sys.exit(-1)
-            return part, None
+    part, tool = _select_target(cli_part, cli_tool, src_part, src_tool, announce=True)
+    if tool is None:
+        if not allow_fail:
+            print("No known synthesis tool for FPGA part:", part, flush=True)
+            sys.exit(-1)
+        return part, None
 
     if part is None and tool is not PYRTL:
         # Only PYRTL models something that isn't a part.
@@ -510,6 +516,17 @@ def RESOLVE_PART_AND_TOOL(
     SYN_TOOL = tool
     print("Using", SYN_TOOL.__name__, "synthesizing for part:", part)
     return part, tool
+
+
+def RESOLVE_CONTEXT_TARGET(cli_part=None, cli_tool=None, src_part=None, src_tool=None):
+    """Resolve the part and backend name used by Pypeline ``context``.
+
+    This performs only target selection. It does not check tool installations,
+    change the active synthesis backend or start synthesis, so designs can use
+    target information during elaboration even with ``--no_synth``.
+    """
+    part, tool = _select_target(cli_part, cli_tool, src_part, src_tool)
+    return part, TOOL_NAME(tool)
 
 
 def TARGET_HAS_REGISTER_POWER_UP_VALUES(part, tool_name):

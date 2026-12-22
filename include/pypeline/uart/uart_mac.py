@@ -16,6 +16,7 @@ from typing import NamedTuple
 from pypeline import (
     PypelineEnum,
     Reg,
+    context,
     enum,
     hs_stall,
     hw_func,
@@ -69,7 +70,19 @@ class uart_rx_mac_t(NamedTuple):
 
 def uart_clks_per_bit(clock_mhz, baud=115200):
     """Truncate the clock-to-baud ratio, as in the legacy UART."""
-    return int(clock_mhz * 1e6 / baud)
+    if isinstance(clock_mhz, bool) or not isinstance(clock_mhz, (int, float)):
+        raise ValueError(f"clock_mhz must be a positive number, got {clock_mhz!r}")
+    if clock_mhz <= 0:
+        raise ValueError(f"clock_mhz must be positive, got {clock_mhz!r}")
+    if type(baud) is not int or baud <= 0:
+        raise ValueError(f"baud must be a positive integer, got {baud!r}")
+    clks_per_bit = int(clock_mhz * 1e6 / baud)
+    if clks_per_bit < _MIN_CLKS_PER_BIT:
+        raise ValueError(
+            f"clock rate {clock_mhz} MHz at {baud} baud gives {clks_per_bit} "
+            f"clocks per bit, but UART needs at least {_MIN_CLKS_PER_BIT}"
+        )
+    return clks_per_bit
 
 
 def _make_clock_counter_t(clks_per_bit):
@@ -78,12 +91,30 @@ def _make_clock_counter_t(clks_per_bit):
     return make_uint_t((clks_per_bit - 1).bit_length())
 
 
-def make_uart_tx_mac(clks_per_bit):
-    """Accept one byte when ready and transmit start, eight data bits, and stop."""
-    clk_count_t = _make_clock_counter_t(clks_per_bit)
+def _validate_uart_configuration(clks_per_bit, baud):
+    if clks_per_bit is not None:
+        if baud is not None:
+            raise ValueError("Specify either clks_per_bit or baud, not both")
+        _make_clock_counter_t(clks_per_bit)
+        return None
+    baud = 115200 if baud is None else baud
+    if type(baud) is not int or baud <= 0:
+        raise ValueError(f"baud must be a positive integer, got {baud!r}")
+    return baud
+
+
+def make_uart_tx_mac(clks_per_bit=None, baud=None):
+    """Accept one byte and transmit a frame at an explicit divisor or baud rate."""
+    baud = _validate_uart_configuration(clks_per_bit, baud)
 
     @hw_func
     def uart_tx_mac(in_stream_if: _stream_if_t.fwd_t) -> uart_tx_mac_t:
+        CLKS_PER_BIT = (
+            uart_clks_per_bit(context.clock.mhz, baud)
+            if clks_per_bit is None
+            else clks_per_bit
+        )
+        clk_count_t = _make_clock_counter_t(CLKS_PER_BIT)
         state: Reg[uart_tx_state_t]
         clk_counter: Reg[clk_count_t]
         bit_counter: Reg[uint3_t]
@@ -101,7 +132,7 @@ def make_uart_tx_mac(clks_per_bit):
                     tx = UART_START
                     state = uart_tx_state_t.TX_SEND_START
             case _:
-                if clk_counter == clks_per_bit - 1:
+                if clk_counter == CLKS_PER_BIT - 1:
                     clk_counter = 0
                     match state:
                         case uart_tx_state_t.TX_SEND_START:
@@ -126,16 +157,22 @@ def make_uart_tx_mac(clks_per_bit):
     return uart_tx_mac
 
 
-def make_uart_rx_mac(clks_per_bit):
-    """Pulse valid once per byte and flag a byte that the consumer cannot accept."""
-    clk_count_t = _make_clock_counter_t(clks_per_bit)
-    # Count the first low sample as clock one of the start bit. With divisor
-    # two, that sample enters RX_RECEIVE and the first data sample is two
-    # clocks later, on the first clock of the data bit.
-    half_clks = clks_per_bit // 2
+def make_uart_rx_mac(clks_per_bit=None, baud=None):
+    """Pulse valid once per byte at an explicit divisor or baud rate."""
+    baud = _validate_uart_configuration(clks_per_bit, baud)
 
     @hw_func
     def uart_rx_mac(rx: uint1_t, out_stream_if: _stream_if_t.fb_t) -> uart_rx_mac_t:
+        CLKS_PER_BIT = (
+            uart_clks_per_bit(context.clock.mhz, baud)
+            if clks_per_bit is None
+            else clks_per_bit
+        )
+        clk_count_t = _make_clock_counter_t(CLKS_PER_BIT)
+        # Count the first low sample as clock one of the start bit. With divisor
+        # two, that sample enters RX_RECEIVE and the first data sample is two
+        # clocks later, on the first clock of the data bit.
+        half_clks = CLKS_PER_BIT // 2
         state: Reg[uart_rx_state_t]
         clk_counter: Reg[clk_count_t]
         bit_counter: Reg[uint3_t]
@@ -167,7 +204,7 @@ def make_uart_rx_mac(clks_per_bit):
                     else:
                         clk_counter += 1
             case uart_rx_state_t.RX_RECEIVE:
-                if clk_counter == clks_per_bit - 1:
+                if clk_counter == CLKS_PER_BIT - 1:
                     clk_counter = 0
                     shifter = (shifter >> 1) | (uint8_t(rx_sync) << (UART_WORD_BITS - 1))
                     if bit_counter == UART_WORD_BITS - 1:
