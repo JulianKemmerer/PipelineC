@@ -500,14 +500,25 @@ def get_tests() -> list:
             cmd=[INST_DIR / "field_by_name_test.py"],
         )
     )
-    # The errors of hs_*, hs_wave, INTRF_ASSIGN and unpacking onto fields, each
-    # form checked in elaboration (PARSE_FILE) and in native simulation for its
-    # exception type and message.
+    # The errors of the handshake methods, the bit-pair hs_* helpers, hs_wave,
+    # INTRF_ASSIGN and unpacking onto fields, each form checked in elaboration
+    # (PARSE_FILE) and in native simulation for its exception type and message.
     tests.append(
         Test(
             name="handshake_syntax_error_test",
             category="elab_introspect",
             cmd=[INST_DIR / "handshake_syntax_error_test.py"],
+        )
+    )
+    # Struct method misuse (a temporary or constant receiver of a modifying
+    # method, a missing method, a bad to_uint() type, extra arguments, a method
+    # without self, a caller decorated before its struct), checked in
+    # elaboration and native simulation by exception type and message.
+    tests.append(
+        Test(
+            name="struct_method_error_test",
+            category="elab_introspect",
+            cmd=[INST_DIR / "struct_method_error_test.py"],
         )
     )
     return tests

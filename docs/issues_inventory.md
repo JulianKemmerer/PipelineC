@@ -104,6 +104,7 @@ example to place the entry.
 | [#405](#issue-405) | Python | A low-index-first bit slice `x[0:7]` is built as `x[7:0]`, and native simulation raises | Yes, GHDL |
 | [#385](#issue-385) | Python | `scope=` operator registrations are ignored on top-level functions and leak through shared callees | Yes, in process |
 | [#436](#issue-436) | Python | A `scope=` operator registration outlives its scope function and attaches to an unrelated function that reuses its address | Yes, in process |
+| [#460](#issue-460) | Python | A stateful function in a ternary arm or `and`/`or` operand that Python skips advances every cycle in hardware | Yes, GHDL |
 | [#425](#issue-425) | Python | A local declared again does not start fresh, and a binding of another type is not rejected | Yes, native and GHDL |
 | [#411](#issue-411) | Python | A local first assigned inside a runtime `if` (or by a ternary) is unknown after the `if`; when the arms assign constants, the hardware holds the last arm's | Yes, GHDL for constants |
 | [#416](#issue-416) | Python | A wire that only a simulation-only `@MAIN` reads gets no port, so synthesis drops the hardware that computes it; one that only such a `@MAIN` drives stops elaboration | Yes |
@@ -139,6 +140,11 @@ example to place the entry.
 | [#391](#issue-391) | Python | `AUTO_PIPELINE(f, latency=2)` of a function with a variable multiply cannot realize 2 clocks | Yes |
 | [#402](#issue-402) | Python | A module-level struct or array constant used directly in a hardware function does not elaborate | Yes |
 | [#458](#issue-458) | Python | A plain Python helper called inside an expression, or as an annotated local's value, elaborates as a hardware function and stops the build | Yes |
+| [#461](#issue-461) | Python | A quoted struct annotation elaborates as an unknown type | Yes |
+| [#462](#issue-462) | Python | `@struct` fields are `ForwardRef` under `from __future__ import annotations` | Yes |
+| [#463](#issue-463) | Python | A call to a hardware function defined later in the same file or module fails to elaborate | Yes |
+| [#464](#issue-464) | Python | A struct constructor as the value of a runtime-index element write stops the build | Yes |
+| [#465](#issue-465) | Python | A struct method called through its class (`point_t.total(p)`) does not elaborate | Yes |
 | [#362](#issue-362) | Python | Unsupported constructs crash with internal errors | Yes |
 | [#414](#issue-414) | Python | An operator implementation with `Reg` state crashes elaboration, and native simulation gives all its uses one state | Yes |
 | [#445](#issue-445) | Python | `register_inferred_ops(cmp=True)` stops every build that compares integers | Yes |
@@ -372,6 +378,23 @@ example to place the entry.
 - **Where to look:** the `register_*` functions and `_push_scoped_registrations` in `src/pypeline.py`; `AUTO_COMB_OPT.prepare`; the [complexity review finding](code_reviews/complexity_review/pypeline_COMPLEXITY_REVIEW.md) and its [experiment](code_reviews/complexity_review/REVIEW_EXPERIMENTS.md#scoped-operator-identity-reuse). Fix: key by the function object (weak references, or store the scope and compare identity), then register `auto_comb_delay_opt_test.py` in `elab_introspect` again.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t scoped_registration_id_reuse_known_issue -j 1` (XFAIL while the bug is present; under a second). It asserts a collected scope leaves no entry (fails on every run) and, when the allocator reuses the address, that the new function inherits nothing. The design is `src/tests/pypeline_tests/inst/scoped_registration_id_reuse_test.py`.
 - **Workaround:** none reliable. Keeping your own scope functions alive stops their addresses being reused; the compiler's generated scopes are out of reach.
+
+### Issue #460
+
+**[A stateful function in an unselected ternary arm advances in hardware][i460]**
+
+- **Front end:** Python.
+- **What happens:** native simulation runs a ternary arm only when it is selected, and an `and`/`or`
+  operand only when it is reached, as Python does. The hardware calls every one of them
+  every cycle, with no clock enable, so a stateful callee's registers advance in cycles
+  where simulation left them alone.
+- **Where to look:** `FuncElaborator._elab_if_expr` and `_elab_bool_op` (`src/PY_TO_LOGIC.py`). Calls to
+  struct methods already go through `_elab_if` there (the `_has_method_call` check);
+  doing that for any stateful callee is the likely fix, and it changes the hardware of
+  designs that use one in a ternary.
+- **Reproduce:** `run_all.py --category known_issues -t stateful_unselected_operand_known_issue -j 1` (XFAIL while the bug is present). `inst/stateful_in_unselected_operand_design.py`
+  compares native simulation with GHDL.
+- **Workaround:** write an `if` statement.
 
 ### Issue #425
 
@@ -1210,6 +1233,80 @@ example to place the entry.
   message changes the registrations to assert that message.
 - **Workaround:** assign the result to an untyped local first (`v = one()`), then use `v`.
 
+### Issue #461
+
+**[A quoted struct annotation elaborates as an unknown type][i461]**
+
+- **Front end:** Python.
+- **What happens:** with `p: "counter_t"` on a hardware function, elaboration stops with `'counter_t'
+  has no field 'x'`. Native simulation runs it.
+- **Where to look:** `_annotation_to_ctype` evaluates the string constant to `"counter_t"` and
+  `_resolved_annotation_to_ctype` keeps that string, so the port's type is the class name
+  and not its C type name. Evaluating a string result again in the same namespace is the
+  likely fix.
+- **Reproduce:** `run_all.py --category known_issues -t quoted_struct_annotation_known_issue -j 1` (XFAIL while the bug is present).
+- **Workaround:** leave the annotation unquoted.
+
+### Issue #462
+
+**[`@struct` fields are `ForwardRef` under `from __future__ import annotations`][i462]**
+
+- **Front end:** Python.
+- **What happens:** `NamedTuple` turns the string annotations into `typing.ForwardRef`, which `@struct`
+  passes on as field types. Arithmetic on a field stops the build with `Is built in C
+  function named BIN_OP_PLUS_ForwardRef('uint8_t')_uint1_t`, and printing one with
+  `unsupported type "ForwardRef('uint8_t')"`.
+- **Where to look:** `_struct` (`src/pypeline.py`): resolve the field annotations in the class's module
+  namespace.
+- **Reproduce:** `run_all.py --category known_issues -t postponed_struct_fields_known_issue -j 1` (XFAIL while the bug is present).
+- **Workaround:** no postponed annotations in modules that define structs.
+
+### Issue #463
+
+**[A call to a hardware function defined later in the same file fails to elaborate][i463]**
+
+- **Front end:** Python.
+- **What happens:** every call form fails, in one file or inside an imported module, while native
+  simulation runs it. The message depends on the form and none names the cause:
+  `call to 'second' got too many positional arguments (1)` for a return or an operand,
+  `Cannot parse ref toks` for `make_pair(x).y`, and `expected string or bytes-like
+  object, got 'NoneType'` for a callee without arguments.
+- **Where to look:** `PARSE_FILE` Step 6 registers a stub `Logic` with no ports for every top-level hardware
+  def, and Step 7 elaborates the defs in source order, so the bare-name lookup in
+  `FuncElaborator._elab_call` uses the stub. Elaborating a stub's def on demand (with a
+  recursion guard) and letting Step 7 reuse the result is the likely fix.
+- **Reproduce:** `run_all.py --category known_issues -k later_callee -j 1` (XFAIL while the bug is
+  present), one registration per call form.
+- **Workaround:** define each hardware function above its callers.
+
+### Issue #464
+
+**[A struct constructor as the value of a runtime-index element write][i464]**
+
+- **Front end:** Python.
+- **What happens:** `pts[i] = pt_t(x=9, y=8)` with a runtime `i` stops the build with `TypeError: <class
+  '...pt_t'> is a built-in class`. A constant index works.
+- **Where to look:** `_elab_assign` elaborates the right side as an expression for `_emit_var_ref_assign`,
+  so the constructor reaches `_elaborate_live_func` instead of `_elab_compound_init`.
+- **Reproduce:** `run_all.py --category known_issues -t ctor_var_index_write_known_issue -j 1` (XFAIL while the bug is present).
+- **Workaround:** bind the value to a typed local first.
+
+### Issue #465
+
+**[A struct method called through its class fails to elaborate][i465]**
+
+- **Front end:** Python.
+- **What happens:** native simulation returns `point_t.total(p)`, and elaboration stops with `'None' has
+  no field 'x'`. A method that writes its receiver, `point_t.move(p, 1)`, fails the same
+  way in elaboration and is rejected by native simulation.
+- **Where to look:** `FuncElaborator._elab_call` finds no receiver in the class form, so the method is
+  elaborated as a plain function whose `self` has no type. Treating the first argument as
+  the receiver is the likely fix; rejecting the class form by name in both paths is the
+  smaller one.
+- **Reproduce:** `run_all.py --category known_issues -k class_qualified_method -j 1` (XFAIL while the
+  bug is present).
+- **Workaround:** call the method on the value, `p.total()`.
+
 ### Issue #362
 
 **[unsupported Python constructs crash with internal errors][i362]**
@@ -1398,9 +1495,9 @@ example to place the entry.
   - `o: pair_t = pair_t(lo=1, hi=2)` then `o.lo = x` raises `AttributeError: can't set attribute`, because a `NamedTuple` field can't be assigned. A string-subscript store such as
     `o['lo'] = x` raises `TypeError` for the same immutable record.
 
-  - the rewriter also lowers unpacking onto fields (`o.lo, o.hi = x, y`), the port form of `INTRF_ASSIGN(o.out_if, in_if)` and the shorter `hs_xfer(o, in_if)` form. Raw mode leaves them to Python: the unpacking raises `AttributeError`, `INTRF_ASSIGN` raises its `RuntimeError` for a call it was never lowered for, and `hs_xfer` raises `TypeError: incompatible handshake operands`.
+  - the rewriter also lowers unpacking onto fields (`o.lo, o.hi = x, y`) and the port form of `INTRF_ASSIGN(o.out_if, in_if)`. Raw mode leaves them to Python: the unpacking raises `AttributeError`, and `INTRF_ASSIGN` raises its `RuntimeError` for a call it was never lowered for.
 
-  Strict and loose modes run all eight. Library code uses the first form, so raw mode can't run a design that calls `make_stream_fifo` (`stream_fifo` declares `o: stream_fifo_t`).
+  Strict and loose modes run all seven. Library code uses the first form, so raw mode can't run a design that calls `make_stream_fifo` (`stream_fifo` declares `o: stream_fifo_t`).
 - **Where to look:** `_build_reg_sim_func` in `src/pypeline.py` (`if not SIM_RAW_INTS:` around `_TypedAnnAssignRewriter`) and [Raw Mode Detail](pypeline_sim_DESIGN.md#raw-mode-detail). Keeping the rewriter's zero-initialization and whole-value field and element writes in raw mode, and skipping only its casts, is the likely fix.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t raw_mode_compound_local_known_issue -j 1` (XFAIL while the bug is present). `inst/raw_mode_compound_local_test.py` has one test per form. Once it passes, also add `"raw"` to the `stateless_caller_sim_state` modes in `native_sim_tests.py`.
 - **Workaround:** `--mode loose`, which keeps the rewriter and skips only the width masking.
@@ -1673,6 +1770,12 @@ example to place the entry.
 [i457]: https://github.com/JulianKemmerer/PipelineC/issues/457
 [i458]: https://github.com/JulianKemmerer/PipelineC/issues/458
 [i459]: https://github.com/JulianKemmerer/PipelineC/issues/459
+[i460]: https://github.com/JulianKemmerer/PipelineC/issues/460
+[i461]: https://github.com/JulianKemmerer/PipelineC/issues/461
+[i462]: https://github.com/JulianKemmerer/PipelineC/issues/462
+[i463]: https://github.com/JulianKemmerer/PipelineC/issues/463
+[i464]: https://github.com/JulianKemmerer/PipelineC/issues/464
+[i465]: https://github.com/JulianKemmerer/PipelineC/issues/465
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

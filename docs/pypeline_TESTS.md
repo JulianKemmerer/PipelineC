@@ -34,6 +34,7 @@ category per synthesis tool -- one pair for every backend `pypelinec` can select
 - [AUTO_COMB_AREA_OPT coverage](#auto_comb_area_opt-coverage)
 - [Global wire name coverage](#global-wire-name-coverage)
 - [Global wire semantics and pipeline timing coverage](#global-wire-semantics-and-pipeline-timing-coverage)
+- [Struct method coverage](#struct-method-coverage)
 - [Global FIFO coverage](#global-fifo-coverage)
 - [Multi-clock coverage](#multi-clock-coverage)
 - [Global instance coverage](#global-instance-coverage)
@@ -1228,9 +1229,10 @@ The remaining global wire tests:
   tuple target unpacking (`o.out_if.stream, o.in_if.ready = ...`), `INTRF_ASSIGN(dst, src)`
   (port halves, `Wire[if_t]`, nested interfaces, array outputs, `Fifo[T]` ends,
   forward-only interfaces, and two calls of one interface factory, alone and in arrays),
-  `hs_xfer`/`hs_stall`/`hs_waiting`/`hs_idle` across every form
-  (wires, `Fifo[T]` ends, split streams, paired ports, shorter `o, X_if`, 1-bit pairs), and
-  `hs_wave` (run, and deleted in elaboration; `waves_test` checks the signals it records).
+  `.xfer()`/`.stall()`/`.waiting()`/`.idle()` across every structured form
+  (wires, `Fifo[T]` ends, split streams and paired ports), plus the free `hs_*` helpers
+  for 1-bit pairs, and `hs_wave` (run, and deleted in elaboration; `waves_test` checks
+  the signals it records).
   `handshake_syntax_error_test` (`elab_introspect`) checks each form's errors in
   elaboration and in native simulation, by exception type and message, in pairs of
   functions by form (`hs_*`, `INTRF_ASSIGN`, unpacking).
@@ -1323,6 +1325,19 @@ The remaining global wire tests:
   reading a global and a callee holding `Reg` state; both used to be kept as opaque
   units. It also rejects a direct global read and still schedules a pure core. The
   two callee cases fail on the tree before the change.
+
+## Struct method coverage
+
+| Test | Category | What it covers |
+|---|---|---|
+| `struct_method_test` | `native_sim` | Queries on temporaries, plain and decorated methods, a void update, a typed visible result, another function called from a method, and independent method-local registers over two cycles |
+| `struct_method_test_comb` | `native_vs_vhdl_sim` | The same assertions against generated VHDL, including writes through fields, wires, registers and dynamically indexed arrays, whole-receiver replacement, tuple and list assignments to fields, operand order, branch guards and short-circuiting |
+| `numeric_struct_method_test` | `native_sim` | Float and fixed-point `.to_uint()` at storage width, `.to_uint(uintN_t)` at explicit widths, truncation toward zero, negative values, unsigned widening and `.to_bits()` |
+| `numeric_struct_method_test_comb` | `native_vs_vhdl_sim` | The same conversions against generated VHDL, including equal stored bits at different fixed-point scales |
+| `struct_method_writeback_design` | `elab` | Writeback from a method with no visible result |
+| `double_parse_file_test` | `elab_introspect` | Stable instance names, callees and result type keys across two parses of both method designs |
+| `struct_method_error_test` | `elab_introspect` | The error for each misuse, in elaboration, native simulation or both, by exception type and message: a modifying method on a temporary or a module constant, a method the struct lacks, a `to_uint()` type that isn't an unsigned integer type or comes with a second argument, extra positional arguments, a keyword to a handshake method, a method without `self`, a modifying method called through its class (`point_t.move(p, 1)`), and a modifying method used from a function decorated before its struct |
+| `var_ref_struct_elem_test_comb` | `native_vs_vhdl_sim` | The two runtime-index paths a modifying method on an indexed element takes, without a method: a one-field struct element read, and a whole-element write after field writes to every element |
 
 ## Global FIFO coverage
 

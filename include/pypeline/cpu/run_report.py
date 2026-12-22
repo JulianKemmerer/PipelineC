@@ -253,7 +253,7 @@ def make_report_uart(clks_per_bit=None, repeat_cycles=None, baud=None):
             elif format_stage == 1:
                 char = report_code_char(code, results)
                 format_stage = 2
-            elif hs_xfer(stream, sender.in_stream_if):
+            elif stream.xfer(sender.in_stream_if):
                 if index == LINE_CHARS - 1:
                     index = 0
                     sending = 0

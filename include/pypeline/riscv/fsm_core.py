@@ -215,7 +215,7 @@ def make_rv32i_fsm_core(
             reg_write_if_t.fwd_t(stream=rf_write),
         )
         # The register file accepts the request: wait in END for the values.
-        if hs_xfer(rf_read_req, rf.read_req_if):
+        if rf_read_req.xfer(rf.read_req_if):
             next_state = cpu_state_t(cpu_stage_t.REG_RD, is_start=0)
             state = next_state
         # REG_RD, END: the register file responds with both values, in the same cycle
@@ -259,7 +259,7 @@ def make_rv32i_fsm_core(
         ex = execute_unit(ex_req_if_t.fwd_t(ex_req), ex_resp_if_t.fb_t(ready=1))
         # Execute accepts it: wait in END for the result, which comes in the same cycle
         # from a combinational execute, or after its pipeline and output registers.
-        if hs_xfer(ex_req, ex.req_if):
+        if ex_req.xfer(ex.req_if):
             next_state = cpu_state_t(cpu_stage_t.EXE, is_start=0)
             state = next_state
         # EXE, END: execute responds with the result. Load it. A load or store goes on
@@ -307,7 +307,7 @@ def make_rv32i_fsm_core(
             next_state = cpu_state_t(cpu_stage_t.WRITE_BACK, is_start=0)
             state = next_state
         # The data memory accepts the access: wait in END for its response.
-        if hs_xfer(dmem_req, dm.req_if):
+        if dmem_req.xfer(dm.req_if):
             next_state = cpu_state_t(cpu_stage_t.MEM, is_start=0)
             state = next_state
         # MEM, END: loads and stores both wait for the data memory's response: the word
@@ -414,7 +414,7 @@ def make_rv32i_fsm_core(
         # FETCH, START, continued: the IMEM accepts the PC, so wait in END for the
         # instruction. This comes last because without a PC register stage, NEXT_PC
         # above starts the next fetch in its own cycle.
-        if hs_xfer(imem_req, imem_out.r_req_if):
+        if imem_req.xfer(imem_out.r_req_if):
             next_state = cpu_state_t(cpu_stage_t.FETCH, is_start=0)
         state = next_state
 

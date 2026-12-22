@@ -444,6 +444,8 @@ class Logic:
         self.inputs = []  # Ordered list of inputs ["a","b"]
         # Exact Python parameter names to input ports. None for non-Pypeline definitions.
         self.pypeline_input_ports = None
+        # Receiver and visible/internal return types of a modifying struct method.
+        self.pypeline_method_info = None
         self.outputs = []  # Ordered list of outputs ["return"]
         self.state_regs = {}  # name -> variable info
         self.write_only_global_wires = {}  # name -> variable info (from list of global vars)
@@ -643,6 +645,9 @@ class Logic:
         input_ports = getattr(self, "pypeline_input_ports", None)
         if input_ports is not None:
             rv.pypeline_input_ports = dict(input_ports)
+        method_info = getattr(self, "pypeline_method_info", None)
+        if method_info is not None:
+            rv.pypeline_method_info = dict(method_info)
         rv.outputs = self.outputs[:]  # ["return"]
         rv.state_regs = dict(
             self.state_regs
@@ -3445,6 +3450,8 @@ class ParserState:
         self.func_name_to_calls = {}  # dict[func_name] = set(called_func_names)
         self.func_names_to_called_from = {}  # dict[func_name] = set(calling_func_names)
         self.struct_to_field_type_dict = {}
+        # Private result structs for value-returning methods that also update self.
+        self.pypeline_method_result_types = {}
         self.enum_info_dict = {}
         self.global_vars = {}  # name->state reg info
 
@@ -3680,6 +3687,9 @@ class ParserState:
             rv.existing_logic = self.existing_logic.DEEPCOPY()
 
         rv.struct_to_field_type_dict = dict(self.struct_to_field_type_dict)
+        rv.pypeline_method_result_types = dict(
+            getattr(self, "pypeline_method_result_types", {})
+        )
         rv.enum_info_dict = dict(self.enum_info_dict)
         rv.global_vars = dict(self.global_vars)
         rv.global_consts = dict(self.global_consts)

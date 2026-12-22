@@ -13,7 +13,6 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../.
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../include/pypeline")))
 from pypeline import (AUTO_COMB_AREA_OPT, AUTO_PIPELINE, MAIN, NamedTuple, Reg, hw_func,
     Input,
-    hs_xfer,
     make_reset,
     struct, sim_assert, sim_finish, sim_print, uint1_t, uint8_t, uint16_t)
 from stream.stream_auto_pipeline import make_stream_auto_pipeline
@@ -85,9 +84,9 @@ def make_checker(stream, t, name):
         request.valid = sent < 8
         ready: uint1_t = cycle[1:0] != 0
         o = stream(stream.in_fwd_t(stream=request), stream.out_fb_t(ready=ready))
-        if hs_xfer(request, o.stream_in_if):
+        if request.xfer(o.stream_in_if):
             sent += 1
-        if hs_xfer(o.stream_out_if, ready):
+        if o.stream_out_if.xfer(ready):
             expected: uint16_t = received * 5
             if received[0]:
                 expected = received * 3

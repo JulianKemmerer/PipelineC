@@ -3,7 +3,6 @@
 
 from types import SimpleNamespace
 
-from axi.axis import make_keep_count
 from fixed_point import make_fixed_t, register_fixed_ops
 from kept_data_bus import make_kept_data_bus_t
 from pypeline import MAIN, hw_func, uint8_t, uint16_t, Input, make_reset, uint1_t
@@ -17,8 +16,7 @@ ops = register_fixed_ops(operand_t)
 bundle = SimpleNamespace(arithmetic=ops)
 # Four byte lanes and their validity bits.
 bus_t = make_kept_data_bus_t(uint8_t, 4)
-# An undecorated HDL factory callable still exposes its annotated return type.
-keep_count = make_keep_count(bus_t, 4)
+# A struct method exposes its annotated return type to hardware annotations.
 
 
 # Synchronous reset pin (pulsed in cycle 0 by the simulators): every @MAIN
@@ -37,8 +35,8 @@ def nested_add(a: operand_t, b: operand_t) -> bundle.arithmetic.add.return_t:
 
 
 @MAIN(reset=rst, reset_registers="all")
-def count_kept(x: bus_t) -> keep_count.return_t:
-    return keep_count(x)
+def count_kept(x: bus_t) -> bus_t.keep_count.return_t:
+    return x.keep_count()
 
 
 @hw_func

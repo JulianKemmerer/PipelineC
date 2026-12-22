@@ -1,0 +1,293 @@
+# pyright: reportInvalidTypeForm=none
+"""Error tests of struct methods: each misuse elaboration rejects
+(PY_TO_LOGIC.PARSE_FILE of a generated design), then each misuse native
+simulation rejects, by exception type and message.
+
+- test_elab_errors: a modifying method on a temporary or a module constant, a
+  method the struct doesn't define, a to_uint() destination that isn't an
+  unsigned integer type or comes with a second argument, extra positional
+  arguments to a method and to a plain function, and a keyword argument to a
+  handshake method.
+- test_native_errors: the receiver, missing-method and to_uint() cases, a
+  method without `self`, a modifying method called through its class, and a
+  modifying method called from a function decorated before its struct
+  (late_bump_caller, below), which native simulation can't rewrite.
+"""
+
+import os
+import sys
+import tempfile
+
+INST_DIR = os.path.dirname(os.path.abspath(__file__))
+SRC_DIR = os.path.abspath(os.path.join(INST_DIR, "..", "..", ".."))
+INCLUDE_DIR = os.path.abspath(os.path.join(SRC_DIR, "..", "include", "pypeline"))
+sys.path[:0] = [SRC_DIR, INCLUDE_DIR]
+
+import PY_TO_LOGIC  # noqa: E402
+from floating_point import float32_t  # noqa: E402
+from pypeline import (  # noqa: E402
+    NamedTuple,
+    hw_func,
+    int8_t,
+    sim_call,
+    sim_reset,
+    struct,
+    uint8_t,
+)
+
+_HEADER = f"""
+import sys
+sys.path[:0] = [{SRC_DIR!r}, {INCLUDE_DIR!r}]
+from typing import NamedTuple
+from pypeline import MAIN, hw_func, int8_t, struct, uint1_t, uint8_t
+from floating_point import float32_t
+from stream import make_stream_t
+
+stream8_t = make_stream_t(uint8_t)
+
+@struct
+class point_t(NamedTuple):
+    x: uint8_t
+    y: uint8_t
+
+    def move(self, dx: uint8_t):
+        self.x += dx
+
+@hw_func
+def plus_one(a: uint8_t) -> uint8_t:
+    return a + 1
+
+ORIGIN = point_t(x=0, y=0)
+"""
+
+
+def _expect_elab_error(body_src, tag, *expected_substrings):
+    src = _HEADER + "\n" + body_src
+    with tempfile.NamedTemporaryFile("w", suffix=f"_{tag}.py", delete=False) as tf:
+        tf.write(src)
+        path = tf.name
+    try:
+        try:
+            PY_TO_LOGIC.PARSE_FILE(path)
+        except PY_TO_LOGIC.ElaborationError as exc:
+            msg = str(exc)
+            for sub in expected_substrings:
+                assert sub in msg, f"{tag}: expected {sub!r} in {msg!r}"
+            return
+        raise AssertionError(f"{tag}: expected ElaborationError, PARSE_FILE succeeded")
+    finally:
+        os.unlink(path)
+
+
+def test_elab_errors():
+    writable = "requires a writable struct variable or field as its receiver"
+    _expect_elab_error(
+        """
+@MAIN
+def m(x: uint8_t) -> uint8_t:
+    point_t(x=x, y=0).move(1)
+    return x
+""",
+        "temporary_receiver",
+        "Modifying method 'move()'",
+        writable,
+    )
+    _expect_elab_error(
+        """
+@MAIN
+def m(x: uint8_t) -> uint8_t:
+    ORIGIN.move(x)
+    return x
+""",
+        "constant_receiver",
+        "Modifying method 'move()'",
+        writable,
+    )
+    _expect_elab_error(
+        """
+@MAIN
+def m(x: uint8_t) -> uint8_t:
+    p: point_t = point_t(x=x, y=0)
+    return p.nudge(1)
+""",
+        "missing_method",
+        "'p' is a 'point_t' struct, which has no method 'nudge'",
+    )
+    _expect_elab_error(
+        """
+@MAIN
+def m(x: float32_t) -> uint8_t:
+    return x.to_uint(int8_t)
+""",
+        "to_uint_signed",
+        "to_uint() type argument must be an unsigned Pypeline integer type",
+        "int8_t",
+    )
+    _expect_elab_error(
+        """
+@MAIN
+def m(x: float32_t) -> uint8_t:
+    return x.to_uint(uint8_t[2])
+""",
+        "to_uint_array",
+        "to_uint() type argument must be an unsigned Pypeline integer type",
+        "uint8_t[2]",
+    )
+    _expect_elab_error(
+        """
+@MAIN
+def m(x: float32_t) -> uint8_t:
+    return x.to_uint(uint8_t, uint8_t)
+""",
+        "to_uint_two_args",
+        "to_uint() takes zero or one type argument",
+    )
+    _expect_elab_error(
+        """
+@MAIN
+def m(x: uint8_t) -> uint8_t:
+    p: point_t = point_t(x=x, y=0)
+    p.move(1, 2)
+    return p.x
+""",
+        "method_extra_argument",
+        "call to struct method 'move' got too many positional arguments (2)",
+    )
+    _expect_elab_error(
+        """
+@MAIN
+def m(x: uint8_t) -> uint8_t:
+    return plus_one(x, x)
+""",
+        "function_extra_argument",
+        "plus_one' got too many positional arguments (2)",
+    )
+    _expect_elab_error(
+        """
+@MAIN
+def m(x: uint8_t, ready: uint1_t) -> uint1_t:
+    s: stream8_t = stream8_t(data=x, valid=1)
+    return s.xfer(ready=ready)
+""",
+        "handshake_keyword",
+        "handshake predicates require positional arguments",
+    )
+
+
+@struct
+class point_t(NamedTuple):
+    x: uint8_t
+    y: uint8_t
+
+    def move(self, dx: uint8_t):
+        self.x += dx
+
+
+# Decorated before late_counter_t defines late_bump, so native simulation
+# cannot know to write c back; elaboration reads the struct later and builds it.
+@hw_func
+def late_bump_caller(x: uint8_t) -> uint8_t:
+    c = late_counter_t(x=x)
+    c.late_bump()
+    return c.x
+
+
+@struct
+class late_counter_t(NamedTuple):
+    x: uint8_t
+
+    def late_bump(self):
+        self.x += 1
+
+
+@hw_func
+def move_temporary(x: uint8_t) -> uint8_t:
+    point_t(x=x, y=0).move(1)
+    return x
+
+
+@hw_func
+def move_through_class(x: uint8_t) -> uint8_t:
+    p: point_t = point_t(x=x, y=0)
+    point_t.move(p, 1)
+    return p.x
+
+
+@hw_func
+def call_missing(p: point_t) -> uint8_t:
+    return p.nudge(1)
+
+
+@hw_func
+def float_to_signed(x: float32_t) -> uint8_t:
+    return x.to_uint(int8_t)
+
+
+def _expect_native_error(exc_type, fn, tag, *expected_substrings):
+    sim_reset()
+    try:
+        fn()
+    except exc_type as exc:
+        msg = str(exc)
+        for sub in expected_substrings:
+            assert sub in msg, f"{tag}: expected {sub!r} in {msg!r}"
+        return
+    raise AssertionError(f"{tag}: expected {exc_type.__name__}, succeeded")
+
+
+def test_native_errors():
+    _expect_native_error(
+        TypeError,
+        lambda: sim_call(move_temporary, 1),
+        "native_temporary_receiver",
+        "Modifying method 'move()'",
+        "requires a writable struct variable or field as its receiver",
+    )
+    _expect_native_error(
+        TypeError,
+        lambda: sim_call(move_through_class, 1),
+        "native_class_qualified",
+        "Modifying method 'move()' must be called as receiver.move(...)",
+    )
+    _expect_native_error(
+        AttributeError,
+        lambda: sim_call(call_missing, point_t(x=1, y=2)),
+        "native_missing_method",
+        "'point_t' object has no attribute 'nudge'",
+    )
+    _expect_native_error(
+        TypeError,
+        lambda: sim_call(float_to_signed, float32_t.as_const(2.5)),
+        "native_to_uint_signed",
+        "to_uint() type argument must be an unsigned Pypeline integer type",
+        "int8_t",
+    )
+    _expect_native_error(
+        TypeError,
+        lambda: sim_call(late_bump_caller, 1),
+        "native_caller_decorated_first",
+        "Modifying method 'late_bump()' must be called as receiver.late_bump(...)",
+        "after @struct 'late_counter_t'",
+    )
+
+    def struct_without_self():
+        @struct
+        class no_self_t(NamedTuple):
+            x: uint8_t
+
+            def peek(other) -> uint8_t:
+                return other.x
+
+    _expect_native_error(
+        TypeError,
+        struct_without_self,
+        "native_method_without_self",
+        "@struct 'no_self_t' method 'peek' must take 'self' as its first parameter",
+    )
+    sim_reset()
+
+
+if __name__ == "__main__":
+    test_elab_errors()
+    test_native_errors()
+    print("struct_method_error_test: PASS")

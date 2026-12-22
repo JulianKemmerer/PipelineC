@@ -29,7 +29,6 @@ from pypeline import (
     NamedTuple,
     Reg,
     Wire,
-    hs_xfer,
     hw_func,
     make_clock,
     make_reset,
@@ -96,7 +95,7 @@ def source_and_chain() -> word_t:
     x.data = n * 3 + 1
     x.valid = (t_out & 7) != 5
     o = chain(x, sink_ready)
-    if hs_xfer(x, o.in_ready):
+    if x.xfer(o.in_ready):
         n += 1
     return o.out
 
@@ -123,7 +122,7 @@ def checker():
         sim_assert(a.valid == b.valid, f"valid differs at {t}: {a.valid} {b.valid}")
         if a.valid:
             sim_assert(a.data == b.data, f"data differs at {t}: {a.data} {b.data}")
-        if hs_xfer(a, sink_ready):
+        if a.xfer(sink_ready):
             sim_assert(a.data == expect * 3 + 1, f"word {a.data} out of order at {t}")
             expect += 1
         if a.valid:

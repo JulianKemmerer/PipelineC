@@ -144,6 +144,11 @@ COMB_TEST_FILES = [
     ("call_arg_width_test.py", INST_DIR, []),
     # Exact Python keyword binding, including renamed ports and an omitted default.
     ("keyword_call_test.py", INST_DIR, []),
+    # A plain method on a @struct receives the inferred struct type and is
+    # instantiated as a hardware function in both simulation backends.
+    ("struct_method_test.py", INST_DIR, []),
+    # Float/fixed methods convert numerically toward zero and expose raw bits.
+    ("numeric_struct_method_test.py", INST_DIR, []),
     # Port annotations reaching a factory-local struct through a factory
     # argument (`p: src.pair_t`): the port must take the resolved type, not a
     # bare 'pair_t' (KeyError) or an unrelated same-named global's struct
@@ -219,6 +224,9 @@ COMB_TEST_FILES = [
     ("global_wire_bit_select_test.py", INST_DIR, []),
     ("var_ref_assign_readback_test.py", INST_DIR, []),
     ("var_ref_assign_cond_loop_test.py", INST_DIR, []),
+    # Whole struct elements read and written by a runtime index: a one-field
+    # struct, and an element write after field writes to every element.
+    ("var_ref_struct_elem_test.py", INST_DIR, []),
     # struct -> AXI-Stream -> struct through real GHDL: the byte-lane muxing,
     # variable-index buffer writes and keep arithmetic of stream/serializer.py,
     # stream/deserializer.py and axi/type_axis.py all lower to VHDL here, on a
@@ -253,8 +261,9 @@ COMB_TEST_FILES = [
     # A wire of an array of stream interfaces, Wire[iface[2]], is an array of the
     # interface's .wire_t: two producers drive the streams, a consumer the readies.
     ("interface_array_wire_test.py", INST_DIR, []),
-    # hs_*, hs_wave (deleted in VHDL), INTRF_ASSIGN and attribute/subscript
-    # tuple target unpacking checked between native sim and GHDL.
+    # Struct handshake methods, raw bit-pair hs_* helpers, hs_wave (deleted in
+    # VHDL), INTRF_ASSIGN and attribute/subscript tuple target unpacking checked
+    # between native sim and GHDL.
     ("handshake_syntax_test.py", INST_DIR, []),
 ]
 # Non---comb (pipelined/scheduled) compares: full build, then native sim runs

@@ -5,8 +5,8 @@ native simulation rejects, with the same messages where both check a form.
 
 - test_elab_hs_errors / test_native_hs_errors: operands hs_* doesn't take (a bare
   stream, a wire without .stream, a wide ready, two forward halves, a wrong count),
-  hs_wave's prefix and count, and the shorter form `hs_*(o, X_if)` naming a field
-  the struct doesn't have.
+  hs_wave's prefix and count, and structured operands passed to the bit-pair-only
+  `hs_*` helpers.
 - test_elab_intrf_assign_errors / test_native_intrf_assign_errors: argument forms,
   interfaces that differ, feedback halves, a wire driven from a port, and an
   instance's output as the source.
@@ -40,21 +40,15 @@ import PY_TO_LOGIC
 import pypeline
 from pypeline import (
     INTRF_ASSIGN,
-    Feedback,
-    Input,
     NamedTuple,
     Wire,
-    hs_idle,
-    hs_stall,
     hs_waiting,
     hs_wave,
     hs_xfer,
     hw_func,
-    make_reset,
     sim_call,
     sim_reset,
     struct,
-    uint1_t,
     uint4_t,
     uint8_t,
     uint16_t,
@@ -134,7 +128,7 @@ def m() -> uint1_t:
     return hs_xfer(s)
 """,
         "single_arg_non_wire",
-        "expects a Wire[stream_if_t]",
+        "accepts only valid and ready bit pairs",
     )
     _expect_elab_error(
         """
@@ -143,13 +137,13 @@ def m() -> uint1_t:
     return hs_xfer(w_nostream_if)
 """,
         "wire_missing_stream",
-        "stream interface with .stream and .ready",
+        "accepts only valid and ready bit pairs",
     )
     _expect_elab_error(
         """
 @MAIN(reset=rst)
 def m() -> uint1_t:
-    return hs_xfer(w_wide_if)
+    return w_wide_if.xfer()
 """,
         "wire_wide_ready",
         "1-bit (uint1_t)",
@@ -158,7 +152,7 @@ def m() -> uint1_t:
         """
 @MAIN(reset=rst)
 def m() -> uint1_t:
-    return hs_xfer(w_u8_if, w_u8_if)
+    return w_u8_if.xfer(w_u8_if)
 """,
         "two_arg_wire",
         "takes 1 argument, not 2",
@@ -172,7 +166,7 @@ class pair_t(NamedTuple):
 @MAIN(reset=rst)
 def m(in_if: u8_if_t.fwd_t) -> pair_t:
     o: pair_t
-    x: uint1_t = hs_stall(in_if, in_if)
+    x: uint1_t = in_if.stall(in_if)
     o.in_if.ready = x
     return o
 """,
@@ -192,8 +186,8 @@ def m(in_if: u8_if_t.fwd_t) -> pair_t:
     o.in_if.ready = hs_waiting(other, in_if)
     return o
 """,
-        "shorter_port_missing_field",
-        "has no port field 'in_if'",
+        "structured_helper_pair",
+        "accepts only valid and ready bit pairs",
     )
     _expect_elab_error(
         """
@@ -201,7 +195,7 @@ def m(in_if: u8_if_t.fwd_t) -> pair_t:
 def m() -> uint1_t:
     s: u8_if_t.stream_t
     bad_ready: uint4_t = 1
-    return hs_idle(s, bad_ready)
+    return s.idle(bad_ready)
 """,
         "non_1bit_ready",
         "1-bit (uint1_t)",
@@ -392,29 +386,29 @@ def test_native_hs_errors():
         TypeError,
         lambda: hs_xfer(s),
         "native_single_arg_non_wire",
-        "Wire[stream_if_t]",
+        "accepts only valid and ready bit pairs",
     )
     _expect_native_error(
         TypeError,
         lambda: hs_xfer(w_a, w_a),
         "native_unrewritten_struct",
-        "Wire[stream_if_t]",
+        "accepts only valid and ready bit pairs",
     )
     _expect_native_error(
         TypeError,
-        lambda: hs_stall(fwd, fwd),
+        lambda: fwd.stall(fwd),
         "native_fwd_fwd",
         "incompatible handshake operands",
     )
     _expect_native_error(
         TypeError,
-        lambda: hs_waiting(s, uint4_t(1)),
+        lambda: s.waiting(uint4_t(1)),
         "native_wide_ready",
         "1-bit",
     )
     _expect_native_error(
         TypeError,
-        lambda: hs_idle(fwd),
+        lambda: fwd.idle(),
         "native_single_arg_fwd",
         "Wire[stream_if_t]",
     )
@@ -431,7 +425,7 @@ def test_native_hs_errors():
         "1 or 2",
     )
 
-    # The shorter form names a field the struct doesn't have
+    # The free bit-pair helper rejects structured operands.
     @struct
     class holder_t(NamedTuple):
         other_if: uint8_t
@@ -450,8 +444,8 @@ def test_native_hs_errors():
     _expect_native_error(
         TypeError,
         lambda: sim_call(short_missing, fwd),
-        "native_shorter_port_missing_field",
-        "has no port field 'in_if'",
+        "native_structured_helper_pair",
+        "accepts only valid and ready bit pairs",
     )
     sim_reset()
 

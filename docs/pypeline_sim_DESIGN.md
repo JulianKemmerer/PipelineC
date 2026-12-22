@@ -35,6 +35,7 @@ For the shared pypeline.py type system and `SimVal` foundations, see
   - [Named field writes in native simulation](#named-field-writes-in-native-simulation)
   - [`_sim_lens_set(obj, path, value)` — Immutable-Aware Deep Set](#_sim_lens_setobj-path-value--immutable-aware-deep-set)
 - [`_build_reg_sim_func` — AST Transformation at Decoration Time](#_build_reg_sim_func--ast-transformation-at-decoration-time)
+  - [Struct method calls](#struct-method-calls)
   - [Transformed Function Body Pattern](#transformed-function-body-pattern)
   - [Closure Variable Caveat](#closure-variable-caveat)
   - [Traceback Line Numbers](#traceback-line-numbers)
@@ -741,15 +742,16 @@ target, which `visit_Assign` rewrites like any other (Rule 2's cast, Rule 4's le
 struct value is an immutable `NamedTuple`, so Python's own unpacking onto `o.out_if.stream`
 raised `AttributeError`. Python still does the unpacking into the temporaries, so any iterable
 works and a count mismatch raises `ValueError`, which elaboration rejects too
-(`_elab_unpack_assign`).
+(`_elab_unpack_assign`). The raw-mode method rewriter also uses
+`_sim_unpack_assignments` for targets on `self`, so a field swap reads both
+old values before the first write. Other raw-mode compound locals retain the
+[existing limitation](issues_inventory.md#issue-415).
 
-**Handshake and interface helpers.** `visit_Call` passes the two operands of an `hs_*(a, b)`
-or `hs_wave(prefix, a, b)` call that names one of them (a bare name, or an attribute's last
-name) through `_hs_short_ports(a, b, a_name, b_name)`. At run time it applies the shorter
-port form `hs_*(o, X_if)`, reading `o.X_if`, when one operand is a plain struct value and the
-other a port half, whatever the struct value is (a declared local, a parameter, an
-instance's result), as `PY_TO_LOGIC`'s `_hs_valid_ready_asts` does. `visit_Expr` lowers the
-port form of `INTRF_ASSIGN(o.X_if, src)` (and `o.X_if[i]`), the form `_GlobalWireRewriter`
+**Handshake and interface helpers.** `visit_Call` uses `_hs_short_ports(a, b, a_name, b_name)`
+only for `hs_wave(prefix, a, b)`, preserving its diagnostic shorthand
+`hs_wave(prefix, o, X_if)`. The public `hs_*` predicates accept raw bit pairs; structured
+handshake calls are recognized separately as receiver methods. `visit_Expr` lowers the port
+form of `INTRF_ASSIGN(o.X_if, src)` (and `o.X_if[i]`), the form `_GlobalWireRewriter`
 leaves: `o.X_if = src`, then, unless the interface is forward-only, the feedback
 `o.<src name> = X_if` by the `_if` pairing. `_declared_type` types both operands from the
 declared locals and parameters, and `_intrf_port_assigns` applies `_elab_INTRF_ASSIGN`'s
@@ -973,7 +975,8 @@ function body and compiles it via `exec`. Returns `(transformed_fn_or_None, has_
    reaches (`board_vga.vga_pmod`, a closure variable, `MODULES[0]`, a loop over modules):
    `_ModuleWireRefs`, [Module wire references](#module-wire-references).
 
-4. **Apply `_GlobalWireRewriter`** — rewrites all wire reads/writes in the function body to
+4. **Apply the method and wire rewriters** — [`_StructMethodCalls`](#struct-method-calls)
+   uses the original receiver path before `_GlobalWireRewriter` rewrites wire reads/writes to
    `_sim_wire_read(name)` / `_sim_wire_write(name, value)` calls.
 
 5. **Apply `_TypedAnnAssignRewriter`** — seeds typed parameters (Rule 6), then rewrites typed
@@ -1011,7 +1014,7 @@ function body and compiles it via `exec`. Returns `(transformed_fn_or_None, has_
    A missing context instead defers rewriting as described under
    [Context-dependent simulation bodies](#context-dependent-simulation-bodies).
 
-8. **If no Reg/Feedback/wires found and no typed- or loop-rewriter changes:** return
+8. **If no Reg/Feedback/wires found and no method, typed or loop rewriter changes:** return
    `(None, False)`,
    meaning the original undecorated `fn` runs as-is. "No typed-rewriter changes" means
    `ann_ctypes_out` is empty (Rule 1/2 scalar casts) **and** `_typed_rewriter.modified` is
@@ -1021,6 +1024,33 @@ function body and compiles it via `exec`. Returns `(transformed_fn_or_None, has_
    (which must also expose `_make_sim_zero`/`_sim_lens_set` and the typed lens helpers alongside `_sim_cast` and the
    register/wire helpers for Rule 3/4's generated calls to resolve), and return
    `(sim_body_fn, has_state)`.
+
+### Struct method calls
+
+`@struct` records the owner and whether the method writes `self`. In typed
+simulation the ordinary parameter rewriter treats `self` as a compound value.
+The wrapper casts the visible result to the declared type independently of
+the returned receiver.
+
+`_StructMethodCalls` runs before the wire rewriter. It uses a method name to
+find potential writes, then `_sim_struct_method_invoke` checks the bound method
+at run time. This also handles unannotated locals holding an instance result.
+Assignment expressions save each dynamic index once and write back at the
+call's exact position, so earlier operands keep their old values and skipped
+branches have no effect. A nested local uses `_sim_lens_set` and a wire uses
+the existing wire write and ownership machinery. `_SimMethodReceiver` carries
+the source span through the helper so each invocation has its own register
+state, including two uses on one line. A receiver with nothing to store into
+(a temporary, a module constant) gets `_sim_struct_method_invoke(None, ...)`,
+which rejects a method that writes it; a call through the struct class
+(`point_t.move(p, 1)`) passes on to the method's wrapper.
+
+The rewriter only knows the names in `_mutating_method_names` when it
+decorates the calling function. A call from a function decorated before the
+struct, or a method used other than as `value.method(...)`, reaches the
+method's wrapper without a `_SimMethodReceiver`, and `_sim_method_args` raises
+an error naming the struct (the guide's
+[ordering rule](pypeline_guide.md#struct-types)).
 
 ### Transformed Function Body Pattern
 
@@ -2319,8 +2349,9 @@ included, and `_check_sim_only_call_sites` allows it only as a statement. Under
   evaluates those at stage 0.
 - **`hs_wave(prefix, ...)`.** Uses the same `_is_sim_output = True` marker,
   `_sim_converging` gate, and pipeline check as `sim_wave`; extracts `(valid, ready)` via
-  `_hs_extract_valid_ready` from any `hs_*` form (supporting shorter `hs_wave(prefix, o,
-  X_if)` via `_TypedAnnAssignRewriter.visit_Call`) and calls
+  `_hs_extract_valid_ready` from a whole wire, paired interface halves, a split stream and
+  ready bit, or a raw bit pair (supporting shorter `hs_wave(prefix, o, X_if)` via
+  `_TypedAnnAssignRewriter.visit_Call`) and calls
   `_sim_wave_recorder.tap(prefix + "_valid"/"_ready", ...)`.
 
 ### `sim_assert` / `sim_finish` — simulation control builtins

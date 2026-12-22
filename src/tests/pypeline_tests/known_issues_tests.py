@@ -911,6 +911,53 @@ def get_tests() -> list:
             expect_fail=True,
         )
     )
+    # A stateful function in a ternary arm or `and`/`or` operand that Python
+    # skips advances in hardware anyway. Issue #460.
+    tests.append(
+        Test(
+            name="stateful_unselected_operand_known_issue",
+            category="known_issues",
+            cmd=[
+                PYPELINE_SIM_DEBUG,
+                INST_DIR / "stateful_in_unselected_operand_design.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+            ],
+            needs_out_dir=True,
+            expect_fail=True,
+            requires=["ghdl"],
+        )
+    )
+    # Elaboration-only failures; native simulation runs each design. One
+    # registration per form, since the first failure stops the build. Issues
+    # #461 (quoted annotation), #462 (postponed annotations), #463 (callee
+    # defined later), #464 (constructor at a runtime index) and #465 (method
+    # called through its class).
+    for name, design, forms in (
+        ("quoted_struct_annotation", "quoted_struct_annotation", (None,)),
+        ("postponed_struct_fields", "postponed_struct_fields", (None,)),
+        ("later_callee", "later_callee", ("return", "operand", "field", "no_args")),
+        ("ctor_var_index_write", "ctor_var_index_write", (None,)),
+        ("class_qualified_method", "class_qualified_method", ("read", "write")),
+    ):
+        for form in forms:
+            tests.append(
+                Test(
+                    name="_".join(filter(None, (name, form, "known_issue"))),
+                    category="known_issues",
+                    cmd=[
+                        PYPELINEC,
+                        INST_DIR / f"{design}_design.py",
+                        "--comb",
+                        "--no_synth",
+                        *(["-D", f"FORM={form}"] if form else []),
+                    ],
+                    needs_out_dir=True,
+                    expect_fail=True,
+                )
+            )
     return tests
 
 

@@ -1291,8 +1291,18 @@ def get_tests() -> list:
             needs_out_dir=True,
         )
     )
-    # hs_*, hs_wave and INTRF_ASSIGN syntax coverage (including Fifo[T] ends)
-    # and tuple target unpacking with attributes/subscripts.
+    # Both designs check their results inside MAIN and stop with sim_finish.
+    for name in ("struct_method_test", "numeric_struct_method_test"):
+        tests.append(
+            Test(
+                name=name,
+                category="native_sim",
+                cmd=[PYPELINE_SIM, INST_DIR / f"{name}.py", "--run", "all"],
+            )
+        )
+    # Struct handshake methods, bit-pair hs_* helpers, hs_wave and
+    # INTRF_ASSIGN syntax coverage (including Fifo[T] ends), plus tuple target
+    # unpacking with attributes/subscripts.
     tests.append(
         Test(
             name="handshake_syntax_test",

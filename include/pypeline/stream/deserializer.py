@@ -57,7 +57,6 @@ above out_n -- outside the `buf[0:out_n]` output window. This is precisely why
 from pypeline import (
     NamedTuple,
     Reg,
-    hs_xfer,
     hw_func,
     make_array_t,
     sim_assert,
@@ -176,7 +175,7 @@ def make_deserializer(
         o.stream_out_if.stream = outw
         o.runt = 0
 
-        drained: uint1_t = hs_xfer(outw, stream_out_if)
+        drained: uint1_t = outw.xfer(stream_out_if)
         nbase: count_t = cur_fill
         if drained:
             if packed:
@@ -194,7 +193,7 @@ def make_deserializer(
         else:
             o.stream_in_if.ready = nbase < out_n
 
-        if hs_xfer(stream_in_if, o.stream_in_if):
+        if stream_in_if.xfer(o.stream_in_if):
             n_kept: count_t = 0
             for i in range(in_n):
                 # Unconditional: contiguous-prefix keep puts kept lane i at

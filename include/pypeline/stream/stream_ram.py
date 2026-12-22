@@ -380,7 +380,6 @@ def make_stream_auto_pipeline_ram(
     params = []
     ns = dict(
         hw_func=py.hw_func,
-        hs_xfer=py.hs_xfer,
         Reg=py.Reg,
         uint1_t=py.uint1_t,
         COUNTER_T=counter_t,
@@ -432,7 +431,7 @@ def make_stream_auto_pipeline_ram(
                 f"    count{i}: Reg[COUNTER_T]",
                 f"    ready{i}: Reg[uint1_t]",
                 f"    o.{port_name}_req_if{suffix}.ready = ready{i}",
-                f"    {x_ref}.valid = hs_xfer({req_ref}, ready{i})",
+                f"    {x_ref}.valid = {req_ref}.xfer(ready{i})",
             ]
             for field, _ in ram_port_payload_fields(core, kind)[0]:
                 lines.append(f"    {x_ref}.{field} = {req_ref}.stream.data.{field}")
@@ -450,7 +449,7 @@ def make_stream_auto_pipeline_ram(
                 f"    o.{port_name}_resp_if{suffix}.stream.data = f{i}.data_out",
                 f"    o.{port_name}_resp_if{suffix}.stream.valid = f{i}.data_out_valid",
                 f"    accepted{i}: uint1_t = x_{port_name}{suffix}.valid",
-                f"    retired{i}: uint1_t = hs_xfer(o.{port_name}_resp_if{suffix}, {resp_ref})",
+                f"    retired{i}: uint1_t = o.{port_name}_resp_if{suffix}.xfer({resp_ref})",
                 f"    ready{i} = count{i} < DEPTH",
                 f"    if accepted{i} & ~retired{i}:",
                 f"        ready{i} = count{i} < (DEPTH - 1)",

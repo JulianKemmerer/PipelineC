@@ -20,13 +20,12 @@ from pypeline import MAIN, sim_call, uint1_t, uint8_t, make_uint_t
 
 from kept_data_bus import make_kept_data_bus_t
 from ndarray import make_ndarray_fragment_t
-from axi.axis import make_axis_t, make_keep_count, make_count_to_keep
+from axi.axis import make_axis_t, make_count_to_keep
 
 N = 4
 bus4_t = make_kept_data_bus_t(uint8_t, N)
 axis32_t = make_axis_t(N)  # full stream(ndarray_fragment(1, kept_data_bus))
 count_t = make_uint_t(N.bit_length())
-keep_count_4 = make_keep_count(bus4_t, N)
 count_to_keep_4 = make_count_to_keep(N)
 
 
@@ -37,7 +36,7 @@ def axis32_passthrough(x: axis32_t) -> axis32_t:  # exercises full composed type
 
 @MAIN
 def keep_count_4_main(lanes: bus4_t) -> count_t:
-    return keep_count_4(lanes)
+    return lanes.keep_count()
 
 
 @MAIN
@@ -58,7 +57,7 @@ def test_keep_count_and_count_to_keep():
         assert list(keep) == [1] * count + [0] * (
             N - count
         ), f"count_to_keep({count}) = {keep}"
-        got = sim_call(keep_count_4, bus4_t(data=[0] * N, keep=keep))
+        got = sim_call(keep_count_4_main, bus4_t(data=[0] * N, keep=keep))
         assert (
             got == count
         ), f"keep_count(count_to_keep({count})) = {got}, expected {count}"

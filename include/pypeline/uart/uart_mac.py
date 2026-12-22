@@ -18,7 +18,6 @@ from pypeline import (
     Reg,
     context,
     enum,
-    hs_stall,
     hw_func,
     make_uint_t,
     struct,
@@ -185,7 +184,7 @@ def make_uart_rx_mac(clks_per_bit=None, baud=None):
         rv: uart_rx_mac_t
         rv.out_stream_if.stream.data = shifter
         rv.out_stream_if.stream.valid = valid
-        rv.overflow = hs_stall(rv.out_stream_if, out_stream_if)
+        rv.overflow = rv.out_stream_if.stall(out_stream_if)
         valid = 0
 
         match state:

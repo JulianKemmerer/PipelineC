@@ -1,3 +1,4 @@
+from functools import cache
 from types import SimpleNamespace
 import struct as _struct
 
@@ -7,6 +8,7 @@ from pypeline import (
     uint1_t,
     int32_t,
     make_uint_t,
+    uint_conversion_type,
     make_int_t,
     concat,
     hw_func,
@@ -95,15 +97,31 @@ def make_float_t(exponent_width, mantissa_width):
     exp_t = make_uint_t(exponent_width)
     man_t = make_uint_t(mantissa_width)
 
+    bits_t = make_uint_t(exponent_width + mantissa_width + 1)
+
     @struct
     class float_t(NamedTuple):
         sign: uint1_t
         exp: exp_t
         man: man_t
 
+        def to_uint(self, dst_t=bits_t):
+            """Discard the fraction toward zero, then wrap to an unsigned width."""
+            return uint_converter(uint_conversion_type(dst_t))(self)
+
+        def to_bits(self) -> bits_t:
+            """Return the packed sign, exponent and mantissa fields."""
+            return concat(self.sign, self.exp, self.man)
+
     float_t.as_const = staticmethod(
         lambda value: float_t(**_float_to_fields(value, exponent_width, mantissa_width))
     )
+
+    @cache
+    def uint_converter(dst_t):
+        return make_float_to_int(float_t, dst_t)
+
+    float_t._pypeline_uint_converter = staticmethod(uint_converter)
     float_t.__float__ = lambda self: _fields_to_float(
         self.sign, self.exp, self.man, exponent_width, mantissa_width
     )

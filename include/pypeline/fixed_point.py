@@ -1,3 +1,4 @@
+from functools import cache
 from types import SimpleNamespace
 import math
 
@@ -6,6 +7,7 @@ from pypeline import (
     NamedTuple,
     uint1_t,
     make_uint_t,
+    uint_conversion_type,
     make_int_t,
     hw_func,
     register_operator,
@@ -59,13 +61,29 @@ def make_fixed_t(int_bits: int, frac_bits: int, signed: bool = True):
     total_bits = int_bits + frac_bits
     val_t = make_int_t(total_bits) if signed else make_uint_t(total_bits)
 
+    bits_t = make_uint_t(total_bits)
+
     @struct
     class fixed_t(NamedTuple):
         val: val_t
 
+        def to_uint(self, dst_t=bits_t):
+            """Discard the fraction toward zero, then wrap to an unsigned width."""
+            return uint_converter(uint_conversion_type(dst_t))(self)
+
+        def to_bits(self) -> bits_t:
+            """Return the raw fixed-point storage bits."""
+            return bits_t(self.val)
+
     fixed_t.int_bits = int_bits
     fixed_t.frac_bits = frac_bits
     fixed_t.signed = signed
+
+    @cache
+    def uint_converter(dst_t):
+        return _make_fixed_to_uint(fixed_t, dst_t)
+
+    fixed_t._pypeline_uint_converter = staticmethod(uint_converter)
     fixed_t.as_const = staticmethod(
         lambda value: fixed_t(
             val=_quantize(value, frac_bits, total_bits, signed, "round_half_even")
@@ -73,6 +91,44 @@ def make_fixed_t(int_bits: int, frac_bits: int, signed: bool = True):
     )
     fixed_t.__float__ = lambda self: int(self.val) / (1 << frac_bits)
     return fixed_t
+
+
+def _make_fixed_to_uint(fixed_t, uint_t):
+    """Convert a fixed-point value to an unsigned integer, truncating toward zero.
+
+    The fraction is discarded after taking the magnitude so negative values
+    round toward zero instead of using arithmetic-shift floor semantics.
+    """
+    raw_t = fixed_t.typeof("val")
+    wide_t = make_int_t(max(len(raw_t), len(uint_t)) + 1)
+    FRAC_BITS = fixed_t.frac_bits
+    SIGNED = fixed_t.signed
+
+    if SIGNED:
+
+        @hw_func
+        def fixed_to_uint(x: fixed_t) -> uint_t:
+            raw: wide_t = x.val
+            magnitude: wide_t
+            whole_magnitude: wide_t
+            integer_value: wide_t
+            if raw < 0:
+                magnitude = 0 - raw
+                whole_magnitude = magnitude >> FRAC_BITS
+                integer_value = 0 - whole_magnitude
+            else:
+                integer_value = raw >> FRAC_BITS
+            return uint_t(integer_value)
+
+    else:
+
+        @hw_func
+        def fixed_to_uint(x: fixed_t) -> uint_t:
+            raw: wide_t = x.val
+            integer_value: wide_t = raw >> FRAC_BITS
+            return uint_t(integer_value)
+
+    return fixed_to_uint
 
 
 def _promote_int_bits(a_t, b_t):

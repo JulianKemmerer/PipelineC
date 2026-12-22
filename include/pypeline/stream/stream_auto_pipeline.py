@@ -10,7 +10,6 @@ from pypeline import (
     hw_arg_types,
     hw_return_type,
     is_hw_func,
-    hs_xfer,
 )
 
 from fifo import make_fifo
@@ -144,7 +143,7 @@ def make_stream_auto_pipeline(
 
         # Free-flowing pipeline input, gated by ready.
         no_handshake_in: in_plain_t
-        no_handshake_in.valid = hs_xfer(stream_in_if, o.stream_in_if)
+        no_handshake_in.valid = stream_in_if.xfer(o.stream_in_if)
         no_handshake_in.data = stream_in_if.stream.data
         no_handshake_out: out_plain_t = auto_pipelined_func(no_handshake_in)
 
@@ -156,8 +155,8 @@ def make_stream_auto_pipeline(
         o.stream_out_if.stream = out_plain_t(data=f.data_out, valid=f.data_out_valid)
 
         # Update in-flight count / next-cycle ready from accept/retire this cycle.
-        accepted: uint1_t = hs_xfer(stream_in_if, o.stream_in_if)
-        retired: uint1_t = hs_xfer(o.stream_out_if, stream_out_if)
+        accepted: uint1_t = stream_in_if.xfer(o.stream_in_if)
+        retired: uint1_t = o.stream_out_if.xfer(stream_out_if)
 
         ready_reg = in_flight < max_in_flight
         if accepted & ~retired:

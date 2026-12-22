@@ -50,12 +50,10 @@ from pypeline import (
     Feedback,
     NamedTuple,
     Reg,
-    hs_xfer,
     hw_func,
     make_uint_t,
     struct,
     uint1_t,
-    uint8_t,
     byte_length,
 )
 
@@ -135,7 +133,7 @@ def make_axis_max_len_limiter(axis_if_t, n, max_bytes):
         if below:
             o.axis_in_if.ready = axis_out_if.ready
 
-        if hs_xfer(axis_in_if, o.axis_in_if):
+        if axis_in_if.xfer(o.axis_in_if):
             counter = counter + n_kept
             # Reset ONLY at the real end of the frame, never on the forced eod:
             # once the limit is hit the counter must STAY at/above max_bytes so
@@ -327,7 +325,7 @@ def make_type_to_axis(
         o.axis_out_if, o.stream_in_if.ready = r.stream_out_if, r.stream_in_if.ready
 
         if counted:
-            if hs_xfer(stream_in_if, r.stream_in_if):
+            if stream_in_if.xfer(r.stream_in_if):
                 if n_in_packet == (structs_per_packet - 1):
                     n_in_packet = 0
                 else:

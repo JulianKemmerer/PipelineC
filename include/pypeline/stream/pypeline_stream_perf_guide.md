@@ -44,7 +44,7 @@ build or simulator.
 Probe a block from inside its own hardware function. Then read the taps after the run:
 
 ```python
-from pypeline import MAIN, Reg, final, hs_xfer, hw_func, uint1_t, uint8_t
+from pypeline import MAIN, Reg, final, hw_func, uint1_t, uint8_t
 from stream import stream_bottleneck
 from stream import stream_perf_probe as probe
 
@@ -56,7 +56,7 @@ def consumer(word: fifo.stream_if_t.stream_t) -> uint1_t:
     cooldown: Reg[uint8_t]
     probe.state("consumer.fsm", cooldown != 0, COOLDOWN_NAMES)  # state probes: TOP of the body
     ready = cooldown == 0
-    if hs_xfer(word, ready):
+    if word.xfer(ready):
         cooldown = 2
     elif cooldown != 0:
         cooldown = cooldown - 1

@@ -904,7 +904,7 @@ def make_mem_map_stream(mem_map, register_request=False, custom_input_modes=None
             rv.req_if.ready = ~(resp_valid | pending)
         rv.resp_if.stream.data = resp
         rv.resp_if.stream.valid = resp_valid
-        accepted = hs_xfer(req_if, rv.req_if)
+        accepted = req_if.xfer(rv.req_if)
 
         # Devices continue running on idle cycles; only a transfer enables the bus.
         zero_ens: uint1_t[4]
@@ -935,7 +935,7 @@ def make_mem_map_stream(mem_map, register_request=False, custom_input_modes=None
             "device requested a halt outside an accepted access",
         )
 
-        if hs_xfer(rv.resp_if, resp_if):
+        if rv.resp_if.xfer(resp_if):
             resp_valid = 0
         if processing:
             resp = mem_map_stream_resp_t(mapped.rsp, mapped.halt)

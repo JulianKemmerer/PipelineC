@@ -820,15 +820,16 @@ if (my_stream_in.valid & downstream_ready) {
 }
 ```
 ```python
-# pypeline — same logic (using hs_xfer)
-if hs_xfer(my_stream_in, downstream_ready):
+# pypeline — same logic (using the stream method)
+if my_stream_in.xfer(downstream_ready):
     my_stream_in_ready = uint1_t(1)
     # process my_stream_in.data
 ```
 
-On `@interface` ports, wires, and global `Fifo[T]` ends, `hs_xfer`/`hs_stall`/`hs_waiting`/`hs_idle`
-take the single wire/end or paired halves, and `INTRF_ASSIGN(dst, src)` wires both forward
-and reverse directions at once. Prefer whole-`@interface` functions whenever possible so
+On `@interface` ports, wires, split stream ports, and global `Fifo[T]` ends, call
+`.xfer()`/`.stall()`/`.waiting()`/`.idle()` on the interface value. The free `hs_*` functions
+accept only raw valid/ready bit pairs. `INTRF_ASSIGN(dst, src)` wires both forward and reverse
+directions at once. Prefer whole-`@interface` functions whenever possible so
 reverse wiring is generated automatically; see
 [pypeline_guide.md: Bidirectional Ports: `@interface`](pypeline_guide.md#bidirectional-ports-interface) and
 [AXI-Stream: `axis_t`](pypeline_guide.md#axi-stream-axis_t).

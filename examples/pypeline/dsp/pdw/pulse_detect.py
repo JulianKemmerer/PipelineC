@@ -82,7 +82,6 @@ from pypeline import (
     NamedTuple,
     Reg,
     enum,
-    hs_xfer,
     hw_func,
     sim_assert,
     struct,
@@ -210,11 +209,11 @@ def make_pulse_detect_fsm(data_t, width_t=uint32_t, handshake="elastic"):
             # same-cycle consume/refill handoff work with no extra logic (the
             # axi/axis.py make_dwidth_widen ordering).
             o.pdw_out_if.stream = pdw_reg
-            if hs_xfer(o.pdw_out_if, pdw_out_if):
+            if o.pdw_out_if.xfer(pdw_out_if):
                 pdw_reg.valid = 0
 
             o.stream_in_if.ready = ~pdw_reg.valid  # post-drain
-            accepted: uint1_t = hs_xfer(stream_in_if, o.stream_in_if)
+            accepted: uint1_t = stream_in_if.xfer(o.stream_in_if)
 
             p: data_val_t = stream_in_if.stream.data.val
             above_high: uint1_t = p > threshold_high.val
@@ -360,7 +359,7 @@ def make_pulse_detect_fsm(data_t, width_t=uint32_t, handshake="elastic"):
             pdw_pending_data: Reg[candidate_pdw_t]
 
             o.pdw_out_if.stream = pdw_reg
-            if hs_xfer(o.pdw_out_if, pdw_out_if):
+            if o.pdw_out_if.xfer(pdw_out_if):
                 pdw_reg.valid = 0
 
             accepted: uint1_t = in_stream.valid  # always-consuming input

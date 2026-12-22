@@ -1,14 +1,14 @@
 # pyright: reportInvalidTypeForm=none
-"""End-to-end test for tuple target unpacking, hs_* builtins, hs_wave, and INTRF_ASSIGN.
+"""End-to-end test for tuple targets, struct handshake methods, hs_wave, and INTRF_ASSIGN.
 
 Covers:
   - Tuple unpacking with attribute/subscript targets (`o.out_if.stream, o.in_if.ready = ...`).
   - `INTRF_ASSIGN(dst, src)` for port<->port, Wire<->Wire, nested @interface Wire, array output port,
     forward-only @interface (`fb_t is None`), and two calls of one interface factory (alone, and
     in a Wire array and an array port).
-  - `hs_xfer`, `hs_stall`, `hs_waiting`, `hs_idle` across Wire[stream_if_t], split stream_t+uint1_t,
-    paired ports (`o.X_if, X_if`), shorter port syntax (`o, X_if`, on a declared local and on
-    an instance's result), and raw 1-bit pairs.
+  - `.xfer()`, `.stall()`, `.waiting()` and `.idle()` across whole Wire[stream_if_t],
+    split stream_t+uint1_t, paired ports, nested wires and FIFO ends; the free helpers
+    remain available for raw 1-bit valid/ready pairs.
   - `hs_wave(prefix, ...)` of a Wire, a Fifo end and a 1-bit pair running in native simulation
     and deleted in elaboration; waves_test.py checks the signals it records.
 """
@@ -88,11 +88,11 @@ class relay_t(NamedTuple):
 def relay_tuple(in_if: chan_if_t.fwd_t, out_if: chan_if_t.fb_t) -> relay_t:
     o: relay_t
     o.out_if.stream, o.in_if.ready = in_if.stream, out_if.ready
-    o.xfer_port = hs_xfer(o.in_if, in_if)
-    o.xfer_short = hs_xfer(o, out_if)
-    o.stall_out = hs_stall(in_if, o.in_if)
-    o.wait_out = hs_waiting(o.out_if, out_if)
-    o.idle_out = hs_idle(in_if.stream, out_if.ready)
+    o.xfer_port = in_if.xfer(o.in_if)
+    o.xfer_short = o.out_if.xfer(out_if)
+    o.stall_out = in_if.stall(o.in_if)
+    o.wait_out = o.out_if.waiting(out_if)
+    o.idle_out = in_if.stream.idle(out_if.ready)
     return o
 
 
@@ -100,11 +100,11 @@ def relay_tuple(in_if: chan_if_t.fwd_t, out_if: chan_if_t.fb_t) -> relay_t:
 def relay_intrf_assign(in_if: chan_if_t.fwd_t, out_if: chan_if_t.fb_t) -> relay_t:
     o: relay_t
     INTRF_ASSIGN(o.out_if, in_if)
-    o.xfer_port = hs_xfer(o.in_if, in_if)
-    o.xfer_short = hs_xfer(o, out_if)
-    o.stall_out = hs_stall(in_if, o.in_if)
-    o.wait_out = hs_waiting(o.out_if, out_if)
-    o.idle_out = hs_idle(in_if.stream, out_if.ready)
+    o.xfer_port = in_if.xfer(o.in_if)
+    o.xfer_short = o.out_if.xfer(out_if)
+    o.stall_out = in_if.stall(o.in_if)
+    o.wait_out = o.out_if.waiting(out_if)
+    o.idle_out = in_if.stream.idle(out_if.ready)
     return o
 
 
@@ -121,7 +121,7 @@ def wrap(in_if: chan_if_t.fwd_t, out_if: chan_if_t.fb_t) -> wrap_t:
     o: wrap_t
     r = relay_intrf_assign(in_if, out_if)
     o.out_if, o.in_if = r.out_if, r.in_if
-    o.took = hs_xfer(r, in_if)
+    o.took = r.in_if.xfer(in_if)
     return o
 
 
@@ -237,17 +237,17 @@ def top():
         "wire_to_port",
     )
 
-    # Fifo[T] end handshakes: drive w_fifo_in -> q_a -> q_b, check hs_xfer(q_b.rd)
+    # Fifo[T] end handshakes: drive w_fifo_in -> q_a -> q_b, check q_b.rd.xfer()
     fifo_sent: Reg[uint8_t]
     fifo_got: Reg[uint8_t]
     w_fifo_in.stream = chan_if_t.stream_t(
         data=fifo_sent + 10, valid=(fifo_sent < 4) & (~rst)
     )
     q_b.rd.ready = slow
-    if hs_xfer(w_fifo_in):
+    if w_fifo_in.xfer():
         sim_print(f"fifo_in sent={fifo_sent}", debug=True)
         fifo_sent += 1
-    if hs_xfer(q_b.rd):
+    if q_b.rd.xfer():
         sim_assert(q_b.rd.stream.data == fifo_got + 10, "fifo bridge order")
         sim_print(f"fifo_rd got={q_b.rd.stream.data}", debug=True)
         fifo_got += 1
@@ -266,11 +266,12 @@ def top():
     INTRF_ASSIGN(fwd_b, fwd_a)
 
     # Check Wire[stream_if_t] conditions match expected booleans
-    sim_assert(hs_xfer(w_b) == (v & r), "wire xfer")
-    sim_assert(hs_stall(w_b) == (v & ~r), "wire stall")
-    sim_assert(hs_waiting(w_b) == (~v & r), "wire waiting")
-    sim_assert(hs_idle(w_b) == (~v & ~r), "wire idle")
-    sim_assert(hs_xfer(bus_b.req_if) == (v & r), "nested wire xfer")
+    sim_assert(w_b.xfer() == (v & r), "wire xfer")
+    sim_assert(w_b.stall() == (v & ~r), "wire stall")
+    sim_assert(w_b.waiting() == (~v & r), "wire waiting")
+    sim_assert(w_b.idle() == (~v & ~r), "wire idle")
+    sim_assert(bus_b.req_if.xfer() == (v & r), "nested wire xfer")
+    sim_assert(hs_xfer(v, r) == (v & r), "raw bit-pair xfer")
     sim_assert((fwd_b.tag == n) & (fwd_b.go == v), "fwd_only assign")
 
     # Compare relay_tuple and relay_intrf_assign across all (valid, ready) combos

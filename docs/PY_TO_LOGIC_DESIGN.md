@@ -19,6 +19,7 @@ Python design files into PypelineC's internal `Logic()` graph representation. Fo
 - [Execution Model: Two Layers](#execution-model-two-layers)
 - [`ParserState` and the `Logic()` Object](#parserstate-and-the-logic-object)
   - [C Type Strings](#c-type-strings)
+  - [Struct method calls](#struct-method-calls)
   - [Bit-Accurate Constant Inference](#bit-accurate-constant-inference)
 - [`FuncElaborator` — per-Function Elaboration State](#funcelaborator--per-function-elaboration-state)
   - [`env` vs `const_env` Routing](#env-vs-const_env-routing)
@@ -284,6 +285,39 @@ _is_scalar("uint32_t", ps)       # True (not array, not struct)
 and need no elaborator-side special-casing beyond it — the shared backend
 (`LOGIC.py`/`VHDL.py`) already understands `char`/`char[N]` natively. See
 [Char Array Support](#char-array-support) below.
+
+### Struct method calls
+
+`@struct` registers methods separately from the field layout, keyed by the
+receiver's canonical C type name. `_elab_call` resolves `value.method(args)` to
+that callable, infers the first `self` port from the registered owner type, and
+elaborates a normal hardware function instance. Methods with receiver writes
+return the updated receiver internally. A method with a declared return type
+uses a cached private result struct containing both the visible value and the
+updated receiver. The caller writes the receiver field path back and exposes
+only the visible value. A method with no visible return returns its updated
+receiver directly. `_prescan_written_globals` also treats a modifying method's
+receiver path as written, so a method update of a `Wire` participates in the
+existing access ownership checks.
+
+`_writable_method_receiver` binds each dynamic index once so the receiver read
+and write address the same element. Replacing `self` with a constructor such as
+`self = point_t(x=self.y, y=self.x)` evaluates the entire constructor before
+writing any field. To preserve evaluation order, `_elab_if_expr` routes branches
+with method calls through `_elab_if` for the usual branch merges and clock enables.
+This also handles [short-circuit evaluation](#boolean-operators-and--or).
+
+`install_handshake_methods` provides the predicates: `@struct` installs them on
+every struct with `data` and `valid` fields (what `_hs_classify_type` calls a
+stream), `@interface` on its halves and wire, and `Fifo[T]` on its ends. They
+lower to the same valid/ready bit expressions as the public `hs_*` helpers,
+which accept raw 1-bit pairs only. A call of a name the receiver's struct class
+does not have raises an `ElaborationError` naming the struct and the method
+(native simulation raises `AttributeError`), and `_writable_method_receiver`
+rejects a modifying method on a module constant as on a temporary. Float and fixed-point
+`.to_bits()` calls use ordinary typed methods. For `.to_uint()`, `uint_conversion_type`
+validates the destination and the receiver type caches a converter per width.
+Neither feature changes packed struct fields or enum representation.
 
 ### Bit-Accurate Constant Inference
 
@@ -893,7 +927,8 @@ MUX(bit, right_subtree, left_subtree)   ← bit=1 → index ≥ split → right
 
 If the output type is compound (e.g. `point2d_t`), the scalar outputs of the final mux tree
 are assembled back into the compound type via a CONST_REF_RD assembly submodule. If the
-output is scalar, it is connected directly.
+output is scalar, it is connected directly. A struct with only one scalar field
+still needs the assembly step to preserve its type.
 
 ---
 
@@ -935,6 +970,11 @@ CONST_REF_RD assembly:
 **Operates at elem level:** the MUX always works on `elem_c_type` (the type at the end of
 the ref_toks path), not on decomposed scalars. If `elem_c_type` is a struct or inner array,
 the MUX is a `MUX_my_struct_t` — compound-type MUXes are valid and produce correct VHDL.
+
+If earlier writes cover different fields of an element, no single input may hold
+the complete old value. In that case `_emit_var_ref_assign` uses `_read_ref` at
+each concrete position to assemble the latest fields before the mux. This
+includes a modifying method call on an indexed struct.
 
 **Standalone Logic() construction** (`_build_var_ref_assign_logic`):
 
@@ -4142,19 +4182,17 @@ precise `ElaborationError`/`NotImplementedError` — see `loop_iter_naming_test.
 path coverage.
 
 **Handshake & interface assignment builtins (`hs_*` and `INTRF_ASSIGN`).**
-- `_elab_hs_call` (dispatched from `_elab_call` for `hs_xfer`, `hs_stall`, `hs_waiting`,
-  and `hs_idle`) resolves `valid` and `ready` ASTs directly from 1-arg `Wire[stream_if_t]`
-  or `Fifo[T]` ends, 2-arg split `stream_t`+`uint1_t`, paired ports (`o.X_if, X_if`),
-  shorter paired ports (`o, X_if`), or 1-bit `(valid, ready)` pairs, and elaborates
-  `valid & ready` (or its inversions) as an ordinary expression, instantiating no submodule.
-  `_hs_valid_ready_asts` elaborates each operand once and binds it to a scratch name
-  (`hs_tmp_<loc_str>_<role>`, with no leading underscore for `_hw_name` to mangle) in
-  `env`, with its type in `wire_to_c_type`, where `_read_ref` looks up a compound name's
-  type; the `.stream.valid`/`.ready` reads go through that name, so an operand with
-  hardware of its own (a call) is built once. The shorter form reads `o.X_if` through `o`'s
-  scratch name the same way. Native simulation applies the shorter form at run time
-  (`pypeline._hs_short_ports`,
-  [Handshake and interface helpers](pypeline_sim_DESIGN.md#_typedannassignrewriter--truncation-at-every-typed-assignment)).
+- `_elab_hs_call` handles registered `.xfer()` / `.stall()` / `.waiting()` / `.idle()`
+  methods on stream types and the raw bit-pair `hs_*` helpers. It extracts `valid` and
+  `ready` ASTs from a wire, interface halves, a stream plus a ready bit, or a 1-bit pair,
+  then elaborates the predicate as an ordinary expression without a helper submodule. The
+  free `hs_*` functions reject structured operands. `_hs_valid_ready_asts` elaborates each
+  operand once and binds it to a scratch name (`hs_tmp_<loc_str>_<role>`, with no leading
+  underscore for `_hw_name` to mangle) in `env`, with its type in `wire_to_c_type`, where
+  `_read_ref` looks up a compound name's type; the `.stream.valid` / `.ready` reads go
+  through that name, so an operand with hardware of its own is built once. Native methods
+  use `_hs_extract_valid_ready`; `hs_wave` retains its diagnostic shorthand through
+  `pypeline._hs_short_ports`.
 - `_elab_INTRF_ASSIGN` (dispatched from `_elab_stmt` for standalone `INTRF_ASSIGN(dst, src)`
   calls, and rejected as a value in `_elab_call`) validates that both operands share the
   same `@interface` (`_same_interface` compares the halves' C type names, so two calls of
@@ -4264,6 +4302,11 @@ a and b and c   →   ((a != 0) & (b != 0)) & (c != 0)
 1. **Constant folding first** — `_try_eval_const` is called on the entire `BoolOp` node.
    If the whole expression is a compile-time constant (all operands in `const_env`), a
    CONST wire is emitted directly and no hardware is produced.
+
+   If a later operand contains a method call, `_elab_bool_op` instead lowers the
+   operands to nested conditional expressions after constant folding. This preserves
+   short-circuit evaluation so an operand skipped by `and` or `or` cannot update a
+   receiver or advance a method's registers. Other expressions continue below.
 
 2. **AST rewrite** — each operand is wrapped in a synthetic `ast.Compare` node (`!= 0`)
    and the operands are left-folded into a chain of `ast.BinOp` nodes using `ast.BitAnd`
