@@ -1442,6 +1442,60 @@ def add_points(a: point_t, b: point_t) -> point_t:
     return point_t(x=a.x + b.x, y=a.y + b.y)
 ```
 
+An `@struct` can also define hardware methods with plain `def` (or `@hw_func`). The
+receiver is the first `self` parameter. Its type comes from the containing struct. Each
+method call instantiates a hardware function, just like a free function call.
+
+```python
+@struct
+class point_t(NamedTuple):
+    x: uint32_t
+    y: uint32_t
+
+    def area(self) -> uint32_t:
+        return self.x * self.y
+
+    def move(self, dx: uint32_t, dy: uint32_t):
+        self.x += dx
+        self.y += dy
+
+    def advance(self, dx: uint32_t) -> uint32_t:
+        before = self.x
+        self.x += dx
+        return before
+
+@hw_func
+def example() -> uint32_t:
+    point: point_t = point_t(x=3, y=4)
+    area = point.area()
+    point.move(1, 2)     # updates point in this function
+    return area + point.x
+```
+
+A method that writes `self` writes the updated struct back to its receiver. If it also
+declares a return type, that value remains the call's visible result while the updated
+receiver is written back. Updates take effect in expression evaluation order, so a later
+operand reads the new value. In the example above, after the move, `point.x` is 4.
+Then `total = point.advance(1) + point.x` adds 4 and 5, leaving `point.x` at 5.
+The reverse order, starting again at 4, adds 4 and 4. Only the selected arm of
+a conditional expression runs. An operand skipped by `and` or `or` also leaves the
+receiver alone.
+
+Use a writable receiver for a method that changes it. Locals, parameters,
+registers, writable wires, nested fields and array elements follow the same
+assignment rules as an explicit update. A temporary such as `make_point(x)`
+can answer a query like `make_point(x).area()`. Assign it to a local before
+using a method that writes back.
+
+Define a struct before the hardware functions that use its methods that write back.
+Native simulation prepares the writeback when it decorates the calling function, so it
+stops with an error for a function decorated earlier, or for a method used other than
+as `value.method(...)`.
+
+Methods may contain registers and instantiate other hardware functions, just like any
+other hardware function. Prefer methods without registers or stateful function calls
+when the operation is naturally a pure value transformation.
+
 Use a string subscript to select a field by name, as in `record["x"]` or
 `record[name] = value`. In hardware code the name must be known at elaboration.
 The same syntax works on typed locals, parameters, registers, feedback and wires,
@@ -2175,6 +2229,11 @@ C's `(int)f`) and `make_int_to_float(int_t, float_t)` register casts the same wa
 `float64_to_int32` / `int32_to_float64` come ready-made. None of these handle subnormals,
 `inf`/`NaN` or overflow specially.
 
+Float values also provide `value.to_uint()` and `value.to_uint(uintN_t)` for truncating
+numeric conversion toward zero. The default result width matches the float's packed
+storage width. Pass an unsigned integer type to choose another width. `value.to_bits()`
+returns the packed sign, exponent and mantissa fields without converting the number.
+
 #### Converting to/from a raw bit pattern (e.g. `uint32_t`)
 
 A cast converts the value, never reinterprets the bits, so there is no cast between
@@ -2222,6 +2281,11 @@ def bias_one(x: q4_12_t):
 even, like Python's `round()`), and `float(x)` converts a simulated value back. Every
 fixed-point type has `.int_bits`, `.frac_bits` and `.signed`, for generic code such as a
 filter choosing its accumulator width.
+
+Fixed-point values provide the same `value.to_uint()` and
+`value.to_uint(uintN_t)` numeric conversions, truncating toward zero after removing the
+fractional bits. The method `value.to_bits()` returns the raw stored integer bits. The default
+conversion width matches the fixed-point storage width.
 
 #### `+`, `-`, `*` always grow — they never truncate
 
@@ -2807,15 +2871,15 @@ def parser():
 def executor():
     slow: Reg[uint1_t]
     cmds.rd.ready = slow                  # the read end: take a word every other cycle
-    if hs_xfer(cmds.rd):
+    if cmds.rd.xfer():
         run(cmds.rd.stream.data)
     slow = ~slow
 ```
 
 A global FIFO is always a valid/ready stream. `T` is the data type, and the FIFO supplies
 the handshake, so each end is a
-[valid/ready stream](#the-stream-interface-validready-handshaking) of `T` (so `hs_xfer`,
-`hs_stall`, `hs_waiting`, `hs_idle`, `hs_wave`, and `INTRF_ASSIGN` accept `.wr`/`.rd` ends directly). The producer uses
+[valid/ready stream](#the-stream-interface-validready-handshaking) of `T` (`.xfer()`,
+`.stall()`, `.waiting()`, `.idle()`, `hs_wave`, and `INTRF_ASSIGN` accept `.wr`/`.rd` ends directly). The producer uses
 the write end `.wr`, and the consumer the read end `.rd`:
 
 | End | It is the FIFO's | The function using it drives | and reads |
@@ -3406,9 +3470,9 @@ def access_ram(write_addr: addr_t, write_data: uint32_t,
 ```
 
 The stream factory takes the request-forward and response-feedback halves for every
-port. A request transfers on `hs_xfer(request, result.*_req_if)`
+port. A request transfers on `request.xfer(result.*_req_if)`
 (`request.stream.valid & result.*_req_if.ready`); a response transfers on
-`hs_xfer(result.*_resp_if.stream, response_ready)`:
+`result.*_resp_if.stream.xfer(response_ready)`:
 
 ```python
 write_req_fwd_t = stream_ram.w.req_if_t.fwd_t
@@ -3948,11 +4012,16 @@ automatically without manual feedback plumbing. When writing explicit port-half 
 or tuple unpacking (`o.out_if.stream, o.in_if.ready = in_if.stream, out_if.ready`), falling
 back to tuple unpacking only when `INTRF_ASSIGN` cannot connect separate interfaces or fields.
 
-Built-in handshake and interface helpers work across single wires, `Fifo[T]` ends,
-split stream+ready variables, paired port halves (`o.X_if, X_if` or shorter `o, X_if`), and raw 1-bit pairs:
+Handshake methods work across whole `Wire[stream_if_t]` values, `Fifo[T]` ends, split
+stream+ready values, paired port halves, and any `@struct` with `data` and `valid` fields.
+Use the free helpers only for raw 1-bit pairs:
 
-- `hs_xfer(...)` (`valid & ready`), `hs_stall(...)` (`valid & ~ready`),
-  `hs_waiting(...)` (`~valid & ready`), `hs_idle(...)` (`~valid & ~ready`)
+- `value.xfer()` / `value.xfer(ready_or_peer)` (`valid & ready`)
+- `value.stall()` / `value.stall(ready_or_peer)` (`valid & ~ready`)
+- `value.waiting()` / `value.waiting(ready_or_peer)` (`~valid & ready`)
+- `value.idle()` / `value.idle(ready_or_peer)` (`~valid & ~ready`)
+- `hs_xfer(valid_bit, ready_bit)`, `hs_stall(valid_bit, ready_bit)`,
+  `hs_waiting(valid_bit, ready_bit)` and `hs_idle(valid_bit, ready_bit)` for bit pairs
 - `hs_wave(prefix, ...)` records `<prefix>_valid` and `<prefix>_ready` waveforms in native simulation
 - `INTRF_ASSIGN(dst, src)` connects any `@interface` (including nested interfaces, array elements,
   `Wire[if_t]`, `Fifo[T]` ends, and forward-only interfaces) forward `src -> dst` and feedback `dst -> src`
@@ -4168,7 +4237,7 @@ Array ports are for outputs; an array input port is an error.
   ```
 
 - **Handshake conditions on the ports:** write a transfer as
-  `hs_xfer(o, req_if)` or `hs_xfer(o.req_if, req_if)` (`o.req_if.stream.valid & req_if.ready`),
+  `o.req_if.xfer(req_if)` (`o.req_if.stream.valid & req_if.ready`),
   naming the interface rather than a local copy of the valid bit.
 
 ---
@@ -4180,7 +4249,7 @@ Array ports are for outputs; an array input port is an error.
 ```python
 from pypeline import uint8_t, sim_call
 from kept_data_bus import make_kept_data_bus_t
-from axi.axis import make_axis_t, make_keep_count, make_count_to_keep
+from axi.axis import make_axis_t, make_count_to_keep
 
 axis32_t = make_axis_t(4)   # 4 lanes of uint8_t: stream(ndarray_fragment(1, kept_data_bus(uint8_t, 4)))
 
@@ -4238,15 +4307,15 @@ Two helpers convert between `tkeep` and lane counts:
 
 ```python
 bus4_t = make_kept_data_bus_t(uint8_t, 4)
-keep_count_4 = make_keep_count(bus4_t, 4)        # .keep[4] -> count of asserted lanes
 count_to_keep_4 = make_count_to_keep(4)          # count -> thermometer-coded .keep[4]
 
 assert sim_call(count_to_keep_4, 3) == [1, 1, 1, 0]
-assert sim_call(keep_count_4, bus4_t(data=[0, 0, 0, 0], keep=[1, 1, 1, 0])) == 3
+bus = bus4_t(data=[0, 0, 0, 0], keep=[1, 1, 1, 0])
+assert bus.keep_count() == 3
 ```
 
-`make_keep_count(bus_t, n)` counts the set `keep` bits of `n` lanes, and
-`make_count_to_keep(n)` turns a count into a `keep` array with lanes `[0, count)` set.
+`bus.keep_count()` counts the set `keep` bits, and `make_count_to_keep(n)` turns a count
+into a `keep` array with lanes `[0, count)` set.
 
 ### Testbench byte-stream generator/checker
 
@@ -5085,7 +5154,7 @@ def app():
     sync[1] = sync[0]
     sync[0] = link_up
     rx.rd.ready = up                             # the read end
-    if hs_xfer(rx.rd):
+    if rx.rd.xfer():
         handle_byte(rx.rd.stream.data)           # some hardware function of yours
 ```
 

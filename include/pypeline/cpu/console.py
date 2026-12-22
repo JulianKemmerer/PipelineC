@@ -8,7 +8,6 @@ from pypeline import (
     Feedback,
     Reg,
     char_t,
-    hs_xfer,
     hw_func,
     make_uint_t,
     sim_output,
@@ -97,7 +96,7 @@ def make_console(clks_per_bit=None, tx_depth=16, rx_depth=16, line_chars=80, bau
         rx_ready = rx_queue.in_stream_if.ready
 
         # Tap accepted bytes, so console output does not wait for wire transmission.
-        if hs_xfer(uart_tx_if, tx_queue.in_stream_if):
+        if uart_tx_if.xfer(tx_queue.in_stream_if):
             print_byte(uart_tx_if.stream.data)
 
         return console_t(

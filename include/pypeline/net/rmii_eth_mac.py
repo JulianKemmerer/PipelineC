@@ -37,7 +37,6 @@ from pypeline import (
     Reg,
     concat,
     enum,
-    hs_xfer,
     hw_func,
     struct,
     uint1_t,
@@ -305,6 +304,6 @@ def rmii_tx_mac(
     if reset_crc:
         crc = 0
     axis_in_data_reg = axis_in_if.stream.data.frag.data[0]
-    axis_in_data_reg_valid = hs_xfer(axis_in_if, o.axis_in_if)
+    axis_in_data_reg_valid = axis_in_if.xfer(o.axis_in_if)
 
     return o

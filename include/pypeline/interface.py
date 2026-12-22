@@ -87,6 +87,7 @@ from pypeline import (
     _derived_type,
     _interface_half_symbol,
     _struct_by_ctype_name,
+    install_handshake_methods,
     resolve_field_annotations,
     warn_interface_field_name,
 )
@@ -323,4 +324,10 @@ def interface(cls):
     if cls.stream_t is not None and hasattr(cls.stream_t, "_fields"):
         cls.stream_t._pypeline_interface = cls
     cls.wire_t = _derive_wire(cls, params)
+    # @struct gives stream_t the handshake methods; the halves and the wire
+    # carry them too, so a port or wire takes .xfer() like its stream.
+    if {"data", "valid"}.issubset(getattr(cls.stream_t, "_fields", ())):
+        for owner in (cls.wire_t, cls.fwd_t, cls.fb_t):
+            if owner is not None and hasattr(owner, "_pypeline_ctype_name"):
+                install_handshake_methods(owner)
     return cls

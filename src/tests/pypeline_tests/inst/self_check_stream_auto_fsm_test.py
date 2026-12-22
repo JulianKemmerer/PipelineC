@@ -17,7 +17,7 @@ cycle by cycle; the non---comb one is what proves the wrapper's generated
 hardware -- FSM plus handshake registers -- computes and sequences the same
 thing as the pure function it replaced.
 
-The testbench reacts to `hs_xfer(o.stream_out_if, ready_now)` (a real
+The testbench reacts to `o.stream_out_if.xfer(ready_now)` (a real
 "consumed this cycle" condition) instead of counting cycles, mirroring
 self_check_auto_fsm_test.py's `o.valid` reaction -- the identical source is
 correct at any latency: 1 in a --comb build (wrapper latency floors at
@@ -47,7 +47,6 @@ from pypeline import (
     MAIN,
     NamedTuple,
     Reg,
-    hs_xfer,
     hw_func,
     int16_t,
     sim_assert,
@@ -130,10 +129,10 @@ def self_check_stream_auto_fsm() -> int16_t:
         OPS_FSM.out_fb_t(ready=ready_now),
     )
 
-    if hs_xfer(in_stream, o.stream_in_if):
+    if in_stream.xfer(o.stream_in_if):
         sent = 1
 
-    consumed: uint1_t = hs_xfer(o.stream_out_if, ready_now)
+    consumed: uint1_t = o.stream_out_if.xfer(ready_now)
     if consumed:
         # Reference computed the same way as mixed_ops, in the testbench:
         #   t0 = (i+1)+(i+2), t1 = t0+(i+3), t2 = t1-(i+4), t3 = t2+t0

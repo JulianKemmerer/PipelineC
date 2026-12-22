@@ -6,7 +6,6 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../.
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../include/pypeline")))
 from pypeline import (AUTO_COMB_AREA_OPT, MAIN, NamedTuple, Reg, hw_func, struct,
                       Input,
-                      hs_stall, hs_xfer,
                       make_reset,
                       sim_assert, sim_finish, sim_print, uint1_t, uint8_t, uint16_t)
 from stream.stream_auto_comb_area_opt import make_stream_auto_comb_area_opt
@@ -54,14 +53,14 @@ def stream_test() -> uint16_t:
     request.data = x
     request.valid = sent < 24
     o = STREAM(STREAM.in_fwd_t(stream=request), STREAM.out_fb_t(ready=ready))
-    if hs_xfer(request, o.stream_in_if):
+    if request.xfer(o.stream_in_if):
         sent += 1
     if stalled:
         sim_assert(o.stream_out_if.stream.valid, "stalled valid dropped")
         sim_assert(o.stream_out_if.stream.data == held, "stalled data changed")
-    stalled = hs_stall(o.stream_out_if, ready)
+    stalled = o.stream_out_if.stall(ready)
     held = o.stream_out_if.stream.data
-    if hs_xfer(o.stream_out_if, ready):
+    if o.stream_out_if.xfer(ready):
         expected:uint16_t = received * 5
         if received[0]:
             expected = received * 3

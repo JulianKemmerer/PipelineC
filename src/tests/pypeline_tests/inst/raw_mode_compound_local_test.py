@@ -8,10 +8,9 @@ Without it a bare `o: pair_t`, `arr: uint8_t[4]` or `unset: uint8_t` binds no
 name (UnboundLocalError), and a field write to a NamedTuple struct raises
 AttributeError. Library code uses the first form: make_stream_fifo's
 stream_fifo declares `o: stream_fifo_t`, so raw mode can't run a design that
-calls it. The rewriter also lowers unpacking onto fields (`o.lo, o.hi = ...`),
-the port form of INTRF_ASSIGN and the shorter hs_*(o, X_if) form, which raw
-mode leaves to Python too; their tests start from a valued local, so each
-fails on its own form.
+calls it. The rewriter also lowers unpacking onto fields (`o.lo, o.hi = ...`)
+and the port form of INTRF_ASSIGN, which raw mode leaves to Python too; their
+tests start from a valued local, so each fails on its own form.
 
 SIM_RAW_INTS is read at @hw_func decoration time, so this module sets it
 before defining its functions. Each test asserts the hardware's answer for
@@ -46,11 +45,9 @@ pypeline.SIM_RAW_INTS = True
 from pypeline import (  # noqa: E402
     INTRF_ASSIGN,
     NamedTuple,
-    hs_xfer,
     hw_func,
     sim_call,
     struct,
-    uint1_t,
     uint8_t,
 )
 from stream import make_stream_interface  # noqa: E402
@@ -126,18 +123,6 @@ def intrf_assign_port(in_if: u8_if_t.fwd_t, out_if: u8_if_t.fb_t) -> relay_t:
     return o
 
 
-@struct
-class took_t(NamedTuple):
-    in_if: u8_if_t.fb_t
-    took: uint1_t
-
-
-@hw_func
-def shorter_hs_xfer(in_if: u8_if_t.fwd_t) -> took_t:
-    o: took_t = took_t(in_if=u8_if_t.fb_t(ready=1), took=0)
-    return took_t(in_if=o.in_if, took=hs_xfer(o, in_if))
-
-
 def _fwd(data, valid):
     return u8_if_t.fwd_t(stream=u8_if_t.stream_t(data=data, valid=valid))
 
@@ -151,10 +136,6 @@ def test_intrf_assign_port_connects_both_directions():
     r = sim_call(intrf_assign_port, _fwd(5, 1), u8_if_t.fb_t(ready=1))
     got = (int(r.out_if.stream.data), int(r.out_if.stream.valid), int(r.in_if.ready))
     assert got == (5, 1, 1), r
-
-
-def test_shorter_hs_xfer_reads_the_paired_field():
-    assert int(sim_call(shorter_hs_xfer, _fwd(5, 1)).took) == 1
 
 
 def test_struct_local_named_field_write_updates_the_value():

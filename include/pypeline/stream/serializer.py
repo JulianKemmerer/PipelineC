@@ -41,7 +41,6 @@ deserializer (which lacked it) was not.
 from pypeline import (
     NamedTuple,
     Reg,
-    hs_xfer,
     hw_func,
     make_array_t,
     struct,
@@ -128,7 +127,7 @@ def make_serializer(elem_t, in_n, out_n, align="beat", padding="pad"):
         outw.valid = (cur_fill >= out_n) | (flush & (cur_fill > 0))
         o.stream_out_if.stream = outw
 
-        accepted_out: uint1_t = hs_xfer(outw, stream_out_if)
+        accepted_out: uint1_t = outw.xfer(stream_out_if)
         nfill: count_t = cur_fill
         if accepted_out:
             for i in range(buf_n - out_n):
@@ -143,7 +142,7 @@ def make_serializer(elem_t, in_n, out_n, align="beat", padding="pad"):
         # the module docstring. `& ~flush` stops a value being appended to a
         # packet that has already been told to end.
         o.stream_in_if.ready = (nfill < out_n) & ~flush
-        if hs_xfer(stream_in_if, o.stream_in_if):
+        if stream_in_if.xfer(o.stream_in_if):
             for i in range(in_n):
                 buf[nfill + i] = stream_in_if.stream.data.frag[i]
             nfill = nfill + in_n

@@ -2157,11 +2157,160 @@ def struct(cls=None, *, name=None):
     return _struct(cls, name, _sys._getframe(1))
 
 
+def _method_receiver_type(owner, node):
+    """Resolve a self-rooted receiver path's struct or array element type."""
+    if isinstance(node, _ast.Name) and node.id == "self":
+        return owner
+    if isinstance(node, _ast.Attribute):
+        parent_t = _method_receiver_type(owner, node.value)
+        if parent_t is None or node.attr not in getattr(parent_t, "_fields", ()):
+            return None
+        field_t = getattr(parent_t, "__annotations__", {}).get(node.attr)
+        return field_t.inner_ctype if isinstance(field_t, _RegType) else field_t
+    if isinstance(node, _ast.Subscript):
+        parent_t = _method_receiver_type(owner, node.value)
+        if isinstance(node.slice, _ast.Constant) and isinstance(node.slice.value, str):
+            return getattr(parent_t, "__annotations__", {}).get(node.slice.value)
+        return _array_elem_ctype(parent_t) if parent_t is not None else None
+    return None
+
+
+def _method_may_write_receiver(fn, owner, peer_methods, visiting=None):
+    """Detect receiver writes, including calls to modifying receiver methods."""
+    if visiting is None:
+        visiting = set()
+    raw_fn = _inspect.unwrap(fn)
+    if raw_fn in visiting:
+        return False
+    visiting.add(raw_fn)
+    try:
+        source = _inspect.getsource(raw_fn)
+        tree = parse_func_source(source)
+    except (OSError, TypeError, SyntaxError):
+        visiting.remove(raw_fn)
+        return False
+    func_def = next(
+        (node for node in tree.body if isinstance(node, _ast.FunctionDef)), None
+    )
+    if func_def is None:
+        visiting.remove(raw_fn)
+        return False
+
+    def rooted_at_self(node):
+        if isinstance(node, (_ast.Tuple, _ast.List)):
+            return any(rooted_at_self(elt) for elt in node.elts)
+        while isinstance(node, (_ast.Attribute, _ast.Subscript)):
+            node = node.value
+        return isinstance(node, _ast.Name) and node.id == "self"
+
+    class ReceiverWriteFinder(_ast.NodeVisitor):
+        writes = False
+
+        def visit_FunctionDef(self, node):
+            if node is func_def:
+                for stmt in node.body:
+                    self.visit(stmt)
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_Assign(self, node):
+            if any(rooted_at_self(target) for target in node.targets):
+                self.writes = True
+            self.generic_visit(node)
+
+        def visit_AnnAssign(self, node):
+            if rooted_at_self(node.target):
+                self.writes = True
+            self.generic_visit(node)
+
+        def visit_AugAssign(self, node):
+            if rooted_at_self(node.target):
+                self.writes = True
+            self.generic_visit(node)
+
+        def visit_Delete(self, node):
+            if any(rooted_at_self(target) for target in node.targets):
+                self.writes = True
+            self.generic_visit(node)
+
+        def visit_Call(self, node):
+            if isinstance(node.func, _ast.Attribute) and rooted_at_self(
+                node.func.value
+            ):
+                receiver_t = _method_receiver_type(owner, node.func.value)
+                if receiver_t is not None:
+                    called = (
+                        peer_methods.get(node.func.attr)
+                        if receiver_t is owner
+                        else get_struct_method(receiver_t, node.func.attr)
+                    )
+                    if called is not None:
+                        if (
+                            getattr(called, "_pypeline_method_modifies", None)
+                            is not None
+                        ):
+                            self.writes |= called._pypeline_method_modifies
+                        else:
+                            called_owner = getattr(
+                                called, "_pypeline_struct_method_owner", receiver_t
+                            )
+                            called_methods = (
+                                peer_methods if called_owner is owner else {}
+                            )
+                            self.writes |= _method_may_write_receiver(
+                                called,
+                                called_owner,
+                                called_methods,
+                                visiting,
+                            )
+                else:
+                    self.writes = True
+            self.generic_visit(node)
+
+    finder = ReceiverWriteFinder()
+    finder.visit(func_def)
+    visiting.remove(raw_fn)
+    return finder.writes
+
+
 def _struct(cls, name, frame):
     if name is not None:
         _check_user_name(name, "@struct")
     resolve_field_annotations(cls, frame, "@struct")
     cls.__class_getitem__ = classmethod(_struct_class_getitem)
+
+    # Instance methods are hardware functions with an implicit receiver. Keep
+    # the definitions outside the field annotations so they never affect the
+    # packed struct layout. Rebuild even an explicit @hw_func wrapper once
+    # the receiver type and peer methods are known.
+    method_defs = {}
+    for method_name, method in tuple(vars(cls).items()):
+        if (
+            (method_name.startswith("__") and method_name.endswith("__"))
+            or not _inspect.isfunction(method)
+            or method.__module__ != cls.__module__
+            or not getattr(method, "__qualname__", "").startswith(
+                cls.__qualname__ + "."
+            )
+        ):
+            continue
+        params = tuple(_inspect.signature(method).parameters)
+        if not params or params[0] != "self":
+            raise TypeError(
+                f"@struct {cls.__name__!r} method {method_name!r} must take "
+                "'self' as its first parameter"
+            )
+        method_defs[method_name] = method
+
+    for method_name, method in method_defs.items():
+        method_modifies = _method_may_write_receiver(method, cls, method_defs)
+        if method_modifies:
+            _mutating_method_names.add(method_name)
+        original_method = _inspect.unwrap(method)
+        for method_obj in (method, original_method):
+            method_obj._pypeline_method_modifies = method_modifies
+            method_obj._pypeline_struct_method_owner = cls
+            method_obj._pypeline_struct_method_name = method_name
 
     def _typeof(cls, field_name):
         return cls.__annotations__[field_name]
@@ -2361,17 +2510,29 @@ def _struct(cls, name, frame):
         lambda c, data, endian="little": type_from_bytes(c, data, endian)
     )
 
-    # Rebuild through _CastDispatchMeta so T(x) can dispatch a registered cast
-    # (see that class's docstring for why this must be a metaclass, not a
-    # __new__ override). Last step: every attribute set above (by this
-    # function, and everything @interface's _derive() and factory functions
-    # like make_fixed_t set afterward on whatever struct() returns) carries
-    # over via dict(vars(cls)) -- nothing here is order-sensitive except that
-    # this must be struct()'s final statement, since anything set on the
-    # PRE-rebuild `cls` after this point would be invisible on the object
-    # actually returned/bound at the call site.
+    # Rebuild through _CastDispatchMeta before wrapping the methods. A method
+    # constructing its own type must see the same class as its callers.
     cls = _CastDispatchMeta(cls.__name__, cls.__bases__, dict(vars(cls)))
     _struct_by_ctype_name[cls._pypeline_ctype_name] = cls
+    for method_name, method in tuple(method_defs.items()):
+        original_method = _inspect.unwrap(method)
+        original_method._pypeline_struct_method_owner = cls
+        wrapped_method = _sim_type_wrap(original_method)
+        for attr_name, attr_value in getattr(method, "__dict__", {}).items():
+            if attr_name not in ("__wrapped__", "_is_hw_func", "return_t"):
+                setattr(wrapped_method, attr_name, attr_value)
+        wrapped_method._pypeline_method_modifies = getattr(
+            method, "_pypeline_method_modifies", False
+        )
+        wrapped_method._pypeline_struct_method_owner = cls
+        wrapped_method._pypeline_struct_method_name = method_name
+        method_defs[method_name] = wrapped_method
+        setattr(cls, method_name, wrapped_method)
+    _struct_methods_by_ctype_name[cls._pypeline_ctype_name] = method_defs
+    # data and valid fields make a stream for _hs_classify_type, so every such
+    # struct takes the handshake methods, a hand-written one included.
+    if "data" in cls._fields and "valid" in cls._fields:
+        install_handshake_methods(cls)
     return cls
 
 
@@ -7132,6 +7293,7 @@ def _global_fifo_types(data_t):
             stream: stream_t
             ready: uint1_t
 
+        install_handshake_methods(global_fifo_end_t)
         global_fifo_end_t._pypeline_is_wire = True
         global_fifo_end_t._pypeline_interface = stream_if_t
 
@@ -10018,6 +10180,35 @@ def strlen(arr) -> int:
 
 # @struct, interface half and interface wire classes by C type name (hs_*, INTRF_ASSIGN)
 _struct_by_ctype_name = {}
+# Hardware methods by canonical struct type name, kept outside the packed fields.
+_struct_methods_by_ctype_name = {}
+# Fast rejection at decoration time. The bound method decides actual writeback.
+_mutating_method_names = set()
+
+
+def uint_conversion_type(dst_t):
+    """Check the destination shared by numeric to_uint methods and elaboration."""
+    name = getattr(dst_t, "_ctype_name", "")
+    if (
+        not isinstance(dst_t, _CTypeMeta)
+        or not name.startswith("uint")
+        or not _ctype_is_int(name)
+    ):
+        given = name or getattr(dst_t, "__name__", None) or repr(dst_t)
+        raise TypeError(
+            "to_uint() type argument must be an unsigned Pypeline integer type, "
+            f"not {given}"
+        )
+    return dst_t
+
+
+def get_struct_method(ctype, method_name):
+    """Return a struct's registered hardware method by ctype and Python name."""
+    if not isinstance(ctype, str):
+        ctype = getattr(ctype, "_pypeline_ctype_name", None)
+    if ctype is None:
+        return None
+    return _struct_methods_by_ctype_name.get(ctype, {}).get(method_name)
 
 
 def _hs_is_1bit_type(t):
@@ -10130,11 +10321,12 @@ def _hs_extract_valid_ready(*args):
 
 
 def _hs_short_ports(a, b, a_name, b_name):
-    """Native side of the shorter port form hs_*(o, X_if): a plain struct paired
-    with a port half named X_if stands for the struct's X_if field, as in
-    PY_TO_LOGIC's _hs_valid_ready_asts. a_name and b_name are the operands'
-    source names (a bare name or the last attribute), None for other
-    expressions; _TypedAnnAssignRewriter.visit_Call inserts the call."""
+    """Resolve hs_wave's diagnostic shorthand from a struct field and port half.
+
+    a_name and b_name are the operands' source names (a bare name or the last
+    attribute), None for other expressions; _TypedAnnAssignRewriter.visit_Call
+    inserts the call.
+    """
     ca, cb = _hs_classify_type(type(a)), _hs_classify_type(type(b))
     if ca == "struct" and cb in ("fwd", "fb") and b_name is not None:
         return _hs_port_field(a, b_name), b
@@ -10153,28 +10345,83 @@ def _hs_port_field(holder, name):
     return getattr(holder, name)
 
 
-def hs_xfer(*args):
-    """True when valid & ready (a transfer occurs this cycle)."""
+def _hs_require_bit_pair(helper_name, args):
+    if len(args) != 2 or any(_hs_classify_type(type(arg)) != "bit" for arg in args):
+        raise TypeError(
+            f"{helper_name}() accepts only valid and ready bit pairs; use "
+            "the struct receiver's .xfer(), .stall(), .waiting() or .idle() method"
+        )
+
+
+def _hs_method_xfer(*args):
     v, r = _hs_extract_valid_ready(*args)
     return uint1_t(int(v) & int(r))
 
 
-def hs_stall(*args):
-    """True when valid & ~ready (upstream has data, downstream not ready)."""
+def _hs_method_stall(*args):
     v, r = _hs_extract_valid_ready(*args)
     return uint1_t(int(v) & (1 - (int(r) & 1)))
 
 
-def hs_waiting(*args):
-    """True when ~valid & ready (downstream ready, upstream has no data)."""
+def _hs_method_waiting(*args):
     v, r = _hs_extract_valid_ready(*args)
     return uint1_t((1 - (int(v) & 1)) & int(r))
 
 
-def hs_idle(*args):
-    """True when ~valid & ~ready (neither valid nor ready)."""
+def _hs_method_idle(*args):
     v, r = _hs_extract_valid_ready(*args)
     return uint1_t((1 - (int(v) & 1)) & (1 - (int(r) & 1)))
+
+
+def hs_xfer(*args):
+    """True when a pair of 1-bit valid/ready values transfers this cycle."""
+    _hs_require_bit_pair("hs_xfer", args)
+    return _hs_method_xfer(*args)
+
+
+def hs_stall(*args):
+    """True when a 1-bit valid/ready pair has valid high and ready low."""
+    _hs_require_bit_pair("hs_stall", args)
+    return _hs_method_stall(*args)
+
+
+def hs_waiting(*args):
+    """True when a 1-bit valid/ready pair has valid low and ready high."""
+    _hs_require_bit_pair("hs_waiting", args)
+    return _hs_method_waiting(*args)
+
+
+def hs_idle(*args):
+    """True when a 1-bit valid/ready pair has both values low."""
+    _hs_require_bit_pair("hs_idle", args)
+    return _hs_method_idle(*args)
+
+
+def install_handshake_methods(struct_t):
+    """Attach the stream predicates to a struct with data and valid fields
+    (@struct calls this), an interface's wire and halves, or a FIFO end. A
+    method or field of the same name is kept."""
+
+    def make_method(predicate):
+        def method(self, *other) -> uint1_t:
+            return predicate(self, *other)
+
+        return method
+
+    methods = _struct_methods_by_ctype_name[struct_t._pypeline_ctype_name]
+    for name, predicate, builtin in (
+        ("xfer", _hs_method_xfer, hs_xfer),
+        ("stall", _hs_method_stall, hs_stall),
+        ("waiting", _hs_method_waiting, hs_waiting),
+        ("idle", _hs_method_idle, hs_idle),
+    ):
+        if hasattr(struct_t, name):
+            continue
+        method = make_method(predicate)
+        method._pypeline_struct_method_owner = struct_t
+        method._pypeline_handshake_method = builtin
+        setattr(struct_t, name, method)
+        methods[name] = method
 
 
 def hs_wave(prefix, *args):
@@ -10295,6 +10542,45 @@ def _sim_lens_set(obj, path, value):
     idx = int(head)
     new_list[idx] = _sim_lens_set(new_list[idx], rest, value)
     return new_list
+
+
+class _SimMethodReceiver(typing.NamedTuple):
+    """The receiver and original source span of an invocation with writeback."""
+
+    value: object
+    site: tuple
+
+
+def _sim_struct_method_invoke(site, method, /, *args, **kwargs):
+    if not getattr(method, "_pypeline_method_modifies", False):
+        # An unrelated method can have the same spelling.
+        return method(*args, **kwargs), None
+    if site is None:
+        if not hasattr(method, "__self__"):
+            # point_t.move(p, ...): _sim_method_args names the spelling to use.
+            return method(*args, **kwargs), None
+        # _StructMethodCalls passes no site for a temporary or a constant.
+        raise TypeError(
+            f"Modifying method '{method.__name__}()' requires a writable "
+            "struct variable or field as its receiver"
+        )
+    return method.__func__(_SimMethodReceiver(method.__self__, site), *args, **kwargs)
+
+
+def _sim_method_args(fn, args):
+    """Unpack only calls for which the caller can store the new receiver."""
+    if not args or not isinstance(args[0], _SimMethodReceiver):
+        # _StructMethodCalls rewrote no call that reaches here: the method was
+        # not yet known to modify its receiver when the calling function was
+        # decorated, or the call does not spell receiver.method(...).
+        owner = getattr(fn, "_pypeline_struct_method_owner", None)
+        owner_name = getattr(owner, "__name__", "?")
+        raise TypeError(
+            f"Modifying method '{fn.__name__}()' must be called as "
+            f"receiver.{fn.__name__}(...) from a hardware function defined "
+            f"after @struct '{owner_name}'"
+        )
+    return args[0].site, (args[0].value, *args[1:])
 
 
 def _sim_reg_read(inst_path, reg_name, default=0):
@@ -11802,6 +12088,33 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
         return self.generic_visit(node)
 
 
+def _sim_unpack_assignments(node, target, serial, visit_assign):
+    # A field or element target gets its cast or lens write as its own
+    # assignment. Python unpacks into temporaries first, so a count
+    # mismatch still raises ValueError, as elaboration rejects it.
+    base = f"_sim_unpack_tmp_{node.lineno}_{node.col_offset}_{next(serial)}"
+    temps = [f"{base}_{i}" for i in range(len(target.elts))]
+    unpack = _ast.Assign(
+        targets=[
+            _ast.Tuple(
+                elts=[_ast.Name(id=t, ctx=_ast.Store()) for t in temps],
+                ctx=_ast.Store(),
+            )
+        ],
+        value=node.value,
+    )
+    stmts = [_ast.copy_location(unpack, node)]
+    for elt, tmp in zip(target.elts, temps):
+        leaf = _ast.copy_location(
+            _ast.Assign(targets=[elt], value=_ast.Name(id=tmp, ctx=_ast.Load())),
+            node,
+        )
+        _ast.fix_missing_locations(leaf)
+        visited = visit_assign(leaf)
+        stmts += visited if isinstance(visited, list) else [visited]
+    return stmts
+
+
 class _TypedAnnAssignRewriter(_ast.NodeTransformer):
     """Rewrites typed assignments to call _sim_cast, mirroring hardware truncation.
 
@@ -12083,19 +12396,10 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
 
     def visit_Call(self, node):
         self.generic_visit(node)
-        # The shorter port form hs_*(o, X_if) picks o's field by the source name
-        # X_if, which the call can't see: pass both operands' names on to
-        # _hs_short_ports, which applies the form when the operand types call for
-        # it, for any struct value (a declared local, a parameter, an instance's
-        # result), as elaboration does.
-        if isinstance(node.func, _ast.Name) and node.func.id in (
-            "hs_xfer",
-            "hs_stall",
-            "hs_waiting",
-            "hs_idle",
-            "hs_wave",
-        ):
-            first = 1 if node.func.id == "hs_wave" else 0
+        # hs_wave keeps its diagnostic shorthand; hs_* predicates take bit pairs
+        # only, while structured handshakes use receiver methods.
+        if isinstance(node.func, _ast.Name) and node.func.id == "hs_wave":
+            first = 1
             pair = node.args[first:]
             if len(pair) == 2 and not any(isinstance(a, _ast.Starred) for a in pair):
                 names = [
@@ -12247,33 +12551,10 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
             if any(
                 isinstance(e, (_ast.Attribute, _ast.Subscript)) for e in target.elts
             ) and not any(isinstance(e, _ast.Starred) for e in target.elts):
-                # A field or element target gets its cast or lens write as its own
-                # assignment. Python unpacks into temporaries first, so a count
-                # mismatch still raises ValueError, as elaboration rejects it.
                 self.modified = True
-                base = f"_sim_unpack_tmp_{node.lineno}_{node.col_offset}_{next(self._ann_serial)}"
-                temps = [f"{base}_{i}" for i in range(len(target.elts))]
-                unpack = _ast.Assign(
-                    targets=[
-                        _ast.Tuple(
-                            elts=[_ast.Name(id=t, ctx=_ast.Store()) for t in temps],
-                            ctx=_ast.Store(),
-                        )
-                    ],
-                    value=node.value,
+                return _sim_unpack_assignments(
+                    node, target, self._ann_serial, self.visit_Assign
                 )
-                stmts = [_ast.copy_location(unpack, node)]
-                for elt, tmp in zip(target.elts, temps):
-                    leaf = _ast.copy_location(
-                        _ast.Assign(
-                            targets=[elt], value=_ast.Name(id=tmp, ctx=_ast.Load())
-                        ),
-                        node,
-                    )
-                    _ast.fix_missing_locations(leaf)
-                    visited = self.visit_Assign(leaf)
-                    stmts += visited if isinstance(visited, list) else [visited]
-                return stmts
             # `a, b = ...` binds untyped locals too (rule 7)
             self._untyped_locals.update(
                 n.id
@@ -12597,6 +12878,134 @@ def _sim_annotation_locals(func_def, eval_ns):
     return locals_by_node
 
 
+class _StructMethodCalls(_ast.NodeTransformer):
+    """Write a method's updated receiver at the call's position in the expression.
+
+    In Python AST terms the replacement is
+    (pair := invoke(p.step, ...), p := pair[1], pair[0])[-1].
+    This leaves earlier operands, arguments, conditional calls and later reads
+    in Python evaluation order. Indices are bound once at receiver evaluation.
+    A receiver with no local or wire to store into (a temporary, a constant)
+    gets invoke(None, ...), which rejects a method that writes it; a call
+    through the struct class passes on to the method's wrapper.
+    """
+
+    def __init__(self, code, wires):
+        self.wires = wires
+        self.locals = set(code.co_varnames) | set(code.co_cellvars)
+        self.names = self.locals | set(code.co_names) | set(code.co_freevars)
+        self.filename = code.co_filename
+        self.serial = _itertools.count()
+        self.modified = False
+
+    def _temp(self):
+        while True:
+            name = f"__sim_method_{next(self.serial)}"
+            if name not in self.names:
+                return name
+
+    @staticmethod
+    def _bind(name, value):
+        return _ast.NamedExpr(target=_ast.Name(id=name, ctx=_ast.Store()), value=value)
+
+    def _read_only_call(self, node):
+        """invoke(None, recv.method, ...)[0] for a temporary or constant receiver:
+        the helper runs a method that keeps its receiver and rejects one that
+        writes it."""
+        self.modified = True
+        invoke = _ast.Call(
+            func=_ast.Name(id="_sim_struct_method_invoke", ctx=_ast.Load()),
+            args=[_ast.Constant(value=None), node.func, *node.args],
+            keywords=node.keywords,
+        )
+        return _ast.copy_location(
+            _ast.Subscript(value=invoke, slice=_ast.Constant(value=0), ctx=_ast.Load()),
+            node,
+        )
+
+    def visit_Call(self, node):
+        self.generic_visit(node)
+        if (
+            not isinstance(node.func, _ast.Attribute)
+            or node.func.attr not in _mutating_method_names
+        ):
+            return node
+
+        receiver = node.func.value
+        root = receiver
+        steps = []
+        wire = None
+        while True:
+            if self.wires is not None:
+                wire = self.wires._wire_root(root)
+                if wire is not None:
+                    break
+            step = _sim_store_path_step(root)
+            if step is None:
+                if not isinstance(root, _ast.Name) or root.id not in self.locals:
+                    return self._read_only_call(node)
+                break
+            steps.append((root, step[1], step[2]))
+            root = step[0]
+
+        path, kinds = [], []
+        for part, token, kind in reversed(steps):
+            if not isinstance(token, _ast.Constant):
+                index = self._temp()
+                part.slice = self._bind(index, token)
+                token = _ast.Name(id=index, ctx=_ast.Load())
+            path.append(token)
+            kinds.append(kind)
+
+        pair = self._temp()
+
+        def component(index):
+            return _ast.Subscript(
+                value=_ast.Name(id=pair, ctx=_ast.Load()),
+                slice=_ast.Constant(value=index),
+                ctx=_ast.Load(),
+            )
+
+        site = (self.filename, node.lineno, node.col_offset, node.end_col_offset)
+        invoke = _ast.Call(
+            func=_ast.Name(id="_sim_struct_method_invoke", ctx=_ast.Load()),
+            args=[_ast.Constant(value=site), node.func, *node.args],
+            keywords=node.keywords,
+        )
+        if wire is not None:
+            store = self.wires._build_lens_write(wire, path, kinds, component(1)).value
+        else:
+            update = component(1)
+            if path:
+                update = _ast.Call(
+                    func=_ast.Name(id="_sim_lens_set", ctx=_ast.Load()),
+                    args=[root, _ast.List(elts=path, ctx=_ast.Load()), update],
+                    keywords=[],
+                )
+            store = self._bind(root.id, update)
+        writeback = _ast.IfExp(
+            test=_ast.Compare(
+                left=component(1),
+                ops=[_ast.IsNot()],
+                comparators=[_ast.Constant(value=None)],
+            ),
+            body=store,
+            orelse=_ast.Constant(value=None),
+        )
+        self.modified = True
+        return _ast.copy_location(
+            _ast.Subscript(
+                value=_ast.Tuple(
+                    elts=[self._bind(pair, invoke), writeback, component(0)],
+                    ctx=_ast.Load(),
+                ),
+                slice=_ast.Constant(value=2),
+                ctx=_ast.Load(),
+            ),
+            node,
+        )
+
+
 def _build_reg_sim_func(fn):
     """Build a simulation-mode function body for fn that manages Reg[T] and Feedback[T].
 
@@ -12682,6 +13091,9 @@ def _build_reg_sim_func(fn):
         for _cv, _value in _closure_values(orig_fn).items()
         if _value is not _EMPTY_CELL
     )
+    _method_owner = getattr(orig_fn, "_pypeline_struct_method_owner", None)
+    if _method_owner is not None:
+        _eval_ns[_method_owner.__name__] = _method_owner
 
     # Discover global wire names from the function's defining module and rewrite
     # all reads/writes in the function body to go through _sim_wire_read/write.
@@ -12730,6 +13142,7 @@ def _build_reg_sim_func(fn):
         )
     wire_leaf_ctypes_out: dict = {}
     _wire_rewriter_modified = False
+    _wire_rewriter = None
     if global_wire_names or module_refs.any:
         _wire_claim_key = (
             f"{fn.__module__}.{fn.__qualname__}#{next(_wire_claim_serial)}"
@@ -12741,6 +13154,14 @@ def _build_reg_sim_func(fn):
             wire_leaf_ctypes_out,
             _wire_claim_key,
         )
+    # Use the original receiver path before the wire pass replaces reads.
+    _method_rewriter_modified = False
+    if _mutating_method_names.intersection(orig_fn.__code__.co_names):
+        method_calls = _StructMethodCalls(orig_fn.__code__, _wire_rewriter)
+        method_calls.visit(func_def)
+        _method_rewriter_modified = method_calls.modified
+        _ast.fix_missing_locations(func_def)
+    if _wire_rewriter is not None:
         _wire_rewriter.visit(func_def)
         # If this function writes any wire, inject a one-line prologue that zeros
         # every (wire, path) this function has claimed so far
@@ -12778,12 +13199,141 @@ def _build_reg_sim_func(fn):
         _typed_rewriter = _TypedAnnAssignRewriter(
             _eval_ns, ann_ctypes_out, annotation_locals
         )
-        _typed_rewriter.track_params(
-            func_def, getattr(orig_fn, "__annotations__", {})
-        )
+        sig_types = dict(getattr(orig_fn, "__annotations__", {}))
+        if _method_owner is not None:
+            sig_types["self"] = _method_owner
+        _typed_rewriter.track_params(func_def, sig_types)
         _typed_rewriter.visit(func_def)
         _ast.fix_missing_locations(func_def)
         _typed_rewriter_modified = _typed_rewriter.modified
+
+    if (
+        SIM_RAW_INTS
+        and _method_owner is not None
+        and getattr(orig_fn, "_pypeline_method_modifies", False)
+    ):
+
+        def self_path(target):
+            path = []
+            node = target
+            while isinstance(node, (_ast.Attribute, _ast.Subscript)):
+                if isinstance(node, _ast.Attribute):
+                    path.append(_ast.Constant(value=node.attr))
+                else:
+                    path.append(node.slice)
+                node = node.value
+            if isinstance(node, _ast.Name) and node.id == "self":
+                path.reverse()
+                return path
+            return None
+
+        class MethodReceiverWriteRewriter(_ast.NodeTransformer):
+            def __init__(self):
+                self.serial = _itertools.count()
+
+            def _store_receiver(self, path, value, node):
+                update = _ast.Call(
+                    func=_ast.Name(id="_sim_lens_set", ctx=_ast.Load()),
+                    args=[
+                        _ast.Name(id="self", ctx=_ast.Load()),
+                        _ast.List(elts=path, ctx=_ast.Load()),
+                        value,
+                    ],
+                    keywords=[],
+                )
+                assign = _ast.Assign(
+                    targets=[_ast.Name(id="self", ctx=_ast.Store())],
+                    value=update,
+                )
+                return _ast.copy_location(assign, node)
+
+            def visit_Assign(self, node):
+                if len(node.targets) == 1:
+                    target = node.targets[0]
+                    if (
+                        isinstance(target, (_ast.Tuple, _ast.List))
+                        and any(self_path(elt) is not None for elt in target.elts)
+                        and not any(
+                            isinstance(elt, _ast.Starred) for elt in target.elts
+                        )
+                    ):
+                        return _sim_unpack_assignments(
+                            node, target, self.serial, self.visit_Assign
+                        )
+                    path = self_path(target)
+                    if path is not None:
+                        self.generic_visit(node.value)
+                        return self._store_receiver(path, node.value, node)
+                return self.generic_visit(node)
+
+            def visit_AnnAssign(self, node):
+                path = self_path(node.target)
+                if path is not None and node.value is not None:
+                    self.generic_visit(node.value)
+                    return self._store_receiver(path, node.value, node)
+                return self.generic_visit(node)
+
+            def visit_AugAssign(self, node):
+                path = self_path(node.target)
+                if path is None:
+                    return self.generic_visit(node)
+                target_load = _copy.deepcopy(node.target)
+                for part in _ast.walk(target_load):
+                    if hasattr(part, "ctx"):
+                        part.ctx = _ast.Load()
+                value = _ast.BinOp(
+                    left=target_load,
+                    op=node.op,
+                    right=node.value,
+                )
+                _ast.copy_location(value, node)
+                return self._store_receiver(path, value, node)
+
+        MethodReceiverWriteRewriter().visit(func_def)
+
+    if _method_owner is not None and getattr(
+        orig_fn, "_pypeline_method_modifies", False
+    ):
+
+        class MethodPairReturnRewriter(_ast.NodeTransformer):
+            def visit_Return(self, node):
+                value = (
+                    node.value if node.value is not None else _ast.Constant(value=None)
+                )
+                node.value = _ast.copy_location(
+                    _ast.Tuple(
+                        elts=[value, _ast.Name(id="self", ctx=_ast.Load())],
+                        ctx=_ast.Load(),
+                    ),
+                    node,
+                )
+                return node
+
+            def visit_FunctionDef(self, node):
+                if node is func_def:
+                    for stmt in node.body:
+                        self.visit(stmt)
+                return node
+
+        MethodPairReturnRewriter().visit(func_def)
+        if getattr(orig_fn, "__annotations__", {}).get("return") is None:
+            if not func_def.body or not isinstance(func_def.body[-1], _ast.Return):
+                func_def.body.append(
+                    _ast.copy_location(
+                        _ast.Return(
+                            value=_ast.Tuple(
+                                elts=[
+                                    _ast.Constant(value=None),
+                                    _ast.Name(id="self", ctx=_ast.Load()),
+                                ],
+                                ctx=_ast.Load(),
+                            )
+                        ),
+                        func_def.body[-1],
+                    )
+                )
+        _method_rewriter_modified = True
+    _ast.fix_missing_locations(func_def)
 
     # Native simulation executes source loops as ordinary Python, while the
     # hardware elaborator unrolls them into one independent hierarchy per
@@ -12879,6 +13429,7 @@ def _build_reg_sim_func(fn):
         and not ann_ctypes_out
         and not _typed_rewriter_modified
         and not _loop_rewriter_modified
+        and not _method_rewriter_modified
     ):
         return None, False
 
@@ -13076,6 +13627,7 @@ def _build_reg_sim_func(fn):
         _sim_cast_deep=_sim_cast_deep,
         _make_sim_zero=_make_sim_zero,
         _sim_lens_set=_sim_lens_set,
+        _sim_struct_method_invoke=_sim_struct_method_invoke,
         _sim_typed_lens_set=_sim_typed_lens_set,
         _sim_wire_typed_lens_write=_sim_wire_typed_lens_write,
         _sim_bit_store=_sim_bit_store,
@@ -13768,6 +14320,8 @@ def _sim_type_wrap(fn):
         params = []
     ret_t = ann.get("return")
 
+    writes_self = getattr(fn, "_pypeline_method_modifies", False)
+
     # Factory callers obtain the complete result type from the callable itself.
     # Set it before functools.wraps copies fn.__dict__ into every wrapper variant.
     fn.return_t = ret_t
@@ -13879,6 +14433,8 @@ def _sim_type_wrap(fn):
                 result = fn(*new_args, **new_kwargs)
         finally:
             _pop_scoped_registrations(saved)
+        if writes_self:
+            result, updated_self = result
         if (
             ret_t is not None
             and isinstance(result, int)  # covers int, SimVal, IntEnum members
@@ -13889,6 +14445,8 @@ def _sim_type_wrap(fn):
             result = _sim_cast_deep(result, ret_t)
         elif isinstance(result, str) and _is_scalar_pypeline_int(ret_t):
             raise TypeError(_str_to_scalar_message(result, ret_t))
+        if writes_self:
+            return result, updated_self
         return result
 
     # Every active call pushes this call's instance frame (qualname, call
@@ -13912,6 +14470,8 @@ def _sim_type_wrap(fn):
         @_wraps(fn)
         def wrapper(*args, **kwargs):
             if not _sim_active:
+                if writes_self and _const_folding:
+                    raise TypeError("a modifying method cannot be constant-folded")
                 if has_state:
                     # See the matching comment in the strict-mode wrapper below.
                     raise TypeError(
@@ -13919,12 +14479,13 @@ def _sim_type_wrap(fn):
                         f"cannot be called outside sim_call()"
                     )
                 return fn(*args, **kwargs)
-            _sim_inst_stack.append(
-                (
-                    fn.__qualname__,
-                    _sim_capture_call_loc(_sys._getframe(_call_site_depth)),
-                )
-            )
+            if writes_self:
+                # The lowered expression supplies the actual source span,
+                # including the columns of two calls on the same line.
+                site, args = _sim_method_args(fn, args)
+            else:
+                site = _sim_capture_call_loc(_sys._getframe(_call_site_depth))
+            _sim_inst_stack.append((fn.__qualname__, site))
             try:
                 # See the matching comment in _run_body: scope key must be
                 # `wrapper`, not the pre-wrap `fn` this closure captured.
@@ -13961,6 +14522,8 @@ def _sim_type_wrap(fn):
         @_wraps(fn)
         def wrapper(*args, **kwargs):
             if not _sim_active:
+                if writes_self and _const_folding:
+                    raise TypeError("a modifying method cannot be constant-folded")
                 if has_state:
                     # State-bearing hw_funcs must be called via sim_call() so the
                     # register state dict is active.  Raising here prevents the
@@ -13971,12 +14534,13 @@ def _sim_type_wrap(fn):
                         f"cannot be called outside sim_call()"
                     )
                 return fn(*args, **kwargs)
-            _sim_inst_stack.append(
-                (
-                    fn.__qualname__,
-                    _sim_capture_call_loc(_sys._getframe(_call_site_depth)),
-                )
-            )
+            if writes_self:
+                # The lowered expression supplies the actual source span,
+                # including the columns of two calls on the same line.
+                site, args = _sim_method_args(fn, args)
+            else:
+                site = _sim_capture_call_loc(_sys._getframe(_call_site_depth))
+            _sim_inst_stack.append((fn.__qualname__, site))
             try:
                 new_args = list(args)
                 for i, a in enumerate(args):

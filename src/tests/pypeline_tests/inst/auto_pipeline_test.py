@@ -10,7 +10,6 @@ from typing import NamedTuple
 from pypeline import (
     AUTO_PIPELINE,
     MAIN,
-    hs_xfer,
     hw_func,
     struct,
     Reg,
@@ -78,7 +77,7 @@ def valid_ready_pipeline_test(
     o.pipeline_in_ready = ready_reg
     ready_reg = ~ready_reg
     pipeline_no_handshake_in: stream_t
-    pipeline_no_handshake_in.valid = hs_xfer(pipeline_in, o.pipeline_in_ready)
+    pipeline_no_handshake_in.valid = pipeline_in.xfer(o.pipeline_in_ready)
     pipeline_no_handshake_in.data = pipeline_in.data
     # The auto-pipelined submodule instance, with registered input/output
     pipeline_no_handshake_out: stream_t = auto_pipelined_test_pipeline(

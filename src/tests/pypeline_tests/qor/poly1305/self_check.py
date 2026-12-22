@@ -8,7 +8,7 @@ select sky130 and manual runs can select the Artix-7 part.
 import random
 
 from pypeline import (
-    MAIN, Reg, hs_xfer, hw_arg_types, hw_return_type, param, sim_assert, sim_finish,
+    MAIN, Reg, hw_arg_types, hw_return_type, param, sim_assert, sim_finish,
     sim_print, uint1_t, uint16_t,
 )
 from stream.stream_auto_fsm import make_stream_auto_fsm
@@ -72,9 +72,9 @@ def self_check_poly1305_auto_fsm() -> uint128_t:
     ready_now: uint1_t = ready
     ready = ~ready
     response = service(service.in_fwd_t(stream=request), service.out_fb_t(ready=ready_now))
-    if hs_xfer(request, response.stream_in_if):
+    if request.xfer(response.stream_in_if):
         sent = 1
-    if hs_xfer(response.stream_out_if, ready_now):
+    if response.stream_out_if.xfer(ready_now):
         value: tagged_output_t = response.stream_out_if.stream.data
         want: tagged_output_t = answers[index]
         sim_assert(value.is_encrypt == want.is_encrypt, "Poly1305 direction tag")

@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "include" / "pypeline")]
 
 import pypeline as py
-from axi.axis import make_dwidth_narrow, make_dwidth_widen, make_keep_count
+from axi.axis import make_dwidth_narrow, make_dwidth_widen
 from fixed_point import make_fixed_t, register_fixed_ops
 from floating_point import float16_t, register_float_ops
 from interface_func import make_hw_func_from_interface_func
@@ -185,14 +185,15 @@ def test_float_operations_bundle_contains_registered_callables():
     assert float(py.sim_call(ops.divide, a, b)) == 3.0
 
 
-def test_undecorated_factory_callable_exposes_its_return_type():
+def test_struct_method_callable_exposes_its_return_type():
     from kept_data_bus import make_kept_data_bus_t
 
     bus_t = make_kept_data_bus_t(py.uint8_t, 4)
-    count = make_keep_count(bus_t, 4)
-    assert not py.is_hw_func(count)
+    count = bus_t.keep_count
+    assert py.is_hw_func(count)
     assert count.return_t is py.hw_return_type(count)
-    assert int(py.sim_call(count, bus_t(data=[0] * 4, keep=[1, 0, 1, 1]))) == 3
+    value = bus_t(data=[0] * 4, keep=[1, 0, 1, 1])
+    assert int(py.sim_call(count, value)) == 3
 
 
 def test_factory_object_attributes_elaborate_as_hardware_types_and_calls():

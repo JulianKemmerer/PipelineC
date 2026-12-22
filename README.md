@@ -104,6 +104,7 @@ uint1_t blink()
 | Synchronous resets of registers, pipelines and library blocks | [Yes](docs/pypeline_guide.md#resets) | No (manual reset logic) |
 | Parameterized/Template Functions+Types | [Yes](docs/pypeline_guide.md#parametric-hardware-with-factory-functions) | No |
 | Struct field names selected at elaboration | [Yes](docs/pypeline_guide.md#struct-types) | C preprocessor macros |
+| Struct methods | [Yes](docs/pypeline_guide.md#struct-types) | No |
 | Operator overloading | [Yes](docs/pypeline_guide.md#custom-operators) | Yes (hacky) |
 | User-visible automatic pipeline latency | [Yes](docs/pypeline_guide.md#latency-reading-back-the-discovered-pipeline-depth) | No |
 | Multi-cycle path constraints | [Yes](docs/pypeline_guide.md#multi-cycle-paths-multi_cycle) | Yes |

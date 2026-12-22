@@ -190,6 +190,21 @@ def test_var_ref_naming_design_reparses():
     parse_twice_and_compare(os.path.join(INST_DIR, "var_ref_naming_design.py"))
 
 
+def test_struct_methods_reparse():
+    for design in ("struct_method_test.py", "numeric_struct_method_test.py"):
+        first, second = parse_twice_and_compare(os.path.join(INST_DIR, design))
+        assert (
+            first.pypeline_method_result_types.keys()
+            == second.pypeline_method_result_types.keys()
+        )
+        for name, logic in first.FuncLogicLookupTable.items():
+            assert (
+                logic.submodule_instances
+                == second.FuncLogicLookupTable[name].submodule_instances
+            ), name
+    print("test_struct_methods_reparse PASS")
+
+
 def test_match_design_reparses():
     first, second = parse_twice_and_compare(os.path.join(INST_DIR, "match_test.py"))
     for name, logic in first.FuncLogicLookupTable.items():
@@ -356,6 +371,7 @@ if __name__ == "__main__":
     test_auto_goal_split_design_reparses()
     test_repeated_auto_multi_cycle_design_reparses()
     test_var_ref_naming_design_reparses()
+    test_struct_methods_reparse()
     test_match_design_reparses()
     test_user_names_design_reparses()
     test_reset_design_reparses()

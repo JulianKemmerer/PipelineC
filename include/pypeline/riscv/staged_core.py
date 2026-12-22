@@ -236,7 +236,7 @@ def make_stage(
         # in_if: take an instruction while the stage holds none. The hooks read it
         # directly in the cycle it arrives, and from the held register after.
         rv.in_if.ready = ~holding | leaving
-        arriving = hs_xfer(in_if, rv.in_if)
+        arriving = in_if.xfer(rv.in_if)
         # (A compile-time choice: `arrived` has one type, held_t.)
         if arrival_logic is not None:
             arrived = arrival_logic(in_if.stream.data)
@@ -262,7 +262,7 @@ def make_stage(
         requesting = request_active & request.valid
         rv.req_if.stream.data = request.data
         rv.req_if.stream.valid = requesting & ~still_sent
-        accepted = hs_xfer(rv.req_if, req_if)
+        accepted = rv.req_if.xfer(req_if)
 
         # resp_if, END: the stage is always ready for its unit's response.
         rv.resp_if.ready = 1
@@ -300,7 +300,7 @@ def make_stage(
             sim_assert(~active | request.valid, "registered stage must use its unit")
         sim_assert(~response.valid | responded, "unexpected stage unit response")
         sim_assert(
-            ~hs_stall(rv.out_if, out_if),
+            ~rv.out_if.stall(out_if),
             "next stage did not take the instruction",
         )
         return rv

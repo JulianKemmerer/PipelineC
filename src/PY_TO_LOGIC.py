@@ -1702,7 +1702,7 @@ def _build_var_ref_rd_logic(
     ), f"Expected {output_leaf_count} wires after mux trees, got {len(current_wires)}"
 
     # ── Step 3: connect / assemble output ──
-    if output_leaf_count == 1:
+    if _is_scalar(c_type, parser_state):
         _connect(logic, current_wires[0], LOGIC.RETURN_WIRE_NAME)
     else:
         DUMMY_OUT = "var_ref_out"
@@ -2108,6 +2108,25 @@ def _match_if_chain(subject, cases):
         branch = ast.If(test=test, body=case.body, orelse=tail)
         tail = [ast.copy_location(branch, case.pattern)]
     return [ast.fix_missing_locations(stmt) for stmt in tail]
+
+
+def _method_result_struct(owner, method_name, visible_type, parser_state):
+    """Return the private compound type carrying a method result and receiver."""
+    cache = parser_state.pypeline_method_result_types
+    visible_name = _inner_ctype_to_str(visible_type, parser_state)
+    key = (owner._pypeline_ctype_name, method_name, visible_name)
+    result_t = cache.get(key)
+    if result_t is None:
+        result_name = f"{owner.__name__}_{method_name}_method_result_t"
+        result_t = NamedTuple(
+            result_name,
+            [("value", visible_type), ("self", owner)],
+        )
+        result_t.__module__ = owner.__module__
+        result_t = _pypeline_mod.struct(result_t)
+        cache[key] = result_t
+    _register_struct_recursive(result_t, parser_state)
+    return result_t
 
 
 def _const_target_names(target):
@@ -2673,6 +2692,20 @@ class FuncElaborator:
                     visit_target(src_arg, read)
                 elif isinstance(node, ast.AnnAssign) and node.value is not None:
                     visit_target(node.target, written)
+                elif isinstance(node, ast.Call) and isinstance(
+                    node.func, ast.Attribute
+                ):
+                    receiver_type = self._peek_target_ctype(node.func.value)
+                    method = (
+                        _pypeline_mod.get_struct_method(receiver_type, node.func.attr)
+                        if receiver_type is not None
+                        else None
+                    )
+                    if method is not None and getattr(
+                        method, "_pypeline_method_modifies", False
+                    ):
+                        visit_target(node.func.value, written)
+                        visit_target(node.func.value, read)
 
             # Then every wire-resolving Load not on a store chain is a read.
             for node in nodes:
@@ -2923,7 +2956,7 @@ class FuncElaborator:
         PARSE_FILE), or when it is a string: a quoted forward reference, or every
         annotation under `from __future__ import annotations`."""
         resolved = self.port_annotations.get(ann_key)
-        if ann is not None and resolved is not None and not isinstance(resolved, str):
+        if resolved is not None and not isinstance(resolved, str):
             return _resolved_annotation_to_ctype(resolved, self.parser_state)
         return _annotation_to_ctype(ann, eval_ns, self.parser_state)
 
@@ -3536,9 +3569,22 @@ class FuncElaborator:
                 if not self._is_cast_call(stmt.value):
                     if global_key is not None:
                         self._check_prescanned_write(global_key, target)
-                        self._elab_compound_init(global_key, stmt.value, stmt.value)
-                    elif hw_name in self.env:
-                        self._elab_compound_init(hw_name, stmt.value, stmt.value)
+                    if global_key is not None or hw_name in self.env:
+                        dest = global_key if global_key is not None else hw_name
+                        if any(
+                            isinstance(part, ast.Name) and part.id == python_name
+                            for part in ast.walk(stmt.value)
+                        ):
+                            # Evaluate the complete RHS before replacing its
+                            # source, e.g. self = point_t(x=self.y, y=self.x).
+                            tmp = self._inline_ctor_name(stmt.value)
+                            typ = self.env[dest][1]
+                            self._declare_var(tmp, typ, stmt.value)
+                            self._elab_compound_init(tmp, stmt.value, stmt.value)
+                            wire, _ = self._read_ref((tmp,), typ, stmt.value)
+                            self._write_ref((dest,), wire, typ, stmt.value)
+                        else:
+                            self._elab_compound_init(dest, stmt.value, stmt.value)
                     else:
                         struct_ctype = (
                             getattr(callee, "_pypeline_ctype_name", None)
@@ -4328,8 +4374,11 @@ class FuncElaborator:
 
         # ── True branch ──
         self.logic.clock_enable_wires.append(true_ce_wire)
-        for s in stmt.body:
-            self._elab_stmt(s)
+        if isinstance(stmt, ast.IfExp):
+            true_value = self._elab_expr(stmt.body)
+        else:
+            for s in stmt.body:
+                self._elab_stmt(s)
         self.logic.clock_enable_wires.pop()
         env_true = dict(self.env)
         aliases_true = {
@@ -4342,8 +4391,11 @@ class FuncElaborator:
             k: list(v) for k, v in aliases_snap.items()
         }
         self.logic.clock_enable_wires.append(false_ce_wire)
-        for s in stmt.orelse:
-            self._elab_stmt(s)
+        if isinstance(stmt, ast.IfExp):
+            false_value = self._elab_expr(stmt.orelse)
+        else:
+            for s in stmt.orelse:
+                self._elab_stmt(s)
         self.logic.clock_enable_wires.pop()
         env_false = dict(self.env)
         aliases_false = {
@@ -4440,6 +4492,9 @@ class FuncElaborator:
                 self._invalidate_descendant_env(env_key)
             else:
                 self._invalidate_env_for_var_write(ref_toks)
+
+        if isinstance(stmt, ast.IfExp):
+            return cond_wire, true_value, false_value
 
     def _elab_match(self, stmt):
         """Evaluate the subject once, then elaborate the first matching case."""
@@ -5063,6 +5118,18 @@ class FuncElaborator:
         self._write_ref((x_name,), result_wire, base_type, stmt)
         return True
 
+    def _has_method_call(self, expr):
+        """An unselected method must neither write back nor advance its registers."""
+        for node in ast.walk(expr):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                owner = self._peek_target_ctype(node.func.value)
+                method = _pypeline_mod.get_struct_method(owner, node.func.attr)
+                if method is not None and not getattr(
+                    method, "_pypeline_handshake_method", False
+                ):
+                    return True
+        return False
+
     def _elab_if_expr(self, expr: ast.IfExp):
         """Elaborate a Python ternary expression:
 
@@ -5085,52 +5152,57 @@ class FuncElaborator:
         # ------------------------------------------------------------
         # Runtime condition
         # ------------------------------------------------------------
-        cond_wire, cond_type = self._elab_expr(expr.test)
-
-        # Match _elab_if() semantics:
-        # if x:   ==>   if x != 0:
-        if cond_type != LOGIC.BOOL_C_TYPE:
-            zero_wire, zero_type = self._elab_python_value(0, expr)
-
-            if _ctype_is_int(cond_type) and _ctype_is_int(zero_type):
-                eff_l, eff_r, _ = _arith_promote(cond_type, zero_type)
-            else:
-                eff_l, eff_r = cond_type, zero_type
-
-            neq_func = _bin_func_name(
-                LOGIC.BIN_OP_NEQ_NAME,
-                eff_l,
-                eff_r,
+        if self._has_method_call(expr.body) or self._has_method_call(expr.orelse):
+            cond_wire, (true_wire, true_type), (false_wire, false_type) = self._elab_if(
+                expr
             )
+        else:
+            cond_wire, cond_type = self._elab_expr(expr.test)
 
-            neq_inst = self._inst(
-                f"{LOGIC.BIN_OP_LOGIC_NAME_PREFIX}_{LOGIC.BIN_OP_NEQ_NAME}_ifexpr_cond",
-                expr,
-            )
+            # Match _elab_if() semantics:
+            # if x:   ==>   if x != 0:
+            if cond_type != LOGIC.BOOL_C_TYPE:
+                zero_wire, zero_type = self._elab_python_value(0, expr)
 
-            neq_out = _port_wire(neq_inst, LOGIC.RETURN_WIRE_NAME)
+                if _ctype_is_int(cond_type) and _ctype_is_int(zero_type):
+                    eff_l, eff_r, _ = _arith_promote(cond_type, zero_type)
+                else:
+                    eff_l, eff_r = cond_type, zero_type
 
-            _add_submodule_instance(
-                self.logic,
-                neq_inst,
-                neq_func,
-                [
-                    ("left", cond_wire, eff_l),
-                    ("right", zero_wire, eff_r),
-                ],
-                neq_out,
-                LOGIC.BOOL_C_TYPE,
-                expr,
-                self.src_file,
-            )
+                neq_func = _bin_func_name(
+                    LOGIC.BIN_OP_NEQ_NAME,
+                    eff_l,
+                    eff_r,
+                )
 
-            cond_wire = neq_out
+                neq_inst = self._inst(
+                    f"{LOGIC.BIN_OP_LOGIC_NAME_PREFIX}_{LOGIC.BIN_OP_NEQ_NAME}_ifexpr_cond",
+                    expr,
+                )
 
-        # ------------------------------------------------------------
-        # Elaborate both branch expressions
-        # ------------------------------------------------------------
-        true_wire, true_type = self._elab_expr(expr.body)
-        false_wire, false_type = self._elab_expr(expr.orelse)
+                neq_out = _port_wire(neq_inst, LOGIC.RETURN_WIRE_NAME)
+
+                _add_submodule_instance(
+                    self.logic,
+                    neq_inst,
+                    neq_func,
+                    [
+                        ("left", cond_wire, eff_l),
+                        ("right", zero_wire, eff_r),
+                    ],
+                    neq_out,
+                    LOGIC.BOOL_C_TYPE,
+                    expr,
+                    self.src_file,
+                )
+
+                cond_wire = neq_out
+
+            # ------------------------------------------------------------
+            # Elaborate both branch expressions
+            # ------------------------------------------------------------
+            true_wire, true_type = self._elab_expr(expr.body)
+            false_wire, false_type = self._elab_expr(expr.orelse)
 
         if true_type != false_type:
             raise ElaborationError(
@@ -5261,6 +5333,23 @@ class FuncElaborator:
                 n.col_offset = node.end_col_offset
             ast.fix_missing_locations(n)
             return n
+
+        if any(self._has_method_call(v) for v in expr.values[1:]):
+            # Preserve Python short-circuiting when evaluating an operand
+            # instantiates a method. Use the ordinary branch clock enables.
+            is_and = isinstance(expr.op, ast.And)
+            synth = wrap_neq0(expr.values[-1])
+            for value in reversed(expr.values[:-1]):
+                skip = ast.Constant(value=int(not is_and))
+                synth = ast.copy_location(
+                    ast.IfExp(
+                        test=value,
+                        body=synth if is_and else skip,
+                        orelse=skip if is_and else synth,
+                    ),
+                    value,
+                )
+            return self._elab_expr(ast.fix_missing_locations(synth))
 
         synth = wrap_neq0(expr.values[0])
         for v in expr.values[1:]:
@@ -5494,6 +5583,67 @@ class FuncElaborator:
         auto_pipeline_call = None
         auto_fsm_call = None
         tag_probe = self._try_eval_const(expr.func)
+        method_receiver_expr = None
+        method_owner = None
+        method_callable = None
+        if isinstance(expr.func, ast.Attribute):
+            bound_value = getattr(tag_probe, "__self__", None)
+            receiver_ctype = self._peek_target_ctype(expr.func.value)
+            if receiver_ctype is None and hasattr(type(bound_value), "_fields"):
+                receiver_ctype = type(bound_value)
+            if receiver_ctype is not None:
+                method_callable = _pypeline_mod.get_struct_method(
+                    receiver_ctype, expr.func.attr
+                )
+                struct_cls = (
+                    receiver_ctype
+                    if hasattr(receiver_ctype, "_fields")
+                    else _pypeline_mod._struct_by_ctype_name.get(receiver_ctype)
+                )
+                if (
+                    method_callable is None
+                    and struct_cls is not None
+                    and not hasattr(struct_cls, expr.func.attr)
+                ):
+                    # Native simulation raises AttributeError for the same call.
+                    raise ElaborationError(
+                        f"'{ast.unparse(expr.func.value)}' is a "
+                        f"'{struct_cls.__name__}' struct, which has no method "
+                        f"'{expr.func.attr}'",
+                        expr,
+                    )
+                if method_callable is not None:
+                    method_receiver_expr = expr.func.value
+                    method_owner = method_callable._pypeline_struct_method_owner
+                    if getattr(method_callable, "_pypeline_method_modifies", False):
+                        method_receiver_expr = self._writable_method_receiver(expr)
+                    elif hasattr(type(bound_value), "_fields"):
+                        # A module constant or .as_const(...) is a readable
+                        # receiver. Bind its fields once as a hardware value.
+                        typ = _inner_ctype_to_str(method_owner, self.parser_state)
+                        name = self._inline_ctor_name(expr) + "_receiver"
+                        self._declare_var(name, typ, expr)
+                        self._elab_compound_init_from_pyval(name, bound_value, expr)
+                        method_receiver_expr = ast.copy_location(
+                            ast.Name(id=name, ctx=ast.Load()), expr.func.value
+                        )
+                    method_builtin = getattr(
+                        method_callable, "_pypeline_handshake_method", None
+                    )
+                    if method_builtin is not None:
+                        handshake_call = ast.copy_location(
+                            ast.Call(
+                                func=ast.Name(
+                                    id=method_builtin.__name__, ctx=ast.Load()
+                                ),
+                                args=[method_receiver_expr] + list(expr.args),
+                                keywords=list(expr.keywords),
+                            ),
+                            expr,
+                        )
+                        return self._elab_hs_call(
+                            handshake_call, method_builtin, allow_struct=True
+                        )
         # A sim-only call reaching here is used as a hardware value (bare-statement
         # and wire-target forms are skipped before any _elab_call) -- without this,
         # its body would be elaborated as a submodule.
@@ -5509,7 +5659,33 @@ class FuncElaborator:
                 "INTRF_ASSIGN() must be called as a standalone statement (it has no return value)",
                 expr,
             )
-        if getattr(tag_probe, "_is_auto_pipeline_pragma", False):
+        if (
+            method_callable is not None
+            and hasattr(method_owner, "_pypeline_uint_converter")
+            and expr.func.attr == "to_uint"
+        ):
+            callee_name, callee_def = self._elab_numeric_struct_method(
+                expr, method_callable, method_owner
+            )
+            # The destination type selects the hardware instance. Only its
+            # receiver is an input port.
+            expr = copy.copy(expr)
+            expr.args = []
+            expr.keywords = []
+        elif method_callable is not None:
+            method_name = method_callable._pypeline_struct_method_name
+            callee_name = HW_FUNC_NAME(
+                None,
+                f"{method_owner._pypeline_ctype_name}_method_{method_name}",
+            )
+            _register_struct_recursive(method_owner, self.parser_state)
+            callee_def = self._elaborate_live_func(
+                callee_name,
+                method_callable,
+                key=callee_name,
+                method_owner=method_owner,
+            )
+        elif getattr(tag_probe, "_is_auto_pipeline_pragma", False):
             auto_pipeline_call = tag_probe
             callee_name = getattr(auto_pipeline_call.func, "__name__", "auto_pipelined")
             callee_def = self._elaborate_live_func(callee_name, auto_pipeline_call.func)
@@ -5668,7 +5844,31 @@ class FuncElaborator:
         # args were wired, leaving keyword-bound inputs undriven and surfacing
         # later as a KeyError in wire_driven_by.)
         parameter_ports = callee_def.pypeline_input_ports
-        bound_args = list(zip(callee_def.inputs, expr.args))  # (port_name, arg_expr)
+        if method_receiver_expr is not None:
+            if not callee_def.inputs:
+                raise ElaborationError(
+                    f"struct method '{callee_name}' has no receiver input", expr
+                )
+            if len(expr.args) > len(callee_def.inputs) - 1:
+                raise ElaborationError(
+                    f"call to struct method '{expr.func.attr}' got too many "
+                    f"positional arguments ({len(expr.args)})",
+                    expr,
+                )
+            bound_args = [(callee_def.inputs[0], method_receiver_expr)]
+            bound_args.extend(
+                zip(callee_def.inputs[1:], expr.args)
+            )  # receiver is the implicit first argument
+        else:
+            if len(expr.args) > len(callee_def.inputs):
+                raise ElaborationError(
+                    f"call to '{callee_name}' got too many positional arguments "
+                    f"({len(expr.args)})",
+                    expr,
+                )
+            bound_args = list(
+                zip(callee_def.inputs, expr.args)
+            )  # (port_name, arg_expr)
         bound_ports = {p for p, _ in bound_args}
         for kw in expr.keywords:
             if kw.arg is None:
@@ -5788,9 +5988,137 @@ class FuncElaborator:
                 ):
                     arg_typ = port_typ
             input_ports.append((port_name, arg_wire, arg_typ))
-        return self._elab_submodule_instance(
-            callee_name, callee_def, input_ports, expr, auto_pipeline_call, auto_fsm_call
+        result_wire, result_type = self._elab_submodule_instance(
+            callee_name,
+            callee_def,
+            input_ports,
+            expr,
+            auto_pipeline_call,
+            auto_fsm_call,
         )
+        method_info = callee_def.pypeline_method_info
+        if method_receiver_expr is None or method_info is None:
+            return result_wire, result_type
+
+        receiver_ref_toks, _ = self._parse_ref_toks(method_receiver_expr)
+        receiver_base = receiver_ref_toks[0]
+        if receiver_base not in self.env:
+            raise ElaborationError(
+                f"Modifying method '{expr.func.attr}()' requires a writable "
+                "struct variable or field as its receiver",
+                expr.func.value,
+            )
+        receiver_type = _inner_ctype_to_str(
+            method_info["receiver_type"], self.parser_state
+        )
+        if method_info["visible_return_type"] is None:
+            if _has_variable_index(receiver_ref_toks):
+                self._emit_var_ref_assign(
+                    receiver_ref_toks, result_wire, receiver_type, expr
+                )
+            else:
+                self._write_ref(receiver_ref_toks, result_wire, receiver_type, expr)
+            return None, None
+
+        internal_type = _inner_ctype_to_str(
+            method_info["internal_return_type"], self.parser_state
+        )
+        result_name = self._inline_ctor_name(expr) + "_method_result"
+        self._declare_var(result_name, internal_type, expr)
+        self._write_ref((result_name,), result_wire, internal_type, expr)
+        updated_receiver, _ = self._read_ref((result_name, "self"), receiver_type, expr)
+        if _has_variable_index(receiver_ref_toks):
+            self._emit_var_ref_assign(
+                receiver_ref_toks, updated_receiver, receiver_type, expr
+            )
+        else:
+            self._write_ref(receiver_ref_toks, updated_receiver, receiver_type, expr)
+        visible_type = _inner_ctype_to_str(
+            method_info["visible_return_type"], self.parser_state
+        )
+        visible_wire, visible_type = self._read_ref(
+            (result_name, "value"), visible_type, expr
+        )
+        return visible_wire, visible_type
+
+    def _writable_method_receiver(self, expr):
+        """Bind each runtime index once, shared by the read and the write."""
+        receiver = expr.func.value
+        base = receiver
+        while isinstance(base, (ast.Attribute, ast.Subscript)):
+            base = base.value
+        if not isinstance(base, ast.Name):
+            raise ElaborationError(
+                f"Modifying method '{expr.func.attr}()' requires a writable "
+                "struct variable or field as its receiver",
+                receiver,
+            )
+        tokens, wire_key = self._parse_ref_toks(receiver)
+        if wire_key is not None:
+            self._check_prescanned_write(wire_key, receiver)
+        elif tokens[0] not in self.env and base.id in self.const_env:
+            # A plain assignment of a constant constructor can have folded.
+            # Materialize the local on its first hardware write.
+            value = self.const_env[base.id]
+            ctype = _pypeline_mod._value_ctype(value)
+            if hasattr(ctype, "_fields"):
+                typ = _inner_ctype_to_str(ctype, self.parser_state)
+                self._declare_var(tokens[0], typ, receiver)
+                self._elab_compound_init_from_pyval(tokens[0], value, receiver)
+        if wire_key is None and tokens[0] not in self.env:
+            # A module constant, as native simulation rejects it.
+            raise ElaborationError(
+                f"Modifying method '{expr.func.attr}()' requires a writable "
+                "struct variable or field as its receiver",
+                receiver,
+            )
+        if not _has_variable_index(tokens):
+            return receiver
+        indices = {}
+        for i, token in enumerate(tokens):
+            if _is_var_tok(token):
+                wire, typ = self._elab_expr(token)
+                name = self._inline_ctor_name(expr) + f"_method_index_{i}"
+                self.env[name] = (wire, typ)
+                self.logic.wire_to_c_type[name] = typ
+                indices[token] = ast.copy_location(
+                    ast.Name(id=name, ctx=ast.Load()), token
+                )
+
+        def bind(node):
+            if not isinstance(node, (ast.Attribute, ast.Subscript)):
+                return node
+            result = copy.copy(node)
+            result.value = bind(node.value)
+            if isinstance(node, ast.Subscript):
+                result.slice = indices.get(node.slice, node.slice)
+            return result
+
+        return bind(receiver)
+
+    def _elab_numeric_struct_method(self, expr, method_callable, method_owner):
+        """Lower the numeric factory methods whose result type is a call argument."""
+        if len(expr.args) + len(expr.keywords) > 1 or any(
+            kw.arg != "dst_t" for kw in expr.keywords
+        ):
+            raise ElaborationError("to_uint() takes zero or one type argument", expr)
+        signature = inspect.signature(method_callable)
+        if expr.args or expr.keywords:
+            arg = expr.args[0] if expr.args else expr.keywords[0].value
+            try:
+                dst_type = _pypeline_mod.uint_conversion_type(self._try_eval_const(arg))
+            except TypeError as exc:
+                raise ElaborationError(str(exc), arg) from None
+        else:
+            dst_type = signature.parameters["dst_t"].default
+        converter = method_owner._pypeline_uint_converter(dst_type)
+        dst_name = dst_type._ctype_name
+        callee_name = HW_FUNC_NAME(
+            None,
+            f"{method_owner._pypeline_ctype_name}_to_uint_{dst_name}",
+        )
+        callee_def = self._elaborate_live_func(callee_name, converter, key=callee_name)
+        return callee_name, callee_def
 
     def _elab_submodule_instance(
         self,
@@ -6005,7 +6333,7 @@ class FuncElaborator:
         _add_wire(self.logic, const_wire, out_type)
         return const_wire, out_type
 
-    def _hs_valid_ready_asts(self, args, call_expr):
+    def _hs_valid_ready_asts(self, args, call_expr, bit_pairs_only=False):
         """Extract (valid_ast, ready_ast) from 1 or 2 handshake operands.
 
         Each operand is elaborated once and bound to a scratch name (hs_tmp_*)
@@ -6028,6 +6356,12 @@ class FuncElaborator:
             self.logic.wire_to_c_type[hw] = typ
             return ast.Name(id=name, ctx=ast.Load())
 
+        if bit_pairs_only and len(args) != 2:
+            raise ElaborationError(
+                f"{call_expr.func.id}() accepts only valid and ready bit pairs; "
+                "use the struct receiver's handshake method",
+                call_expr,
+            )
         if len(args) == 1:
             w0, t0 = self._elab_expr(args[0])
             if _pypeline_mod._hs_classify_type(t0) != "wire":
@@ -6062,38 +6396,12 @@ class FuncElaborator:
         wb, tb = self._elab_expr(b)
         ca = _pypeline_mod._hs_classify_type(ta)
         cb = _pypeline_mod._hs_classify_type(tb)
-        # Shorter port syntax: hs_xfer(o, my_if) -> hs_xfer(o.my_if, my_if)
-        if (
-            ca == "struct"
-            and cb in ("fwd", "fb")
-            and isinstance(b, (ast.Name, ast.Attribute))
-        ):
-            pname = b.id if isinstance(b, ast.Name) else b.attr
-            ca_cls = _cls(ta)
-            if not (hasattr(ca_cls, "_fields") and pname in ca_cls._fields):
-                raise ElaborationError(
-                    f"shorter port syntax: struct {ta!r} has no port field {pname!r}",
-                    call_expr,
-                )
-            a = ast.copy_location(_attr(_bind("s", wa, ta), pname), call_expr)
-            wa, ta = self._elab_expr(a)
-            ca = _pypeline_mod._hs_classify_type(ta)
-        elif (
-            cb == "struct"
-            and ca in ("fwd", "fb")
-            and isinstance(a, (ast.Name, ast.Attribute))
-        ):
-            pname = a.id if isinstance(a, ast.Name) else a.attr
-            cb_cls = _cls(tb)
-            if not (hasattr(cb_cls, "_fields") and pname in cb_cls._fields):
-                raise ElaborationError(
-                    f"shorter port syntax: struct {tb!r} has no port field {pname!r}",
-                    call_expr,
-                )
-            b = ast.copy_location(_attr(_bind("s", wb, tb), pname), call_expr)
-            wb, tb = self._elab_expr(b)
-            cb = _pypeline_mod._hs_classify_type(tb)
-
+        if bit_pairs_only and (ca != "bit" or cb != "bit"):
+            raise ElaborationError(
+                f"{call_expr.func.id}() accepts only valid and ready bit pairs; "
+                "use the struct receiver's handshake method",
+                call_expr,
+            )
         if ca == "wire" or cb == "wire":
             raise ElaborationError(
                 "Wire[stream_if_t] takes 1 argument, not 2", call_expr
@@ -6156,9 +6464,15 @@ class FuncElaborator:
         r = _attr(nr, "ready") if cr == "fb" else nr
         return v, r
 
-    def _elab_hs_call(self, expr, fn):
-        """Lower hs_xfer/hs_stall/hs_waiting/hs_idle to plain bit expressions."""
-        v_ast, r_ast = self._hs_valid_ready_asts(expr.args, expr)
+    def _elab_hs_call(self, expr, fn, allow_struct=False):
+        """Lower a handshake method or bit-pair hs_* helper to bit expressions."""
+        if expr.keywords:
+            raise ElaborationError(
+                "handshake predicates require positional arguments", expr
+            )
+        v_ast, r_ast = self._hs_valid_ready_asts(
+            expr.args, expr, bit_pairs_only=not allow_struct
+        )
 
         def _inv(node, col_off=0):
             u = ast.UnaryOp(op=ast.Invert(), operand=node)
@@ -6181,7 +6495,15 @@ class FuncElaborator:
         return self._elab_expr(new_expr)
 
     def _peek_target_ctype(self, node):
-        """Resolve the Pypeline type/type-name of an INTRF_ASSIGN operand without emitting reads."""
+        """Resolve an operand type without instantiating a hardware receiver."""
+        if isinstance(node, ast.Call):
+            callee = self._try_eval_const(node.func)
+            if hasattr(callee, "_fields"):
+                return callee
+            if isinstance(node.func, ast.Attribute) and callee is None:
+                owner = self._peek_target_ctype(node.func.value)
+                callee = _pypeline_mod.get_struct_method(owner, node.func.attr)
+            return getattr(callee, "return_t", None)
         if isinstance(node, ast.Name):
             hw = self._hw_name(node.id)
             if hw in self.env:
@@ -6189,7 +6511,7 @@ class FuncElaborator:
             gkey = self._resolve_global_wire(node.id)
             if gkey is not None and gkey in self.parser_state.global_vars:
                 return self.parser_state.global_vars[gkey].type_name
-            return None
+            return _pypeline_mod._value_ctype(self._try_eval_const(node))
         if isinstance(node, ast.Attribute):
             mkey = self._module_wire_key(node.value, node.attr)
             if mkey is not None and mkey in self.parser_state.global_vars:
@@ -6211,7 +6533,11 @@ class FuncElaborator:
             if pt is None:
                 return None
             if isinstance(pt, str) and _is_array(pt):
-                return pt[: pt.rfind("[")]
+                return _array_elem_type(pt)
+            parent = _pypeline_mod._struct_by_ctype_name.get(pt, pt)
+            if hasattr(parent, "_fields"):
+                field = self._try_eval_const(node.slice)
+                return parent.__annotations__.get(field)
             return _array_elem_ctype(pt)
         return None
 
@@ -6607,7 +6933,9 @@ class FuncElaborator:
         mod_prefix = self.parser_state.file_to_module_prefix.get(src_file)
         return HW_FUNC_NAME(mod_prefix, func_for_source.__name__)
 
-    def _elaborate_live_func(self, module_level_name, func, key=None):
+    def _elaborate_live_func(
+        self, module_level_name, func, key=None, method_owner=None
+    ):
         """Elaborate a live Python callable from module_globals.
         Handles closures returned by factory functions — extracts closure variables
         and merges them into the elaboration namespace so annotations like
@@ -6673,6 +7001,19 @@ class FuncElaborator:
                 f"Could not find FunctionDef in source of '{module_level_name}'"
             )
         func_def = func_nodes[0]
+        port_annotations = dict(getattr(func_for_source, "__annotations__", {}))
+        method_info = None
+        method_modifies = False
+        visible_return = None
+        if method_owner is not None:
+            if not func_def.args.args or func_def.args.args[0].arg != "self":
+                raise ElaborationError(
+                    f"struct method '{func_def.name}' must take 'self' first",
+                    func_def,
+                )
+            port_annotations["self"] = method_owner
+            method_modifies = getattr(func, "_pypeline_method_modifies", False)
+            visible_return = port_annotations.get("return")
 
         # Extract closure variables (e.g. LO_SIZE=3, HI_SIZE=4, OUT_SIZE=7), plus
         # annotation-only type vars (e.g. VALUE_TYPE in 'v: VALUE_TYPE') that
@@ -6844,6 +7185,72 @@ class FuncElaborator:
             **closure_ns,
         }
 
+        if method_owner is not None and method_modifies:
+            if visible_return is None:
+                internal_return = method_owner
+
+                class ImplicitReceiverReturn(ast.NodeTransformer):
+                    def visit_Return(self, node):
+                        if node.value is None or (
+                            isinstance(node.value, ast.Constant)
+                            and node.value.value is None
+                        ):
+                            node.value = ast.copy_location(
+                                ast.Name(id="self", ctx=ast.Load()), node
+                            )
+                        return node
+
+                ImplicitReceiverReturn().visit(func_def)
+                if not func_def.body or not isinstance(func_def.body[-1], ast.Return):
+                    func_def.body.append(
+                        ast.copy_location(
+                            ast.Return(value=ast.Name(id="self", ctx=ast.Load())),
+                            func_def.body[-1],
+                        )
+                    )
+            else:
+                if isinstance(visible_return, str):
+                    visible_return = _annotation_to_ctype(
+                        func_def.returns, merged_globals, self.parser_state
+                    )
+                internal_return = _method_result_struct(
+                    method_owner,
+                    getattr(func, "_pypeline_struct_method_name", func_def.name),
+                    visible_return,
+                    self.parser_state,
+                )
+                result_name = internal_return.__name__
+                closure_ns[result_name] = internal_return
+                merged_globals[result_name] = internal_return
+
+                class PairReceiverReturn(ast.NodeTransformer):
+                    def visit_Return(self, node):
+                        if node.value is not None:
+                            node.value = ast.copy_location(
+                                ast.Call(
+                                    func=ast.Name(id=result_name, ctx=ast.Load()),
+                                    args=[],
+                                    keywords=[
+                                        ast.keyword(arg="value", value=node.value),
+                                        ast.keyword(
+                                            arg="self",
+                                            value=ast.Name(id="self", ctx=ast.Load()),
+                                        ),
+                                    ],
+                                ),
+                                node,
+                            )
+                        return node
+
+                PairReceiverReturn().visit(func_def)
+            port_annotations["return"] = internal_return
+            method_info = {
+                "receiver_type": method_owner,
+                "visible_return_type": visible_return,
+                "internal_return_type": internal_return,
+            }
+            ast.fix_missing_locations(func_def)
+
         # Register any struct/enum types found in closure vars that were created
         # inside a factory (not visible to _discover_structs/enums_from_module).
         # Reuses _register_struct_recursive so struct-typed fields get their
@@ -6886,7 +7293,7 @@ class FuncElaborator:
                     else None
                 ),
                 scope_globals={**func_own_globals, **closure_ns},
-                port_annotations=getattr(func_for_source, "__annotations__", {}),
+                port_annotations=port_annotations,
                 context_values=self.context_values,
             )
             # The table key from the start, not the def name: global wires
@@ -6898,6 +7305,8 @@ class FuncElaborator:
         logic.func_name = key
         if getattr(func, "_is_func_wires_pragma", False):
             self.parser_state.func_marked_wires.add(key)
+        if method_info is not None:
+            logic.pypeline_method_info = method_info
         self.parser_state.FuncLogicLookupTable[key] = logic
         return logic
 
@@ -7123,7 +7532,7 @@ class FuncElaborator:
         # elem_c_type agree structurally -- matches the plain-assignment
         # convention where the target's declared type wins and VHDL's
         # implicit resize() reconciles any width/signedness difference.
-        _, elem_c_type = _get_var_ref_elem_positions(
+        positions, elem_c_type = _get_var_ref_elem_positions(
             ref_toks, base_type, self.parser_state
         )
 
@@ -7136,7 +7545,18 @@ class FuncElaborator:
             wire, cov_ref_toks, cov_typ = self._find_covering_wire(leaf)
             if cov_ref_toks not in covering_wires:
                 covering_wires[cov_ref_toks] = (wire, cov_typ)
-        covering_wires = self._temporal_sort_covering_wires(covering_wires, base_var)
+        if any(len(path) > len(ref_toks) for path in covering_wires):
+            # An element assembled from several field writes has no single
+            # covering input. Read each old element using the ordinary
+            # newest-per-leaf rule before building the element-wide muxes.
+            covering_wires = {
+                pos: self._read_ref(pos, elem_c_type, ast_node, f"prior_{i}")
+                for i, pos in enumerate(positions)
+            }
+        else:
+            covering_wires = self._temporal_sort_covering_wires(
+                covering_wires, base_var
+            )
 
         # ── Variable dim info ──
         var_dim_info = []  # (dim_size, select_type, index_wire)

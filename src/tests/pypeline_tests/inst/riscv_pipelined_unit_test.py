@@ -85,8 +85,8 @@ def check_units():
         results[field] = UNITS[i](byte_if_t.fwd_t(request), byte_if_t.fb_t(ready))
         response = results[field].resp_if.stream
         responses[i] = response
-        accepted = hs_xfer(request, results[field].req_if)
-        taken = hs_xfer(response, ready)
+        accepted = request.xfer(results[field].req_if)
+        taken = response.xfer(ready)
 
         if ~rst:
             sim_assert(
@@ -120,7 +120,7 @@ def check_units():
         if taken:
             next_response[i] += 1
             in_flight[i] = 0
-        if hs_stall(response, ready):
+        if response.stall(ready):
             stalls[i] += 1
         all_done = all_done & (next_response[i] == REQUESTS)
 

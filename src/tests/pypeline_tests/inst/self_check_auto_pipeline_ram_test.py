@@ -11,7 +11,6 @@ from pypeline import (
     param,
     Reg,
     NamedTuple,
-    hs_xfer,
     hw_func,
     struct,
     uint1_t,
@@ -152,17 +151,17 @@ def self_check_auto_pipeline_ram() -> uint32_t:
         r_req_if=rif_t(stream=ri),
         r_resp_if=rfb_t(ready=ro),
     )
-    if hs_xfer(wi, streamed.w_req_if):
+    if wi.xfer(streamed.w_req_if):
         written += 1
-    if hs_xfer(ri, streamed.r_req_if):
+    if ri.xfer(streamed.r_req_if):
         requested += 1
-    if hs_xfer(streamed.w_resp_if, wo):
+    if streamed.w_resp_if.xfer(wo):
         sim_assert(
             streamed.w_resp_if.stream.data.wr_data == uint32_t(acks) + 100,
             "write ack order",
         )
         acks += 1
-    if hs_xfer(streamed.r_resp_if, ro):
+    if streamed.r_resp_if.xfer(ro):
         sim_assert(
             streamed.r_resp_if.stream.data.rd_data == uint32_t(received) + 100,
             "stream read order",

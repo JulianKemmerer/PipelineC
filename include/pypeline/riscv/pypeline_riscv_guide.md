@@ -311,7 +311,7 @@ else:
 ex_req.valid = executing
 ex = execute_unit(ex_req_if_t.fwd_t(ex_req), ex_resp_if_t.fb_t(ready=1))
 # Execute accepts it: wait in END for the result.
-if hs_xfer(ex_req, ex.req_if):
+if ex_req.xfer(ex.req_if):
     next_state = cpu_state_t(cpu_stage_t.EXE, is_start=0)
     state = next_state
 # EXE, END: execute responds with the result. Load it.

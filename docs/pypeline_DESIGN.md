@@ -72,6 +72,7 @@ one paragraph per change.
 - [Struct Support](#struct-support)
   - [`NamedTuple`](#namedtuple)
   - [`@struct` Decorator](#struct-decorator)
+  - [Struct methods](#struct-methods)
 - [Enum Support](#enum-support)
   - [`@enum` Decorator](#enum-decorator)
   - [`_enum_bit_width(enum_cls) → int`](#_enum_bit_widthenum_cls--int)
@@ -729,6 +730,24 @@ A native-simulation field write copies the struct with `_untyped_replace` instea
 struct instances returned by `as_const` or any constant helper are seen as plain integers by
 `_elab_compound_init_from_pyval` in the elaborator.
 
+### Struct methods
+
+Plain `def` methods in an `@struct` class, and methods explicitly decorated with `@hw_func`,
+are indexed separately from `_fields` and `__annotations__`, so method code does not affect
+packed struct layout. `_struct_methods_by_ctype_name` lets elaboration resolve a method from
+the receiver's struct ctype and pass the receiver as the first typed input. A method that
+writes `self` is marked from its source AST. `_method_may_write_receiver` checks each
+target of tuple and list assignments and follows calls on `self` or its fields.
+Elaboration returns an internal `{value, self}`
+record when the method has a visible result, then writes the updated `self` back through the
+receiver's reference tokens. Native simulation [writes back at the expression
+site](pypeline_sim_DESIGN.md#struct-method-calls), including for a receiver whose type
+is known only at run time. A struct with `data` and `valid` fields also gets the handshake
+predicates (`.xfer()` and the rest, `install_handshake_methods`), the fields
+`_hs_classify_type` calls a stream by. The method registry is independent of enum encoding
+and the struct's field layout, leaving packed tagged union representations free to evolve
+separately.
+
 ---
 
 ## Enum Support
@@ -1339,7 +1358,7 @@ two stream ports are bound to the ends `wr` and `rd`.
   stamping `global_fifo_end_t._pypeline_is_wire = True` and
   `global_fifo_end_t._pypeline_interface = stream_if_t`. Because two `make_stream_interface(T)`
   calls share `_ctype_str` for their `fwd_t` and `fb_t`, `_same_interface` (which
-  compares any two `@interface` classes by those half names) recognizes FIFO ends alongside `Wire[stream_if_t]` for `INTRF_ASSIGN`, while `rx.wr.stream = r.x_out_if.stream`, `hs_*(rx.wr/rd)`, and `hs_wave(..., rx.wr/rd)` work directly. `make_stream_interface` is imported when a `Fifo[T]` is first evaluated, never at load: `pypeline.py` keeps no load-time dependency on `include/pypeline` (see `_make_auto_fsm_stream_t`). `_global_fifo_type_cache` keeps one pair of types per `T`.
+  compares any two `@interface` classes by those half names) recognizes FIFO ends alongside `Wire[stream_if_t]` for `INTRF_ASSIGN`, while `rx.wr.stream = r.x_out_if.stream`, `rx.wr.xfer()` / `rx.rd.xfer()`, and `hs_wave(..., rx.wr/rd)` work directly. `make_stream_interface` is imported when a `Fifo[T]` is first evaluated, never at load: `pypeline.py` keeps no load-time dependency on `include/pypeline` (see `_make_auto_fsm_stream_t`). `_global_fifo_type_cache` keeps one pair of types per `T`.
 - **Subscript errors** (`_FifoMeta`): `Fifo[T, ...]`; `T` an interface or a port half
   (the message says the FIFO supplies valid and ready itself); `T` not a hardware type.
 - **Initializers.** `global_fifo(n, impl=None)`, `global_sync_fifo(n)` and
@@ -2950,7 +2969,7 @@ shared `Logic.vhdl_module_text` field (also used by the C frontend's `__vhdl__("
 | `make_uint_t(n)` | Dynamically creates `uintN_t` for arbitrary bit width `n` |
 | `make_int_t(n)` | Dynamically creates `intN_t` for arbitrary bit width `n` |
 | `NamedTuple` | Re-export of `typing.NamedTuple` |
-| `@struct` | Adds `__class_getitem__`, stamps canonical `_pypeline_ctype_name`, wraps scalar fields in sim |
+| `@struct` | Adds `__class_getitem__`, stamps canonical `_pypeline_ctype_name`, wraps scalar fields in sim, and registers class methods separately from packed fields |
 | `@MAIN` / `MAIN(fn, name=, mhz=, clock=, reset=, reset_registers=)` | Registers a function as a hardware entry point, also one made in code; implies `@hw_func`; records its name, clock and reset and appends to `_main_registry`. Over `@sim_output`/`@sim_input` it registers a simulation-only MAIN, which `HARDWARE_MAINS()` leaves out |
 | `make_clock(mhz, name=, syn_mhz=, reset=)` / `_Clock` | A clock, identified by rate and name, with its primary reset; for `@MAIN(clk)`, wire markers and pin/wire bindings ([`make_clock`](#make_clockmhz-name-syn_mhz-reset--clocks)) |
 | `make_reset(kind=, active=)` / `_Reset` | A synchronous active-high reset, bound to an `Input` or `Wire` ([`make_reset`](#make_reset--resets)) |
@@ -2962,8 +2981,9 @@ shared `Logic.vhdl_module_text` field (also used by the C frontend's `__vhdl__("
 | `sim_print(fstring_or_str)` | printf-style console output — same once-per-cycle firing as `@sim_output`, but *also* elaborates to a real VHDL `write(output, ...)` statement (see `PY_TO_LOGIC_DESIGN.md`) |
 | `sim_wave(name, value)` / `sim_wave(value)` | A signal in the native simulation's waveform (`--wave`): records into `_sim_wave_recorder` in the final pass; marked `_is_sim_output`, so elaboration deletes it; one argument names it after its source text ([`sim_wave`](pypeline_sim_DESIGN.md#sim_wave--signals-in-the-simulations-waveform)) |
 | `sim_wave_enabled()` / `SET_SIM_WAVE_RECORDER(recorder)` | Whether a `sim_wave` call would record now (a library skips building names otherwise); install or remove the recorder (`SIM.START_NATIVE_WAVES` / `STOP_NATIVE_WAVES`) |
-| `hs_xfer(...)` / `hs_stall(...)` / `hs_waiting(...)` / `hs_idle(...)` | Builtin valid/ready handshake helpers supporting `Wire[stream_if_t]`, `Fifo[T]` ends, split `stream_t` + `uint1_t`, paired ports (`o.X_if, X_if` / shorter `o, X_if`), and raw 1-bit pairs; elaborated directly (`_elab_hs_call`) without submodule instances and evaluated natively via `_hs_extract_valid_ready` |
-| `hs_wave(prefix, ...)` | Records `<prefix>_valid` and `<prefix>_ready` waveforms from any `hs_*` form into `_sim_wave_recorder`; marked `_is_sim_output` so elaboration emits zero hardware |
+| `.xfer()` / `.stall()` / `.waiting()` / `.idle()` | Struct methods for whole stream wires, FIFO ends, split stream values and paired ports; elaborated directly (`_elab_hs_call`) without submodule instances and evaluated natively via `_hs_extract_valid_ready` |
+| `hs_xfer(valid, ready)` / `hs_stall(valid, ready)` / `hs_waiting(valid, ready)` / `hs_idle(valid, ready)` | Builtin helpers for raw 1-bit pairs only |
+| `hs_wave(prefix, ...)` | Records `<prefix>_valid` and `<prefix>_ready` waveforms from a stream wire, interface halves, split stream and ready, or bit pair into `_sim_wave_recorder`; marked `_is_sim_output` so elaboration emits zero hardware |
 | `INTRF_ASSIGN(dst, src)` | Statement-only interface assignment helper connecting any `@interface` forward `src -> dst` and feedback `dst -> src` across ports, `Wire[if_t]`, `Fifo[T]` ends, nested interfaces, arrays, and forward-only interfaces (`fb_t is None`); compatibility checked via `_same_interface` |
 | `sim_assert(cond, msg=None)` | simulation-only condition check — raises `AssertionError` in native sim, elaborates to VHDL `assert ... report ... severity failure;` (see `PY_TO_LOGIC_DESIGN.md`) |
 | `sim_finish()` | simulation-only stop at the end of the cycle — in native sim records a request that `pypeline_sim.py` turns into `SimFinish` after the cycle's final pass (an outermost `sim_call()`, after its call), elaborates to VHDL `std.env.finish;` (see `PY_TO_LOGIC_DESIGN.md`) |

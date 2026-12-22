@@ -28,8 +28,6 @@ from pypeline import (
     Wire,
     global_fifo,
     global_sync_fifo,
-    hs_stall,
-    hs_xfer,
     sim_assert,
     sim_finish,
     sim_print,
@@ -66,9 +64,9 @@ def a_producer():
     valid: uint1_t = (t[0] | t[1]) & (n < N_WORDS)
     a.wr.stream.data = n + 10
     a.wr.stream.valid = valid
-    if hs_xfer(a.wr):
+    if a.wr.xfer():
         n += 1
-    if hs_stall(a.wr):
+    if a.wr.stall():
         stalled = 1
     pushed_back[0] = stalled
     t += 1
@@ -80,7 +78,7 @@ def a_consumer():
     n: Reg[uint8_t]
     ready: uint1_t = t[1] & t[2]
     a.rd.ready = ready
-    if hs_xfer(a.rd):
+    if a.rd.xfer():
         sim_assert(a.rd.stream.data == n + 10, f"a: got {a.rd.stream.data}, expected {n + 10}")
         n += 1
     received[0] = n == N_WORDS
@@ -95,9 +93,9 @@ def b_producer():
     valid: uint1_t = (t[0] | t[1]) & (n < N_WORDS)
     b.wr.stream.data = n + 50
     b.wr.stream.valid = valid
-    if hs_xfer(b.wr):
+    if b.wr.xfer():
         n += 1
-    if hs_stall(b.wr):
+    if b.wr.stall():
         stalled = 1
     pushed_back[1] = stalled
     t += 1
@@ -111,7 +109,7 @@ def b_consumer():
     # different contents
     ready: uint1_t = ~t[1] & t[2]
     b.rd.ready = ready
-    if hs_xfer(b.rd):
+    if b.rd.xfer():
         sim_assert(b.rd.stream.data == n + 50, f"b: got {b.rd.stream.data}, expected {n + 50}")
         n += 1
     received[1] = n == N_WORDS
@@ -126,9 +124,9 @@ def c_producer():
     valid: uint1_t = (t[0] | t[1]) & (n < N_WORDS)
     c.wr.stream.data = n + 90
     c.wr.stream.valid = valid
-    if hs_xfer(c.wr):
+    if c.wr.xfer():
         n += 1
-    if hs_stall(c.wr):
+    if c.wr.stall():
         stalled = 1
     pushed_back[2] = stalled
     t += 1
@@ -140,7 +138,7 @@ def c_consumer():
     n: Reg[uint8_t]
     ready: uint1_t = t[1] & t[2]
     c.rd.ready = ready
-    if hs_xfer(c.rd):
+    if c.rd.xfer():
         sim_assert(c.rd.stream.data == n + 90, f"c: got {c.rd.stream.data}, expected {n + 90}")
         n += 1
     received[2] = n == N_WORDS
@@ -155,9 +153,9 @@ def d_producer():
     valid: uint1_t = (t[0] | t[1]) & (n < N_WORDS)
     d.wr.stream.data = n + 130
     d.wr.stream.valid = valid
-    if hs_xfer(d.wr):
+    if d.wr.xfer():
         n += 1
-    if hs_stall(d.wr):
+    if d.wr.stall():
         stalled = 1
     pushed_back[3] = stalled
     t += 1
@@ -169,7 +167,7 @@ def d_consumer():
     n: Reg[uint8_t]
     ready: uint1_t = t[1] & t[2]
     d.rd.ready = ready
-    if hs_xfer(d.rd):
+    if d.rd.xfer():
         sim_assert(d.rd.stream.data == n + 130, f"d: got {d.rd.stream.data}, expected {n + 130}")
         n += 1
     received[3] = n == N_WORDS
@@ -182,7 +180,7 @@ def e_consumer():
     n: Reg[uint8_t]
     ready: uint1_t = t[1] & t[2]
     sub.e.rd.ready = ready
-    if hs_xfer(sub.e.rd):
+    if sub.e.rd.xfer():
         sim_assert(
             sub.e.rd.stream.data == n + 200,
             f"e: got {sub.e.rd.stream.data}, expected {n + 200}",

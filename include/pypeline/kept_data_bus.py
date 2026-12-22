@@ -1,5 +1,5 @@
 # pyright: reportInvalidTypeForm=none
-from pypeline import make_array_t, struct, NamedTuple, uint1_t
+from pypeline import make_array_t, make_uint_t, struct, NamedTuple, uint1_t
 
 
 def make_kept_data_bus_t(data_t, n):
@@ -13,5 +13,11 @@ def make_kept_data_bus_t(data_t, n):
     class kept_data_bus_t(NamedTuple):
         data: make_array_t(data_t, n)
         keep: uint1_t[n]
+
+        def keep_count(self) -> make_uint_t(n.bit_length()):
+            count: make_uint_t(n.bit_length()) = 0
+            for i in range(n):
+                count += self.keep[i]
+            return count
 
     return kept_data_bus_t

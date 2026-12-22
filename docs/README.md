@@ -266,6 +266,10 @@ are grouped in [struct types](pypeline_guide.md#struct-types), while
 signals](pypeline_guide.md#global-signals) connect logic that is not naturally expressed
 as feed-forward function calls.
 
+An `@struct` can define methods that receive the struct as `self`; calls instantiate
+hardware functions, and methods that write the receiver update its state in the calling
+design.
+
 Real buses often carry signals in both directions. Pypeline's
 [`@interface`](pypeline_guide.md#bidirectional-ports-interface) associates forward fields
 such as payload and valid with reverse fields such as ready or credit, preserving their

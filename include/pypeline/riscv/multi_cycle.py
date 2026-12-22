@@ -215,13 +215,13 @@ def make_pipelined_unit(func, latency, output_reg=False, input_reg=False):
         busy: Reg[uint1_t]
         rv: pipelined_unit_out_t
         rv.req_if.ready = ~busy
-        accepted = hs_xfer(req_if, rv.req_if)
+        accepted = req_if.xfer(rv.req_if)
         result = pipeline(in_plain_t(req_if.stream.data, accepted))
         # The buffer is empty when a result arrives: the request before was taken
         # before this one was accepted.
         buffered = result_buffer(resp_if_t.fwd_t(result), resp_if)
         rv.resp_if = buffered.stream_out_if
-        taken = hs_xfer(rv.resp_if, resp_if)
+        taken = rv.resp_if.xfer(resp_if)
 
         # Release the request when its result is taken.
         if accepted:
@@ -302,8 +302,8 @@ def make_data_memory(dmem, mem_request_t):
             "data RAM and device port responded together",
         )
 
-        accepted = hs_xfer(req_if, rv.req_if)
-        taken = hs_xfer(rv.resp_if, resp_if)
+        accepted = req_if.xfer(rv.req_if)
+        taken = rv.resp_if.xfer(resp_if)
         if accepted:
             busy = 1
         if taken:
