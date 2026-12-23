@@ -3606,7 +3606,7 @@ Added:
 - `numeric_struct_method_test` (`native_sim`)
 - `numeric_struct_method_test_comb` (`native_vs_vhdl_sim`)
 - `pipelined_unit_synth_top` (`synth_device_models`)
-- `postponed_signature_annotations_<form>_known_issue` (`known_issues`; forms `main`, `param` and `return`)
+- `postponed_signature_annotations_<form>_known_issue` (`known_issues`; forms `main`, `param` and `return`; issue #467)
 - `postponed_struct_fields` (`elab`; #462)
 - `quartus_timing_unit_test` (`unit`) — one clock-group command per line, raw and normalized nodes, worst same-clock setup checks, separate crossings and malformed rows with arc order explicitly unavailable
 - `quoted_struct_annotation_known_issue` (`known_issues`; #461)

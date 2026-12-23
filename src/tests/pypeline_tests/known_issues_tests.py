@@ -910,10 +910,11 @@ def get_tests() -> list:
                 )
             )
     # `from __future__ import annotations` keeps a function's parameter and
-    # return types as strings, which native simulation does not cast to: a
-    # @MAIN with a parameter crashes, and another function's argument or result
-    # keeps a value too wide for its type. Elaboration builds these designs. One
-    # registration per form, since the first failure stops the simulation.
+    # return types as strings, which native simulation does not cast to (#467):
+    # a @MAIN with a parameter crashes, and another function's argument or
+    # result keeps a value too wide for its type. Elaboration builds these
+    # designs. One registration per form, since the first failure stops the
+    # simulation.
     for form, design in (
         ("main", "postponed_struct_fields"),
         ("param", "postponed_signature_annotations"),
