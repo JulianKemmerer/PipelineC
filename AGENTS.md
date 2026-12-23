@@ -10,7 +10,7 @@ of work; a code change usually needs the test and docs files too.
 | change `src/`: the compiler, simulators or tool backends | [`src/AGENTS.md`](src/AGENTS.md) |
 | write Pypeline code: libraries, examples, test designs | [`include/pypeline/AGENTS.md`](include/pypeline/AGENTS.md) |
 | choose, run or write tests | [`src/tests/pypeline_tests/AGENTS.md`](src/tests/pypeline_tests/AGENTS.md) |
-| edit docs or reviews, or draft an issue | [`docs/AGENTS.md`](docs/AGENTS.md) |
+| edit docs or reviews, draft an issue, prepare a pull request or hand work over | [`docs/AGENTS.md`](docs/AGENTS.md) |
 
 A new rule goes in the file for its kind of work; this one keeps only what every task
 needs.
@@ -31,6 +31,10 @@ needs.
 - **Scratch goes outside the repo:** build output (`--out_dir`), harness scripts, A/B
   copies, handoff notes, issue drafts. Use the directory the human or the plan names, not
   the system temporary directory.
+- **Copy a current tree, and say which.** Before you copy a checkout (this repo or a
+  downstream design) to work or test in, fetch and compare it with its remote; if it is
+  behind, ask which state to use. Note its base commit and any uncommitted work in it: a
+  pass on an old copy says nothing about the current design.
 - **Python 3.10 through the newest release are supported:** use no syntax or standard
   library newer than 3.10 unguarded.
 - **From Python 3.14, annotations are evaluated only when read:** read closures and
@@ -137,6 +141,32 @@ The test inventory's newest entries are at its bottom, under
   limits nobody asked for unless confirmed and tested. If a simplification turns out
   unsafe, fix it and say so plainly.
 
+## Bugs: find the general case
+
+A fix, its test, the issue you file and the `Fixes #N` you write cover every form that
+reaches the faulty code, not only the reported one. A feature gets the same search,
+before you code it.
+
+- **For a feature, list every way in:** each way a user can reach it, not only the ways
+  the task's designs use, who creates what it reads, and every entry point that elaborates
+  or simulates it. The plan says what each one passes, and you run each
+  ([Language features](src/AGENTS.md#language-features)).
+- **Find the trigger in the code, not the report:** the condition the code branches on
+  can be wider than the reported setup (#407 was reported with Vivado, but every
+  `--no_synth` build lost its file list). State that condition in the fix's docs and tests.
+- **Try the other forms that reach it,** and the form without the construct you found it
+  in: a bug found for locals declared again in an unrolled loop showed up in
+  straight-line code too.
+- **Check where the bug can happen** the same way: everywhere the fixed code runs,
+  module-level code at import included, since hardware functions read module constants
+  (#401 blamed sim-only code, but a module-level constant reached hardware the same way).
+- **Check the fix's reach:** list every code path that produces the behavior the issue
+  states, not only the one you changed, and run each. A fix for `~` of a comparison missed
+  enums, structs and arrays, which run their own Python `==`.
+- **Take the intended behavior from the guides,** or ask the human when the guides don't
+  settle it, never from one simulator's output: native simulation follows Python where
+  the hardware rule differs, and either one can be the wrong side.
+
 ## Code hygiene
 
 - **Keep diffs small:** other work edits the same files. Format only the lines you
@@ -153,13 +183,24 @@ The test inventory's newest entries are at its bottom, under
 - **A leading underscore means private to its module:** a helper that another module, a
   library or a test imports gets a public name; rename a private one when it gains such
   a user.
-- **Retire what you replace:** delete code that can no longer run. Grep `src/` and
-  `docs/` for each name you retire and each function whose behavior you change, fix every
-  comment and doc citing them, and re-read the comments next to the changed code. When
-  you change when a module global is set or reset, re-read its declaration comment and
-  every comment naming it. Re-copy any design-doc listing of code you edited. Code that
-  says it mirrors what you changed (a test fixture copying an example's wiring) changes
-  with it, or you say why not; don't reword the comment to drop the claim.
+- **Retire what you replace:** delete code that can no longer run. Grep `src/`,
+  `include/`, `examples/` and `docs/` for each name you retire and each function whose
+  behavior you change, fix every comment and doc citing them, and re-read the comments
+  next to the changed code. When you change when a module global is set or reset, re-read
+  its declaration comment and every comment naming it. Re-copy any design-doc listing of
+  code you edited. Code that says it mirrors what you changed (a test fixture copying an
+  example's wiring) changes with it, or you say why not; don't reword the comment to drop
+  the claim.
+- **Don't remove or narrow a public name unasked:** a function, call form, port name or
+  type that designs can use. When the human agrees, grep the tests and the downstream
+  designs the task names too, and list in the report each removed name with its
+  replacement and the downstream edits that must land with it. The replacement accepts
+  what the old one did (a factory's type and a hand-written `@struct` with the same
+  fields): test each.
+- **A changed default changes every command that omits it:** find the commands, tests and
+  docs that run a design reading it, run every affected test, not a sample, and compare
+  run times with the baseline's. A test many times slower is a finding even while it
+  passes.
 - **Edit comments and docs, don't compress them:** rewrite the sentences the change makes
   false and keep the rest: why a step is non-fatal, what a call elaborates to, which bug
   a test catches and the order its check relies on, cross-references, advice to users,
@@ -171,76 +212,30 @@ The test inventory's newest entries are at its bottom, under
   script that edits source by `ast` offsets checks the text at each offset (before
   Python 3.12, columns inside f-strings can be wrong).
 
-## Bugs: find the general case
-
-A fix, its test, the issue you file and the `Fixes #N` you write cover every form that
-reaches the faulty code, not only the reported one.
-
-- **Find the trigger in the code, not the report:** the condition the code branches on
-  can be wider than the reported setup. #407 was reported with Vivado, but the skipped
-  writer depended on a flag only the no-tool fallback set, so every `--no_synth` build
-  lost its file list. #421 was filed for strings left of an indented `def`, but the
-  dedent failed on any line there, a comment included. State that condition in the fix's
-  docs and tests.
-- **Try the other forms that reach it,** and the form without the construct you found it
-  in: a ternary that introduces a local lowers to an `if`, so every runtime `if` that
-  introduces a local fails the same way, and a bug found for locals declared again in an
-  unrolled loop showed up in straight-line code too.
-- **Check where the bug can happen** the same way: everywhere the fixed code runs,
-  module-level code at import included, since hardware functions read module constants.
-  #401 said only sim-only code could build a struct with `_replace()`, but a module-level
-  constant built that way and read by a hardware MAIN made native simulation and GHDL
-  disagree.
-- **Check the fix's reach:** list every code path that produces the behavior the issue
-  states, not only the one you changed, and run each. A fix for `~` of a comparison
-  changed `SimVal`'s comparison methods, but an `@enum` member on the left of `==`, a
-  struct or an array runs its own Python `==`, and `~` of those still gave -1 or -2.
-- **Take the intended behavior from the guides,** or ask the human when the guides don't
-  settle it, never from one simulator's output: native simulation follows Python where
-  the hardware rule differs. A local keeps the type of its first value, so the hardware
-  truncating a wider value assigned later was right, and native simulation was wrong.
-
-## Pull requests
-
-- **Prepare one only when the human asks, and leave it mergeable.** Start from current
-  master. The maintainer merges with GitHub's Merge or Squash button, or a plain
-  `git merge`, so the branch must merge into current master with no conflicts and no
-  fixes from them. Before review, and again when the maintainer asks (other work lands
-  often), bring it up to date: rebase and push with `--force-with-lease` (the cleanest
-  history), or, if you may not rewrite a pushed branch, merge master into it, which is
-  also fine. After you push, check that the PR shows no conflicts.
-- **One issue per pull request.** Write `Fixes #N` only when the change fixes every form
-  the issue's intended behavior covers ([general case](#bugs-find-the-general-case)),
-  since GitHub closes the issue on merge. Otherwise write `Part of #N`, say what remains
-  and extend the issue ([Issues](docs/AGENTS.md#issues)): the remaining forms keep the
-  inventory entry and a reproducer, since a design-doc note that a form is "not covered"
-  tracks nothing.
-- **The description is your report** ([Before you report](#before-you-report)), one
-  command per line with its result, naming by test the failures you also see on
-  unmodified master.
-
-## Handoffs
-
-A handoff is a standalone Markdown note for another session or person to act on: if
-possible a reproducer, expected vs actual behavior, the suspected code location, a
-suggested fix and a regression test. It holds only the handed-off work, not follow-ups
-already tracked elsewhere. Keep handoffs out of `docs/`, and tell the human where you put
-one.
-
 ## Before you report
 
 Check first:
 
-1. **The human's edits survived:** `git diff` shows none of their hunks removed.
-2. **Rewritten text kept its facts:** diff each docstring, comment and test header you
-   rewrote against its old text; every fact it stated is kept, or is false now.
-3. **Docs match the code** ([docs/AGENTS.md](docs/AGENTS.md)), and `doc_links_test`
-   passed after any Markdown edit.
+1. **The human's edits survived:** `git diff` shows none of their hunks removed. Read
+   your own hunk by hunk: no layout-only change, unreachable branch or leftover wrapper.
+2. **Rewritten text kept its facts:** diff each docstring, comment, test header and doc
+   paragraph you rewrote against its old text; every fact it stated is kept, or is false
+   now.
+3. **Docs match the code** ([docs/AGENTS.md](docs/AGENTS.md)), the reviews record what
+   made it hard to change, and `doc_links_test` passed after any Markdown edit.
+
+What proved something is a registered test: a scratch script or one-off command that
+showed an error message, a sim/hardware match or a fix becomes one
+([Write tests](src/tests/pypeline_tests/AGENTS.md#write-tests)), or the report says why
+not.
 
 Then report, in this order (a pull request description too):
 
 4. **What you couldn't run:** skips, timeouts, missing tools and stopped runners are not
-   passes. Say why, and give the commands that complete the coverage. A missing
+   passes. Say why, and give the commands that complete the coverage. Name each category
+   the change reaches that you didn't run whole
+   ([Choose what to run](src/tests/pypeline_tests/AGENTS.md#choose-what-to-run)): a count
+   of passing hand-picked tests doesn't show what was left out. A missing
    open-source tool (GHDL, cocotb, Yosys, `nextpnr`, a RISC-V gcc, ...) is not a reason:
    [install it](src/tests/pypeline_tests/AGENTS.md#set-up-the-tools) and run the tests;
    only a vendor tool (Vivado, Quartus, ...) you can't get is one.
@@ -258,4 +253,5 @@ Then report, in this order (a pull request description too):
 8. **Departures from the plan:** each step or test you skipped, changed or added, with
    the reason, and each behavior you changed beyond the plan, however small (a flag now
    reset at the end of a run).
-9. **Bugs you found and left alone,** each with a draft issue.
+9. **Bugs you found and left alone,** and any failure your change makes silent, each with
+   a draft issue ([Issues](docs/AGENTS.md#issues)).

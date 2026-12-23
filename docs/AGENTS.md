@@ -1,7 +1,7 @@
-# AGENTS.md: docs, reviews and issues
+# AGENTS.md: docs, reviews, issues and handing work over
 
-Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews and the
-[issues inventory](issues_inventory.md).
+Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, the
+[issues inventory](issues_inventory.md), pull requests and handoffs.
 
 ## Documentation
 
@@ -20,6 +20,8 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews a
   Implementation details and internal data structures belong in the module's
   `*_DESIGN.md`, test coverage in `docs/pypeline_TESTS.md`, and PipelineC equivalents in
   `docs/pipelinec_to_pypeline.md`.
+- **No simulation-speed warnings in user docs:** where an example would run long, choose a
+  quicker command instead of adding a caveat.
 - **Only planning docs link to planning docs:** a `docs/*_planning.md` file or gap
   analysis is a work plan, deleted when its work is done. Guides, READMEs, design docs,
   the issues inventory and comments in library, example and test code state what they
@@ -111,3 +113,35 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews a
   registration (`known_issues:<name>`), never a TBD placeholder or anchor; when it
   arrives, the inventory entry and the registration's comment take it, and other
   citations switch when next edited.
+
+## Pull requests
+
+- **Prepare one only when the human asks, and leave it mergeable.** Start from current
+  master. The maintainer merges with GitHub's Merge or Squash button, or a plain
+  `git merge`, so the branch must merge into current master with no conflicts and no
+  fixes from them. Before review, and again when the maintainer asks (other work lands
+  often), bring it up to date: rebase and push with `--force-with-lease` (the cleanest
+  history), or, if you may not rewrite a pushed branch, merge master into it, which is
+  also fine. After you push, check that the PR shows no conflicts.
+- **One issue per pull request.** Write `Fixes #N` only when the change fixes every form
+  the issue's intended behavior covers ([general case](../AGENTS.md#bugs-find-the-general-case)),
+  since GitHub closes the issue on merge. Otherwise write `Part of #N`, say what remains
+  and extend the issue ([Issues](#issues)): the remaining forms keep the inventory entry
+  and a reproducer, since a design-doc note that a form is "not covered" tracks nothing.
+- **The description is your report**
+  ([Before you report](../AGENTS.md#before-you-report)), one command per line with its
+  result, naming by test the failures you also see on unmodified master.
+
+## Handing work over
+
+**Finished work for review** (a tree, copy or patch) is reported like a pull request
+([Before you report](../AGENTS.md#before-you-report)). It states the request or plan it
+implements, its base commit, the files changed, added and deleted, and generated files not
+to copy. Bring it up to the current head first and rerun what changed underneath, or say
+what moved.
+
+**A handoff** is a standalone Markdown note for another session or person to act on: if
+possible a reproducer, expected vs actual behavior, the suspected code location, a
+suggested fix and a regression test. It holds only the handed-off work, not follow-ups
+already tracked elsewhere. Keep handoffs out of `docs/`, and tell the human where you put
+one.

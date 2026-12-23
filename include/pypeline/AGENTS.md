@@ -38,6 +38,12 @@ here, `examples/pypeline/`, test designs and downstream designs.
   Check multi-clock behavior with HDL simulation or synthesis.
 - **Library building blocks don't use global wires:** they compose through arguments and
   returns (or `Feedback` pairs). Global wires are the user's choice at the top level.
+- **Use stateful functions every cycle, outside `if`s,** and send a request with valid 0
+  when idle: a use under an `if` infers a clock enable, which works but hides what the
+  hardware does. Pure logic and plain `Reg` writes may sit under an `if`.
+- **Never reset RAM contents or the registers beside a RAM** (its address, write-data and
+  read-data registers), which can stop block RAM inference. Reset only valid flags, FIFO
+  pointers and other control state.
 - **Never hardcode a latency:** read `.latency` (an `AUTO_PIPELINE` instance has one), and
   give new pipelined blocks one.
 - **Read the critical path, don't guess:** read the failing path in the synthesis log in

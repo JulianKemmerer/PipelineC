@@ -49,24 +49,37 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   checks (such as the synthesis log naming the expected tool). Run directly only to
   diagnose (passing `--out_dir` outside the repo).
 - **Read the logs of failures:** the runner makes a fresh output root and prints each
-  test's log path. Fit `-j` to the machine (some tests run parallel work of their own)
-  and keep timeouts on unless the workload calls for an override.
+  test's log path. Keep timeouts on unless the workload calls for an override.
+- **Fit `-j` to the machine's memory:** it doesn't limit the tool jobs one test starts,
+  and each can take gigabytes. Check free memory first, and run vendor-tool tests at
+  `-j 1`.
 
 ## Choose what to run
 
 - **Find tests for what you changed with `rg`:** grep `src/tests/pypeline_tests/inst/`,
   `native_sim_tests.py`, and `native_vs_vhdl_sim_tests.py` for the library module, helper,
-  or feature name instead of reading `TEST_INVENTORY.md` linearly.
-- **Test what changed:** the reproducer, the new regression test, the categories whose
-  code paths the change touches (`elab`, `elab_introspect`, `native_sim`, `unit`, ...)
-  and the affected example's own test. Watch the category long poles: `native_sim`
-  includes `pdw_tb` (`timeout=NO_TIMEOUT_S`, ~9,000 s under load, which you may stop once
-  the rest of the category passed), `unit` includes `auto_fsm_unit_test` (~360–500 s), and
+  or feature name instead of reading `TEST_INVENTORY.md` linearly. A test that stubs or
+  monkeypatches a function you changed counts.
+- **Test what changed:** the reproducer, the new regression test, the affected example's
+  own test and, for shared compiler code, the whole categories below.
+- **Shared compiler code runs whole categories, once.** Hand-picked `-t` names test only
+  what you already suspect; use them to rerun what you fixed.
+
+  | The change touches | Run whole |
+  | --- | --- |
+  | how MAINs are made, elaborated or clocked; global wires, instances, FIFOs | `elab`, `elab_introspect`, `unit`, `multi_clock` |
+  | how types or calls are built (`@struct`, call elaboration) | `elab`, `elab_introspect`, `unit` |
+  | native rewriters, `sim_call`, register or wire state, per-cycle code | `native_sim`, `unit` |
+  | VHDL text, generated names, constants | `elab`, `elab_introspect`, `unit`, and `native_vs_vhdl_sim -k _comb` |
+  | the command line, build records, the up-to-date check, replay, report output | `unit`, `build_report_device_models` |
+  | the planner, sweep policy, timing parsing | those two and `synth_device_models` |
+
+- **Watch the category long poles:** `native_sim` includes `pdw_tb`
+  (`timeout=NO_TIMEOUT_S`, ~9,000 s under load, which you may stop once the rest of the
+  category passed), `unit` includes `auto_fsm_unit_test` (~360–500 s), and
   `--category native_vs_vhdl_sim -k _comb` isolates the fast combinational passthrough
-  GHDL diffs from multi-minute synthesis sweeps.
-  Shared planner or sweep policy changes also need that policy's categories. A full
-  default `run_all.py` starts hours of vendor synthesis: only for broad compiler or
-  backend changes.
+  GHDL diffs from multi-minute synthesis sweeps. A full default `run_all.py` starts hours
+  of vendor synthesis: only for broad compiler or backend changes.
 - **Run the reporter's command too:** when a downstream script reported the bug (a CI
   lint reading `vhdl_files.txt`, say), also run its command from frozen copies before and
   after the fix: a small regression test proves the mechanism, not the consumer.
@@ -74,9 +87,10 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   for VHDL-specific work: raw `vhdl()`, generated HDL or the code writing it, a new
   hardware block's own registration, a reported native/GHDL difference. It includes the
   native run, so for a test registered both ways, run one of them.
-- **Sample the designs a library change reaches:** a change with no `src/` edit runs the
-  tests of the changed files, its new tests, and one or two tests of each design that
-  imports them, not every registration of those designs.
+- **Run every affected test, not a sample:** a library change with no `src/` edit runs the
+  tests of the changed files, its new tests, and the tests of each design that imports
+  them. Skip only tests that plainly repeat each other (many programs run through the
+  same unchanged block), and name the skipped ones in the report.
 - **Run each test once per change,** again only if code it covers changed since
   ([Scope the design](../../../AGENTS.md#scope-the-design)). Don't run tests to time them:
   the runner prints each test's time.
@@ -110,7 +124,9 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
 - **Assert only intended behavior:** the next contributor reads every value a test
   asserts as intended. A test that a fast path skips work checks what the path leaves
   untouched (an unchanged field is the same object), not a value the hardware never
-  holds (a `uint8_t` field holding 300), which a harmless later fix would break.
+  holds (a `uint8_t` field holding 300), which a harmless later fix would break. Work an
+  expected number out from the raw tool report or the design, never from what the code
+  under test printed: a sign error copied into its test passes.
 - **Test each new error:** a case that triggers it and checks that the message names
   what the user wrote. Assert the exception type and the message of the check you added:
   a case that accepts `(TypeError, RuntimeError)` and matches a word of the call passes
@@ -164,14 +180,16 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   When the fix is a new or clearer error, assert the message, since the exit status fails
   both before and after the fix.
 - **One registration per form** when the first failure stops the run (an elaboration
-  error), selected by a `-D` parameter.
+  error), selected by a `-D` parameter. See each case you add fail by itself: one failing
+  case makes the whole registration XFAIL, which hides a case that passes.
 - **Read each XFAIL log for the issue's error:** an unrelated setup failure is not a
   reproduction.
 - **A test of your own work that a known bug makes fail** goes here too, not into the
   default run.
-- **Promote the reproducer your fix makes pass,** and investigate any other XPASS. Once
-  the fix is verified, move it to the category that checks the issue's intended behavior
-  ([Write tests](#write-tests)) as a `*_test.py` file (rename a `*_design.py` one).
-  Rewrite only the comments that describe the bug as present: keep what each form
-  catches and why the forms run separately. List it under the inventory History's
-  "Fixed and promoted out of `known_issues`", not "Added".
+- **Promote the reproducer your fix makes pass.** Run the reproducers of the area you
+  changed and investigate any other XPASS: one that reads only the exit status also passes
+  when the error just goes quiet. Once the fix is verified, move it to the category that
+  checks the issue's intended behavior ([Write tests](#write-tests)) as a `*_test.py`
+  file (rename a `*_design.py` one). Rewrite only the comments that describe the bug as
+  present: keep what each form catches and why the forms run separately. List it under the
+  inventory History's "Fixed and promoted out of `known_issues`", not "Added".

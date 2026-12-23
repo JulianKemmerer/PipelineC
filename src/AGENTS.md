@@ -42,38 +42,79 @@ Adds to the [root AGENTS.md](../AGENTS.md) for changes under `src/`.
   `RAW_VHDL.py`) only when a test of the feature needs it. Then build an existing design
   that reaches the changed branch, through GHDL: an A/B of the designs the feature
   converts doesn't reach it. (Typing enum constants read through a name as the enum, for
-  one corner of `match`, made `x == INIT` with an integer `x` fail GHDL.)
+  one corner of `match`, made `x == INIT` with an integer `x` fail GHDL.) Run each new
+  test case on the unmodified compiler too: one that fails there without using your
+  feature is a bug fix riding along, with its own test and its own line in the report.
 - **Check every consumer of a changed contract.** Before changing what a value means or
   when it may be read (a `.latency`, an identity hash, a cache key, a record format),
   check each reader in `src/`, `include/`, `examples/`, the tests and named downstream
-  designs. A value hashed into generated names renames hardware when it changes.
-- **Factory-made Pypeline types compare by name:** a scalar or array type is built once
-  (`make_uint_t(8) is uint8_t`, `uint8_t[4] is uint8_t[4]`), so `==`, which is identity,
-  compares them ([`_CTypeMeta`](../docs/pypeline_DESIGN.md#_ctypemeta-metaclass)). Each
-  call of a type factory (`make_stream_interface(T)`, an `@interface` or `@struct` defined
-  in a function) builds a new class, and each annotation (`Wire[T]`, `Output[T]`) a new
-  object: compare those by C type name (`str()`, `_same_interface` for interfaces), and
-  test a factory's type made by two calls, alone and in an array. Don't special-case one
-  factory: a check that compared interfaces by name only for streams rejected two calls of
-  any other interface factory in native simulation.
-- **Keep evidence you can't attribute:** a measurement (a timing path, say) that can't be
-  matched to part of the design is handled conservatively or reported, never dropped.
+  designs. A value hashed into generated names renames hardware when it changes. Filling
+  a field that used to be empty for some backend counts: its readers now act on it. A
+  change meant only to report shows that sweep history and VHDL are unchanged on each
+  backend it touches.
+- **No default for what each caller must decide:** a parameter that changes the output
+  (the elaboration context, the clock, the simulation mode) is required, so a missed call
+  site raises instead of quietly building something else.
+- **Compare types by C type name** (`str()`, `_same_interface` for interfaces): each call
+  of a type factory builds a new class and each annotation (`Wire[T]`) a new object. Only
+  scalar and array types are built once, so `==` compares those
+  ([`_CTypeMeta`](../docs/pypeline_DESIGN.md#_ctypemeta-metaclass)). Test with a factory's
+  type made by two calls, alone and in an array, and don't special-case one factory.
+
+## Language features
+
+A user-visible helper or statement form runs natively and elaborates, and both must accept
+the same forms and give the same errors.
+
+- **Change every place that handles it:** the runtime helper and native AST rewriters
+  (`_GlobalWireRewriter`, `_TypedAnnAssignRewriter` in `pypeline.py`), `FuncElaborator`
+  dispatch (`_elab_stmt`, `_elab_call`, `_elab_assign` in `PY_TO_LOGIC.py`), and
+  `_prescan_written_globals` when global wires can be read or driven.
+- **A native rewriter sees only the AST:** a form decided by an operand's type (an
+  instance's result has no declared type) is resolved at run time by a helper the
+  rewritten code calls. Raw mode (`SIM_RAW_INTS`) skips `_TypedAnnAssignRewriter`
+  ([#415](../docs/issues_inventory.md#issue-415)): a form lowered there fails in raw mode,
+  so add it to the issue's reproducer.
+- **Know the ways in.** MAINs come from `@MAIN` on a def, factories, `Inst[f]` and global
+  FIFOs (whose late MAINs and crossing functions are made after clock assignment). Bodies
+  are elaborated by `PARSE_FILE`, as callees, and by `ELABORATE_LIVE_ROOTS` (native
+  alignment around `@pipeline_latency`). Native simulation starts from `pypeline_sim.py`,
+  a top-level `sim_call`, a nested one, or a replay of built hardware.
+- **Native simulation keys register state by the calling line:** a wrapper calls its
+  hardware function from exactly one line, since two branches that each call it get
+  separate state.
+- **Try the forms before you call a feature done.** Run each accepted and each rejected
+  form both ways (`--sim`, and `--no_synth` or GHDL): same result, or same error naming
+  what the user wrote. A form that also fails without your feature is a separate bug:
+  draft it.
+  - *Operand:* a parameter, declared local, register, wire, module constant, call or
+    instance result, unrolled loop element, factory-made type, and a hand-written type
+    with the same fields.
+  - *Spelling:* every one Python allows (a method called on the object or its class,
+    keywords, defaults), a wrong count of arguments or targets, a misspelled name.
+  - *Position:* a ternary arm, `and`/`or` operand, runtime `if`, loop, register
+    initializer, argument, return, value of a runtime-index write.
+  - *Source:* used before its definition, imported, quoted or postponed annotations.
+  - *Hardware around it:* a plain function, a factory's, `Inst[f]`, a global FIFO,
+    `AUTO_PIPELINE`, `AUTO_FSM`, a `@pipeline_latency` caller, two clock domains.
+
+## Reports, logs and tool parsers
+
+- **Run it where it costs most, and read all it prints and writes,** as the user would: a
+  failing build as well as a passing one, many parallel lanes, several synthesis jobs,
+  each backend you touched, a name that begins another name, a value the tool leaves out,
+  a path between two clocks. Note the console lines, file sizes and peak memory.
+- **Output grows with the design:** summarize per-path and per-instance results (the worst
+  of each group, a count, the file with the rest), and write data that many rows share
+  once.
+- **Never drop or invent evidence:** a measurement (a timing path, say) that can't be
+  matched to part of the design is handled conservatively or reported, and a value the
+  tool didn't report stays missing: no zero, no first name in sorted order.
+- **Match names whole,** in the form the compiler generates, never by prefix.
+- **Removing a stop is a behavior change:** when a crash, assert or exit becomes a
+  warning or a skip, find what it caught and keep that failing or reported.
 - **Console noise:** print each compiler `NOTE:` or warning once per build phase or
   session, not per candidate pass or iteration.
-- **Pypeline syntax/builtins span native sim and elaboration:** user-visible helpers or
-  statement forms normally touch three places — runtime helpers + native AST rewriters
-  (`_GlobalWireRewriter` and `_TypedAnnAssignRewriter` in `pypeline.py`), `FuncElaborator`
-  dispatch (`_elab_stmt`, `_elab_call`, `_elab_assign` in `PY_TO_LOGIC.py`), and
-  `_prescan_written_globals` (`PY_TO_LOGIC.py`) when global wires can be read or driven.
-  Keep both paths' accepted forms and error wording consistent, and check it by running
-  each form, and each form elaboration rejects, both ways (`--sim`, and `--no_synth` or
-  GHDL), with operands that are a declared local, an instance's result, an unrolled
-  loop's element and a factory-made type, and with a wrong count of targets. A native
-  rewriter sees only the AST, so a form decided by an operand's type (an instance's
-  result has no declared type) is resolved at run time by a helper the rewritten code
-  calls. Raw mode (`SIM_RAW_INTS`) skips `_TypedAnnAssignRewriter`
-  ([#415](../docs/issues_inventory.md#issue-415)): a form lowered there fails in raw
-  mode, so add it to the issue's reproducer.
 
 ## Names, caches and determinism
 
@@ -84,7 +125,8 @@ Adds to the [root AGENTS.md](../AGENTS.md) for changes under `src/`.
   `inst/double_parse_file_test.py`, which asserts two parses give identical names.
 - **A generated file depends only on what names it** (its entity name and inputs), never
   on planner state or write order. Two renderings that can share a name, or an output
-  file whose content changes between passes of one run, is a bug.
+  file whose content changes between passes of one run, is a bug. Reports and logs too:
+  check their names with more than one synthesis job.
 - **Names drive sweep decisions:** the sweep attributes a timing path to a function by
   finding its name in instance labels and register names. If you change how instances,
   entities or functions are named, or which function is tagged, compare attribution and
@@ -104,6 +146,9 @@ Adds to the [root AGENTS.md](../AGENTS.md) for changes under `src/`.
   the joined name: a part that starts or ends with `_` doubles against its separator. A
   fix to such a rule fixes every copy of it (grep the old expression), and its test runs
   GHDL.
+- **Generated HDL reads naturally to a hardware engineer:** use names and ports common in
+  HDL practice, and put a variant in the entity name rather than in an invented control
+  signal.
 - **Bind and report by the Python name.** Pypeline renames identifiers VHDL can't take
   (parameter `report` becomes port `report_v`, `value_` becomes `value`), so two Python
   names can map to one VHDL name. Match keywords, look up signature defaults and name
@@ -130,15 +175,18 @@ Adds to the [root AGENTS.md](../AGENTS.md) for changes under `src/`.
 Price what every run pays. A step added to a path every run takes, or a skip removed from
 one (the up-to-date check, a testbench replay, a cache lookup), is measured on the largest
 design the task names next to the cheapest alternative that meets the requirement, and
-both numbers go in the plan
-([Scope the design](../AGENTS.md#scope-the-design)). Elaborating the design in the
-up-to-date check made one large design's check 34 times slower; declaring imported files
-with `pypeline.depends_on` caught the same edits without slowing it.
+both numbers go in the plan ([Scope the design](../AGENTS.md#scope-the-design)).
+Elaborating the design in the up-to-date check made one large design's check 34 times
+slower.
 
 Time compiler or simulator changes only. Run A and B once each, from frozen
 copies, with the same command and fresh output directories (or two copies of one warm
 directory when the step needs a prior build), under the same load: never time one side
-while your own background runs share the machine. (A reported 35% elaboration slowdown
-came from runs sharing the machine with the session's own simulations; quiet runs showed
-none.) Only a cost far beyond load noise is a finding: don't serialize or repeat runs to
+while your own background runs share the machine (one reported 35% slowdown was only
+that). Only a cost far beyond load noise is a finding: don't serialize or repeat runs to
 settle a few percent.
+
+Time the path you added code to, on the input that makes it grow: a long native run for
+code every simulated call or cycle runs, a design with many parallel lanes for a search
+over the design graph, a failing build for a report. Don't add hours of run time to the
+compiler: when a step gets that slow on a large design, make its algorithm faster.
