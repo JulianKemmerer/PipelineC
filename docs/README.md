@@ -1174,6 +1174,7 @@ The simulation stops with an error, instead of guessing, when:
 |---|---|
 | *(no mode flag)* | Timing-driven build: pipeline each eligible `@MAIN` to meet its clock goal |
 | `--comb` | Keep the design as written, with no automatic changes, and check its timing once per clock |
+| `--timing_console {misses,all,off}` | Choose how much path detail synthesis prints; default `misses` prints clock summaries and expands the worst path of each clock that misses its goal. Reports are written in all three modes |
 | `--no_synth` | Write the final VHDL and `vhdl_files.txt`, with no synthesis |
 | `--top NAME` | Name the generated top-level entity (default `top`) |
 | `--module_prefix PREFIX` | Start the name of every other entity and package of the final files with `PREFIX` (such as `enc_`), so separate builds can share one project ([Two builds in one project](#two-builds-in-one-project)) |
@@ -1194,6 +1195,38 @@ The simulation stops with an error, instead of guessing, when:
 | `--xo_axis` | Write the packaging script for a Vitis AXI-Stream `.xo` IP |
 
 How the delay-estimate options work: [SYN_DESIGN.md](SYN_DESIGN.md#stored-measurements).
+
+With `--timing_console misses`, each synthesis result prints clock summaries and
+links to the text and JSON reports. Each clock that misses its goal also shows
+its worst path's endpoints, available source locations and register suggestions,
+and counts its other late paths. Use `all` to expand every path and isolated
+measurements too. Use `off` to keep just the files. A typical
+whole-design summary looks like this.
+
+```text
+[timing] clock clk_100p0: pass; target 100 MHz, period 10 ns; delay 9.02 ns, slack 0.98 ns, frequency 110.865 MHz, requirement 10 ns, 1 cycle(s)
+```
+
+A `characterization` measures a component under an isolated constraint.
+Its slack describes that experiment. Use the whole-design goal and slack to
+judge the design. A `missing` clock has no matching result. Shared clocks get
+one target even when several MAINs use them. Separate clocks at the same
+frequency keep their own results.
+
+Follow the launch and capture links in the text report. Check the primitive
+pin role and any existing registers before adding a cut. The report distinguishes
+the input and output registers of `make_auto_pipeline_with_io_regs` from the
+core latency. A possible bypass through a multiplexer still needs a check of
+which value the selector chooses each cycle. Advice never changes your design.
+Planner delay fields identify the selected analysis root. If that root is an
+AUTO_PIPELINE region inside the measured path, its local planner estimate does
+not include the surrounding logic. A separately priced measured-interval
+estimate is shown only when the represented route costs and candidate
+placements are complete. The JSON can also include latest arrivals over those
+routes; cut candidates that meet the target rank before candidates that miss,
+then by added cycles and worst stage. Missing route costs and alignment
+requirements remain explicit. Inspect the affected RTL and align related data
+and control signals before adding a register.
 
 An implemented netlist with no timing paths is an error, usually because all logic was
 optimized away and no top-level output remains. Connect an observable output, or mark
@@ -1293,6 +1326,7 @@ instead of globbing its directories:
 - `pypeline_generated_source/`: Python source of generated helper functions (interface
   wiring, casts, byte conversions).
 - `<top>/sweep_history.json`: every whole-design timing iteration and the final status.
+- `*.timing.json` and `*.timing.log`: a machine-readable timing record and readable path report for each synthesis result. They sit beside the backend log, use the prefix `timing_` followed by its stem, a run identity, purpose and attempt number, and are written even with `--timing_console off`. The JSON keeps clock, endpoint, ordered-path, source-attribution, boundary and diagnostic planner evidence when the backend supplies it.
 - `latency_profile.json`: what a synthesizing build built for each AUTO_PIPELINE and
   AUTO_MULTI_CYCLE, and whether it met timing; keep a copy to use as `--latency_hints`.
   `latency_memory.json` holds the verified results later builds reuse; deleting it is

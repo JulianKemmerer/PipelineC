@@ -5568,11 +5568,16 @@ with the C frontend. The Pypeline frontend adds one field of its own:
 # inst_name -> LOGIC.AutoPipelineLatency(latency, start_latency,
 # max_latency); all None = unconstrained. Persists per Logic().
 self.sub_inst_to_auto_pipeline_latency = {}
+# Explicit (input, output) Reg boundaries of make_auto_pipeline_with_io_regs.
+self.pipeline_io_registers = None
 # Pypeline frontend only: inst_name -> AUTO_PIPELINE.canonical_key, so the
 # sweep's built latencies can be harvested per call site and fed back
 # into .latency (see AUTO_PIPELINE.HARVEST_AUTO_PIPELINE_LATENCIES / AUTO_PIPELINE_DESIGN.md)
 self.sub_inst_to_auto_pipeline_key = {}
 ```
+
+`_elaborate_live_func` copies the wrapper's explicit `pipeline_io_registers`
+pair for diagnostic use. The tag still governs only the core.
 
 `AutoPipelineLatency` is a small, picklable value class. Its methods are `from_tag`,
 `is_unconstrained`, `is_fixed`, `upper_bound`, `key_suffix`, `describe` and

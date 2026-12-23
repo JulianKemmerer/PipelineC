@@ -35,7 +35,7 @@ Whether this backend should eventually be optional or retired is a product/bench
 
 ## Validation
 
-No PyRTL run was performed. Verify no-path errors on fresh and reused logs, interpreter/dependency identity, stage failure propagation and changes in model parameters. Compare ranking quality and runtime with DEVICE_MODELS on the same designs before removing either backend.
+The fresh and stored PyRTL builds use the same input signature. Both the original log and its source must survive parsing, or the report cannot distinguish a fresh estimate from a cached one (`syn_cache_test`, working tree based on `f5f07d17`). Verify no-path errors on fresh and reused logs, interpreter/dependency identity, stage failure propagation and changes in model parameters. Compare ranking quality and runtime with DEVICE_MODELS on the same designs before removing either backend.
 
 See the [cross-module recommendations](REVIEW_COMPLEXITY.md).
 

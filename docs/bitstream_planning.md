@@ -91,7 +91,7 @@ memory controllers), related (synchronous) clocks, and IO timing constraints.
 | Gowin EDA | The final build adds the `.cst` and runs `run all`, writing `top.fs` | Code only |
 | Other open-tools parts (iCE40, ECP5) | `OPEN_TOOLS.GENERATE_BITSTREAM` repeats the timing run on the final top: no pin file, no pack step, no bitstream | Code |
 | Vivado | Every run is `synth_design -mode out_of_context`: no pins, no implementation, no bitstream | Code |
-| Clock constraints | `SYN.WRITE_CLK_CONSTRAINTS_FILE` writes, for each internal run, one `create_clock` per clock (`get_ports` for a clock on a pin, `get_nets` for a clock on a wire) and an all-asynchronous grouping: one catch-all command for Vivado, pairwise commands for Quartus ([broken with three clocks (#422)](issues_inventory.md#issue-422)), `ctx.addClock` lines (`clocks.py`) for nextpnr. Its comment says the file is for internal runs: real hardware relies on "generated/board provided constraints" | Code; spikes |
+| Clock constraints | `SYN.WRITE_CLK_CONSTRAINTS_FILE` writes, for each internal run, one `create_clock` per clock (`get_ports` for a clock on a pin, `get_nets` for a clock on a wire) and an all-asynchronous grouping: one catch-all command for Vivado, pairwise commands for Quartus, `ctx.addClock` lines (`clocks.py`) for nextpnr. Its comment says the file is for internal runs: real hardware relies on "generated/board provided constraints" | Code; spikes |
 | Board modules | `include/pypeline/board/<board>/`: modules that set the part (`board.arty.part100t`), bind a clock to its pin (`board.arty.clocks` puts `clk100` on `CLK100MHZ`), and declare pin ports named as in the vendor's constraint file, some through registers | Code |
 | Clocks made by logic | `make_clock(mhz, reset=)` bound to a `Wire[uint1_t]` that a `@MAIN` drives, `Wire[T, ASYNC]` for crossings, `make_reset()` | Guide; spikes |
 | Raw VHDL | A component declared in `vhdl()` text is a black box to GHDL and Yosys and resolves to the vendor primitive in nextpnr and Vivado | Spikes |
@@ -176,12 +176,12 @@ def lock_sync():
 | Basys 3 part (`xc7a35tcpg236-1`), `PLLE2_BASE`, 100 to 25 MHz | `pypelinec --comb --syn_tool open_tools --pins <xdc>` | Writes `top.bit`; the final run meets 25 MHz |
 | The same with `MMCME2_BASE`, generics declared `real` as Vivado's library declares them | The same | Timing and routing pass, then the final nextpnr-xilinx run stops: `MMCME2_ADV: CLKFBOUT_MULT_F must be in the range 1..64 (got -2147483648)`. The `real` values do not survive GHDL and Yosys |
 | `MMCME2_BASE`, generics declared `string` | The same | Writes `top.bit`. A `string` declaration only suits a black box: Vivado's library has `real` |
-| Arty A7-100T part (`xc7a100tcsg324-1`), `MMCME2_BASE`, Vivado | `pypelinec --comb --syn_tool vivado` | Vivado times the 25 MHz domain, then pypelinec stops on its per-`@MAIN` path report ([#420](issues_inventory.md#issue-420)). With other registered logic beside the MMCM the build passes |
+| Arty A7-100T part (`xc7a100tcsg324-1`), `MMCME2_BASE`, Vivado | `pypelinec --comb --syn_tool vivado` | Passes: Vivado times the 25 MHz domain, and the clock into the MMCM is reported as `missing`, since no path on it has a requirement |
 
 One more finding:
 
-- The PLL's `@MAIN` has no timing paths of its own. The open tools build it; Vivado needs
-  [#420](issues_inventory.md#issue-420) fixed.
+- The PLL's `@MAIN` has no timing paths of its own. The open tools and
+  Vivado build it.
 
 So the proposed structure works with today's compiler on all three toolchains, with one
 bug to fix and the PLL primitive chosen per family.
@@ -498,7 +498,7 @@ a blink build. Phases 2 and 3 are what the CPU plan's
 | 1. Pins, constraints and OpenXC7 | Pins from board modules, generated or imported ([open question 2](#open-questions)); constraint records and renderers; constraint files with the final files; `--bit_gen`; OpenXC7 reads the generated XDC; a Basys 3 clock module for its 100 MHz oscillator | Check for a newer OpenXC7 release and make sure it supports the A7-100T ([open question 1](#open-questions)); this phase's Basys 3 work does not wait on it | Rendering of each format and port-name form (one bit, vector bits); errors that name what the user wrote (a pin on a non-top port, a pin count that does not match the width, a port the imported file does not name); `openxc7_bitstream_test` on a Basys 3 board module with no XDC; the added final-file time on a large design (expected negligible) | The Basys 3 blink bitstream builds from one command on the board's 100 MHz clock, and its placed pins match today's |
 | 2. iCE40 flow | The iCE40 `GENERATE_BITSTREAM`; pico-ice board modules with pins, and a clock module for 12 MHz on `ICE_35` | Phase 1 | A `synth_open_tools` test: pico-ice blink on the 12 MHz pin clock to `top.bin` | The bitstream blinks the pico-ice LED |
 | 3. Vivado flow | `VIVADO.GENERATE_BITSTREAM`, which checks the routed timing before `write_bitstream`; Arty board modules with pins | Phase 1 | A Vivado bitstream test on `xc7a100tcsg324-1`, which has a committed cache | The Arty blinks on its 100 MHz pin clock from a one-command bitstream |
-| 4. One PLL | `clocking.ice40` (`SB_PLL40_CORE`) and `clocking.xc7` (`PLLE2_BASE`) factories; board clock modules with fixed settings for the 25 MHz the examples' blink and VGA use | [#420](issues_inventory.md#issue-420) fixed, since Vivado stops on the PLL's `@MAIN`. | PLL bitstream builds on iCE40, OpenXC7 and Vivado | The Arty and pico-ice examples' blink and VGA run from one-command bitstreams |
+| 4. One PLL | `clocking.ice40` (`SB_PLL40_CORE`) and `clocking.xc7` (`PLLE2_BASE`) factories; board clock modules with fixed settings for the 25 MHz the examples' blink and VGA use | Phases 1 to 3, one per toolchain | PLL bitstream builds on iCE40, OpenXC7 and Vivado | The Arty and pico-ice examples' blink and VGA run from one-command bitstreams |
 | 5. Examples and guides | The Arty and pico-ice examples without `board.vhd`, `top.sv`, `.xdc` or `.pcf`; README's Getting Started on a Dev Board leads with `--bit_gen`; manual wrappers stay documented for designs with several clocks, IP or tristate pins | Phases 1 to 4 | The examples' own tests | Each example's Makefile is the one command plus programming |
 
 [Later](#later-programming-and-io-primitives) items, PLL solvers and designs with several

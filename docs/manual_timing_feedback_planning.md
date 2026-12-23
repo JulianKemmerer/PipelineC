@@ -7,7 +7,13 @@ the work, and component timing estimates to judge which split could help.
 
 The reports belong in the ordinary `pypelinec` build. One timing path is
 enough to start. The examples use [saved CPU builds](cpu_planning.md#standard-compiler-estimates)
-and illustrative designs. All commands, formats and advice below are proposals.
+and illustrative designs. The examples below describe the intended workflow.
+The [user guide](README.md) documents the available command and reports.
+The [synthesis design](SYN_DESIGN.md#timing-evidence-sidecars) covers the
+implemented evidence and the limits of source and register attribution.
+A graph-supported MUX candidate still needs the designer to verify the held
+value and the selector. Precise bit-level splits and protocol equivalence
+remain outside the verified advice.
 
 ## Table of Contents
 
@@ -55,7 +61,7 @@ For example, a user could control console verbosity with one option.
 ./src/pypelinec design.py --out_dir build --timing_console off
 ```
 
-The proposed choices are `misses` (default), `all` and `off`. They control the
+The choices are `misses` (default), `all` and `off`. They control the
 extra path text. Both files are available in all three modes. `all` includes
 isolated measurements. Label the artificial constraint used to characterize
 a component so that it cannot be mistaken for a failed design goal.

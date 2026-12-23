@@ -81,7 +81,7 @@ category per synthesis tool -- one pair for every backend `pypelinec` can select
 | `unit` | Pure compiler-helper tests against hand-built fixtures -- no design build | in-process `assert`s |
 | `synth_<tool>` | Full elaboration + auto-pipelining + synthesis (no `--no_synth`), with the tool the category names (`synth_tests.py`). One per backend: `device_models`, `vivado`, `pyrtl`, `quartus`, `open_tools`, `diamond`, `efinity`, `gowin`, `cc_tools` | exit code, plus the tool check |
 | `build_report_<tool>` | Wrapper scripts that run `pypelinec` themselves and assert on its build log or generated artifacts (mapped cell counts, `TIMING NOT MET` text, `sweep_history.json`), with the tool the category names (`build_report_tests.py`). Wrappers that run no synthesis at all live in `build_report_device_models` | in-process `assert`s over subprocess output, plus the tool check |
-| `multi_clock` | Wrapper scripts that build designs on more than one clock and check the crossing report, the top level, the constraints and timing results, or the design's behavior in GHDL (`multi_clock_tests.py`). Each test names its synthesis tool in `Test.syn_tool` (open_tools, Vivado, or none), since sky130 and PyRTL cannot time several clocks | in-process `assert`s over subprocess output, plus the tool check against `Test.syn_tool` |
+| `multi_clock` | Wrapper scripts that build designs on more than one clock and check the crossing report, the top level, the constraints and timing results, or the design's behavior in GHDL (`multi_clock_tests.py`). Each test names its synthesis tool in `Test.syn_tool` (open_tools, Vivado, Quartus, or none), since sky130 and PyRTL cannot time several clocks | in-process `assert`s over subprocess output, plus the tool check against `Test.syn_tool` |
 | `known_issues` | Reproducers for known, unfixed compiler bugs. **Excluded from `run_all.py`'s default set** -- run explicitly with `--category known_issues`. Every entry has `expect_fail=True`: a passing run means the bug is still present (XFAIL); a clean run means it got fixed without the test being updated (XPASS, reported as a *failure* -- promote the test out of this category) | inverted exit code (or, where exit code doesn't capture the issue, an explicit log-content assertion -- see that entry's own docstring) |
 
 Every backend gets both categories even when it has nothing tool-specific to
@@ -147,7 +147,8 @@ pass. `auto_fsm_latency_sized_test.py` builds that shape under sky130: the call
 site pin-and-confirm pass 2 creates is scheduled before its one confirmation
 synthesis.
 `auto_fsm_attribution_test.py` checks ordered Vivado arcs and authenticated
-sky130 endpoint aliases. It reads a Vivado arc's coordinate only after the FSM
+sky130 endpoint aliases. The ordered steps of other backends, which have no
+`delay_type`, must not place a boundary. It reads a Vivado arc's coordinate only after the FSM
 instance's own label (which carries the caller's line), places boundaries from
 cell arcs only, and never separates an edge that runs against unit emission
 order. Pinned unit stages are measured from netlist endpoint names of the
@@ -406,10 +407,38 @@ Two reads worth taking from the plot:
 
 ## Sweep evidence and cross-pass replay coverage
 
-`sweep_evidence_test.py` (`unit`, no synthesis tool) exercises concrete lock
-replay across model refresh, input-content cache identity, capacity warnings,
-endpoint-bank deduplication, raw MCP seeding, and rejection of incomplete
-logs. Its `scripted_sweep_backend.py` drives the actual sweep loop:
+| Test | Category | What it covers |
+|---|---|---|
+| `openxc7_unit_test` | `unit` | Open Tools endpoint cells, pins, ordered steps, clock aliases, crossings, final report publication and provenance |
+| `quartus_timing_unit_test` | `unit` | Raw and normalized nodes, malformed records, worst same-clock selection in either order, separate crossing diagnostics, and one clock-group command per line in `clocks.sdc` |
+| `sweep_evidence_test` | `unit` | Concrete lock replay, cache identity, warnings, endpoint deduplication, MCP seeding, incomplete logs, complete, partial, legacy and failed-optional-query timing records, and the `--timing_console misses` text |
+| `timing_attribution_unit_test` | `unit` | Source and hierarchy aliases, state/output endpoints, concrete AUTO_PIPELINE boundaries, recursive interval graphs, barriers, reconvergent arrivals, verified cut surfaces, held-only MUX and unconnected-wrapper rejection, unpriced routes and scoped region advice |
+
+`sweep_evidence_test.py` exercises concrete lock replay across model refresh,
+input-content cache identity, capacity warnings, endpoint-bank deduplication,
+raw MCP seeding, rejection of incomplete logs and the common timing-evidence
+serializer's complete, partial, legacy and failed-optional-query records.
+It checks that sorted rows keep their own advice, shared and missing clocks
+stay distinct, isolated constraints stay separate from design goals,
+wrapped Vivado capture-clock rows contribute no data delay, a setup cost is
+positive, and `--timing_console misses` prints one path per missed clock and a
+count of the rest.
+`timing_attribution_unit_test.py` checks repeated source origins, escaped Yosys
+hierarchy, exact top-output and state aliases, pipeline boundaries, per-port
+input tracking for data, valid, ready, enable and select, nested and
+reconvergent routes, state, memory, fixed-latency, concrete automatic-latency,
+clock-crossing and opaque-HDL barriers, verified output cuts, unverified
+bit-internal candidates, minimum cutsets, conservative MUX bypass detection,
+latest-arrival propagation across parallel routes, ranked one-cycle cut
+surfaces, multi-stage placement evaluation, alignment mismatches, held-only
+MUX and unconnected-wrapper rejection, unpriced routes, complete measured-step
+accounting and target-first candidate ranking. A 200-lane bus must be ranked in
+seconds, which a search over combinations of outputs can't do, and an
+unresolved interval lists only the barriers that stopped its trace. A MUX between stateful
+boundaries must be measured and update its own stored alternative. Multiple
+bit lanes share graph and boundary records without losing their own paths, and
+the JSON writes each endpoint name and source record once.
+The `scripted_sweep_backend.py` fixture drives the actual sweep loop.
 unimplicated MAINs stay unchanged, ineffective feedback triggers no synthesis,
 locks survive another parse, MAIN-order reversal gives identical
 implementations, and multiple paths reach the same result with fewer backend
@@ -906,9 +935,10 @@ any rate, so these tests check the rate itself.
   does not know included), a `--latency_hints` file's contents, the compiler hash, a
   `PIPELINEC_*` environment variable and a record without build inputs each make the run
   build, naming what changed. `-j`, `--out_dir`, `--syn_cache`, `--syn_cache_prune`,
-  simulation options (`--run`, `--cocotb`, `--wave`, `--wave_signals`), `-D` order and
-  other environment variables don't. A difference in the recorded simulation mode
-  invalidates a build only when the hardware reads `context.is_sim`. A `--sim` or
+  `--timing_console`, simulation options (`--run`, `--cocotb`, `--wave`, `--wave_signals`),
+  `-D` order and other environment variables don't. A difference in the recorded
+  simulation mode invalidates a build only when the hardware reads `context.is_sim`.
+  A `--sim` or
   `--rebuild` run, another top and a C top are never up to date. A file declared with
   `depends_on` joins `DESIGN_SOURCE_HASHES` and makes the run build once edited; one
   edited between two declarations warns once and keeps its first hash.
@@ -1077,7 +1107,10 @@ skipped, axis lanes reversed, `hs_wave`'s valid and ready swapped, `.fst` passed
   struct/array fields), DONT_TOUCH, DSP register settings, actual setup/hold
   requirements, unchanged control/neighbor timing, routed preservation,
   automatic count growth and confirmation, native/GHDL data/latency/backpressure,
-  and warm log reuse. Negative audit checks reject a nonempty collection missing
+  and warm log reuse. The runner sets `PYPELINEC_INTERNAL_NO_LATENCY_MEMORY=1`.
+  Use the same setting when running this script directly. Otherwise the warm
+  build can start with a different handshake count, changing the isolated
+  endpoint inputs. Negative audit checks reject a nonempty collection missing
   one bit, a wrong setup requirement, and a relaxed launch-control path. Control
   timing is checked from controller registers to each launch register's CE or D
   pin, covering both hardware enables and data-input feedback muxes. The routed
@@ -1371,6 +1404,8 @@ Clocks, async wires and global FIFOs across clocks
 | `multi_clock_open_tools_test` | `multi_clock` (open_tools) | `multi_clock_synth_design.py` on ECP5: `--comb` with a PASS line per clock; `multi_clock_design.py --comb`, whose pin clock nextpnr reports by the pin's name, still with a PASS line under `clk_125p0_eth_rx`; a sweep at `CRUNCH_MHZ=80` that cuts `crunch` and not the side MAINs; `multi_clock_fifo_timing_design.py`, whose read clock misses 900 MHz inside the FIFO, ending `TIMING NOT MET: global FIFO mon [...]` |
 | `multi_clock_vivado_test` | `multi_clock` (Vivado) | the same design on the Arty's xc7a35ti: `xpm_fifo_async` at depth 16, the built-in FIFO with `FIFO_IMPL=builtin`, every clock and the asynchronous clock groups in `clocks.xdc`, a PASS line per clock |
 | `auto_goal_vivado_test` | `multi_clock` (Vivado) | AUTO objects at two clock goals, three sweeps at once: two factory calls of one AUTO_PIPELINE factory at 25 and 100 MHz, and the same in a comprehension, record one depth per goal in `built_hardware.json`, the faster one deeper, and their factory-time `.latency` reads match what was built; one AUTO_MULTI_CYCLE object under 50 and 100 MHz gets one count that meets both clocks |
+| `quartus_three_clock_groups_test` | `multi_clock` (Quartus) | three clocks and an async crossing on Cyclone V, `--comb`: a PASS line for each clock, so the crossing does not stand in for a clock's own path (the exit status alone would not show that) |
+| `vivado_unconstrained_main_path_async_wire_test`, `vivado_unconstrained_main_path_mmcm_test` | `synth_vivado` | `--comb` builds on the A7-100T of a `@MAIN` whose registers only paths with no timing requirement reach: one register sampling an async wire, and an MMCM in raw `vhdl()`. The path report's empty slack must not stop the build |
 | `self_check_named_clock_pin_test` | `native_vs_vhdl_sim` (`--comb`) | two `@MAIN`s and a global FIFO on a named clock bound to the pin `SYS_CLK`: the cocotb testbench clocks the pin, its one clock, and native sim and GHDL match |
 | `clock_domain_inference_test` | `elab` | a bare MAIN reading a wire that a helper one call deep under another MAIN writes takes that MAIN's clock |
 
@@ -1809,7 +1844,10 @@ is a yosys run). A direct run does both.
     and `g` on their own, rewiring `f` on its own line reuses `g`'s run and re-runs only
     `f` and the top that contains it.
   - **Shared store.** A second fresh directory sharing `--syn_cache` synthesizes
-    nothing and ends with the same final record.
+    nothing and ends with the same final record except for the verified
+    change in observation origin from `synthesis` to `cache`. The test checks each retained
+    PyRTL report's frequency, original log and input identity, the fresh and
+    cached origins, and the separate diagnostic filename prefix.
   - **Simulation-only parameter.** A `-D` value only simulation code reads reuses
     every result.
 - **Netlist export** (`syn_cache_netlist_test`). Two `--yosys_json` runs into fresh
@@ -2045,6 +2083,7 @@ exercise generated helpers and specialization reuse in real hardware builds.
   - the `USER NAMES` section;
   - two named groups on one function stay two instances with callee-derived call-site labels;
   - direct and stream-factory AUTO_PIPELINE names preserve emitted instance hierarchy;
+  - explicit wrapper registers count once around the core, including in a source path with spaces;
   - a conflicting name fails, naming both sites.
 - **`double_parse_file_test.py` (elab_introspect):** `user_names_design.py`, with
   every form of `name=`, parses to the same keys twice; `auto_goal_split_design.py`,

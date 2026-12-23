@@ -148,7 +148,6 @@ clocks add to the port:
   with more than one clock ([Limitations](pypeline_guide.md#limitations--not-yet-supported)),
   so a test of a multi-clock top synthesizes with Vivado or the open tools, as the
   `multi_clock` tests do ([categories](pypeline_TESTS.md#categories)).
-- **One Vivado bug**, [#420](issues_inventory.md#issue-420) (gap 9).
 
 ## 1. Python software on the CPU
 
@@ -432,21 +431,18 @@ Pypeline hardware is Python, so a C program cannot call it. Options:
   wrapper project the rest ([Clock domains](#clock-domains)). A Pypeline port can keep
   that split, as `examples/pypeline/arty`'s MMCM in `board.vhd` does. Bitstream planning
   makes PLLs Pypeline library code later
-  ([clocks, PLLs and resets](bitstream_planning.md#clocks-plls-and-resets)); a `@MAIN`
-  whose only sequential cell is an MMCM in `vhdl()` stops a Vivado build (gap 9).
+  ([clocks, PLLs and resets](bitstream_planning.md#clocks-plls-and-resets)).
 
 ## 9. Small language gaps and bugs
 
 **Size XS each.** The [issues inventory](issues_inventory.md) tracks
 [#405](https://github.com/JulianKemmerer/PipelineC/issues/405) and its
-`reversed_bit_slice_known_issue` reproducer, and [#420](issues_inventory.md#issue-420)
-and its two Vivado reproducers.
+`reversed_bit_slice_known_issue` reproducer.
 
 | Item | Status | Workaround |
 |---|---|---|
 | Reversed bit slice `x[0:7]`, which FFT `rev()` uses in C as `v(0, 31)` | **Bug ([#405](https://github.com/JulianKemmerer/PipelineC/issues/405)):** hardware silently emits `x(7 downto 0)`, not reversed; native simulation raises `ValueError: negative shift count` | Split to bits with `uint_to_array_le`, reverse them in a loop, rejoin with `array_to_uint_le` (native simulation and GHDL agree). A `bit_reverse()` helper would be better |
 | `limited_while(cond, i, N)` loops with a hardware condition (`fixed_sqrt`) | Not supported, as documented | `for i in range(N):` with an exit flag |
-| A `@MAIN` whose registers only untimed paths reach: its only register samples an async wire from another clock, or its only sequential cell is an MMCM in `vhdl()` | **Bug ([#420](issues_inventory.md#issue-420)):** the Vivado build stops with `ValueError: could not convert string to float: ''` | Give the `@MAIN` a register-to-register path on its own clock, such as a second synchronizer register; or build with `--no_synth` and run Vivado yourself |
 
 ## Suggested order of work
 

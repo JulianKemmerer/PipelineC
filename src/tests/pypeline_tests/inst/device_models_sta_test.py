@@ -12,6 +12,7 @@ import os
 import sys
 import tempfile
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(
     0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../")
@@ -486,6 +487,11 @@ def test_planner_component_weight_is_optional_and_deepcopied():
         setup_ns = 0.2
 
     components = SYN._PATH_REPORT_DELAY_COMPONENTS(PathReport())
+    # A backend that also reports routing (Vivado, nextpnr) gives no planner
+    # decomposition, even if the three fields happen to add up.
+    routed = PathReport()
+    routed.routing_delay_ns = 0.0
+    assert SYN._PATH_REPORT_DELAY_COMPONENTS(routed) is None
     assert components == {
         "path_delay_ns": 1.5,
         "launch_clock_to_q_ns": 0.4,
@@ -638,6 +644,17 @@ def test_cached_timing_requires_exact_inputs_model_and_mapped_json_hash():
             == "report predates input-port startpoints"
         )
         write(result)
+        verified = {}
+        assert (
+            DEVICE_MODELS._cached_timing_mismatch_reason(
+                log_path, synthesis_inputs, "current", verified
+            )
+            is None
+        )
+        assert verified["path"] == os.path.abspath(mapped_path)
+        assert verified["sha256"] == result["mapped_json_sha256"]
+        with open(mapped_path, "rb") as source:
+            assert verified["contents"] == source.read()
         assert DEVICE_MODELS._cached_timing_matches(
             log_path, synthesis_inputs, "current"
         )
@@ -998,6 +1015,106 @@ def test_max_capacitance_violations_are_parsed():
 def test_max_capacitance_violations_default_none_when_absent():
     report = DEVICE_MODELS.PathReport("Worst period (ns): 1.0\n")
     assert report.n_max_capacitance_violations is None
+
+
+def test_structured_path_and_verified_aliases_attach_to_text_report():
+    with tempfile.TemporaryDirectory(prefix="pipelinec_timing_evidence_") as work_dir:
+        log_path = os.path.join(work_dir, "device_models_0CLK.log")
+        mapped_path = os.path.join(work_dir, "mapped.json")
+        mapped = {
+            "modules": {
+                "top": {
+                    "cells": {
+                        "launch": {
+                            "type": DFF,
+                            "connections": {"Q": [2]},
+                        },
+                        "capture": {
+                            "type": DFF,
+                            "connections": {"Q": [4]},
+                        },
+                    },
+                    "netnames": {
+                        "data_q": {"bits": [2]},
+                        "data_alias": {"bits": [2]},
+                        "result_q": {"bits": [4]},
+                    },
+                }
+            }
+        }
+        mapped_bytes = json.dumps(mapped, sort_keys=True).encode()
+        with open(mapped_path, "wb") as output:
+            output.write(mapped_bytes)
+        critical_path = [
+            {
+                "kind": "clock_to_q",
+                "instance": "launch",
+                "cell_type": DFF,
+                "input_pin": "CLK",
+                "output_pin": "Q",
+                "delay_ns": 0.4,
+            },
+            {
+                "kind": "combinational",
+                "instance": "logic",
+                "cell_type": INV,
+                "input_pin": "A",
+                "output_pin": "Y",
+                "delay_ns": 0.8,
+                "load_capacitance_pf": 0.02,
+            },
+        ]
+        timing = {
+            "critical_path": critical_path,
+            "critical_endpoint_pin": "D",
+            "critical_endpoint_kind": "register",
+            "mapped_json_path": "mapped.json",
+            "mapped_json_sha256": hashlib.sha256(mapped_bytes).hexdigest(),
+        }
+        with open(os.path.splitext(log_path)[0] + "_timing.json", "w") as output:
+            json.dump(timing, output)
+
+        report = DEVICE_MODELS.PathReport(
+            "Worst period (ns): 1.500\n"
+            "Start reg: launch\n"
+            "Start port: None\n"
+            "End reg: capture\n"
+            "Launch clock-to-Q (ns): 0.400\n"
+            "Combinational delay (ns): 0.800\n"
+            "Setup (ns): 0.300\n"
+        )
+        verified = {
+            "path": os.path.abspath(mapped_path),
+            "sha256": timing["mapped_json_sha256"],
+            "contents": mapped_bytes,
+        }
+        real_open = open
+
+        def reject_reopening_verified_map(path, *args, **kwargs):
+            if os.path.abspath(os.fspath(path)) == os.path.abspath(mapped_path):
+                raise AssertionError("attachment should reuse verified mapped bytes")
+            return real_open(path, *args, **kwargs)
+
+        with patch("builtins.open", side_effect=reject_reopening_verified_map):
+            DEVICE_MODELS._attach_structured_timing(report, log_path, verified)
+        assert report.path_elements == critical_path, report.path_elements
+        assert report.critical_endpoint_pin == "D"
+        assert report.start_cell_type == DFF
+        assert report.end_cell_type == DFF
+        assert report.start_reg_aliases == ["data_alias", "data_q"]
+        assert report.end_reg_aliases == ["result_q"]
+        assert report.timing_artifact_status.endswith("verified")
+        all_aliases, alias_status = DEVICE_MODELS.MAPPED_ENDPOINT_ALIASES(
+            {"log_path": log_path}
+        )
+        assert all_aliases["launch"] == ["data_alias", "data_q"]
+        assert alias_status.endswith("verified")
+
+        with open(mapped_path, "ab") as output:
+            output.write(b" ")
+        DEVICE_MODELS._attach_structured_timing(report, log_path)
+        assert report.path_elements is None
+        assert report.timing_artifact_status == "mapped_netlist_digest_mismatch"
 
 
 if __name__ == "__main__":

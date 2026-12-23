@@ -1,14 +1,14 @@
 # pyright: reportInvalidTypeForm=none
 # pyright: reportUndefinedVariable=none
-"""Known issue: a Vivado build crashes when a MAIN's registers are reached only
-through paths with no timing requirement.
+"""A Vivado build of a MAIN whose registers are reached only through paths with
+no timing requirement completes.
 
 VIVADO.EXTRA_PATHS_TCL asks Vivado for the worst path into each MAIN's
 sequential cells. When every such path is unconstrained but starts on a clock,
 Vivado reports it in path group "(none)" with an empty SLACK and REQUIREMENT,
-and VIVADO.PARSE_EXTRA_PATHS stops the build with
-"ValueError: could not convert string to float: ''". Two forms, chosen with
--D FORM=...:
+and VIVADO.PARSE_EXTRA_PATHS must skip that row: converting the empty text
+stops the build with "ValueError: could not convert string to float: ''"
+(issue #420). Two forms, chosen with -D FORM=...:
 
 - async_wire (default): led_out's only register samples an async wire written
   on another clock. Paths between different clocks are cut, so the one path
@@ -17,8 +17,8 @@ and VIVADO.PARSE_EXTRA_PATHS stops the build with
   way a board design brings its PLL into Pypeline). The MMCM's feedback path,
   CLKFBOUT to CLKFBIN, has no requirement.
 
-Build --comb with Vivado. While the bug is present the build exits nonzero
-with the ValueError above; once fixed it reports a PASS line per clock.
+Build --comb with Vivado. The clock of the other MAIN gets a PASS line; the
+unconstrained MAIN's clock has no path to time and is reported as missing.
 """
 
 from typing import NamedTuple

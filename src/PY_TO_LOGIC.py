@@ -7303,6 +7303,7 @@ class FuncElaborator:
         finally:
             _pypeline._pop_scoped_registrations(saved)
         logic.func_name = key
+        logic.pipeline_io_registers = getattr(func, "pipeline_io_registers", None)
         if getattr(func, "_is_func_wires_pragma", False):
             self.parser_state.func_marked_wires.add(key)
         if method_info is not None:

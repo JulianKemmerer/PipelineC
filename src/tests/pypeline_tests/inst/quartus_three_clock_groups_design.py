@@ -1,18 +1,13 @@
 # pyright: reportInvalidTypeForm=none
 # pyright: reportUndefinedVariable=none
-"""Known issue: a Quartus build of a design with three or more clocks loses its
-clock groups and stops at a clock crossing.
+"""Three clocks and an async crossing, for quartus_three_clock_groups_test.py.
 
 SYN.WRITE_CLK_CONSTRAINTS_FILE writes one set_clock_groups command per pair of
-clocks for Quartus, with no newline between them. Two clocks make a single
-command. Three make three commands joined on one line, which Quartus
-ignores ("Ignored set_clock_groups at clocks.sdc(4) ..."). It then times the
-crossing from fast to slow below as a same-clock-tree path, and
-QUARTUS.PathReport stops the build (exit status 255) with "Multiple clocks in
-path report?".
-
-Build --comb with Quartus. While the bug is present the build exits nonzero;
-once fixed it reports a PASS line per clock.
+clocks for Quartus. Two clocks make a single command. Three make three
+commands, which Quartus ignores ("Ignored set_clock_groups at
+clocks.sdc(4) ...") when they share a line. It then times the crossing from
+fast to slow below as a same-clock-tree path, and that crossing is the only
+path it reports for fast's clock (issue #422).
 """
 
 from pypeline import *

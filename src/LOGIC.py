@@ -499,6 +499,8 @@ class Logic:
         # Which instances are tagged auto-pipeline: local inst name ->
         # AutoPipelineLatency (unconstrained unless latency/start/max given)
         self.sub_inst_to_auto_pipeline_latency = {}
+        # Explicit (input, output) Reg boundaries of make_auto_pipeline_with_io_regs.
+        self.pipeline_io_registers = None
         # Pypeline frontend only: local inst name -> AUTO_PIPELINE canonical
         # latency-cache key (pypeline.AUTO_PIPELINE.canonical_key). Empty for
         # .c-originated logic (#pragma AUTOPIPELINE has no Python object to
@@ -677,6 +679,7 @@ class Logic:
         rv.next_func_call_auto_pipeline_latency = (
             self.next_func_call_auto_pipeline_latency
         )
+        rv.pipeline_io_registers = self.pipeline_io_registers
         rv.sub_inst_to_auto_pipeline_latency = dict(
             self.sub_inst_to_auto_pipeline_latency
         )

@@ -174,6 +174,11 @@ of values. `context_sim_test_comb` checks an aligned caller's `is_sim` and clock
 
 ## Validation
 
+`_elaborate_live_func` sees both the callable and its source function. The
+wrapper carries the explicit IO flags, which cannot be recovered reliably
+from generated signal names. `name_index_test` checks both enabled registers
+against two core depths (working tree based on `f5f07d17`).
+
 Use branch/loop partial struct writes, nested arrays, dynamic indices, hardware-local shadowing and custom operators as differential cases. Verify exceptions preserve original helper diagnostics and helpers are not evaluated repeatedly after classification. Compare cold/warm/reparsed builds, emitted type identities, source locations and clock crossing reports. The [constant-evaluation probe](REVIEW_EXPERIMENTS.md#constant-evaluation-outcomes) is a method-level experiment, not a complete design compile.
 
 See the [cross-module recommendations](REVIEW_COMPLEXITY.md).

@@ -8,8 +8,8 @@ on records written the way WRITE_BUILT_HARDWARE writes them:
   the compiler, a compiler environment knob, and a record with no build inputs
   (an older compiler's) each make the run build, naming what changed;
 - test_operational_settings_are_not_inputs: -j, --out_dir, --syn_cache,
-  --syn_cache_prune, simulation-only settings, -D order and other environment
-  variables keep the build up to date;
+  --syn_cache_prune, --timing_console, simulation-only settings, -D order and
+  other environment variables keep the build up to date;
 - test_only_a_plain_build_of_the_recorded_top_can_be_up_to_date: --sim,
   --rebuild, another top and a C top;
 - test_declared_file_is_an_input: a file declared with pypeline.depends_on
@@ -67,6 +67,7 @@ def make_args(**overrides):
         sim=False,
         sim_comb=False,
         run=10,
+        timing_console="misses",
         cocotb=False,
         ghdl=False,
     )
@@ -206,6 +207,8 @@ def test_operational_settings_are_not_inputs():
             dict(out_dir="another_out"),
             dict(syn_cache="store"),
             dict(syn_cache_prune=30.0),
+            dict(timing_console="all"),
+            dict(timing_console="off"),
             dict(run=99, cocotb=True, ghdl=True),
             dict(wave="run.vcd", wave_signals=["*"]),
             dict(define=["B", "A=1", "A=1"]),

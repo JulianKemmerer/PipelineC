@@ -2,6 +2,7 @@
 See docs/SYN_DESIGN.md, "Choosing a tool" and "The backend contract".
 """
 
+import math
 import os
 import sys
 
@@ -148,17 +149,34 @@ class ParsedTimingReport:
     def __init__(self, syn_output):
         self.orig_text = syn_output
         self.path_reports = {}
-        PATH_SPLIT = "): Path #"
-        maybe_path_texts = syn_output.split(PATH_SPLIT)
-        path_texts = []
-        for path_text in maybe_path_texts:
-            if "From Node" in path_text:
-                path_report = PathReport(path_text)
-                self.path_reports[path_report.path_group] = path_report
+        self.diagnostic_paths = []
+        for text in syn_output.split("): Path #"):
+            if "From Node" not in text:
+                continue
+            path = PathReport(text)
+            if path.clock_relationship == "different_clock":
+                self.diagnostic_paths.append(path)
+                continue
+            if (
+                path.clock_relationship != "same_clock"
+                or not path.start_reg_name
+                or not path.end_reg_name
+                or any(
+                    value is None or not math.isfinite(value) or value <= 0
+                    for value in (path.path_delay_ns, path.source_ns_per_clock)
+                )
+            ):
+                raise ValueError("Incomplete Quartus setup timing report")
+            previous = self.path_reports.get(path.path_group)
+            if previous is None or path.slack_ns < previous.slack_ns:
+                self.path_reports[path.path_group] = path
 
-        if len(self.path_reports) == 0:
-            print("Bad synthesis log?:", syn_output)
-            sys.exit(-1)
+        if not self.path_reports:
+            if self.diagnostic_paths:
+                raise ValueError(
+                    "Multiple clocks in path report? No same-clock Quartus setup result."
+                )
+            raise ValueError("No Quartus timing paths found")
 
 
 class PathReport:
@@ -170,8 +188,22 @@ class PathReport:
         self.netlist_resources = set()  # Set of strings
         self.start_reg_name = None
         self.end_reg_name = None
+        self.start_node_name = None
+        self.end_node_name = None
+        self.launch_clock = None
+        self.capture_clock = None
+        self.tool_clock_name = None
+        self.clock_relationship = "unknown"
+        self.check_type = "setup"
+        self.requirement_ns = None
+        self.frequency_mhz = None
+        self.path_elements = None
+        self.coverage_status = {
+            "path_elements": "not_ordered_in_report",
+            "launch_clock": "unreported",
+            "capture_clock": "unreported",
+        }
 
-        prev_line = None
         in_netlist_resources = False
         for line in path_report_text.split("\n"):
             # SLACK
@@ -185,25 +217,27 @@ class PathReport:
             # CLOCK PERIOD
             tok1 = "latch edge time"
             if tok1 in line:
-                toks = list(filter(None, line.split(" ")))
-                self.source_ns_per_clock = float(toks[2])
+                # TimeQuest's timing table prints total and increment before
+                # the label. Short reports put a single value after the label.
+                before, _, after = line.partition(tok1)
+                columns = after.split() or before.rpartition(":")[2].split()
+                if columns:
+                    self.source_ns_per_clock = float(columns[0])
 
             # CLOCK NAME / PATH GROUP?
             tok1 = "Launch Clock :"
             if tok1 in line:
                 toks = line.split(tok1)
-                self.path_group = toks[1].strip()
-                # print("path_group",self.path_group)
+                self.launch_clock = toks[1].strip()
+                self.path_group = self.launch_clock
+                self.tool_clock_name = self.launch_clock
+                self.coverage_status["launch_clock"] = "reported"
 
             tok1 = "Latch Clock  :"
             if tok1 in line:
                 toks = line.split(tok1)
-                latch_clock = toks[1].strip()
-                if self.path_group != latch_clock:
-                    print("Multiple clocks in path report?")
-                    print(path_report_text)
-                    sys.exit(-1)
-                # print("path_group",self.path_group)
+                self.capture_clock = toks[1].strip()
+                self.coverage_status["capture_clock"] = "reported"
 
             # Netlist resources
             tok1 = ": Data Required Path:"
@@ -213,10 +247,8 @@ class PathReport:
                 if "clock network delay" in line:
                     continue
                 toks = list(filter(None, line.split(" ")))
-                s = toks[len(toks) - 1]
-                resource = NODE_TO_ELEM(s)
-                # print("resource",resource)
-                self.netlist_resources.add(resource)
+                if toks:
+                    self.netlist_resources.add(NODE_TO_ELEM(toks[-1]))
             tok1 = "0.000      0.000           launch edge time"
             if tok1 in line:
                 in_netlist_resources = True
@@ -225,7 +257,8 @@ class PathReport:
             tok1 = ": From Node    :"
             if tok1 in line:
                 toks = line.split(tok1)
-                self.start_reg_name = NODE_TO_ELEM(toks[len(toks) - 1].strip())
+                self.start_node_name = toks[len(toks) - 1].strip()
+                self.start_reg_name = NODE_TO_ELEM(self.start_node_name)
                 # Remove everything after last "/"
                 # if "/" in self.start_reg_name:
                 #  toks = self.start_reg_name.split("/")
@@ -236,7 +269,8 @@ class PathReport:
             tok1 = ": To Node      :"
             if tok1 in line:
                 toks = line.split(tok1)
-                self.end_reg_name = NODE_TO_ELEM(toks[len(toks) - 1].strip())
+                self.end_node_name = toks[len(toks) - 1].strip()
+                self.end_reg_name = NODE_TO_ELEM(self.end_node_name)
 
                 # Remove everything after last "/"
                 # if "/" in self.end_reg_name:
@@ -244,14 +278,27 @@ class PathReport:
                 #  self.end_reg_name = "/".join(toks[0:len(toks)-1])
                 # print("self.end_reg_name",self.end_reg_name)
 
-            # SAVE LAST LINE
-            prev_line = line
-
+        if self.launch_clock and self.capture_clock:
+            self.clock_relationship = (
+                "same_clock"
+                if self.launch_clock == self.capture_clock
+                else "different_clock"
+            )
         # Calc path delay
+        self.requirement_ns = self.source_ns_per_clock
         self.path_delay_ns = (
-            self.source_ns_per_clock - self.slack_ns
+            self.requirement_ns - self.slack_ns
+            if self.requirement_ns is not None and self.slack_ns is not None
+            else None
         )  # TODO use requirement time with mcp ratio instead of ns per clock
-        # print("path_delay_ns",self.path_delay_ns)
+        if (
+            self.clock_relationship == "same_clock"
+            and self.path_delay_ns
+            and self.path_delay_ns > 0
+        ):
+            self.frequency_mhz = 1000.0 / self.path_delay_ns
+        # Quartus's printed resources have no stable per-row timing columns;
+        # retain them as an unordered set and do not fabricate arc order.
 
 
 # Returns parsed timing report
@@ -374,7 +421,8 @@ def SYN_AND_REPORT_TIMING_NEW(
         recipe_modules=[sys.modules[__name__]],
     )
     log_text = SYN.REUSE_SYNTHESIS_LOG("quartus", log_path, manifest, use_existing_log_file)
-    if log_text is None:
+    cache_hit = log_text is not None
+    if not cache_hit:
         sh_file = top_entity_name + ".sh"
         sh_tcl_file = top_entity_name + ".sh.tcl"
         sta_tcl_file = top_entity_name + ".sta.tcl"
@@ -452,7 +500,9 @@ project_close
         # print("log:",log_text)
         # sys.exit(0)
 
-    return ParsedTimingReport(log_text)
+    return SYN.WITH_TIMING_LOG(
+        ParsedTimingReport(log_text), log_path, manifest, cache_hit
+    )
 
 
 def GET_SH_TCL(top_entity_name, vhdl_files_texts, constraints_filepath, parser_state):

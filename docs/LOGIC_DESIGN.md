@@ -99,7 +99,9 @@ objects a call uses; a call that duplicates collapse into keeps the union, see
 `Logic.__init__` says which front end fills it. `DEEPCOPY`, `MERGE_COMB_LOGIC` and
 `MERGE_SEQ_LOGIC` must be updated with every new field. The merges are called by the C
 front end only, so a Pypeline-only field (the global-wire records above) is copied in
-`DEEPCOPY` alone.
+`DEEPCOPY` alone. The Pypeline-only `pipeline_io_registers` field records
+the explicit input and output register flags of
+`make_auto_pipeline_with_io_regs`. It is absent (`None`) on other functions.
 
 `global_wire_read_paths` and `global_wire_write_locs` map a global wire to
 `{path tuple: (src_file, line)}` of the function's first source read and write of that

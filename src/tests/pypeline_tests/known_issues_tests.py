@@ -608,53 +608,6 @@ def get_tests() -> list:
             requires=["ghdl", "yosys", "verilator"],
         )
     )
-    # Vivado --comb builds of a MAIN whose registers are reached only through
-    # paths with no timing requirement: VIVADO.PARSE_EXTRA_PATHS stops with
-    # "could not convert string to float: ''" on the empty slack Vivado
-    # reports for them. One registration per form, since the first crash ends
-    # the run: async_wire (one register sampling an async wire from another
-    # clock) and mmcm (an MMCM in raw vhdl(), whose feedback path is
-    # unconstrained). Needs Vivado: without it the build also fails, so read
-    # the log for the ValueError. About 1.5 min each on the A7-100T part.
-    for form in ("async_wire", "mmcm"):
-        tests.append(
-            Test(
-                name=f"vivado_unconstrained_main_path_{form}_known_issue",
-                category="known_issues",
-                cmd=[
-                    PYPELINEC,
-                    INST_DIR / "vivado_unconstrained_main_path_design.py",
-                    "-D",
-                    f"FORM={form}",
-                    "--comb",
-                    "--part",
-                    "xc7a100tcsg324-1",
-                ]
-                + SYN_TOOL_ARGS["vivado"],
-                needs_out_dir=True,
-                expect_fail=True,
-                syn_tool="vivado",
-            )
-        )
-    # A Quartus build of three clocks: SYN.WRITE_CLK_CONSTRAINTS_FILE joins the
-    # three set_clock_groups commands on one line, Quartus ignores them, times
-    # the async crossing, and QUARTUS.PathReport stops with "Multiple clocks in
-    # path report?". Needs Quartus: read the log for that line. About 1.5 min.
-    tests.append(
-        Test(
-            name="quartus_three_clock_groups_known_issue",
-            category="known_issues",
-            cmd=[
-                PYPELINEC,
-                INST_DIR / "quartus_three_clock_groups_design.py",
-                "--comb",
-            ]
-            + SYN_TOOL_ARGS["quartus"],
-            needs_out_dir=True,
-            expect_fail=True,
-            syn_tool="quartus",
-        )
-    )
     # A fixed-latency AUTO_PIPELINE build for ICE40UP5K-SG48: the timing top
     # of a 32-bit operator keeps its 97 port bits, nextpnr-ice40 (which has no
     # out-of-context mode) needs a pin for each, and the SG48 package has 39,
@@ -958,6 +911,20 @@ def get_tests() -> list:
                     expect_fail=True,
                 )
             )
+    # A clock the tool returns no same-clock path for gets neither a PASS nor
+    # a FAIL line and the build still succeeds: here a 50 MHz clock whose only
+    # register samples another clock's. Quartus does the same to a clock made
+    # by logic, whose create_clock it ignores (#137).
+    tests.append(
+        Test(
+            name="untimed_clock_known_issue",
+            category="known_issues",
+            cmd=[INST_DIR / "untimed_clock_test.py"],
+            needs_out_dir=True,
+            expect_fail=True,
+            syn_tool="open_tools",
+        )
+    )
     return tests
 
 

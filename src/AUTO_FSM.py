@@ -6375,9 +6375,14 @@ def _attribute_path(path, schedule, provenance, aliases=()):
     text += " " + " ".join(
         [*path.get("start_reg_aliases", ()), *path.get("end_reg_aliases", ())]
     )
-    resources = [
-        element.get("resource", "") for element in path.get("path_elements") or []
+    # Only Vivado's arcs carry a delay_type. Other tools' ordered steps are kept
+    # for the timing report and don't place an arc for the scheduler.
+    elements = [
+        element
+        for element in path.get("path_elements") or []
+        if element.get("delay_type") is not None
     ]
+    resources = [element.get("resource", "") for element in elements]
     resources += path.get("netlist_resources") or []
     text += " " + " ".join(resources)
     owned = any(
@@ -6412,7 +6417,7 @@ def _attribute_path(path, schedule, provenance, aliases=()):
     writers = set(end.get("node_ids", ())) if end else set()
     states = set(end.get("states", ())) if end else set()
     lines = {row["line"]: row for row in provenance.get("lines", ())}
-    for element in path.get("path_elements") or []:
+    for element in elements:
         # Source coordinates refer to this FSM only when its source/hierarchy
         # precedes the coordinate. A nested helper's line 20 is not FSM line 20,
         # and the FSM instance's own label carries its call site in the caller.
@@ -6709,8 +6714,12 @@ def _synthesize_placements(parser_state, jobs):
     pool = ThreadPool(processes=min(SYN.GET_NUM_PROCESSES(), len(prepared)))
     try:
         reports = pool.map(
-            lambda job: SYN.SYN_TOOL.SYN_AND_REPORT_TIMING(
-                job[0], job[1].LogicInstLookupTable[job[0]], job[1], job[2]
+            lambda job: SYN.RUN_INST_SYN_AND_REPORT_TIMING(
+                job[0],
+                job[1].LogicInstLookupTable[job[0]],
+                job[1],
+                job[2],
+                run_purpose="auto_fsm_pinned_unit",
             ),
             prepared,
         )
@@ -6873,45 +6882,14 @@ def _confirm_unit_placements(parser_state, schedules, harvest):
         schedules.update(harvest(parser_state, schedules, set(over)))
 
 
-def _mapped_endpoint_aliases(observation):
-    """Recover readable sky130 endpoints from the retained, authenticated netlist."""
-    log_path = (observation or {}).get("log_path")
-    if not log_path:
-        return {}, "no retained netlist path"
-    try:
-        with open(os.path.splitext(log_path)[0] + "_timing.json") as source:
-            timing = json.load(source)
-        mapped = os.path.join(os.path.dirname(log_path), timing["mapped_json_path"])
-        with open(mapped, "rb") as source:
-            contents = source.read()
-        if hashlib.sha256(contents).hexdigest() != timing["mapped_json_sha256"]:
-            return {}, "retained mapped-netlist digest differs"
-        result = {}
-        for module in json.loads(contents)["modules"].values():
-            aliases_of_bit = {}
-            for name, net in module["netnames"].items():
-                for bit in net["bits"]:
-                    aliases_of_bit.setdefault(bit, set()).add(name)
-            for name, cell in module["cells"].items():
-                bits = cell["connections"].get("Q", []) + cell["connections"].get(
-                    "QN", []
-                )
-                if bits:
-                    result[name] = sorted(
-                        {alias for bit in bits for alias in aliases_of_bit.get(bit, ())}
-                    )
-        return result, "retained mapped-netlist digest verified"
-    except (OSError, KeyError, TypeError, ValueError):
-        return {}, "retained mapped-netlist aliases unavailable"
-
-
 def _collect_timing_evidence(parser_state, params, schedules):
     """Read the retained implementation, never an abandoned sweep candidate."""
 
+    import DEVICE_MODELS
     import SWEEP
 
     observation = SWEEP.RETAINED_OBSERVATION(parser_state, params)
-    endpoint_aliases, alias_status = _mapped_endpoint_aliases(observation)
+    endpoint_aliases, alias_status = DEVICE_MODELS.MAPPED_ENDPOINT_ALIASES(observation)
     result = {key: [] for key in schedules}
     failures = getattr(params, "sweep_timing_failures", ()) or ()
     for key, schedule in schedules.items():

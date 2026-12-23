@@ -64,6 +64,7 @@ class ParsedTimingReport:
 class PathReport:
     def __init__(self, path_report_text):
         self.path_delay_ns = None  # nanoseconds
+        self.frequency_mhz = None
         # self.slack_ns = None
         self.source_ns_per_clock = None  # From latch edge time
         self.path_group = None  # Clock name?
@@ -79,6 +80,7 @@ class PathReport:
             if line.startswith(tok1):
                 toks = line.split(tok1)
                 pyrtl_fmax = float(toks[1].strip())
+                self.frequency_mhz = pyrtl_fmax
                 self.path_delay_ns = 1000.0 / pyrtl_fmax
 
 
@@ -207,7 +209,8 @@ def SYN_AND_REPORT_TIMING_NEW(
         recipe_modules=[sys.modules[__name__], OPEN_TOOLS],
     )
     log_text = SYN.REUSE_SYNTHESIS_LOG("pyrtl", log_path, manifest, use_existing_log_file)
-    if log_text is None:
+    cache_hit = log_text is not None
+    if not cache_hit:
         if OPEN_TOOLS.YOSYS_BIN_PATH is None:
             raise Exception("yosys not installed?")
         if OPEN_TOOLS.GHDL_PREFIX is None:
@@ -318,7 +321,9 @@ echo "Beginning PyRTL analysis..." &>> {log_file_name}
 
     # Also a reused log from an earlier failed run
     _RAISE_IF_NO_TIMING_PATHS(log_path, log_text)
-    return ParsedTimingReport(log_text)
+    return SYN.WITH_TIMING_LOG(
+        ParsedTimingReport(log_text), log_path, manifest, cache_hit
+    )
 
 
 def _RAISE_IF_NO_TIMING_PATHS(log_path, log_text=None):
