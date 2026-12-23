@@ -104,6 +104,17 @@ def get_tests() -> list:
             syn_tool="vivado",
         )
     )
+    # Quartus --comb build of three clocks and an async crossing: each clock is
+    # timed on its own path, not the crossing (issue #422). About 2.5 min.
+    tests.append(
+        Test(
+            name="quartus_three_clock_groups_test",
+            category=CATEGORY,
+            cmd=[INST_DIR / "quartus_three_clock_groups_test.py"],
+            needs_out_dir=True,
+            syn_tool="quartus",
+        )
+    )
     return tests
 
 

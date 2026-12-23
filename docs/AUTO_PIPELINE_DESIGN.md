@@ -211,6 +211,9 @@ that is never emitted. `ADDED_LATENCY_BLOCKER` walks callers until a direct
 tag or MAIN, rejecting any non-sliceable step. A deeper tag only authorizes
 traversal toward itself. MCP wrappers therefore keep their untagged logic
 combinational even when the same helper is pipelined at another call site.
+`HAS_PHYSICAL_REGISTERS` recognizes input and output banks, leaf slices and
+exact bit boundaries. The timing report uses the same test for barriers in
+ordinary and tagged children.
 `CHECK_ADDED_LATENCY_CONTEXTS` checks physical registers across the table
 before `WRITE_ALL_NON_ZERO_CLK_VHDL_FILES` emits anything, including restored,
 seeded, fixed-only, and final builds; non-leaf bookkeeping slices are ignored.

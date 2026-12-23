@@ -162,6 +162,15 @@ The recipe above reaches yosys as a `.ys` script file
 — a large design's `ghdl --std=08 <files> -e <top>` command can otherwise
 exceed Linux's `MAX_ARG_STRLEN` (131072 bytes per single argv/envp string;
 see [the cocotb section of `SIM_DESIGN.md`](SIM_DESIGN.md#cocotb-cocotbpy) for the full mechanism).
+The common `SYN` report publisher consumes this same authenticated timing
+artifact for both fresh and reused synthesis results. `PathReport` retains the
+ordered `critical_path` arcs, launch/capture cells and pins, primitive types,
+clk-to-Q, combinational and setup components, and all mapped Q/QN aliases.
+Aliases are exposed by `MAPPED_ENDPOINT_ALIASES` only after checking the
+mapped-netlist digest recorded in the artifact; a missing or mismatched netlist
+leaves path ordering or alias coverage unavailable. The common report keeps
+those backend fields alongside source and pipeline-boundary diagnostics.
+
 Cache/artifact identity is unaffected: `recipe_commands_sha256` hashes
 `_get_synthesis_recipe_commands()`'s return value directly, never the `.sh`
 or `.ys` file text, and `_vhdl_input_record` hashes the VHDL files' own

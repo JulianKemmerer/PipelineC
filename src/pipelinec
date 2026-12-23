@@ -35,6 +35,8 @@ import AUTO_PIPELINE
 import SWEEP
 import DIAGRAM
 
+SYN.SET_TIMING_PATH_ANALYZER(SWEEP.ANALYZE_TIMING_EVIDENCE)
+
 # Imported up here (elsewhere it is imported lazily, inside the functions that
 # schedule) so --auto_fsm_ctl's choices can come from AUTO_FSM itself rather than
 # being restated. Its own imports are all already loaded above.
@@ -66,6 +68,14 @@ parser.add_argument(
     type=str,
     default=None,
     help="Output directory. Default is a new directory inside the current directory.",
+)
+parser.add_argument(
+    "--timing_console",
+    choices=("misses", "all", "off"),
+    default="misses",
+    help="Print the worst path of each clock that misses its goal, all timing "
+    "paths, or no added timing feedback (reports are saved in the output "
+    "directory).",
 )
 parser.add_argument(
     "--rebuild",
@@ -429,6 +439,7 @@ parser.add_argument(
     "entry regardless of --syn_tool/PART.",
 )
 args = parser.parse_args()
+SYN.TIMING_CONSOLE = args.timing_console
 
 # Resolve source file arg
 src_file = os.path.abspath(args.src_file)

@@ -1248,7 +1248,9 @@ def _synthesis_input_identity(
     return record
 
 
-def _cached_timing_mismatch_reason(log_path, synthesis_inputs, recipe_name=None):
+def _cached_timing_mismatch_reason(
+    log_path, synthesis_inputs, recipe_name=None, verified_mapped_json=None
+):
     """Why a structured report can't be reused, or None when it matches.
 
     Fail closed: anything unreadable or different is a reason. The text is
@@ -1287,8 +1289,22 @@ def _cached_timing_mismatch_reason(log_path, synthesis_inputs, recipe_name=None)
         )
     if mapped_json_path is None or not os.path.isfile(mapped_json_path):
         return "mapped JSON netlist missing"
-    if structured.get("mapped_json_sha256") != _sha256_file(mapped_json_path):
+    try:
+        with open(mapped_json_path, "rb") as source:
+            mapped_contents = source.read()
+    except OSError:
+        return "mapped JSON netlist unreadable"
+    mapped_digest = hashlib.sha256(mapped_contents).hexdigest()
+    if structured.get("mapped_json_sha256") != mapped_digest:
         return "mapped JSON netlist hash changed"
+    if verified_mapped_json is not None:
+        verified_mapped_json.update(
+            {
+                "path": os.path.abspath(mapped_json_path),
+                "sha256": mapped_digest,
+                "contents": mapped_contents,
+            }
+        )
     return None
 
 
@@ -1415,6 +1431,21 @@ class PathReport:
         self.n_unpriced_cells = None
         self.area_unit = None
         self.area_model_version = None
+        self.path_elements = None
+        self.critical_endpoint_pin = None
+        self.critical_output_port = None
+        self.critical_endpoint_kind = None
+        self.start_reg_aliases = []
+        self.end_reg_aliases = []
+        self.start_aliases = []
+        self.end_aliases = []
+        self.start_cell_name = None
+        self.end_cell_name = None
+        self.start_pin_name = None
+        self.end_pin_name = None
+        self.start_cell_type = None
+        self.end_cell_type = None
+        self.timing_artifact_status = "not_loaded"
 
         def _val(line, tok):
             return line.split(tok, 1)[1].strip()
@@ -1496,6 +1527,145 @@ class ParsedTimingReport:
             return  # a failed/incomplete run's raw log -- SYN.py checks len(path_reports)==0 and prints orig_text
         path_report = PathReport(log_text)
         self.path_reports[path_report.path_group] = path_report
+
+
+def _MAPPED_ENDPOINT_DETAILS(contents, endpoint_names=None):
+    """Extract Q/QN aliases and optional cell types from verified netlist bytes."""
+    modules = _json.loads(contents)["modules"].values()
+    if endpoint_names is None:
+        result = {}
+        for module in modules:
+            aliases_of_bit = {}
+            for name, net in module.get("netnames", {}).items():
+                for bit in net.get("bits", ()):
+                    aliases_of_bit.setdefault(bit, set()).add(_strip_bs(name))
+            for name, cell in module.get("cells", {}).items():
+                bits = cell.get("connections", {}).get("Q", []) + cell.get(
+                    "connections", {}
+                ).get("QN", [])
+                if bits:
+                    result[_strip_bs(name)] = sorted(
+                        {alias for bit in bits for alias in aliases_of_bit.get(bit, ())}
+                    )
+        return result, {}
+
+    targets = {_strip_bs(name) for name in endpoint_names if name}
+    target_cells = {}
+    target_bits = set()
+    for module in modules:
+        for name, cell in module.get("cells", {}).items():
+            normalized = _strip_bs(name)
+            if normalized not in targets:
+                continue
+            target_cells[normalized] = cell
+            target_bits.update(
+                cell.get("connections", {}).get("Q", [])
+                + cell.get("connections", {}).get("QN", [])
+            )
+    aliases_of_bit = {}
+    for module in modules:
+        for name, net in module.get("netnames", {}).items():
+            for bit in net.get("bits", ()):
+                if bit in target_bits:
+                    aliases_of_bit.setdefault(bit, set()).add(_strip_bs(name))
+    aliases = {}
+    cell_types = {}
+    for name, cell in target_cells.items():
+        bits = cell.get("connections", {}).get("Q", []) + cell.get(
+            "connections", {}
+        ).get("QN", [])
+        aliases[name] = sorted(
+            {alias for bit in bits for alias in aliases_of_bit.get(bit, ())}
+        )
+        cell_types[name] = cell.get("type")
+    return aliases, cell_types
+
+
+def MAPPED_ENDPOINT_ALIASES(observation):
+    """Return every mapped Q/QN net alias after verifying its retained digest.
+
+    `observation` is the retained SWEEP observation. A stale or missing mapped
+    netlist yields no aliases, so diagnostics never claim names from a
+    different synthesis result.
+    """
+    log_path = (observation or {}).get("log_path")
+    if not log_path:
+        return {}, "no retained netlist path"
+    try:
+        with open(os.path.splitext(log_path)[0] + "_timing.json") as source:
+            timing = _json.load(source)
+        mapped = timing["mapped_json_path"]
+        mapped = os.path.join(os.path.dirname(os.path.abspath(log_path)), mapped)
+        with open(mapped, "rb") as source:
+            contents = source.read()
+        if hashlib.sha256(contents).hexdigest() != timing["mapped_json_sha256"]:
+            return {}, "retained mapped-netlist digest differs"
+        aliases, _cell_types = _MAPPED_ENDPOINT_DETAILS(contents)
+        return aliases, "retained mapped-netlist digest verified"
+    except (OSError, KeyError, TypeError, ValueError):
+        return {}, "retained mapped-netlist aliases unavailable"
+
+
+def _attach_structured_timing(path_report, log_path, verified_mapped_json=None):
+    """Attach the authenticated ordered STA path to a text-log path report."""
+    timing_path = os.path.splitext(log_path)[0] + "_timing.json"
+    try:
+        with open(timing_path) as source:
+            timing = _json.load(source)
+        path_report.path_elements = timing.get("critical_path")
+        path_report.critical_endpoint_pin = timing.get("critical_endpoint_pin")
+        path_report.critical_output_port = timing.get("critical_output_port")
+        path_report.critical_endpoint_kind = timing.get("critical_endpoint_kind")
+        mapped_path = timing.get("mapped_json_path")
+        if mapped_path is not None:
+            mapped_path = os.path.join(
+                os.path.dirname(os.path.abspath(log_path)), mapped_path
+            )
+        if mapped_path and os.path.isfile(mapped_path):
+            expected_digest = timing.get("mapped_json_sha256")
+            validated = verified_mapped_json or {}
+            if os.path.abspath(mapped_path) == validated.get(
+                "path"
+            ) and expected_digest == validated.get("sha256"):
+                contents = validated["contents"]
+                digest_verified = True
+            else:
+                with open(mapped_path, "rb") as source:
+                    contents = source.read()
+                digest_verified = False
+            if (
+                not digest_verified
+                and hashlib.sha256(contents).hexdigest() != expected_digest
+            ):
+                path_report.timing_artifact_status = "mapped_netlist_digest_mismatch"
+                path_report.path_elements = None
+                return
+            start = _strip_bs(path_report.start_reg_name)
+            end = _strip_bs(path_report.end_reg_name)
+            path_report.start_cell_name = path_report.start_reg_name
+            path_report.end_cell_name = path_report.end_reg_name
+            path_report.data_path_ns = (
+                path_report.launch_clock_to_q_ns + path_report.combinational_delay_ns
+                if path_report.launch_clock_to_q_ns is not None
+                and path_report.combinational_delay_ns is not None
+                else path_report.data_path_ns
+            )
+            aliases, cell_types = _MAPPED_ENDPOINT_DETAILS(contents, (start, end))
+            path_report.start_cell_type = cell_types.get(start)
+            path_report.end_cell_type = cell_types.get(end)
+            path_report.end_pin_name = path_report.critical_endpoint_pin
+            path_report.start_reg_aliases = aliases.get(start, [])
+            path_report.end_reg_aliases = aliases.get(end, [])
+            path_report.start_aliases = path_report.start_reg_aliases
+            path_report.end_aliases = path_report.end_reg_aliases
+            path_report.timing_artifact_status = (
+                "retained mapped-netlist digest verified"
+            )
+        else:
+            path_report.timing_artifact_status = "mapped_netlist_missing"
+            path_report.path_elements = None
+    except (OSError, KeyError, TypeError, ValueError):
+        path_report.timing_artifact_status = "structured_timing_missing_or_invalid"
 
 
 def _timing_report_has_components(parsed_timing_report):
@@ -1902,8 +2072,11 @@ def SYN_AND_REPORT_TIMING_NEW(
 
     reuse_existing_log = os.path.exists(log_path) and use_existing_log_file
     mismatch_reason = None
+    verified_mapped_json = {}
     if reuse_existing_log:
-        mismatch_reason = _cached_timing_mismatch_reason(log_path, synthesis_inputs)
+        mismatch_reason = _cached_timing_mismatch_reason(
+            log_path, synthesis_inputs, verified_mapped_json=verified_mapped_json
+        )
         reuse_existing_log = mismatch_reason is None
     # The same inputs synthesized for another output directory (--syn_cache):
     # the log, its structured report and the mapped netlist it names, restored
@@ -1926,7 +2099,9 @@ def SYN_AND_REPORT_TIMING_NEW(
             synthesis_inputs,
         )
     ):
-        mismatch_reason = _cached_timing_mismatch_reason(log_path, synthesis_inputs)
+        mismatch_reason = _cached_timing_mismatch_reason(
+            log_path, synthesis_inputs, verified_mapped_json=verified_mapped_json
+        )
         reuse_existing_log = from_store = mismatch_reason is None
     if reuse_existing_log:
         if from_store:
@@ -1978,6 +2153,12 @@ def SYN_AND_REPORT_TIMING_NEW(
         )
 
     parsed = ParsedTimingReport(log_text)
+    for path_report in parsed.path_reports.values():
+        _attach_structured_timing(
+            path_report,
+            log_path,
+            verified_mapped_json if reuse_existing_log else None,
+        )
     # Sweep observations keep these, so consumers can reopen the retained
     # mapped netlist named by the structured timing sibling of this log.
     parsed.log_path = log_path

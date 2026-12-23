@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Sweep implementation identity, concrete replay and backend evidence contracts."""
+"""Sweep identity, concrete replay and common timing evidence contracts."""
 
+import json
 import os
 import sys
 import tempfile
@@ -199,6 +200,8 @@ def test_optional_compact_paths_preserve_mcp_normalization_and_coverage():
     )
     assert len(paths) == 1 and abs(paths[0].path_delay_ns - 28.6785) < 1e-6
     assert paths[0].requirement_ns - paths[0].slack_ns == 57.357
+    assert paths[0].ncycles == 2 and paths[0].check_type == "setup"
+    assert paths[0].frequency_mhz == 1000.0 / paths[0].path_delay_ns
     assert coverage["failing"]["truncated"] and not coverage["failing"]["complete"]
     assert VIVADO.PARSE_EXTRA_PATHS("legacy report") == ([], {})
 
@@ -1665,6 +1668,526 @@ def test_untimed_region_warning_names_regions_their_depth_cannot_meet():
         assert SWEEP.WARN_UNTIMED_REGIONS(ps, timing) == {}
     finally:
         pypeline.SET_AUTO_PIPELINE_BUILD_MODE(mode)
+
+
+def test_timing_evidence_complete_paths_and_multiple_clocks():
+    report = SimpleNamespace(
+        path_reports={
+            "clk_b": SimpleNamespace(
+                scope="clock_worst",
+                path_group="clk_b",
+                source_ns_per_clock=20.0,
+                requirement_ns=20.0,
+                slack_ns=0.25,
+                path_delay_ns=19.75,
+                start_reg_name="top/b_reg",
+                end_reg_name="top/c_reg",
+                start_pin_name="Q",
+                end_pin_name="D",
+                start_cell_type="DFF",
+                end_cell_type="DFF",
+                path_elements=[],
+                coverage_status={"steps": "complete"},
+                netlist_resources={"top/z", "top/a"},
+            ),
+            "clk_a": SimpleNamespace(
+                scope="failing",
+                path_group="clk_a",
+                tool_clock_name="renamed_clock_net",
+                source_ns_per_clock=10.0,
+                launch_clock="clk_a",
+                capture_clock="clk_a",
+                launch_edge="rise",
+                capture_edge="rise",
+                requirement_ns=10.0,
+                slack_ns=-1.994,
+                path_delay_ns=11.994,
+                data_path_ns=0.0,
+                start_reg_name="top/a_reg",
+                end_reg_name="top/ram",
+                start_pin_name="C",
+                end_pin_name="ENARDEN",
+                start_cell_type="FDRE",
+                end_cell_type="RAMB36E1",
+                path_elements=[{"resource": "top/alu", "increment_ns": 0.0}],
+                netlist_resources={"top/z", "top/a"},
+            ),
+        },
+        extra_paths=[],
+        cache_hit=False,
+        input_signature="run-id",
+        log_path="synth.log",
+    )
+    evidence = SYN.SERIALIZE_TIMING_EVIDENCE(
+        report,
+        {
+            "tool": "vivado",
+            "part": "xc7a100tcsg324-1",
+            "measured_instance": "top",
+            "purpose": "whole_design",
+            "timing_variant": "comb",
+        },
+    )
+    assert evidence["schema_version"] == 1
+    assert evidence["run"] == {
+        "tool": "vivado",
+        "part": "xc7a100tcsg324-1",
+        "measured_instance": "top",
+        "purpose": "whole_design",
+        "timing_variant": "comb",
+        "identity": "run-id",
+        "cache_origin": "fresh",
+        "artifact": "synth.log",
+        "cache_hit": False,
+    }
+    assert [clock["constrained_name"] for clock in evidence["clocks"]] == [
+        "clk_a",
+        "clk_b",
+    ]
+    path = evidence["paths"][0]
+    assert path["clock"] == "clk_a"
+    assert path["timing"]["slack_ns"] == -1.994
+    assert path["timing"]["reported_data_delay_ns"] == 0.0
+    assert path["endpoints"]["capture"]["primitive_type"] == "RAMB36E1"
+    assert path["endpoints"]["capture"]["pin_role"] == "RAM enable (port A)"
+    assert path["endpoints"]["launch"]["pin_role"] == "register clock"
+    assert path["steps"] == [{"resource": "top/alu", "increment_ns": 0.0}]
+    assert evidence["paths"][1]["evidence_status"]["steps"] == "empty"
+    assert evidence["paths"][1]["backend"]["raw_path"]["netlist_resources"] == [
+        "top/a",
+        "top/z",
+    ]
+
+
+def test_advice_path_order_and_clock_domain_resolution():
+    from unittest.mock import patch
+
+    targets = [
+        {"main": main, "constrained_name": name, "target_mhz": 100}
+        for main, name in (("a", "clk_a"), ("b", "clk_a"), ("c", "clk_c"))
+    ]
+    context = {"clock_targets": targets}
+    assert SYN.TIMING_CLOCK_TARGET(context, "clk_a")["mains"] == {"a", "b"}
+    assert SYN.TIMING_CLOCK_TARGET(context, "clk") is None
+    shared = {"clock_targets": targets[:2]}
+    assert SYN.TIMING_CLOCK_TARGET(shared, "clk")["target_mhz"] == 100
+    assert SYN.TIMING_CLOCK_TARGET(shared, "unrelated") is None
+    paths = [
+        SimpleNamespace(
+            path_group="clk_a", start_reg_name=name, end_reg_name="out", slack_ns=-1
+        )
+        for name in ("z", "a", "b")
+    ]
+    report = SimpleNamespace(path_reports={"clk_a": paths[0]}, extra_paths=paths[1:])
+
+    def trace(ordered, run_context, rows):
+        assert run_context["clock_targets"] == targets
+        return {i: {"launch": path.start_reg_name} for i, path in enumerate(ordered)}
+
+    with patch.object(SYN, "TIMING_PATH_ANALYZER", trace):
+        for _ in range(2):
+            evidence = SYN.SERIALIZE_TIMING_EVIDENCE(report, context)
+            assert evidence["analysis_status"] == "complete"
+            for row in evidence["paths"]:
+                assert row["advice"]["launch"] == row["endpoints"]["launch"]["name"]
+            assert [
+                (c["constrained_name"], c["target_mhz"], c["result"])
+                for c in evidence["clocks"]
+            ] == [("clk_a", 100, "reported"), ("clk_c", 100, "missing")]
+            report.extra_paths.reverse()
+
+
+def test_characterization_and_missing_domain_are_distinct_from_design_misses():
+    import io
+    from contextlib import redirect_stdout
+    from unittest.mock import patch
+
+    path = SimpleNamespace(
+        path_group="clk",
+        source_ns_per_clock=1.0,
+        slack_ns=-2.0,
+        end_cell_name="left_SB_DFFESR_Q_D_SB_LUT4_O_LC",
+        end_pin_name="CEN",
+        start_pin_name="unmapped",
+        logic_delay=1.2,
+    )
+    report = SimpleNamespace(path_reports={"clk": path})
+    with (
+        tempfile.TemporaryDirectory() as directory,
+        patch.object(SYN, "SYN_OUTPUT_DIRECTORY", directory),
+        patch.object(SYN, "TIMING_CONSOLE", "all"),
+    ):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            files = SYN.PUBLISH_TIMING_REPORT(
+                report, {"tool": "OPEN_TOOLS", "measured_instance": "alu"}
+            )
+        detail = (Path(directory) / files["text"]).read_text()
+        evidence = json.loads((Path(directory) / files["json"]).read_text())
+        for rendered in (detail, output.getvalue()):
+            assert "characterization" in rendered and "isolated constraint" in rendered
+            assert "register enable" in rendered and "None MHz" not in rendered
+        assert "0 miss(es)" in output.getvalue()
+        assert "pin_role" not in evidence["paths"][0]["endpoints"]["launch"]
+        assert evidence["paths"][0]["timing"]["reported_data_delay_ns"] is None
+        path.path_group = "clk_a"
+        context = {
+            "clock_targets": [
+                {"constrained_name": c, "target_mhz": 100} for c in ("clk_a", "clk_b")
+            ]
+        }
+        with redirect_stdout(output):
+            files = SYN.PUBLISH_TIMING_REPORT(report, context)
+        assert "clock clk_b: missing" in output.getvalue()
+        assert "[missing] clk_b" in (Path(directory) / files["text"]).read_text()
+
+
+def test_invalid_optional_vivado_rows_cannot_establish_coverage():
+    header = "PYPELINEC_COVERAGE\tfailing\t1\t4096\n"
+    for slack in ("nan", "", "unavailable", "inf"):
+        paths, coverage = VIVADO.PARSE_EXTRA_PATHS(
+            header
+            + f"PYPELINEC_PATH\tfailing\tclk\t{slack}\t10\t8\t3\t10\ta/C\tb/D\tFDRE\tFDRE"
+        )
+        assert not paths and not coverage["failing"]["complete"]
+
+
+def test_timing_contributions_keep_launch_setup_and_routing_separate():
+    path = SimpleNamespace(
+        combinational_delay_ns=2.5,
+        path_elements=[
+            {"kind": "clock_to_q", "delay_ns": 0.5},
+            {"kind": "combinational", "instance": "top/alu", "delay_ns": 2.0},
+            {"kind": "routing", "resource": "top/net", "increment_ns": 1.0},
+            {"kind": "setup", "delay_ns": 0.1},
+        ],
+    )
+    attribution = {
+        "steps": [
+            {
+                "index": 1,
+                "name": "top/alu",
+                "match": {
+                    "matches": [
+                        {
+                            "instance": "main__SUBMODULE__alu",
+                            "function": "alu",
+                            "source": {"call_sites": [{"path": "alu.py", "line": 4}]},
+                        }
+                    ]
+                },
+            }
+        ]
+    }
+    contributions = SYN.TIMING_PATH_CONTRIBUTIONS(path, attribution)
+    assert contributions["functions"][0]["function"] == "alu"
+    assert contributions["functions"][0]["delay_ns"] == 2.0
+    assert contributions["other_delay_ns"] == 0.5
+    assert contributions["launch_clock_to_q_steps_ns"] == 0.5
+    assert contributions["routing_steps_ns"] == 1.0
+    assert contributions["setup_steps_ns"] == 0.1
+    assert (
+        contributions["accounting_status"] == "reconciled_to_reported_logic_component"
+    )
+
+
+def test_timing_contributions_preserve_visits_zero_and_ambiguity():
+    steps = [{"kind": "logic", "delay_ns": 1.0} for _ in range(4)]
+    steps.append({"kind": "routing", "delay_ns": 0.0})
+    path = SimpleNamespace(path_elements=steps, combinational_delay_ns=4.0)
+    attribution = {
+        "steps": [
+            {"index": i, "match": {"matches": [{"instance": name} for name in owners]}}
+            for i, owners in enumerate((["z"], ["a"], ["z"], ["a", "z"]))
+        ]
+    }
+    data = SYN.TIMING_PATH_CONTRIBUTIONS(path, attribution)
+    assert [row["instance"] for row in data["functions"]] == ["z", "a", "z"]
+    assert data["routing_steps_ns"] == 0.0 and data["other_delay_ns"] == 1.0
+    path.combinational_delay_ns = 2.0
+    data = SYN.TIMING_PATH_CONTRIBUTIONS(path, attribution)
+    assert data["status"] == "inconsistent" and not data["functions"]
+
+
+def test_timing_evidence_partial_paths_frequency_and_older_contract():
+    frequency_path = SimpleNamespace(
+        path_group="clk",
+        source_ns_per_clock=12.5,
+        frequency_mhz=80.0,
+        path_delay_ns=None,
+    )
+    older_report = SimpleNamespace(path_reports={"clk": frequency_path})
+    evidence = SYN.SERIALIZE_TIMING_EVIDENCE(older_report, {"tool": "older"})
+    assert evidence["paths"][0]["timing"]["frequency_mhz"] == 80.0
+    assert evidence["paths"][0]["timing"]["delay_ns"] is None
+    assert evidence["paths"][0]["endpoints"]["launch"] == {
+        "kind": "name",
+        "name": None,
+        "cell": None,
+        "net": None,
+        "pin": None,
+        "port": None,
+        "primitive_type": None,
+        "aliases": [],
+    }
+    assert evidence["paths"][0]["evidence_status"]["steps"] == "absent"
+    assert evidence["backend"]["input_signature"] is None
+
+
+def test_timing_evidence_optional_query_failure_and_deterministic_serialization():
+    report = SimpleNamespace(
+        path_reports={
+            "clk": SimpleNamespace(
+                path_group="clk",
+                path_delay_ns=0.0,
+                path_elements=[],
+                coverage_status={"steps": "parse_error"},
+                netlist_resources={"z", "a", "m"},
+            )
+        },
+        coverage={
+            "detailed_paths": {
+                "status": "parse_error",
+                "count": 0,
+                "truncated": False,
+            }
+        },
+        optional_query_error="detailed path query failed",
+    )
+    first = SYN.SERIALIZE_TIMING_EVIDENCE(report)
+    second = SYN.SERIALIZE_TIMING_EVIDENCE(report)
+    assert first == second
+    assert first["paths"][0]["timing"]["delay_ns"] == 0.0
+    assert first["paths"][0]["evidence_status"]["steps"] == "parse_error"
+    assert first["paths"][0]["evidence_status"]["coverage"] == {"steps": "parse_error"}
+    assert first["coverage"]["detailed_paths"]["status"] == "parse_error"
+    assert first["optional_query_error"] == "detailed path query failed"
+    assert json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
+
+
+def test_vivado_path_keeps_clocks_mcp_and_labeled_data_breakdown():
+    report_text = """\
+Slack (VIOLATED) :        -1.994ns  (required time - arrival time)
+  Source:                 top/start_reg/Q
+                            (rising edge-triggered cell FDRE clocked by clk_100p0  {rise@0.000ns fall@5.000ns period=10.000ns})
+  Destination:            top/ram_reg/ENARDEN
+                            (rising edge-triggered cell RAMB36E1 clocked by clk_100p0  {rise@0.000ns fall@5.000ns period=10.000ns})
+  Path Group:             clk_100p0
+  Path Type:              Setup (Max at Slow Process Corner)
+  Requirement:            10.000ns  (clk_100p0 rise@10.000ns - clk_100p0 rise@0.000ns)
+  Data Path Delay:        11.467ns  (logic 3.892ns (33.941%)  route 7.575ns (66.059%))
+  Logic Levels:           2  (CARRY4=1 LUT6=1)
+"""
+    path = VIVADO.PathReport(report_text)
+    assert path.check_type == "setup"
+    assert path.launch_clock == path.capture_clock == "clk_100p0"
+    assert path.clock_relationship == "same_clock"
+    assert path.launch_edge == path.capture_edge == "rise"
+    assert path.start_cell_type == "FDRE"
+    assert path.end_cell_type == "RAMB36E1"
+    assert path.end_pin_name == "ENARDEN"
+    assert path.requirement_ns == 10.0
+    assert path.ncycles == 1
+    assert path.data_path_ns == 11.467
+    assert path.logic_delay == 3.892
+    assert path.routing_delay_ns == 7.575
+    evidence = SYN.SERIALIZE_TIMING_EVIDENCE(
+        SimpleNamespace(path_reports={"clk_100p0": path}),
+        {"clock_targets": [{"constrained_name": "clk_100p0", "target_mhz": 100.0}]},
+    )
+    assert evidence["paths"][0]["timing"]["reported_data_delay_ns"] == 11.467
+    assert evidence["paths"][0]["components"]["routing_ns"] == 7.575
+
+
+def test_vivado_wrapped_capture_clock_is_excluded_from_data():
+    header = "    Location             Delay type                Incr(ns)  Path(ns)    Netlist Resource(s)"
+    column = header.index("Netlist Resource")
+
+    def arc(label, increment, arrival, signal=""):
+        return f"{label:<48}{increment:9.3f}{arrival:10.3f} r".ljust(column) + signal
+
+    text = "\n".join(
+        [
+            "Slack (MET) : 0.980ns  (required time - arrival time)",
+            "  Source:                 top/ff/C",
+            "  (rising edge-triggered cell FDRE clocked by clk {rise@0.000ns fall@5.000ns period=10.000ns})",
+            "  Requirement:            10.000ns",
+            "  Data Path Delay:        8.493ns  (logic 1.757ns (20.688%)  route 6.736ns (79.312%))",
+            header,
+            arc("net (fo=1432, unset)", 0.973, 0.973),
+            arc("FDRE (Prop_fdre_C_Q)", 0.478, 1.451, "top/ff/Q"),
+            arc("net (fo=15, unplaced)", 6.736, 8.187, "top/data"),
+            arc("LUT6 (Prop_lut6_I0_O)", 1.279, 9.466, "top/lut/O"),
+            "                         (clock clk rise edge)",
+            arc("", 10, 10),
+            arc("net (fo=1432, unset)", 0.924, 10.924),
+            arc("clock uncertainty", -0.035, 10.889),
+            "                         RAMB36E1 (Setup_ramb36e1_CLKARDCLK_ENARDEN)",
+            arc("", -0.443, 10.446, "top/ram"),
+            "                         arrival time                          -9.466",
+        ]
+    )
+    path = VIVADO.PathReport(text)
+    c = SYN.TIMING_PATH_CONTRIBUTIONS(path, None)
+    assert c["launch_clock_to_q_steps_ns"] == 0.478
+    assert c["routing_steps_ns"] == 6.736 and c["setup_steps_ns"] == 0.443 == path.setup_ns
+    assert abs(c["ordered_step_total_ns"] - 1.279) < 1e-6
+    assert c["status"] == "available"
+    assert [step["phase"] for step in path.path_elements[-4:]] == ["capture"] * 4
+
+
+def test_timing_publication_modes_save_atomic_json_and_text():
+    import io
+    from contextlib import redirect_stdout
+
+    paths = [
+        SimpleNamespace(
+            path_group="clk_100p0",
+            scope="failing",
+            path_delay_ns=11.0,
+            slack_ns=-1.0,
+            requirement_ns=10.0,
+            start_reg_name="top/start_reg",
+            end_reg_name="top/fail_reg",
+            start_pin_name="Q",
+            end_pin_name="D",
+            path_elements=[{"resource": "top/alu", "increment_ns": 10.0}],
+            coverage_status={"steps": "complete"},
+        ),
+        SimpleNamespace(
+            path_group="clk_100p0",
+            scope="clock_worst",
+            path_delay_ns=9.5,
+            slack_ns=0.5,
+            requirement_ns=10.0,
+            start_reg_name="top/start_reg",
+            end_reg_name="top/pass_reg",
+            start_pin_name="Q",
+            end_pin_name="D",
+            path_elements=[],
+            coverage_status={"steps": "complete"},
+        ),
+    ]
+    report = SimpleNamespace(
+        path_reports={"clk_100p0": paths[0]},
+        extra_paths=[paths[1]],
+        log_path=None,
+        cache_hit=False,
+        input_signature="1234567890abcdef",
+    )
+    previous_dir = SYN.SYN_OUTPUT_DIRECTORY
+    previous_console = SYN.TIMING_CONSOLE
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            SYN.SYN_OUTPUT_DIRECTORY = directory
+            console = {}
+            for mode in ("misses", "all", "off"):
+                SYN.TIMING_CONSOLE = mode
+                captured = io.StringIO()
+                with redirect_stdout(captured):
+                    artifacts = SYN.PUBLISH_TIMING_REPORT(
+                        report,
+                        {
+                            "tool": "test_backend",
+                            "part": "test-part",
+                            "purpose": "sweep_iteration",
+                            "clock_targets": [
+                                {
+                                    "constrained_name": "clk_100p0",
+                                    "target_mhz": 100.0,
+                                }
+                            ],
+                        },
+                    )
+                assert artifacts is not None
+                evidence = json.loads((Path(directory) / artifacts["json"]).read_text())
+                detail = (Path(directory) / artifacts["text"]).read_text()
+                assert evidence["clocks"][0]["target_mhz"] == 100.0
+                assert sorted(p["timing"]["slack_ns"] for p in evidence["paths"]) == [
+                    -1.0,
+                    0.5,
+                ]
+                assert "step 1" in detail
+                console[mode] = captured.getvalue()
+            assert "fail_reg" in console["misses"]
+            assert "pass_reg" not in console["misses"]
+            assert "pass_reg" in console["all"]
+            assert "[timing]" not in console["off"]
+            assert report.timing_artifacts == artifacts
+    finally:
+        SYN.SYN_OUTPUT_DIRECTORY = previous_dir
+        SYN.TIMING_CONSOLE = previous_console
+
+
+def test_console_prints_one_critical_path_per_missed_clock():
+    # A late bus reports every bit. The default console names the slowest path of
+    # each missed clock and counts the rest; --timing_console all lists them.
+    import io
+    from contextlib import redirect_stdout
+    from unittest.mock import patch
+
+    def path(clock, bit, slack):
+        return SimpleNamespace(
+            path_group=clock,
+            scope="failing",
+            slack_ns=slack,
+            requirement_ns=10.0,
+            start_reg_name="top/a_reg",
+            end_reg_name=f"top/{clock}_reg[{bit}]",
+            start_pin_name="C",
+            end_pin_name="D",
+        )
+
+    report = SimpleNamespace(
+        path_reports={},
+        extra_paths=[path("slow", bit, -1.0 - bit / 100) for bit in range(40)]
+        + [path("other", 0, -0.5), path("met", 0, 0.5)],
+    )
+    context = {
+        "purpose": "whole_design",
+        "clock_targets": [
+            {"constrained_name": name, "target_mhz": 100}
+            for name in ("slow", "other", "met")
+        ],
+    }
+
+    def publish(mode, extra=()):
+        with (
+            patch.object(SYN, "TIMING_CONSOLE", mode),
+            redirect_stdout(io.StringIO()) as printed,
+        ):
+            files = SYN.PUBLISH_TIMING_REPORT(report, {**context, **dict(extra)})
+        return printed.getvalue(), files
+
+    with (
+        tempfile.TemporaryDirectory() as directory,
+        patch.object(SYN, "SYN_OUTPUT_DIRECTORY", directory),
+        patch.object(SYN, "_TIMING_PUBLICATION_ATTEMPTS", {}),
+    ):
+        text, first = publish("misses")
+        assert text.count(" -> ") == 2, text
+        assert "slow_reg[39]" in text and "other_reg[0]" in text, text
+        assert "39 more late path(s) of slow" in text, text
+        assert "clock met: pass" in text and "met_reg" not in text, text
+        evidence = json.loads((Path(directory) / first["json"]).read_text())
+        assert len(evidence["paths"]) == 42
+        # A Vivado endpoint is a cell pin. Its cell name is not a net.
+        assert {p["endpoints"]["capture"]["net"] for p in evidence["paths"]} == {None}
+
+        text, _files = publish("all")
+        assert text.count(" -> ") == 42 and "more late path" not in text, text
+
+        # An isolated measurement has no design goal, so only `all` prints it.
+        isolated = {"measured_instance": "alu", "purpose": "delay_measurement"}
+        text, files = publish("misses", isolated)
+        assert text == "" and (Path(directory) / files["text"]).exists()
+        assert "characterization" in publish("all", isolated)[0]
+
+        # Each name counts its own attempts, so another run's order of finished
+        # synthesis jobs can't rename a report.
+        assert first["json"].endswith("_whole_design_0001.timing.json")
+        assert files["json"].endswith("_delay_measurement_0001.timing.json")
+        assert publish("off")[1]["json"].endswith("_whole_design_0003.timing.json")
 
 
 if __name__ == "__main__":

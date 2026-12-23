@@ -571,8 +571,9 @@ def MEASURE_REQUIRED_ENDPOINTS(parser_state, timing_params, pool):
             flush=True,
         )
         jobs[inst] = pool.apply_async(
-            SYN.SYN_TOOL.SYN_AND_REPORT_TIMING,
+            SYN.RUN_INST_SYN_AND_REPORT_TIMING,
             (inst, logic, parser_state, timing_params),
+            {"run_purpose": "auto_multi_cycle_endpoint"},
         )
     for job in jobs.values():
         job.get()

@@ -314,7 +314,9 @@ def measured_joint_trim_and_restoration():
         for reject_joint in (False, True):
             observed = []
 
-            def report(ps, timing):
+            def report(ps, timing, run_purpose):
+                # Each candidate's timing report is filed under this purpose.
+                assert run_purpose == "ram_candidate_validation", run_purpose
                 plans = ap.RAM_PLANS_FROM_STATE(ps)
                 a, b = plans["a"], plans["b"]
                 observed.append((a.latency, b.latency, b.input_regs, b.output_regs))

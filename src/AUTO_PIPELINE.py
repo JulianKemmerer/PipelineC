@@ -1764,16 +1764,27 @@ def CHECK_ADDED_LATENCY_CONTEXT(inst_name, parser_state):
         raise ValueError(f"Cannot add pipeline registers: {message}")
 
 
+def HAS_PHYSICAL_REGISTERS(logic, params):
+    """Hierarchy slice coordinates describe placement, only leaf splits add registers."""
+    return bool(
+        getattr(params, "_has_input_regs", False)
+        or getattr(params, "_has_output_regs", False)
+        or (
+            not logic.submodule_instances
+            and (
+                getattr(params, "_slices", ())
+                or getattr(params, "_exact_bit_boundaries", None)
+            )
+        )
+    )
+
+
 def CHECK_ADDED_LATENCY_CONTEXTS(parser_state, TimingParamsLookupTable):
     """Check physical registers before emission; hierarchy slices are bookkeeping."""
     violations = []
     for inst, params in TimingParamsLookupTable.items():
         logic = parser_state.LogicInstLookupTable[inst]
-        physical = params._has_input_regs or params._has_output_regs or (
-            not logic.submodule_instances
-            and (params._slices or getattr(params, "_exact_bit_boundaries", None))
-        )
-        if physical:
+        if HAS_PHYSICAL_REGISTERS(logic, params):
             blocker = ADDED_LATENCY_BLOCKER(inst, parser_state)
             if blocker is not None:
                 _, message = DESCRIBE_ADDED_LATENCY_BLOCKER(inst, blocker, parser_state)
@@ -3106,7 +3117,9 @@ def RAM_SEARCH(parser_state, args, src_file, build, schedule_call_sites=None):
             flush=True,
         )
         state, timing = build(state)
-        report = SYN.RUN_MULTIMAIN_SYN(state, timing)
+        report = SYN.RUN_MULTIMAIN_SYN(
+            state, timing, run_purpose="ram_candidate_validation"
+        )
         clocks, _ = SYN.GET_CLK_TO_MHZ_AND_CONSTRAINTS_PATH(state)
         mhz = {
             clk: 1000.0 / path.path_delay_ns

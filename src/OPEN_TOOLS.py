@@ -4,6 +4,7 @@ simulators share, and the ECP5 DSP primitive text. See docs/SYN_DESIGN.md, "Choo
 """
 
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -582,85 +583,217 @@ class ParsedTimingReport:
                 clock_aliases[clk_name] = sources[0]
 
         self.path_reports = {}
+        self.diagnostic_paths = []
         reported_net = {}  # path_reports key -> the clock net nextpnr named
         PATH_SPLIT = "Info: Critical path report for "
         maybe_path_texts = syn_output.split(PATH_SPLIT)
         for path_text in maybe_path_texts:
+            if "ns logic" not in path_text:
+                continue
+            path_report = PathReport(path_text)
+            if "(posedge -> posedge)" not in path_text:
+                path_report.scope = "cross_domain"
+                if path_report.clock_relationship is None:
+                    path_report.clock_relationship = "cross_domain_or_async"
+                self.diagnostic_paths.append(path_report)
+                continue
+            path_report.scope = "clock_worst"
+            path_report.check_type = "setup"
+            path_report.launch_clock = path_report.tool_clock_name
+            path_report.capture_clock = path_report.tool_clock_name
+            path_report.launch_edge = "rise"
+            path_report.capture_edge = "rise"
+            path_report.clock_relationship = "same_clock"
+            # Set things only parsed once not per report
+            path_report.path_delay_ns = (
+                1000.0 / clock_to_act_tar_mhz[path_report.tool_clock_name][0]
+            )
+            path_report.frequency_mhz = clock_to_act_tar_mhz[
+                path_report.tool_clock_name
+            ][0]
+            # Lolz really slow clocks come back as zero
+            # nextpnr reports with two decimals 0.00 MHz
+            tar_mhz = clock_to_act_tar_mhz[path_report.tool_clock_name][1]
+            if tar_mhz < 0.01:
+                tar_mhz = 0.01
+            # Save in dict, under the constrained clock's name when known
+            net = path_report.tool_clock_name
+            path_report.target_mhz = (
+                tar_mhz if net in constrained_mhz or net in clock_aliases else None
+            )
+            path_report.source_ns_per_clock = 1000.0 / tar_mhz
+            path_report.requirement_ns = path_report.source_ns_per_clock
+            key = clock_aliases.get(net, net)
+            path_report.path_group = key
+            prev = self.path_reports.get(key)
             if (
-                "ns logic" in path_text and "(posedge -> posedge)" in path_text
-            ):  # no async paths
-                path_report = PathReport(path_text)
-                # Set things only parsed once not per report
-                path_report.path_delay_ns = (
-                    1000.0 / clock_to_act_tar_mhz[path_report.path_group][0]
-                )
-                # Lolz really slow clocks come back as zero
-                # nextpnr reports with two decimals 0.00 MHz
-                tar_mhz = clock_to_act_tar_mhz[path_report.path_group][1]
-                if tar_mhz < 0.01:
-                    tar_mhz = 0.01
-                path_report.source_ns_per_clock = 1000.0 / tar_mhz
-                # Save in dict, under the constrained clock's name when known
-                net = path_report.path_group
-                key = clock_aliases.get(net, net)
-                path_report.path_group = key
-                prev = self.path_reports.get(key)
-                if (
-                    prev is not None
-                    and reported_net[key] != net
-                    and prev.path_delay_ns >= path_report.path_delay_ns
-                ):
-                    # Another derived net of the same clock was slower
-                    continue
-                self.path_reports[key] = path_report
-                reported_net[key] = net
+                prev is not None
+                and reported_net[key] != net
+                and prev.path_delay_ns >= path_report.path_delay_ns
+            ):
+                # Another derived net of the same clock was slower
+                continue
+            self.path_reports[key] = path_report
+            reported_net[key] = net
 
         if len(self.path_reports) == 0:
             print("Bad synthesis log?:", syn_output)
             sys.exit(-1)
 
 
+def _OPEN_TOOLS_PARSE_ENDPOINT(text):
+    name = text.strip().split()[0] if text.strip() else ""
+    cell, dot, pin = name.rpartition(".")
+    return {"name": name, "cell": cell if dot else name, "pin": pin if dot else None}
+
+
 class PathReport:
     def __init__(self, path_report_text):
-        # print(path_report_text)
         self.path_delay_ns = None  # nanoseconds, set by ParsedTimingReport
-        # self.slack_ns = None
-        self.source_ns_per_clock = None  # From latch edge time
-        self.path_group = None  # Clock name?
-        self.netlist_resources = set()  # Set of strings
+        self.frequency_mhz = None
+        self.target_mhz = None
+        self.source_ns_per_clock = None
+        self.requirement_ns = None
+        self.path_group = None  # Constrained clock, after alias resolution
+        self.tool_clock_name = None
+        self.scope = None
+        self.check_type = None
+        self.launch_clock = None
+        self.capture_clock = None
+        self.launch_edge = None
+        self.capture_edge = None
+        self.clock_relationship = None
+        self.netlist_resources = set()
         self.start_reg_name = None
         self.end_reg_name = None
+        # Legacy sweep names remain the first and last routed nets.
+        self.start_net_name = None
+        self.end_net_name = None
+        self.start_cell_name = None
+        self.start_pin_name = None
+        self.end_cell_name = None
+        self.end_pin_name = None
+        self.last_sink = None
+        self.endpoint_consistency = None
+        self.path_elements = []
+        self.coverage_status = {"steps": "complete"}
+        self.logic_includes_endpoints = True
+        self.step_precision_ns = 0.01
 
-        prev_line = None
         in_netlist_resources = False
-        is_first_net = True
-        last_net_name = None
+        number = r"([-+]?(?:\d+(?:\.\d*)?|\.\d+))"
+        typed_row = re.compile(
+            r"Info:\s*(clk-to-q|routing|logic|setup)\s+"
+            + number
+            + r"\s+"
+            + number
+            + r"\s+(Source|Net)\s+(.+)$"
+        )
+        older_row = re.compile(
+            r"Info:\s*" + number + r"\s+" + number + r"\s+(Source|Setup|Net)\s+(.+)$"
+        )
         for line in path_report_text.split("\n"):
-            # Clock name  /path group
-            tok1 = "(posedge -> posedge)"
-            if tok1 in line:
-                self.path_group = line.split("'")[1]  # .strip().strip("'")
-                # print("self.path_group",self.path_group)
-
-            # Netlist resources + start and end
-            if in_netlist_resources:
-                tok1 = " Net "
-                if tok1 in line:
-                    net_str = line.split(tok1)[1].strip()
-                    net = net_str.split(" ")[0]
-                    net_name = NODE_TO_ELEM(net)
-                    self.netlist_resources.add(net_name)
-                    if is_first_net:
-                        self.start_reg_name = net_name
-                        is_first_net = False
-                    last_net_name = net_name
+            if "(posedge -> posedge)" in line:
+                match = re.search(r"clock '([^']+)'", line)
+                if match:
+                    self.tool_clock_name = match.group(1)
+            elif "cross-domain path" in line:
+                match = re.search(r"cross-domain path '([^']+)' -> '([^']+)'", line)
+                if match:
+                    self.launch_clock, self.capture_clock = match.groups()
+                    self.clock_relationship = (
+                        "asynchronous"
+                        if "<async>" in self.capture_clock
+                        else "cross_domain"
+                    )
+                    self.check_type = "cross_domain"
+            typed = typed_row.match(line)
+            older = older_row.match(line) if typed is None else None
+            if typed is not None:
+                kind, increment, arrival, source_kind, resource = typed.groups()
+            elif older is not None:
+                increment, arrival, source_kind, resource = older.groups()
+                kind = {"Source": "source", "Setup": "setup", "Net": "routing"}[
+                    source_kind
+                ]
+            else:
+                kind = None
+            if kind is not None:
+                increment = float(increment)
+                arrival = float(arrival)
+                raw_resource = resource.strip()
+                if source_kind == "Net":
+                    net_name = re.split(r"\s+(?:budget|\()", raw_resource, maxsplit=1)[
+                        0
+                    ]
+                    element = {
+                        "kind": "routing" if kind == "routing" else kind,
+                        "resource_kind": "net",
+                        "resource": net_name,
+                        "increment_ns": increment,
+                        "arrival_ns": arrival,
+                        "raw": raw_resource,
+                    }
+                    self.netlist_resources.add(NODE_TO_ELEM(net_name))
+                    if self.start_net_name is None:
+                        self.start_net_name = net_name
+                        self.start_reg_name = NODE_TO_ELEM(net_name)
+                    self.end_net_name = net_name
+                    self.end_reg_name = NODE_TO_ELEM(net_name)
+                    in_netlist_resources = True
+                else:
+                    endpoint = _OPEN_TOOLS_PARSE_ENDPOINT(raw_resource)
+                    element = {
+                        "kind": kind,
+                        "resource_kind": "cell_pin",
+                        "resource": endpoint["name"],
+                        "cell": endpoint["cell"],
+                        "pin": endpoint["pin"],
+                        "increment_ns": increment,
+                        "arrival_ns": arrival,
+                    }
+                    if kind in ("clk-to-q", "source") and self.start_cell_name is None:
+                        self.start_cell_name = endpoint["cell"]
+                        self.start_pin_name = endpoint["pin"]
+                    if kind == "setup":
+                        self.end_cell_name = endpoint["cell"]
+                        self.end_pin_name = endpoint["pin"]
+                    in_netlist_resources = False
+                self.path_elements.append(element)
+            if in_netlist_resources and " Sink " in line:
+                sink = _OPEN_TOOLS_PARSE_ENDPOINT(line.split(" Sink ", 1)[1])
+                self.last_sink = sink
+                if self.path_elements:
+                    self.path_elements[-1]["sink"] = sink
             if "ns logic," in line and "ns routing" in line:
-                in_netlist_resources = False
-                self.end_reg_name = last_net_name
-            # Header of the path table: current nextpnr, or the older
-            # "curr total" one nextpnr-xilinx prints
-            if "Info:       type" in line or "Info: curr total" in line:
+                match = re.search(
+                    r"([-+]?\d+(?:\.\d+)?) ns logic,\s*"
+                    r"([-+]?\d+(?:\.\d+)?) ns routing",
+                    line,
+                )
+                if match:
+                    self.logic_delay = float(match.group(1))
+                    self.routing_delay_ns = float(match.group(2))
+            # Older versions used the same row layout under "curr total".
+            if "curr total" in line:
                 in_netlist_resources = True
+
+        if not self.path_elements:
+            self.coverage_status = {"steps": "empty_unverified"}
+        if self.path_elements and self.path_elements[0]["kind"] == "source":
+            # Older tables lack the type column. The initial Source launches data.
+            self.path_elements[0]["phase"] = "launch"
+        if self.end_cell_name is not None and self.last_sink is not None:
+            self.endpoint_consistency = (
+                "match"
+                if self.end_cell_name.lower() == self.last_sink["cell"].lower()
+                and self.end_pin_name == self.last_sink["pin"]
+                else "mismatch"
+            )
+        elif self.end_cell_name is not None:
+            self.endpoint_consistency = "setup_endpoint_only"
+        else:
+            self.endpoint_consistency = "unavailable"
 
 
 def _CACHE_TOOL_PATHS(part, is_xc7):
@@ -836,7 +969,7 @@ def SYN_AND_REPORT_TIMING_NEW(
     # all one from the --syn_cache store) would not; it always runs too.
     manifest = None
     log_text = None
-    if not xc7_final_top and not YOSYS_JSON_ONLY:
+    if not YOSYS_JSON_ONLY:
         manifest = SYN.SYNTHESIS_INPUT_MANIFEST(
             "open_tools",
             parser_state.part,
@@ -847,10 +980,12 @@ def SYN_AND_REPORT_TIMING_NEW(
             recipe_modules=[sys.modules[__name__]],
             extra={"nextpnr_seed": nextpnr_seed},
         )
-        log_text = SYN.REUSE_SYNTHESIS_LOG(
-            "open_tools", log_path, manifest, use_existing_log_file
-        )
-    if log_text is None:
+        if not xc7_final_top:
+            log_text = SYN.REUSE_SYNTHESIS_LOG(
+                "open_tools", log_path, manifest, use_existing_log_file
+            )
+    cache_hit = log_text is not None
+    if not cache_hit:
         if GHDL_PREFIX is None:
             raise Exception("ghdl not installed?")
         if YOSYS_BIN_PATH is None:
@@ -1004,7 +1139,7 @@ export GHDL_PREFIX="""
         f = open(log_path, "r")
         log_text = f.read()
         f.close()
-        if manifest is not None:
+        if manifest is not None and not xc7_final_top:
             SYN.RECORD_SYNTHESIS_LOG("open_tools", log_path, manifest)
 
         # If just outputting json have to stop now?
@@ -1012,7 +1147,9 @@ export GHDL_PREFIX="""
             print("Stopping after json output in:", output_directory)
             sys.exit(0)
 
-    return ParsedTimingReport(log_text)
+    return SYN.WITH_TIMING_LOG(
+        ParsedTimingReport(log_text), log_path, manifest, cache_hit
+    )
 
 
 def GENERATE_BITSTREAM(parser_state, multimain_timing_params):

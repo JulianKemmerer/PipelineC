@@ -1281,6 +1281,78 @@ feature's module:
   the build. The user MAIN of a path out of an instance is often a handshake user
   (`"global FIFO handshake"`, `"global instance handshake"`), which is planless too.
 
+Timing-path advice is a diagnostic callback, not another sweep feedback
+rule. `SYN.SET_TIMING_PATH_ANALYZER` is connected by the build driver to
+`ANALYZE_TIMING_EVIDENCE`, keeping `SYN.py` independent of `SWEEP.py`.
+The callback consumes each ordered raw path alongside its own evidence row
+and uses `SYN.TIMING_CLOCK_TARGET` for the goal. It reuses graphs and
+landscapes by root and intervals by both endpoints within a report. The
+sweep's `AUTO_MULTI_CYCLE_GROUP_FOR_PATH_REPORT` pin checks also protect a
+tagged path currently seeded at one cycle. The analyzer skips isolated
+measurements, multi-cycle checks and ambiguous endpoint pairs. For an
+unambiguous failing same-clock setup path, the analysis traces attributed
+endpoints through a read-only graph built recursively from the Logic
+hierarchy's `wire_driven_by` connections. It retains each connected child
+input port and its driver, while conservatively treating every connected input
+of a combinational child as a possible cause of each output. State, feedback,
+memory, fixed-latency, clock-crossing and opaque-HDL children are barriers.
+`AUTO_PIPELINE.HAS_PHYSICAL_REGISTERS` checks ordinary and tagged children
+for compiler-generated IO registers and leaf splits. The graph traverses a
+zero-cut wrapper and treats a tagged child with missing timing parameters
+as a barrier. Forward and reverse
+reachability identify the measured interval, including represented route
+branches and reconvergence. Its record lists only the barriers and unresolved
+inputs that touch the trace. The graph proves a cut only for legal
+instance-output placements; one-boundary internal
+split placements are listed as unverified alternatives because bit-level path
+alignment is unknown. Leaf nodes use their measured combinational component
+when available. Ordered measured-path steps fill an unpriced leaf only when
+every logic increment has one instance owner, the complete step total
+reconciles, and unassigned and routing delay are zero; otherwise that leaf
+remains unpriced. Latest arrivals propagate through every represented parallel
+route and reconvergence. If a represented route has an unpriced leaf, the
+report keeps known arrivals but marks the full route estimate unavailable. The
+planner gives per-stage whole-root estimates, including launch/setup overhead.
+A separate
+measured-path-only estimate is available when ordered steps, unique instance
+attribution, zero unassigned and routing delay, and complete overhead
+accounting reconcile; otherwise it names why the estimate is unavailable.
+Eligible ungrouped output placements are searched as one-cycle cut surfaces:
+every represented route crosses one selected output, and the cut surfaces are
+ranked by lowest predicted worst stage, then by fewest registered outputs.
+`TIMING_GRAPH_BEST_SINGLE_STAGE_CUTSET` never tries combinations of outputs,
+which would double with every parallel lane: a surface's worst stage is the
+largest of its nodes' own, so a binary search over those values finds the
+lowest limit that still allows a cut, and a minimum cut (`_MINIMUM_CUT_SOURCE_SIDE`)
+picks the fewest outputs under it. `_SINGLE_CROSSING_CUT_ARCS` makes going back
+across the cut impossible, so no route crosses twice. The graph also evaluates the current
+planner's output set and ranks candidates that meet the target first, then by
+fewest added cycles and lowest predicted worst stage. If no candidate meets the
+target, it uses added cycles and worst stage. A placement set whose routes cross
+different numbers of boundaries is marked for alignment review and does not
+receive a timing-pass verdict. Related
+data and control inputs remain visible beside each cut. If the measured root
+has no legal slice landscape but its graph contains one usable AUTO_PIPELINE
+region (or nested regions under one), that region can become the planner root.
+The report retains the full measured root and labels the local analysis scope;
+its planner stage estimate does not price logic around the region. When all
+represented route costs are available, a separate measured-interval estimate
+prices the candidate placements over the full interval. Internal split
+candidates may be shown beside a cut node but are not part of the graph cut
+proof. The graph does not model bit-level dependencies inside operations or
+grouped candidates. A possible live-result MUX
+bypass is reported only when selector and both data drivers are established,
+with the live data on the measured route and the other data traced to a
+register updated by this MUX. The graph records state drivers separately so
+a next-state input never creates an edge through a register. If stateful
+children block the full interval, measured functions can still identify a
+producer followed by a MUX. A graph route must reach a specific input of the
+capture wrapper via that MUX. This narrower hint cannot justify a cut.
+That is a graph observation, not proof of state or protocol semantics; memory
+requests, state updates, feedback and handshake changes still require designer
+review. Missing routes produce no cut candidate. None of this analysis changes
+the live timing table or sweep choices.
+
 The [auto-pipelined RAM search](AUTO_PIPELINE_DESIGN.md#ram-compiler-sweep-and-simulation) runs the loop from outside instead: it invokes
 this sweep for each register/bank-tree candidate and restores the winning graph.
 `sweep_history.json` records selected `auto_pipeline_rams` and measured
@@ -1573,7 +1645,20 @@ Items 2-6 are collected with the other timing-model gaps in [#352](https://githu
    that unit; it does not construct a complete dependency DAG or schedule a
    multi-unit rank globally. More complex fork/join geometries can therefore
    still require graph scheduling if local typed placement cannot express the
-   useful physical boundary.
+   useful physical boundary. Timing-path advice has a separate read-only
+   hierarchy graph, latest-arrival estimates over represented parallel routes,
+   and ranked legal instance-output cut surfaces. Its graph uses isolated
+   combinational components where available and measured data steps only when
+   unique ownership, complete step totals and zero unassigned/routing delay
+   reconcile; a missing cost on any represented route makes the full graph
+   estimate unavailable. The current planner's output set is also priced over
+   the graph, and candidates are ranked by target attainment, added cycles and
+   worst stage. Related input ports stay visible for alignment review.
+   One-boundary internal splits remain unverified because the graph cannot
+   express bit-level operation dependencies. Grouped output candidates are not
+   part of the fallback graph search. A possible state-derived MUX bypass is
+   only a designer-review hint; memory requests, state updates and protocol
+   alignment are not inferred.
 6. **Whether raw HDL leaves should support genuinely uneven bit-split
    boundaries** (rather than always equal-width, [`AUTO_PIPELINE_DESIGN.md` §2](AUTO_PIPELINE_DESIGN.md#2-how-pipelines-physically-form)) is open. Measured
    evidence so far favors equal-width — real per-width delay is monotonic

@@ -334,21 +334,44 @@ class ParsedUtilizationReport:
                     self.carry4 = int(toks[1])
 
 
+def _setup_cycles(requirement, period):
+    if requirement and period:
+        ratio = requirement / period
+        cycles = round(ratio)
+        if cycles > 0 and abs(ratio - cycles) < 1e-6:
+            return cycles
+    return None
+
+
 class PathReport:
     def __init__(self, single_timing_report):
         # SINGLE TIMING REPORT STUFF  (single path report)
         self.logic_levels = 0
         self.slack_ns = None
         self.source_ns_per_clock = 0.0
+        self.requirement_ns = None
         self.start_reg_name = None
         self.end_reg_name = None
         self.start_pin_name = None
         self.end_pin_name = None
         self.start_cell_type = None
         self.end_cell_type = None
+        self.start_port_name = None
         self.path_delay_ns = None
+        self.data_path_ns = None
         self.logic_delay = None
+        self.routing_delay_ns = None
+        self.ncycles = None
+        self.frequency_mhz = None
         self.path_group = None
+        self.tool_clock_name = None
+        self.launch_clock = None
+        self.capture_clock = None
+        self.launch_edge = None
+        self.capture_edge = None
+        self.clock_relationship = None
+        self.check_type = None
+        self.scope = "clock_worst"
         self.netlist_resources = set()  # Set of strings
         # Ordered arcs, including wrapped delay types, for FSM path attribution.
         self.path_elements = []
@@ -399,8 +422,14 @@ class PathReport:
                 # Remove everything after last "/"
                 toks = self.start_reg_name.split("/")
                 self.start_pin_name = toks[-1]
-                cell_type = re.search(r"cell (\S+) clocked by", syn_output_line)
-                self.start_cell_type = cell_type.group(1) if cell_type else None
+                cell_type = re.search(
+                    r"cell (\S+) clocked by ([^\s{]+)\s+\{(rise|fall)@",
+                    syn_output_line,
+                )
+                if cell_type:
+                    self.start_cell_type = cell_type.group(1)
+                    self.launch_clock = cell_type.group(2)
+                    self.launch_edge = cell_type.group(3)
                 self.start_reg_name = "/".join(toks[0 : len(toks) - 1])
                 # print("self.start_reg_name",self.start_reg_name)
 
@@ -411,14 +440,25 @@ class PathReport:
                 # Remove everything after last "/"
                 toks = self.end_reg_name.split("/")
                 self.end_pin_name = toks[-1]
-                cell_type = re.search(r"cell (\S+) clocked by", syn_output_line)
-                self.end_cell_type = cell_type.group(1) if cell_type else None
+                cell_type = re.search(
+                    r"cell (\S+) clocked by ([^\s{]+)\s+\{(rise|fall)@",
+                    syn_output_line,
+                )
+                if cell_type:
+                    self.end_cell_type = cell_type.group(1)
+                    self.capture_clock = cell_type.group(2)
+                    self.capture_edge = cell_type.group(3)
                 self.end_reg_name = "/".join(toks[0 : len(toks) - 1])
 
             # Path group
             tok1 = "Path Group:"
             if tok1 in syn_output_line:
                 self.path_group = syn_output_line.replace(tok1, "").strip()
+                self.tool_clock_name = self.path_group
+            if "Path Type:" in syn_output_line:
+                self.check_type = (
+                    syn_output_line.split("Path Type:", 1)[1].strip().split()[0].lower()
+                )
 
             # Data path delay in report is not the total delay in the path
             tok1 = "  Requirement:            "
@@ -428,17 +468,28 @@ class PathReport:
                 )
             tok1 = "Data Path Delay:        "
             if tok1 in syn_output_line:
+                if (
+                    not self.source_ns_per_clock
+                    or not self.requirement_ns
+                    or self.slack_ns is None
+                ):
+                    raise ValueError(
+                        "Incomplete Vivado path period, requirement or slack"
+                    )
                 # self.path_delay_ns = self.source_ns_per_clock - self.slack_ns
                 self.path_delay_ns = self.requirement_ns - self.slack_ns
                 mcp_ratio = self.requirement_ns / self.source_ns_per_clock
                 self.path_delay_ns /= mcp_ratio
-
-            # LOGIC DELAY
-            tok1 = "Data Path Delay:        "
-            if tok1 in syn_output_line:
-                self.logic_delay = float(
-                    syn_output_line.split("  (logic ")[1].split("ns (")[0]
+                delay_match = re.search(
+                    r"Data Path Delay:\s*([-+]?\d+(?:\.\d+)?)ns\s*"
+                    r"\(logic\s+([-+]?\d+(?:\.\d+)?)ns.*?"
+                    r"route\s+([-+]?\d+(?:\.\d+)?)ns",
+                    syn_output_line,
                 )
+                if delay_match:
+                    self.data_path_ns = float(delay_match.group(1))
+                    self.logic_delay = float(delay_match.group(2))
+                    self.routing_delay_ns = float(delay_match.group(3))
 
             # Netlist resources
             tok1 = "    Location             Delay type                Incr(ns)  Path(ns)    "
@@ -468,8 +519,27 @@ class PathReport:
                         description = (
                             prefix[: metrics.start()].strip() or pending_delay_type
                         )
+                        # Some Vivado versions print the arrival total only after
+                        # the capture clock. Its edge can wrap onto the previous line.
+                        if path_phase == "data" and (
+                            "(clock " in description or "Setup_" in description
+                        ):
+                            path_phase = "capture"
+                        kind = "clock"
                         if "Prop_" in description and path_phase == "launch":
                             path_phase = "data"
+                            kind = "clock_to_q"
+                            self.launch_clock_to_q_ns = float(metrics.group(1))
+                        elif "Setup_" in description:
+                            kind = "setup"
+                            # Added to the required time: a positive row is slack.
+                            self.setup_ns = -float(metrics.group(1))
+                        elif path_phase == "data":
+                            kind = (
+                                "routing"
+                                if re.search(r"\bnet\b", description)
+                                else "logic"
+                            )
                         self.path_elements.append(
                             {
                                 "resource": resource,
@@ -477,6 +547,7 @@ class PathReport:
                                 "arrival_ns": float(metrics.group(2)),
                                 "edge": metrics.group(3) or None,
                                 "delay_type": description,
+                                "kind": kind,
                                 "phase": path_phase,
                             }
                         )
@@ -490,6 +561,27 @@ class PathReport:
 
             # SAVE PREV LINE
             prev_line = syn_output_line
+
+        if self.launch_clock and self.capture_clock:
+            self.clock_relationship = (
+                "same_clock"
+                if self.launch_clock == self.capture_clock
+                else "cross_domain"
+            )
+        elif self.launch_clock or self.capture_clock:
+            self.clock_relationship = "partial_clock"
+        if self.path_delay_ns is not None and self.path_delay_ns > 0:
+            self.frequency_mhz = 1000.0 / self.path_delay_ns
+        self.ncycles = _setup_cycles(self.requirement_ns, self.source_ns_per_clock)
+        # The labeled logic total includes the launching register's propagation.
+        if self.logic_delay is not None and hasattr(self, "launch_clock_to_q_ns"):
+            self.combinational_delay_ns = max(
+                0.0, self.logic_delay - self.launch_clock_to_q_ns
+            )
+        self.step_precision_ns = 0.001
+        self.coverage_status = {
+            "steps": "available" if self.path_elements else "unavailable"
+        }
 
         # Catch problems
         if self.slack_ns is None:
@@ -808,9 +900,7 @@ def _RUN_IDENTIFIED(
             "vivado", manifest["signature"], {"log": log_path}, manifest
         )
     report = ParsedTimingReport(log_text)
-    report.log_path = log_path
-    report.input_signature = manifest["signature"]
-    report.cache_hit = hit
+    SYN.WITH_TIMING_LOG(report, log_path, manifest, hit)
     report.elapsed_seconds = time.monotonic() - started
     return report
 
@@ -1154,7 +1244,10 @@ def PARSE_EXTRA_PATHS(text):
     for line in text.splitlines():
         cols = line.split("\t")
         if cols[0] == "PYPELINEC_COVERAGE" and len(cols) == 4:
-            scope, count, limit = cols[1], int(cols[2]), int(cols[3])
+            try:
+                scope, count, limit = cols[1], int(cols[2]), int(cols[3])
+            except ValueError:
+                continue
             coverage[scope] = dict(
                 count=count,
                 limit=limit,
@@ -1182,10 +1275,20 @@ def PARSE_EXTRA_PATHS(text):
                 st,
                 dt,
             ) = cols
-            slack, requirement, data, period = map(
-                float, (slack, requirement, data, period)
-            )
-            if requirement <= 0 or period <= 0 or requirement - slack <= 0:
+            try:
+                values = tuple(map(float, (slack, requirement, data, period)))
+                levels = int(levels)
+            except ValueError:
+                continue  # Optional fields must not invalidate the base report.
+            slack, requirement, data, period = values
+            if (
+                not all(map(math.isfinite, values))
+                or not src
+                or not dst
+                or requirement <= 0
+                or period <= 0
+                or requirement - slack <= 0
+            ):
                 continue  # unsupported/non-setup timing is not evidence of a pass
             start, _, spin = src.rpartition("/")
             end, _, epin = dst.rpartition("/")
@@ -1193,10 +1296,16 @@ def PARSE_EXTRA_PATHS(text):
                 SimpleNamespace(
                     scope=scope,
                     path_group=group,
+                    tool_clock_name=group,
+                    check_type="setup",
+                    ncycles=_setup_cycles(requirement, period),
+                    frequency_mhz=1000.0
+                    * (requirement / period)
+                    / (requirement - slack),
                     slack_ns=slack,
                     requirement_ns=requirement,
                     data_path_ns=data,
-                    logic_levels=int(levels),
+                    logic_levels=levels,
                     source_ns_per_clock=period,
                     path_delay_ns=(requirement - slack) / (requirement / period),
                     start_reg_name=start or src,

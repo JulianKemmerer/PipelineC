@@ -141,7 +141,7 @@ Observed one line containing all three commands, with joins like:
 ... [get_clocks b]set_clock_groups -asynchronous ...
 ```
 
-The writer omitted a newline/semicolon between commands. This is a confirmed generated-output defect. It requires at least three clocks to expose concatenation between pairwise commands; two clocks produce only one pair. A real Quartus build of a three-clock design ignores the joined commands and stops at the clock crossing ([#422](../../issues_inventory.md#issue-422)). See [SYN review](SYN_COMPLEXITY_REVIEW.md).
+The writer omitted a newline/semicolon between commands. It takes at least three clocks to expose the concatenation, since two clocks produce only one pair. The Quartus branch now ends each command with a newline (working tree based on `a4510e43`), and `quartus_timing_unit_test` runs this probe. See [SYN review](SYN_COMPLEXITY_REVIEW.md).
 
 ## Backend adapter probes
 

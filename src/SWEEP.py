@@ -35,8 +35,10 @@ mangled differently by every tool, so exact hierarchical matching is
 intentionally never attempted).
 """
 
+import collections
 import copy
 import hashlib
+import heapq
 import json
 import bisect
 import math
@@ -2061,6 +2063,2000 @@ def _LANDSCAPE_WITHOUT_BIT_SITES(landscape):
     return view
 
 
+def TIMING_DEPENDENCY_GRAPH(root_inst, parser_state, timing_lookup=None):
+    """Build a conservative, recursive graph of combinational instance paths.
+
+    Each connected input of a combinational child may affect each output.
+    Composite children are expanded into their Logic hierarchy, while their
+    aggregate output node remains available as a legal register boundary.
+    State, fixed latency, automatic latency, and clock-crossing children break
+    the input-to-output route. The analysis reads existing Logic connections
+    and never edits them.
+    """
+    marker = LOGIC.SUBMODULE_MARKER
+    graph = {
+        "nodes": set(),
+        "edges": set(),
+        "barriers": {},
+        "input_connections": [],
+        "state_drivers": {},
+        "unresolved": [],
+    }
+
+    def add_edge(source, target):
+        if source is not None and target is not None and source != target:
+            graph["nodes"].add(source)
+            graph["nodes"].add(target)
+            graph["edges"].add((source, target))
+
+    def build_scope(scope_inst, logic, input_nodes, output_node, is_root=False):
+        graph["nodes"].update(input_nodes.values())
+        if not is_root:
+            graph["nodes"].add(output_node)
+
+        children = {}
+        child_reasons = {}
+        for local, _func_name in sorted(logic.submodule_instances.items()):
+            child_inst = scope_inst + marker + local
+            child_logic = parser_state.LogicInstLookupTable.get(child_inst)
+            if child_logic is None:
+                graph["unresolved"].append(
+                    {"instance": child_inst, "reason": "missing_logic"}
+                )
+                continue
+            children[local] = (child_inst, child_logic)
+            graph["nodes"].add(child_inst)
+            reasons = []
+            if getattr(child_logic, "state_regs", None):
+                reasons.append("state_registers")
+            if getattr(child_logic, "feedback_vars", None):
+                reasons.append("feedback")
+            if LOGIC.IS_MEM(child_logic):
+                reasons.append("memory")
+            if getattr(child_logic, "uses_nonvolatile_state_regs", False):
+                reasons.append("state_registers")
+            if getattr(parser_state, "func_fixed_latency", {}).get(
+                child_logic.func_name, 0
+            ):
+                reasons.append("fixed_latency")
+            child_params = (
+                timing_lookup.get(child_inst) if timing_lookup is not None else None
+            )
+            automatic = local in getattr(logic, "sub_inst_to_auto_pipeline_latency", {})
+            if automatic and (
+                child_params is None
+                or getattr(child_params, "_slices", ())
+                or AUTO_PIPELINE.HAS_PHYSICAL_REGISTERS(child_logic, child_params)
+            ):
+                reasons.append("automatic_latency_boundary")
+            elif child_params is not None and AUTO_PIPELINE.HAS_PHYSICAL_REGISTERS(
+                child_logic, child_params
+            ):
+                reasons.append("pipeline_registers")
+            if local in getattr(logic, "sub_inst_to_auto_fsm_key", {}):
+                reasons.append("automatic_fsm_boundary")
+            if getattr(child_logic, "is_clock_crossing", False):
+                reasons.append("clock_crossing")
+            if getattr(child_logic, "vhdl_module_text", None) is not None:
+                reasons.append("opaque_hdl_boundary")
+            if reasons:
+                child_reasons[child_inst] = sorted(set(reasons))
+                graph["barriers"][child_inst] = child_reasons[child_inst]
+
+        def source_for_wire(wire):
+            """Resolve aliases to an input, state source, or child output."""
+            seen = set()
+            current = wire
+            while isinstance(current, str) and current not in seen:
+                seen.add(current)
+                local, separator, port = current.partition(marker)
+                if separator and local in children:
+                    child_inst, child_logic = children[local]
+                    if port in child_logic.outputs:
+                        return child_inst
+                if current in input_nodes:
+                    return input_nodes[current]
+                if current in getattr(logic, "state_regs", {}):
+                    state_node = scope_inst + marker + "@state:" + current
+                    graph["nodes"].add(state_node)
+                    graph["barriers"][state_node] = ["state_register"]
+                    return state_node
+                if current in getattr(logic, "feedback_vars", {}):
+                    state_node = scope_inst + marker + "@feedback:" + current
+                    graph["nodes"].add(state_node)
+                    graph["barriers"][state_node] = ["feedback"]
+                    return state_node
+                current = logic.wire_driven_by.get(current)
+            return None
+
+        # Record the update cone separately. A register's incoming edge must
+        # never make its previous-cycle value reachable in this cycle.
+        for state in getattr(logic, "state_regs", {}):
+            driver = source_for_wire(logic.wire_driven_by.get(state))
+            if driver:
+                graph["state_drivers"][scope_inst + marker + "@state:" + state] = driver
+
+        for local, (child_inst, child_logic) in children.items():
+            child_inputs = {
+                input_port: child_inst + marker + "@input:" + input_port
+                for input_port in child_logic.inputs
+            }
+            for input_port in child_logic.inputs:
+                target_wire = local + marker + input_port
+                source_wire = logic.wire_driven_by.get(target_wire)
+                input_node = child_inputs[input_port]
+                if source_wire is None:
+                    graph["unresolved"].append(
+                        {
+                            "instance": child_inst,
+                            "port": input_port,
+                            "reason": "unconnected_input",
+                        }
+                    )
+                    graph["input_connections"].append(
+                        {
+                            "instance": child_inst,
+                            "port": input_port,
+                            "node": input_node,
+                            "driver_wire": None,
+                            "source": None,
+                        }
+                    )
+                    continue
+                source = source_for_wire(source_wire)
+                if source is None:
+                    graph["unresolved"].append(
+                        {
+                            "instance": child_inst,
+                            "port": input_port,
+                            "reason": "driver_not_represented",
+                        }
+                    )
+                else:
+                    add_edge(source, input_node)
+                graph["input_connections"].append(
+                    {
+                        "instance": child_inst,
+                        "port": input_port,
+                        "node": input_node,
+                        "driver_wire": source_wire,
+                        "source": source,
+                    }
+                )
+
+            if child_inst in child_reasons:
+                continue
+            nested = getattr(child_logic, "submodule_instances", {})
+            if nested:
+                build_scope(
+                    child_inst,
+                    child_logic,
+                    child_inputs,
+                    child_inst,
+                    is_root=False,
+                )
+            else:
+                for child_input in child_inputs.values():
+                    add_edge(child_input, child_inst)
+
+        for output_port in logic.outputs:
+            source_wire = logic.wire_driven_by.get(output_port)
+            source = source_for_wire(source_wire) if source_wire is not None else None
+            if is_root:
+                output_node = scope_inst + marker + "@output:" + output_port
+                graph["nodes"].add(output_node)
+                if source is not None:
+                    add_edge(source, output_node)
+                else:
+                    graph["unresolved"].append(
+                        {
+                            "instance": scope_inst,
+                            "port": output_port,
+                            "reason": "output_driver_not_represented",
+                        }
+                    )
+            else:
+                port_node = scope_inst + marker + "@output:" + output_port
+                graph["nodes"].add(port_node)
+                if source is not None:
+                    add_edge(source, port_node)
+                    add_edge(port_node, output_node)
+                else:
+                    graph["unresolved"].append(
+                        {
+                            "instance": scope_inst,
+                            "port": output_port,
+                            "reason": "output_driver_not_represented",
+                        }
+                    )
+
+    root_logic = parser_state.LogicInstLookupTable[root_inst]
+    root_input = root_inst + marker + "@input"
+    root_inputs = {
+        input_port: root_inst + marker + "@input:" + input_port
+        for input_port in root_logic.inputs
+    }
+    graph["nodes"].add(root_input)
+    for input_node in root_inputs.values():
+        add_edge(root_input, input_node)
+    build_scope(root_inst, root_logic, root_inputs, None, is_root=True)
+    graph["edges"] = sorted(graph["edges"])
+    graph["nodes"] = sorted(graph["nodes"])
+    graph["input_connections"] = sorted(
+        graph["input_connections"],
+        key=lambda item: (
+            item.get("instance", ""),
+            item.get("port", ""),
+            item.get("source") or "",
+        ),
+    )
+    graph["unresolved"] = sorted(
+        graph["unresolved"],
+        key=lambda item: (
+            item.get("instance", ""),
+            item.get("port", ""),
+            item.get("reason", ""),
+        ),
+    )
+    return graph
+
+
+def TIMING_GRAPH_INTERVAL(
+    root_inst, start_owner, end_owner, parser_state, graph=None, timing_lookup=None
+):
+    """Return all graph nodes on any route between attributed endpoints."""
+    graph = graph or TIMING_DEPENDENCY_GRAPH(root_inst, parser_state, timing_lookup)
+    marker = LOGIC.SUBMODULE_MARKER
+
+    def endpoint_node(owner, is_start):
+        if owner in graph["nodes"]:
+            return owner
+        if owner == root_inst:
+            if is_start:
+                return root_inst + marker + "@input"
+            output_nodes = [
+                node
+                for node in graph["nodes"]
+                if node.startswith(root_inst + marker + "@output:")
+            ]
+            return output_nodes[0] if len(output_nodes) == 1 else None
+        prefix = root_inst + marker
+        if owner.startswith(prefix):
+            child_local = owner[len(prefix) :].split(marker, 1)[0]
+            child_inst = prefix + child_local
+            return child_inst if child_inst in graph["nodes"] else None
+        return None
+
+    start_node = endpoint_node(start_owner, True)
+    end_node = endpoint_node(end_owner, False)
+    if start_node is None or end_node is None:
+        return {
+            "status": "endpoint_not_represented",
+            "root_instance": root_inst,
+            "start_node": start_node,
+            "end_node": end_node,
+            "instances": [],
+            "path_nodes": [],
+            "reconvergent": False,
+            "barriers": {},
+            "unresolved_connections": [],
+        }
+
+    outgoing = {}
+    incoming = {}
+    for source, target in graph["edges"]:
+        outgoing.setdefault(source, set()).add(target)
+        incoming.setdefault(target, set()).add(source)
+
+    def closure(seed, adjacency):
+        found = {seed}
+        todo = [seed]
+        while todo:
+            node = todo.pop()
+            for neighbor in adjacency.get(node, ()):
+                if neighbor not in found:
+                    found.add(neighbor)
+                    todo.append(neighbor)
+        return found
+
+    forward = closure(start_node, outgoing)
+    backward = closure(end_node, incoming)
+    input_marker = marker + "@input:"
+    touched = {node.partition(input_marker)[0] for node in forward | backward}
+    # A wide design has thousands of barriers and unresolved inputs. Keep the
+    # ones that stopped this trace or could hide a route into its capture.
+    barriers = {
+        node: reasons for node, reasons in graph["barriers"].items() if node in touched
+    }
+    unresolved = [
+        row
+        for row in graph["unresolved"]
+        if row["instance"] in backward
+        or row["instance"] + input_marker + row.get("port", "") in backward
+    ]
+    route_exists = end_node in forward
+    on_route = forward & backward if route_exists else set()
+    interval = sorted(on_route - {start_node, end_node})
+    instances = sorted(
+        node for node in interval if node in parser_state.LogicInstLookupTable
+    )
+    reconvergent = any(
+        len(incoming.get(node, ())) > 1 for node in on_route - {start_node}
+    )
+    path_edges = sorted(
+        (source, target)
+        for source, target in graph["edges"]
+        if source in on_route and target in on_route
+    )
+    path_outgoing = {}
+    for source, target in path_edges:
+        path_outgoing.setdefault(source, []).append(target)
+    route_branches = [
+        {"node": node, "successors": sorted(successors)}
+        for node, successors in sorted(path_outgoing.items())
+        if len(successors) > 1
+    ]
+    path_inputs = []
+    for connection in graph.get("input_connections", ()):
+        if connection["instance"] not in on_route:
+            continue
+        source = connection.get("source")
+        # Only MUX alternatives need a stored-value trace. Computing every
+        # input's transitive fan-in makes long carry chains quadratic.
+        state_sources = []
+        logic = parser_state.LogicInstLookupTable.get(connection["instance"])
+        if (
+            source is not None
+            and source not in forward
+            and logic is not None
+            and logic.func_name.startswith(LOGIC.MUX_LOGIC_NAME)
+        ):
+            state_sources = sorted(
+                node
+                for node in closure(source, incoming)
+                if set(graph["barriers"].get(node, ())) & {"state_register", "feedback"}
+            )
+        path_inputs.append(
+            {
+                **connection,
+                "port_on_measured_route": connection["node"] in on_route,
+                "driver_reaches_start": source in forward,
+                "state_sources": state_sources,
+                "state_drivers": {
+                    node: graph["state_drivers"][node]
+                    for node in state_sources
+                    if node in graph.get("state_drivers", {})
+                },
+            }
+        )
+    status = "confirmed_interval" if route_exists else "no_confirmed_dataflow_route"
+    return {
+        "status": status,
+        "root_instance": root_inst,
+        "start_node": start_node,
+        "end_node": end_node,
+        "instances": instances,
+        "path_nodes": sorted(on_route),
+        "path_edges": path_edges,
+        "route_branches": route_branches,
+        "input_connections": path_inputs,
+        "reconvergent": reconvergent,
+        "barriers": barriers,
+        "unresolved_connections": unresolved,
+        "dependency_model": "recursive_hierarchy_all_inputs_may_affect_all_outputs",
+    }
+
+
+def TIMING_GRAPH_BYPASS_CANDIDATES(graph_interval, parser_state, base=None):
+    """Find muxes with a measured live input and a separately driven state input."""
+    if graph_interval.get("status") != "confirmed_interval":
+        return []
+    by_instance = {}
+    for connection in graph_interval.get("input_connections", ()):
+        by_instance.setdefault(connection["instance"], {})[connection["port"]] = (
+            connection
+        )
+    candidates = []
+    for instance, connections in sorted(by_instance.items()):
+        logic = parser_state.LogicInstLookupTable.get(instance)
+        if logic is None or not logic.func_name.startswith(LOGIC.MUX_LOGIC_NAME):
+            continue
+        inputs = list(getattr(logic, "inputs", ()) or ())
+        if len(inputs) != 3 or any(port not in connections for port in inputs):
+            continue
+        select_port, first_data_port, second_data_port = inputs
+        relevant = [connections[port] for port in inputs]
+        if any(connection.get("source") is None for connection in relevant):
+            continue
+        live_inputs = [
+            connections[port]
+            for port in (first_data_port, second_data_port)
+            if connections[port].get("driver_reaches_start")
+            and connections[port].get("port_on_measured_route")
+        ]
+        state_inputs = [
+            connections[port]
+            for port in (first_data_port, second_data_port)
+            if len(connections[port].get("state_sources", ())) == 1
+            and instance in connections[port]["state_drivers"].values()
+            and not connections[port].get("driver_reaches_start")
+        ]
+        if not live_inputs or not state_inputs:
+            continue
+        source_locations = SYN.TIMING_INSTANCE_SOURCE_LOCATIONS(
+            instance, parser_state, base
+        )
+        for live_input in live_inputs:
+            for state_input in state_inputs:
+                if live_input["port"] == state_input["port"]:
+                    continue
+                candidates.append(
+                    {
+                        "status": "possible_live_result_bypass",
+                        "mux_instance": instance,
+                        "selector": {
+                            "port": select_port,
+                            "driver_wire": connections[select_port]["driver_wire"],
+                            "source": connections[select_port]["source"],
+                        },
+                        "live_result": {
+                            "port": live_input["port"],
+                            "driver_wire": live_input["driver_wire"],
+                            "source": live_input["source"],
+                        },
+                        "state_derived_value": {
+                            "port": state_input["port"],
+                            "driver_wire": state_input["driver_wire"],
+                            "source": state_input["source"],
+                            "state_sources": state_input["state_sources"],
+                            "update_driver": instance,
+                        },
+                        "source": source_locations,
+                        "designer_review_required": True,
+                        "interpretation": (
+                            "The measured route reaches one MUX data input; the "
+                            "other data input has a separate path from an "
+                            "identified register updated by this MUX. Check "
+                            "request timing, state updates and handshake semantics."
+                        ),
+                    }
+                )
+    return candidates
+
+
+def _MEASURED_MUX_BYPASSES(root, graph, end_owner, evidence, parser_state, base):
+    """Trace only a measured segment between stateful children, never through them."""
+    visits = (evidence.get("contributions") or {}).get("functions") or ()
+    if not visits:
+        return []
+    marker = LOGIC.SUBMODULE_MARKER
+    barriers = graph["barriers"]
+
+    def enclosing_boundary(inst):
+        while inst and inst != root:
+            if inst in barriers:
+                # A stateful wrapper can launch or capture a segment. Do not
+                # infer an interval involving a clock crossing or opaque HDL.
+                return inst if barriers[inst] == ["state_registers"] else None
+            inst = inst.rpartition(marker)[0]
+        return None
+
+    sink = enclosing_boundary(end_owner)
+    if sink is None:
+        return []
+    ports = [row for row in graph["input_connections"] if row["instance"] == sink]
+    producer = None
+    candidates = {}
+    for visit in visits:
+        instance = visit["instance"]
+        boundary = enclosing_boundary(instance)
+        if boundary:
+            producer = boundary
+            continue
+        if (
+            not producer
+            or producer == sink
+            or not (visit.get("function") or "").startswith(LOGIC.MUX_LOGIC_NAME)
+            or instance not in graph["state_drivers"].values()
+        ):
+            continue
+        for port in ports:
+            interval = TIMING_GRAPH_INTERVAL(
+                root, producer, port["node"], parser_state, graph
+            )
+            if instance not in interval["instances"]:
+                continue
+            for candidate in TIMING_GRAPH_BYPASS_CANDIDATES(
+                interval, parser_state, base
+            ):
+                if candidate["mux_instance"] == instance:
+                    candidates[(instance, port["node"])] = {
+                        **candidate,
+                        "launch_boundary": producer,
+                        "capture_input": port["node"],
+                        "scope": "measured_segment",
+                    }
+    return list(candidates.values())
+
+
+def TIMING_GRAPH_CUTS_INTERVAL(graph_interval, placements, parser_state, graph=None):
+    """Whether selected instance-output placements separate every measured route."""
+    if graph_interval.get("status") != "confirmed_interval":
+        return False
+    root = graph_interval["root_instance"]
+    start = graph_interval["start_node"]
+    end = graph_interval["end_node"]
+    allowed_nodes = set(graph_interval.get("path_nodes", ()))
+    selected = set()
+    for placement in placements:
+        inst = placement.inst_path
+        if inst == root or inst == end or inst not in allowed_nodes:
+            continue
+        kind = getattr(placement, "kind", None)
+        if kind not in (
+            None,
+            PipelinePlacement.INSTANCE_OUTPUT,
+            "instance_output",
+        ):
+            continue
+        selected.add(inst)
+    if not selected:
+        return False
+    graph = graph or TIMING_DEPENDENCY_GRAPH(root, parser_state)
+    outgoing = {}
+    for source, target in graph["edges"]:
+        if source not in selected:
+            outgoing.setdefault(source, set()).add(target)
+    todo = [start]
+    visited = {start}
+    while todo:
+        node = todo.pop()
+        if node == end:
+            return False
+        for neighbor in outgoing.get(node, ()):
+            if neighbor not in visited:
+                visited.add(neighbor)
+                todo.append(neighbor)
+    return True
+
+
+def _TIMING_GRAPH_CANDIDATE_PLACEMENTS(
+    graph_interval, landscape, planner_placements, parser_state
+):
+    """Collect standalone legal output and one-boundary bit split options."""
+    path_nodes = set(graph_interval.get("path_nodes", ()))
+    endpoint_instances = {
+        graph_interval.get("start_node"),
+        graph_interval.get("end_node"),
+        graph_interval.get("root_instance"),
+    }
+    candidates = list(getattr(landscape, "candidates", ()) or ())
+    candidates.extend(planner_placements)
+    by_instance = {}
+    seen = set()
+    for candidate in candidates:
+        if isinstance(candidate, BitPlacementRequest):
+            if candidate.placement_group_id is not None:
+                continue
+            try:
+                physical = MATERIALIZE_BIT_PLACEMENT_REQUESTS([candidate], landscape)
+            except (TypeError, ValueError):
+                continue
+        elif isinstance(candidate, PipelinePlacement):
+            physical = [candidate]
+        else:
+            continue
+        for placement in physical:
+            if placement.candidate_id in seen:
+                continue
+            seen.add(placement.candidate_id)
+            if placement.kind not in (
+                PipelinePlacement.INSTANCE_OUTPUT,
+                PipelinePlacement.BIT_INTERNAL,
+            ):
+                continue
+            if placement.inst_path not in path_nodes:
+                continue
+            if placement.inst_path in endpoint_instances:
+                continue
+            if getattr(placement, "placement_group_id", None) is not None:
+                continue
+            if (
+                placement.kind == PipelinePlacement.BIT_INTERNAL
+                and placement.bit_split_count != 1
+            ):
+                continue
+            if (
+                AUTO_PIPELINE.ADDED_LATENCY_BLOCKER(placement.inst_path, parser_state)
+                is not None
+            ):
+                continue
+            by_instance.setdefault(placement.inst_path, []).append(placement)
+    return {
+        instance: sorted(options, key=_PLACEMENT_RANK_KEY)
+        for instance, options in sorted(by_instance.items())
+    }
+
+
+def _MINIMUM_CUT_SOURCE_SIDE(arcs, source, sink):
+    """Return the vertices on the source side of a minimum cut, or None.
+
+    `arcs` holds (tail, head, capacity, reverse capacity) rows, where a None
+    capacity can't be cut. None means that no finite cut separates the two.
+    """
+    residual = {source: [], sink: []}
+    for tail, head, capacity, reverse_capacity in arcs:
+        forward = residual.setdefault(tail, [])
+        backward = residual.setdefault(head, [])
+        forward.append([head, capacity, len(backward)])
+        backward.append([tail, reverse_capacity, len(forward) - 1])
+
+    while True:
+        parents = {source: None}
+        queue = collections.deque([source])
+        while queue and sink not in parents:
+            node = queue.popleft()
+            for edge_index, (target, capacity, _reverse) in enumerate(residual[node]):
+                if capacity != 0 and target not in parents:
+                    parents[target] = (node, edge_index)
+                    queue.append(target)
+        if sink not in parents:
+            return set(parents)
+        route = []
+        node = sink
+        while parents[node] is not None:
+            previous, edge_index = parents[node]
+            route.append(residual[previous][edge_index])
+            node = previous
+        finite = [edge[1] for edge in route if edge[1] is not None]
+        if not finite:
+            return None
+        amount = min(finite)
+        node = sink
+        for edge in route:
+            if edge[1] is not None:
+                edge[1] -= amount
+            reverse = residual[edge[0]][edge[2]]
+            if reverse[1] is not None:
+                reverse[1] += amount
+
+
+def TIMING_GRAPH_MINIMUM_CUTSET(graph_interval, candidate_instances):
+    """Return a minimum instance-output vertex cut over every represented route."""
+    if graph_interval.get("status") != "confirmed_interval" or not candidate_instances:
+        return None
+    start = graph_interval["start_node"]
+    end = graph_interval["end_node"]
+    path_nodes = set(graph_interval.get("path_nodes", ()))
+    candidates = set(candidate_instances) & path_nodes - {start, end}
+    if not candidates:
+        return None
+    arcs = [
+        (("in", node), ("out", node), 1 if node in candidates else None, 0)
+        for node in sorted(path_nodes)
+    ]
+    arcs.extend(
+        (("out", source), ("in", target), None, 0)
+        for source, target in graph_interval.get("path_edges", ())
+    )
+    reachable = _MINIMUM_CUT_SOURCE_SIDE(arcs, ("in", start), ("out", end))
+    if reachable is None:
+        return None
+    return (
+        sorted(
+            node
+            for node in candidates
+            if ("in", node) in reachable and ("out", node) not in reachable
+        )
+        or None
+    )
+
+
+def _SINGLE_CROSSING_CUT_ARCS(graph_interval, allowed):
+    """Reduce the interval to the cuts that every route crosses exactly once.
+
+    All the drivers of one node must be on the same side of such a cut, and so
+    must the input and the output of a node that can't take a register. Merging
+    those sides leaves one arc per node in `allowed`. Returns (arcs, side of the
+    start, side of the end, {node: its input and output sides}), or None when no
+    such cut exists.
+    """
+    parent = {}
+
+    def find(side):
+        parent.setdefault(side, side)
+        while parent[side] != side:
+            parent[side] = parent[parent[side]]
+            side = parent[side]
+        return side
+
+    for source, target in graph_interval.get("path_edges", ()):
+        parent[find(("out", source))] = find(("in", target))
+    for node in graph_interval.get("path_nodes", ()):
+        if node not in allowed:
+            parent[find(("in", node))] = find(("out", node))
+    first = find(("in", graph_interval["start_node"]))
+    last = find(("out", graph_interval["end_node"]))
+    sides = {
+        node: (find(("in", node)), find(("out", node))) for node in sorted(allowed)
+    }
+
+    # A register's output can only be on the start side when its input is too.
+    # No cut exists when that rule leads from the start back to the end.
+    inputs_of = {}
+    for before, after in sides.values():
+        inputs_of.setdefault(after, []).append(before)
+    todo = [first]
+    fixed = {first}
+    while todo:
+        for before in inputs_of.get(todo.pop(), ()):
+            if before not in fixed:
+                fixed.add(before)
+                todo.append(before)
+    if last in fixed:
+        return None
+    arcs = [
+        (before, after, 1, None) for before, after in sides.values() if before != after
+    ]
+    return arcs, first, last, sides
+
+
+def TIMING_GRAPH_ARRIVAL_ESTIMATE(graph_interval, parser_state, path_evidence=None):
+    """Propagate latest known combinational arrivals over every represented route.
+
+    Leaf component measurements price parallel branches independently. Ordered
+    steps from the measured path fill a leaf only when no component measurement
+    is available. A missing leaf cost makes the complete interval estimate
+    unavailable; known partial arrivals are still returned for diagnosis.
+    """
+    if graph_interval.get("status") != "confirmed_interval":
+        return {"status": "unavailable", "reason": "interval_not_confirmed"}
+
+    nodes = set(graph_interval.get("path_nodes", ()))
+    start = graph_interval.get("start_node")
+    end = graph_interval.get("end_node")
+    if start is None or end is None or start not in nodes or end not in nodes:
+        return {"status": "unavailable", "reason": "interval_endpoints_missing"}
+
+    outgoing = {node: set() for node in nodes}
+    incoming = {node: set() for node in nodes}
+    for source, target in graph_interval.get("path_edges", ()):
+        if source in nodes and target in nodes:
+            outgoing[source].add(target)
+            incoming[target].add(source)
+
+    indegree = {node: len(incoming[node]) for node in nodes}
+    ready = [node for node, count in indegree.items() if count == 0]
+    heapq.heapify(ready)
+    topological = []
+    while ready:
+        node = heapq.heappop(ready)
+        topological.append(node)
+        for successor in outgoing[node]:
+            indegree[successor] -= 1
+            if indegree[successor] == 0:
+                heapq.heappush(ready, successor)
+    if len(topological) != len(nodes):
+        return {"status": "unavailable", "reason": "dependency_cycle"}
+
+    measured_steps = {}
+    if isinstance(path_evidence, dict):
+        steps = path_evidence.get("steps")
+        attribution = path_evidence.get("attribution") or {}
+        attribution_steps = attribution.get("steps") or ()
+        contributions = path_evidence.get("contributions") or {}
+        components = path_evidence.get("components") or {}
+        other_delay = contributions.get("other_delay_ns")
+        routing_delay = components.get("routing_ns")
+        routing_steps = contributions.get("routing_steps_ns")
+        ordered_step_total = contributions.get("ordered_step_total_ns")
+        owners_by_index = {}
+        if isinstance(steps, list):
+            for row in attribution_steps:
+                index = row.get("index")
+                matches = row.get("match", {}).get("matches", ())
+                owners = {
+                    match.get("instance")
+                    for match in matches
+                    if isinstance(match.get("instance"), str)
+                }
+                if not isinstance(index, int) or index < 0 or index >= len(steps):
+                    continue
+                owners_by_index.setdefault(index, set()).update(owners)
+
+            candidate_steps = {}
+            complete_attribution = True
+            for index, step in enumerate(steps):
+                kind, delay = SYN.TIMING_STEP(step)
+                if kind != "logic" or delay is None:
+                    continue
+                owners = owners_by_index.get(index, set())
+                if len(owners) != 1 or delay < 0.0:
+                    complete_attribution = False
+                    continue
+                owner = next(iter(owners))
+                candidate_steps[owner] = candidate_steps.get(owner, 0.0) + float(delay)
+
+            routing_known = routing_delay is not None or routing_steps is not None
+            routing_is_zero = not any(
+                isinstance(value, (int, float)) and abs(value) > 1e-6
+                for value in (routing_delay, routing_steps)
+            )
+            if (
+                contributions.get("status") == "available"
+                and isinstance(other_delay, (int, float))
+                and abs(other_delay) <= 1e-6
+                and routing_known
+                and routing_is_zero
+                and isinstance(ordered_step_total, (int, float))
+                and contributions.get("accounting_status")
+                != "attributed_steps_exceed_reported_logic_component"
+                and complete_attribution
+                and abs(sum(candidate_steps.values()) - ordered_step_total) <= 1e-6
+            ):
+                measured_steps = candidate_steps
+
+    node_costs = {}
+    cost_sources = {}
+    unpriced = []
+    for node in sorted(nodes - {start, end}):
+        logic = parser_state.LogicInstLookupTable.get(node)
+        if logic is None:
+            node_costs[node] = 0.0
+            cost_sources[node] = "graph_wiring"
+            continue
+        if getattr(logic, "submodule_instances", None):
+            node_costs[node] = 0.0
+            cost_sources[node] = "expanded_function_boundary"
+            continue
+        components = getattr(logic, "delay_components", None)
+        component_delay = (
+            components.get("combinational_delay_ns")
+            if isinstance(components, dict)
+            else None
+        )
+        if isinstance(component_delay, (int, float)) and component_delay >= 0.0:
+            node_costs[node] = float(component_delay)
+            cost_sources[node] = "isolated_combinational_component"
+        elif node in measured_steps:
+            node_costs[node] = measured_steps[node]
+            cost_sources[node] = "ordered_measured_path_steps"
+        elif getattr(logic, "delay", None) == 0:
+            node_costs[node] = 0.0
+            cost_sources[node] = "measured_zero_delay"
+        else:
+            unpriced.append(node)
+
+    # The measured path can supply an exact leaf cost when the leaf has no
+    # isolated component report. Keep routing and endpoint overhead out of it.
+    for node in sorted(measured_steps):
+        if node in node_costs or node in (start, end):
+            continue
+        logic = parser_state.LogicInstLookupTable.get(node)
+        if logic is not None and not getattr(logic, "submodule_instances", None):
+            node_costs[node] = measured_steps[node]
+            cost_sources[node] = "ordered_measured_path_steps"
+            if node in unpriced:
+                unpriced.remove(node)
+
+    for node in (start, end):
+        if node in measured_steps:
+            node_costs[node] = measured_steps[node]
+            cost_sources[node] = "ordered_measured_path_steps"
+        elif node in parser_state.LogicInstLookupTable:
+            unpriced.append(node)
+    unpriced = sorted(set(unpriced))
+
+    arrivals = {start: node_costs.get(start, 0.0)}
+    predecessors = {}
+    for node in topological:
+        if node == start:
+            continue
+        parent_arrivals = [
+            (arrivals[parent], parent)
+            for parent in incoming[node]
+            if parent in arrivals
+        ]
+        if not parent_arrivals or node in unpriced:
+            continue
+        arrival, parent = max(parent_arrivals, key=lambda item: (item[0], item[1]))
+        arrivals[node] = arrival + node_costs.get(node, 0.0)
+        predecessors[node] = parent
+
+    missing_on_route = sorted(node for node in unpriced if node in nodes)
+    if end not in arrivals:
+        return {
+            "status": "unavailable",
+            "reason": "arrival_unresolved",
+            "known_latest_arrivals_ns": arrivals,
+            "unpriced_instances": missing_on_route,
+            "cost_sources": cost_sources,
+        }
+    route = [end]
+    while route[-1] != start:
+        parent = predecessors.get(route[-1])
+        if parent is None:
+            route = []
+            break
+        route.append(parent)
+    route.reverse()
+    return {
+        "status": "unavailable" if missing_on_route else "available",
+        "reason": "unpriced_parallel_route" if missing_on_route else None,
+        "total_combinational_delay_ns": arrivals[end],
+        "latest_arrivals_ns": arrivals,
+        "critical_route": route,
+        "node_delays_ns": node_costs,
+        "cost_sources": cost_sources,
+        "unpriced_instances": missing_on_route,
+        "dependency_model": "latest_arrival_over_all_represented_routes",
+    }
+
+
+def TIMING_GRAPH_BEST_SINGLE_STAGE_CUTSET(
+    graph_interval, candidate_instances, arrival_estimate, stage_overhead_ns=0.0
+):
+    """Find the best one-cycle output cut surface in a priced interval.
+
+    Every route crosses exactly one proposed boundary. Among those surfaces it
+    minimizes the worst stage delay, then the number of registered instance
+    outputs. A cut's worst stage is the largest of its nodes' own scores, so
+    a binary search finds the lowest score limit that still allows a cut, and
+    one minimum cut below that limit gives the fewest registers.
+    """
+    if arrival_estimate.get("status") != "available":
+        return None
+    if graph_interval.get("status") != "confirmed_interval":
+        return None
+    start = graph_interval["start_node"]
+    end = graph_interval["end_node"]
+    nodes = set(graph_interval.get("path_nodes", ()))
+    candidates = set(candidate_instances) & nodes - {start, end}
+    if not candidates:
+        return None
+    overhead = float(stage_overhead_ns)
+    arrivals = arrival_estimate["latest_arrivals_ns"]
+    outgoing = {node: set() for node in nodes}
+    for source, target in graph_interval.get("path_edges", ()):
+        if source in nodes and target in nodes:
+            outgoing[source].add(target)
+
+    # Longest suffix delay starts after a node's output, matching the physical
+    # semantics of an instance-output register placed at that node.
+    suffix = {end: 0.0}
+    reverse_topological = list(reversed(list(arrivals)))
+    for node in reverse_topological:
+        if node == end:
+            continue
+        choices = [
+            arrival_estimate["node_delays_ns"].get(successor, 0.0) + suffix[successor]
+            for successor in outgoing[node]
+            if successor in suffix
+        ]
+        if choices:
+            suffix[node] = max(choices)
+    if any(node not in suffix for node in candidates):
+        return None
+
+    scores = {
+        node: max(arrivals[node], suffix[node]) + overhead
+        for node in candidates
+        if node in arrivals
+    }
+    candidates &= set(scores)
+    if not candidates:
+        return None
+
+    def cut_arcs(limit):
+        return _SINGLE_CROSSING_CUT_ARCS(
+            graph_interval, {node for node in candidates if scores[node] <= limit}
+        )
+
+    limits = sorted(set(scores.values()))
+    if cut_arcs(limits[-1]) is None:
+        return None
+    low, high = 0, len(limits) - 1
+    while low < high:
+        middle = (low + high) // 2
+        if cut_arcs(limits[middle]) is None:
+            low = middle + 1
+        else:
+            high = middle
+    arcs, first, last, sides = cut_arcs(limits[low])
+    reachable = _MINIMUM_CUT_SOURCE_SIDE(arcs, first, last)
+    best_cutset = sorted(
+        node
+        for node, (before, after) in sides.items()
+        if before in reachable and after not in reachable
+    )
+    stage_delays = [
+        max(arrivals[node] for node in best_cutset) + overhead,
+        max(suffix[node] for node in best_cutset) + overhead,
+    ]
+    return {
+        "status": "available",
+        "cut_instances": best_cutset,
+        "added_cycles": 1,
+        "stage_delays_ns": stage_delays,
+        "worst_stage_ns": max(stage_delays, default=0.0),
+        "registered_output_count": len(best_cutset),
+        "alignment_required": False,
+        "ranking": "fewest_added_cycles_then_lowest_worst_stage",
+    }
+
+
+def TIMING_GRAPH_PLACEMENT_STAGE_ESTIMATE(
+    graph_interval, placement_instances, arrival_estimate, stage_overhead_ns=0.0
+):
+    """Evaluate a complete output-placement set over all represented routes."""
+    if arrival_estimate.get("status") != "available":
+        return {
+            "status": "unavailable",
+            "reason": arrival_estimate.get("reason", "arrival_cost_unknown"),
+        }
+    if graph_interval.get("status") != "confirmed_interval":
+        return {"status": "unavailable", "reason": "interval_not_confirmed"}
+    start = graph_interval["start_node"]
+    end = graph_interval["end_node"]
+    nodes = set(graph_interval.get("path_nodes", ()))
+    selected = set(placement_instances) & nodes - {start, end}
+    if not selected:
+        return {"status": "unavailable", "reason": "no_output_placements"}
+
+    outgoing = {node: set() for node in nodes}
+    incoming = {node: set() for node in nodes}
+    for source, target in graph_interval.get("path_edges", ()):
+        if source in nodes and target in nodes:
+            outgoing[source].add(target)
+            incoming[target].add(source)
+    reachable = {start}
+    todo = [start]
+    while todo:
+        node = todo.pop()
+        if node in selected:
+            continue
+        for successor in outgoing[node]:
+            if successor not in reachable:
+                reachable.add(successor)
+                todo.append(successor)
+    if end in reachable:
+        return {"status": "unavailable", "reason": "placements_leave_a_route_uncut"}
+
+    latest = arrival_estimate["latest_arrivals_ns"]
+    node_delays = arrival_estimate["node_delays_ns"]
+    cost_sources = arrival_estimate["cost_sources"]
+    topological = list(latest)
+    stage_states = {start: {0: (node_delays.get(start, 0.0), False)}}
+    completed = {}
+    alignment_required = False
+    overhead = float(stage_overhead_ns)
+
+    for node in topological:
+        if node == start:
+            continue
+        merged = {}
+        parent_stage_sets = []
+        for parent in incoming[node]:
+            parent_states = stage_states.get(parent, {})
+            if parent_states:
+                parent_stage_sets.append(set(parent_states))
+            for stage, (arrival, has_work) in parent_states.items():
+                candidate = (arrival + node_delays.get(node, 0.0), has_work)
+                previous = merged.get(stage)
+                if previous is None:
+                    merged[stage] = candidate
+                else:
+                    merged[stage] = (
+                        max(previous[0], candidate[0]),
+                        previous[1] or candidate[1],
+                    )
+        if not merged:
+            continue
+        if len(set().union(*parent_stage_sets)) > 1:
+            alignment_required = True
+        has_node_work = cost_sources.get(node) not in (
+            None,
+            "graph_wiring",
+            "expanded_function_boundary",
+        )
+        merged = {
+            stage: (arrival, has_work or has_node_work)
+            for stage, (arrival, has_work) in merged.items()
+        }
+        if node in selected:
+            if len(merged) > 1:
+                alignment_required = True
+            next_states = {}
+            for stage, (arrival, has_work) in merged.items():
+                if has_work:
+                    completed[stage] = max(
+                        completed.get(stage, 0.0), arrival + overhead
+                    )
+                next_stage = stage + 1
+                previous = next_states.get(next_stage)
+                if previous is None or previous[0] < 0.0:
+                    next_states[next_stage] = (0.0, False)
+            stage_states[node] = next_states
+        else:
+            stage_states[node] = merged
+
+    final_states = stage_states.get(end, {})
+    if not final_states:
+        return {"status": "unavailable", "reason": "placement_route_unresolved"}
+    if len(final_states) > 1:
+        alignment_required = True
+    for stage, (arrival, has_work) in final_states.items():
+        if has_work:
+            completed[stage] = max(completed.get(stage, 0.0), arrival + overhead)
+    stage_delays = [completed[stage] for stage in sorted(completed)]
+    return {
+        "status": "available",
+        "added_cycles": max(final_states),
+        "stage_delays_ns": stage_delays,
+        "worst_stage_ns": max(stage_delays, default=0.0),
+        "cut_instances": sorted(selected),
+        "alignment_required": alignment_required,
+        "ranking": "latest_arrivals_over_all_represented_routes",
+    }
+
+
+def TIMING_GRAPH_RANK_PLACEMENT_SETS(
+    graph_interval,
+    placement_sets,
+    arrival_estimate,
+    stage_overhead_ns=0.0,
+    target_period_ns=None,
+):
+    """Rank target-meeting output cuts before costlier or slower alternatives."""
+    ranked = []
+    seen = set()
+    for candidate in placement_sets:
+        instances = tuple(sorted(set(candidate.get("instances", ()))))
+        if not instances or instances in seen:
+            continue
+        seen.add(instances)
+        estimate = TIMING_GRAPH_PLACEMENT_STAGE_ESTIMATE(
+            graph_interval, instances, arrival_estimate, stage_overhead_ns
+        )
+        if estimate.get("status") != "available":
+            continue
+        estimate["target_period_ns"] = target_period_ns
+        estimate["meets_target"] = (
+            None
+            if not isinstance(target_period_ns, (int, float))
+            else not estimate["alignment_required"]
+            and estimate["worst_stage_ns"] <= target_period_ns
+        )
+        ranked.append(
+            {
+                **estimate,
+                "candidate_kind": candidate.get("kind", "output_cutset"),
+                "cut_instances": list(instances),
+            }
+        )
+    ranked.sort(
+        key=lambda estimate: (
+            0 if estimate["meets_target"] is not False else 1,
+            estimate["added_cycles"],
+            estimate["worst_stage_ns"],
+            len(estimate["cut_instances"]),
+            estimate["cut_instances"],
+        )
+    )
+    return ranked
+
+
+def MEASURED_PATH_STAGE_DELAYS_NS(path_evidence, placements, landscape):
+    """Price ordered measured path increments across known instance outputs."""
+
+    def unavailable(reason):
+        return {
+            "status": "unavailable",
+            "reason": reason,
+            "scope": "measured_path_only",
+            "stage_delays_ns": None,
+        }
+
+    steps = path_evidence.get("steps")
+    if not isinstance(steps, list) or not steps:
+        return unavailable("ordered_steps_unavailable")
+    contributions = path_evidence.get("contributions") or {}
+    if contributions.get("status") != "available":
+        return unavailable("path_contributions_unavailable")
+    other_delay = contributions.get("other_delay_ns")
+    if not isinstance(other_delay, (int, float)) or abs(other_delay) > 1e-6:
+        return unavailable("unattributed_path_delay")
+    components = path_evidence.get("components") or {}
+    routing_delay = components.get("routing_ns")
+    routing_steps = contributions.get("routing_steps_ns")
+    if routing_delay is None and routing_steps is None:
+        return unavailable("routing_delay_unknown")
+    if any(
+        isinstance(value, (int, float)) and abs(value) > 1e-6
+        for value in (routing_delay, routing_steps)
+    ):
+        return unavailable("routing_delay_not_assigned_to_stages")
+    if not getattr(landscape, "uses_combinational_stage_budget", False):
+        return unavailable("launch_setup_overhead_unknown")
+    overhead_ns = getattr(landscape, "stage_overhead_ns", None)
+    if not isinstance(overhead_ns, (int, float)) or overhead_ns < 0.0:
+        return unavailable("launch_setup_overhead_unknown")
+
+    attribution = path_evidence.get("attribution") or {}
+    attributed_owners = {}
+    for row in attribution.get("steps", ()):
+        index = row.get("index")
+        matches = row.get("match", {}).get("matches", ())
+        owners = attributed_owners.setdefault(index, set())
+        owners.update(
+            match["instance"]
+            for match in matches
+            if isinstance(match.get("instance"), str)
+        )
+
+    ordered = []
+    for index, item in enumerate(steps):
+        kind, delay = SYN.TIMING_STEP(item)
+        if delay is None:
+            continue
+        if kind == "routing" and abs(delay) > 1e-6:
+            return unavailable("routing_delay_not_assigned_to_stages")
+        if kind != "logic":
+            continue
+        owners = attributed_owners.get(index, set())
+        if len(owners) != 1:
+            return unavailable("ordered_step_instance_attribution_ambiguous")
+        ordered.append((index, float(delay), next(iter(owners))))
+    if not ordered:
+        return unavailable("no_attributed_logic_steps")
+    step_total = sum(delay for _index, delay, _owner in ordered)
+    reported_step_total = contributions.get("ordered_step_total_ns")
+    if not isinstance(reported_step_total, (int, float)) or not math.isclose(
+        step_total, reported_step_total, rel_tol=0.0, abs_tol=1e-6
+    ):
+        return unavailable("ordered_step_accounting_mismatch")
+
+    marker = LOGIC.SUBMODULE_MARKER
+    boundary_indices = {}
+    for placement in placements:
+        if placement.kind != PipelinePlacement.INSTANCE_OUTPUT:
+            return unavailable("internal_split_bit_alignment_unknown")
+        instance = placement.inst_path
+        matching_indices = [
+            index
+            for index, _delay, owner in ordered
+            if owner == instance or owner.startswith(instance + marker)
+        ]
+        if not matching_indices:
+            return unavailable("placement_not_present_in_measured_steps")
+        boundary_index = max(matching_indices)
+        if boundary_index in boundary_indices:
+            return unavailable("nested_placements_share_unresolved_step")
+        boundary_indices[boundary_index] = instance
+
+    stage_delays = []
+    current_ns = 0.0
+    for index, delay, _owner in ordered:
+        current_ns += delay
+        if index in boundary_indices:
+            stage_delays.append(current_ns + overhead_ns)
+            current_ns = 0.0
+    if current_ns > 0.0:
+        stage_delays.append(current_ns + overhead_ns)
+    return {
+        "status": "available",
+        "scope": "measured_path_only",
+        "stage_delays_ns": stage_delays,
+        "cut_instances": [
+            boundary_indices[index] for index in sorted(boundary_indices)
+        ],
+        "ordered_step_total_ns": step_total,
+        "contribution_accounting": contributions.get("accounting_status"),
+    }
+
+
+def _TIMING_GRAPH_AUTO_PIPELINE_ROOTS(graph_interval, parser_state):
+    """Find tagged AUTO_PIPELINE children on a confirmed graph interval."""
+    marker = LOGIC.SUBMODULE_MARKER
+    table = getattr(parser_state, "LogicInstLookupTable", {})
+    roots = set()
+    for instance in graph_interval.get("instances", ()):
+        if marker not in instance:
+            continue
+        parent, local = instance.rsplit(marker, 1)
+        parent_logic = table.get(parent)
+        if local in getattr(parent_logic, "sub_inst_to_auto_pipeline_latency", {}):
+            roots.add(instance)
+    return sorted(roots, key=lambda item: (item.count(marker), item))
+
+
+def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
+    """Return read-only cut advice for failing, same-clock setup paths.
+
+    This runs after synthesis through SYN's public callback. It reuses the
+    existing legal slice landscape and placement planner and never edits live
+    timing parameters or sweep state.
+    """
+    parser_state = run_context.get("_parser_state")
+    lookup = run_context.get("_timing_lookup")
+    if parser_state is None or lookup is None:
+        return None
+    # SYN passes the raw paths in precisely the order used for the JSON rows.
+    if run_context.get("measured_instance") is not None:
+        return {}
+    advice_by_index = {}
+    params = run_context.get("_multimain_params")
+    mcp_groups = None
+    graph_by_root = {}
+    intervals = {}
+    landscapes = {}
+
+    def graph_interval_for(root, start, end):
+        key = root, start, end
+        if key not in intervals:
+            if root not in graph_by_root:
+                graph_by_root[root] = TIMING_DEPENDENCY_GRAPH(
+                    root, parser_state, lookup
+                )
+            intervals[key] = TIMING_GRAPH_INTERVAL(
+                root, start, end, parser_state, graph=graph_by_root[root]
+            )
+        return graph_by_root[root], intervals[key]
+
+    def landscape_for(root):
+        if root not in landscapes:
+            try:
+                landscapes[root] = BUILD_SLICE_LANDSCAPE(root, parser_state, lookup, {})
+            except (AttributeError, KeyError, TypeError, ValueError, RuntimeError):
+                landscapes[root] = None
+        return landscapes[root]
+
+    for index, (path, evidence) in enumerate(zip(paths, serialized_paths, strict=True)):
+        timing = evidence.get("timing", {})
+        check = timing.get("check")
+        if check not in (None, "setup") or timing.get("cycles") not in (None, 1):
+            continue
+        domain = SYN.TIMING_CLOCK_TARGET(
+            run_context, evidence.get("clock"), getattr(path, "tool_clock_name", None)
+        )
+        target_mhz = domain.get("target_mhz") if domain else None
+        if target_mhz is None or target_mhz <= 0:
+            continue
+        target_period_ns = 1000.0 / target_mhz
+        slack = timing.get("slack_ns")
+        delay = timing.get("delay_ns")
+        if (slack is not None and slack >= 0) or (
+            slack is None and (delay is None or delay <= target_period_ns)
+        ):
+            continue
+        if getattr(path, "clock_relationship", None) not in (
+            None,
+            "same_clock",
+            "same",
+        ):
+            continue
+
+        # A one-cycle seed may still be a tagged multi-cycle path. Respect
+        # the same endpoint pins and exception membership as the sweep.
+        if getattr(params, "auto_multi_cycle_ncycles", None):
+            if mcp_groups is None:
+                mcp_groups = AUTO_MULTI_CYCLE.COLLECT_AUTO_MULTI_CYCLE_GROUPS(
+                    parser_state
+                )
+            if (
+                AUTO_MULTI_CYCLE.AUTO_MULTI_CYCLE_GROUP_FOR_PATH_REPORT(
+                    path, mcp_groups, parser_state, params
+                )
+                is not None
+            ):
+                continue
+        start = getattr(path, "start_cell_name", None) or getattr(
+            path, "start_reg_name", None
+        )
+        end = getattr(path, "end_cell_name", None) or getattr(
+            path, "end_reg_name", None
+        )
+        start_aliases = list(getattr(path, "start_aliases", ()) or ())
+        end_aliases = list(getattr(path, "end_aliases", ()) or ())
+
+        class _PathEndpoints:
+            start_reg_name = start
+            end_reg_name = end
+            netlist_resources = tuple(start_aliases + end_aliases)
+
+        try:
+            by_main = SYN.PATH_CELLS_BY_MAIN(
+                _PathEndpoints(), parser_state, lookup, diagnostic=True
+            )
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+
+        def endpoint_owner(main, row, endpoint_names):
+            state_nodes = {
+                main
+                + LOGIC.SUBMODULE_MARKER
+                + "@"
+                + ("state" if state["kind"] == "state_register" else state["kind"])
+                + ":"
+                + state["wire"]
+                for state in row.get("state_aliases", ())
+                if state["name"] in endpoint_names
+            }
+            if len(state_nodes) == 1:
+                return next(iter(state_nodes))
+            if state_nodes:
+                return None
+            owners = {
+                owner
+                for name, owner in row["cells"]
+                if name in endpoint_names and owner is not None
+            }
+            if not owners:
+                return None
+            deepest = [
+                owner
+                for owner in owners
+                if not any(
+                    other != owner and other.startswith(owner + LOGIC.SUBMODULE_MARKER)
+                    for other in owners
+                )
+            ]
+            return deepest[0] if len(deepest) == 1 else None
+
+        start_names = {start, *start_aliases}
+        end_names = {end, *end_aliases}
+        owner_pairs = []
+        for main, row in sorted(by_main.items()):
+            start_owner = endpoint_owner(main, row, start_names)
+            end_owner = endpoint_owner(main, row, end_names)
+            if start_owner is not None and end_owner is not None:
+                owner_pairs.append((main, start_owner, end_owner))
+        if len(owner_pairs) != 1:
+            continue
+
+        marker = LOGIC.SUBMODULE_MARKER
+        main, start_owner, end_owner = owner_pairs[0]
+        common = []
+        for left, right in zip(start_owner.split(marker), end_owner.split(marker)):
+            if left != right:
+                break
+            common.append(left)
+        root = marker.join(common)
+        if root not in parser_state.LogicInstLookupTable:
+            root = main
+        graph, graph_interval = graph_interval_for(root, start_owner, end_owner)
+        if graph_interval["status"] != "confirmed_interval":
+            bypasses = _MEASURED_MUX_BYPASSES(
+                root,
+                graph,
+                end_owner,
+                evidence,
+                parser_state,
+                run_context.get("invocation_directory"),
+            )
+            advice_by_index[index] = {
+                "status": "graph_interval_unresolved",
+                "root_instance": root,
+                "target_period_ns": target_period_ns,
+                "graph_interval": graph_interval,
+                "bypass_analysis": "graph_supported_candidate"
+                if bypasses
+                else "not_established",
+                "bypass_candidates": bypasses,
+            }
+            continue
+        path_root = root
+        measured_path_graph = graph
+        measured_path_graph_interval = graph_interval
+        analysis_scope = "measured_interval"
+        bypass_candidates = TIMING_GRAPH_BYPASS_CANDIDATES(
+            graph_interval, parser_state, run_context.get("invocation_directory")
+        )
+
+        def connected_inputs_for(instance):
+            return [
+                connection
+                for connection in graph_interval.get("input_connections", ())
+                if connection.get("instance") == instance
+            ]
+
+        landscape = landscape_for(root)
+        if landscape is None:
+            regional_landscapes = []
+            for region in _TIMING_GRAPH_AUTO_PIPELINE_ROOTS(
+                measured_path_graph_interval, parser_state
+            ):
+                region_landscape = landscape_for(region)
+                if region_landscape is None:
+                    continue
+                region_graph, region_interval = graph_interval_for(
+                    region, region, region
+                )
+                if region_interval.get("status") == "confirmed_interval":
+                    regional_landscapes.append(
+                        (region, region_graph, region_interval, region_landscape)
+                    )
+            selected_region = None
+            if len(regional_landscapes) == 1:
+                selected_region = regional_landscapes[0]
+            elif len(regional_landscapes) > 1:
+                outermost = regional_landscapes[0][0]
+                if all(
+                    region == outermost
+                    or region.startswith(outermost + LOGIC.SUBMODULE_MARKER)
+                    for region, _graph, _interval, _landscape in regional_landscapes
+                ):
+                    selected_region = regional_landscapes[0]
+            if selected_region is not None:
+                root, graph, graph_interval, landscape = selected_region
+                analysis_scope = "automatic_pipeline_region"
+                bypass_candidates = TIMING_GRAPH_BYPASS_CANDIDATES(
+                    graph_interval,
+                    parser_state,
+                    run_context.get("invocation_directory"),
+                )
+            else:
+                advice_by_index[index] = {
+                    "status": (
+                        "multiple_auto_pipeline_regions"
+                        if regional_landscapes
+                        else "no_legal_slice_landscape"
+                    ),
+                    "path_root_instance": path_root,
+                    "target_period_ns": target_period_ns,
+                    "graph_interval": measured_path_graph_interval,
+                    "candidate_region_instances": [
+                        region
+                        for region, _graph, _interval, _landscape in regional_landscapes
+                    ],
+                    "bypass_analysis": (
+                        "graph_supported_candidate"
+                        if bypass_candidates
+                        else "not_established"
+                    ),
+                    "bypass_candidates": bypass_candidates,
+                }
+                continue
+        budget_units = landscape.budget_units_for_period(target_period_ns)
+        try:
+            cuts, placements = PLAN_PIPELINE_PLACEMENTS(landscape, budget_units)
+            stage_delays_ns = PREDICTED_STAGE_DELAYS_NS(cuts, landscape)
+            predicted_ns = max(stage_delays_ns, default=0.0)
+        except (KeyError, TypeError, ValueError, RuntimeError) as error:
+            advice_by_index[index] = {
+                "status": "planner_unavailable",
+                "reason": error.__class__.__name__,
+                "root_instance": root,
+                "path_root_instance": path_root,
+                "analysis_scope": analysis_scope,
+                "target_period_ns": target_period_ns,
+                "graph_interval": graph_interval,
+                "measured_path_graph_interval": measured_path_graph_interval,
+                "bypass_analysis": (
+                    "graph_supported_candidate"
+                    if bypass_candidates
+                    else "not_established"
+                ),
+                "bypass_candidates": bypass_candidates,
+            }
+            continue
+        relevant_instances = set(graph_interval["instances"])
+        relevant_instances.add(graph_interval["start_node"])
+        graph_placements = []
+        for placement in placements:
+            placement_inst = placement.inst_path
+            blocker = AUTO_PIPELINE.ADDED_LATENCY_BLOCKER(placement_inst, parser_state)
+            if placement_inst in relevant_instances and blocker is None:
+                graph_placements.append(placement)
+        if not TIMING_GRAPH_CUTS_INTERVAL(
+            graph_interval, graph_placements, parser_state, graph=graph
+        ):
+            candidate_options = _TIMING_GRAPH_CANDIDATE_PLACEMENTS(
+                graph_interval, landscape, placements, parser_state
+            )
+            output_options = {
+                instance: [
+                    placement
+                    for placement in options
+                    if placement.kind == PipelinePlacement.INSTANCE_OUTPUT
+                ]
+                for instance, options in candidate_options.items()
+            }
+            output_options = {
+                instance: options
+                for instance, options in output_options.items()
+                if options
+            }
+            minimum_cutset = TIMING_GRAPH_MINIMUM_CUTSET(graph_interval, output_options)
+            graph_arrivals = TIMING_GRAPH_ARRIVAL_ESTIMATE(
+                graph_interval, parser_state, evidence
+            )
+            ranked_cutset = TIMING_GRAPH_BEST_SINGLE_STAGE_CUTSET(
+                graph_interval,
+                output_options,
+                graph_arrivals,
+                getattr(landscape, "stage_overhead_ns", 0.0),
+            )
+            graph_candidate_sets = []
+            if ranked_cutset is not None:
+                graph_candidate_sets.append(
+                    {
+                        "kind": "best_single_stage_cutset",
+                        "instances": ranked_cutset["cut_instances"],
+                    }
+                )
+            if minimum_cutset:
+                graph_candidate_sets.append(
+                    {"kind": "minimum_boundary_cutset", "instances": minimum_cutset}
+                )
+            graph_candidate_ranking = TIMING_GRAPH_RANK_PLACEMENT_SETS(
+                graph_interval,
+                graph_candidate_sets,
+                graph_arrivals,
+                getattr(landscape, "stage_overhead_ns", 0.0),
+                target_period_ns,
+            )
+            graph_cutset_stage_estimate = (
+                graph_candidate_ranking[0]
+                if graph_candidate_ranking
+                else {"status": "unavailable", "reason": "no_priced_cutset"}
+            )
+            if graph_candidate_ranking:
+                minimum_cutset = graph_candidate_ranking[0]["cut_instances"]
+            internal_options = {
+                instance: [
+                    placement
+                    for placement in options
+                    if placement.kind == PipelinePlacement.BIT_INTERNAL
+                ]
+                for instance, options in candidate_options.items()
+                if any(
+                    placement.kind == PipelinePlacement.BIT_INTERNAL
+                    for placement in options
+                )
+            }
+            if minimum_cutset:
+                chosen_output_placements = [
+                    output_options[instance][0] for instance in minimum_cutset
+                ]
+                measured_cut_estimate = MEASURED_PATH_STAGE_DELAYS_NS(
+                    evidence, chosen_output_placements, landscape
+                )
+                estimate_available = measured_cut_estimate["status"] == "available"
+                graph_estimate_available = (
+                    graph_cutset_stage_estimate["status"] == "available"
+                )
+                graph_meets_target = None
+                if (
+                    graph_estimate_available
+                    and not graph_cutset_stage_estimate["alignment_required"]
+                ):
+                    graph_meets_target = (
+                        graph_cutset_stage_estimate["worst_stage_ns"]
+                        <= target_period_ns
+                    )
+                elif not graph_estimate_available and estimate_available:
+                    graph_meets_target = (
+                        max(measured_cut_estimate["stage_delays_ns"], default=0.0)
+                        <= target_period_ns
+                    )
+                remaining_bottleneck = None
+                if (
+                    graph_estimate_available
+                    and graph_cutset_stage_estimate["worst_stage_ns"] > target_period_ns
+                ):
+                    remaining_bottleneck = graph_cutset_stage_estimate["worst_stage_ns"]
+                elif (
+                    not graph_estimate_available
+                    and estimate_available
+                    and max(measured_cut_estimate["stage_delays_ns"], default=0.0)
+                    > target_period_ns
+                ):
+                    remaining_bottleneck = max(
+                        measured_cut_estimate["stage_delays_ns"], default=0.0
+                    )
+                advice_by_index[index] = {
+                    "status": (
+                        "graph_cutset_all_routes_estimate"
+                        if graph_estimate_available
+                        else "graph_cutset_measured_path_estimate"
+                        if estimate_available
+                        else "graph_cutset_cost_unknown"
+                    ),
+                    "root_instance": root,
+                    "path_root_instance": path_root,
+                    "analysis_scope": analysis_scope,
+                    "target_period_ns": target_period_ns,
+                    "graph_interval": graph_interval,
+                    "measured_path_graph_interval": measured_path_graph_interval,
+                    "minimum_added_boundaries": len(minimum_cutset),
+                    "added_cycles": (
+                        graph_cutset_stage_estimate["added_cycles"]
+                        if graph_estimate_available
+                        else None
+                    ),
+                    "minimum_graph_cutset": [
+                        {
+                            "instance": instance,
+                            "function": parser_state.LogicInstLookupTable[
+                                instance
+                            ].func_name,
+                            "placements": [
+                                placement.to_dict()
+                                for placement in output_options[instance]
+                            ],
+                            "unverified_internal_split_options": [
+                                placement.to_dict()
+                                for placement in internal_options.get(instance, ())
+                            ],
+                            "source": SYN.TIMING_INSTANCE_SOURCE_LOCATIONS(
+                                instance,
+                                parser_state,
+                                run_context.get("invocation_directory"),
+                            ),
+                            "affected_outputs": list(
+                                getattr(
+                                    parser_state.LogicInstLookupTable[instance],
+                                    "outputs",
+                                    (),
+                                )
+                                or ()
+                            ),
+                            "connected_inputs": connected_inputs_for(instance),
+                            "alignment_review_required": True,
+                            "stage_delay_ns": (
+                                graph_cutset_stage_estimate["worst_stage_ns"]
+                                if graph_estimate_available
+                                else None
+                            ),
+                            "designer_review_required": True,
+                        }
+                        for instance in minimum_cutset
+                    ],
+                    "graph_arrival_estimate": graph_arrivals,
+                    "graph_ranked_cutset": ranked_cutset,
+                    "graph_candidate_ranking": graph_candidate_ranking,
+                    "graph_cutset_stage_estimate": graph_cutset_stage_estimate,
+                    "alignment_review_required": (
+                        graph_cutset_stage_estimate.get("alignment_required", True)
+                    ),
+                    "planner_predicted_root_stage_ns": predicted_ns,
+                    "measured_path_stage_estimate": measured_cut_estimate,
+                    "measured_path_meets_target": graph_meets_target,
+                    "remaining_bottleneck_ns": remaining_bottleneck,
+                    "prediction_scope": (
+                        "all_represented_routes_latest_arrival"
+                        if graph_estimate_available
+                        else "measured_path_only"
+                        if estimate_available
+                        else "graph_cutset_found_but_interval_cost_unknown"
+                    ),
+                    "bypass_analysis": (
+                        "graph_supported_candidate"
+                        if bypass_candidates
+                        else "not_established"
+                    ),
+                    "bypass_candidates": bypass_candidates,
+                }
+                continue
+            advice_by_index[index] = {
+                "status": "planner_candidates_do_not_cut_measured_interval",
+                "root_instance": root,
+                "path_root_instance": path_root,
+                "analysis_scope": analysis_scope,
+                "target_period_ns": target_period_ns,
+                "graph_interval": graph_interval,
+                "measured_path_graph_interval": measured_path_graph_interval,
+                "planner_predicted_root_stage_ns": predicted_ns,
+                "unverified_internal_split_candidates": [
+                    {
+                        "instance": instance,
+                        "placements": [placement.to_dict() for placement in options],
+                        "source": SYN.TIMING_INSTANCE_SOURCE_LOCATIONS(
+                            instance,
+                            parser_state,
+                            run_context.get("invocation_directory"),
+                        ),
+                        "reason": "bit_level_route_alignment_unknown",
+                        "designer_review_required": True,
+                    }
+                    for instance, options in sorted(internal_options.items())
+                ],
+                "bypass_analysis": (
+                    "graph_supported_candidate"
+                    if bypass_candidates
+                    else "not_established"
+                ),
+                "bypass_candidates": bypass_candidates,
+            }
+            continue
+        placement_rows = []
+        for placement in graph_placements:
+            logic = parser_state.LogicInstLookupTable.get(placement.inst_path)
+            blocker = AUTO_PIPELINE.ADDED_LATENCY_BLOCKER(
+                placement.inst_path, parser_state
+            )
+            placement_rows.append(
+                {
+                    "kind": placement.kind,
+                    "instance": placement.inst_path,
+                    "function": placement.func_name,
+                    "candidate_id": placement.candidate_id,
+                    "axis_unit": placement.axis_unit,
+                    "registered_bits": placement.registered_bits,
+                    "affected_outputs": list(getattr(logic, "outputs", ()) or ()),
+                    "connected_inputs": connected_inputs_for(placement.inst_path),
+                    "alignment_review_required": True,
+                    "source": SYN.TIMING_INSTANCE_SOURCE_LOCATIONS(
+                        placement.inst_path,
+                        parser_state,
+                        run_context.get("invocation_directory"),
+                    ),
+                    "latency_blocker": blocker,
+                    "bit_width": getattr(placement, "bit_width", None),
+                    "bit_boundaries": (
+                        list(placement.bit_boundaries)
+                        if getattr(placement, "bit_boundaries", None) is not None
+                        else None
+                    ),
+                    "bits_per_stage": (
+                        list(placement.bits_per_stage)
+                        if getattr(placement, "bits_per_stage", None) is not None
+                        else None
+                    ),
+                    "placement_group_id": getattr(
+                        placement, "placement_group_id", None
+                    ),
+                    "placement_group_members": (
+                        list(placement.placement_group_members)
+                        if getattr(placement, "placement_group_members", None)
+                        is not None
+                        else None
+                    ),
+                    "designer_review_required": True,
+                }
+            )
+        measured_path_stage_estimate = MEASURED_PATH_STAGE_DELAYS_NS(
+            evidence, graph_placements, landscape
+        )
+        graph_arrivals = TIMING_GRAPH_ARRIVAL_ESTIMATE(
+            graph_interval, parser_state, evidence
+        )
+        measured_interval_arrivals = TIMING_GRAPH_ARRIVAL_ESTIMATE(
+            measured_path_graph_interval, parser_state, evidence
+        )
+        measured_interval_stage_estimate = TIMING_GRAPH_PLACEMENT_STAGE_ESTIMATE(
+            measured_path_graph_interval,
+            [
+                placement.inst_path
+                for placement in graph_placements
+                if placement.kind == PipelinePlacement.INSTANCE_OUTPUT
+            ],
+            measured_interval_arrivals,
+            getattr(landscape, "stage_overhead_ns", 0.0),
+        )
+        planner_output_instances = sorted(
+            placement.inst_path
+            for placement in graph_placements
+            if placement.kind == PipelinePlacement.INSTANCE_OUTPUT
+        )
+        graph_candidate_sets = []
+        if planner_output_instances:
+            graph_candidate_sets.append(
+                {
+                    "kind": "planner_output_placements",
+                    "instances": planner_output_instances,
+                }
+            )
+        candidate_options = _TIMING_GRAPH_CANDIDATE_PLACEMENTS(
+            graph_interval, landscape, graph_placements, parser_state
+        )
+        output_options = {
+            instance: [
+                placement
+                for placement in options
+                if placement.kind == PipelinePlacement.INSTANCE_OUTPUT
+            ]
+            for instance, options in candidate_options.items()
+        }
+        output_options = {
+            instance: options for instance, options in output_options.items() if options
+        }
+        ranked_single_stage = TIMING_GRAPH_BEST_SINGLE_STAGE_CUTSET(
+            graph_interval,
+            output_options,
+            graph_arrivals,
+            getattr(landscape, "stage_overhead_ns", 0.0),
+        )
+        if ranked_single_stage is not None:
+            graph_candidate_sets.append(
+                {
+                    "kind": "best_single_stage_cutset",
+                    "instances": ranked_single_stage["cut_instances"],
+                }
+            )
+        graph_candidate_ranking = TIMING_GRAPH_RANK_PLACEMENT_SETS(
+            graph_interval,
+            graph_candidate_sets,
+            graph_arrivals,
+            getattr(landscape, "stage_overhead_ns", 0.0),
+            target_period_ns,
+        )
+        planner_graph_stage_estimate = next(
+            (
+                candidate
+                for candidate in graph_candidate_ranking
+                if candidate["candidate_kind"] == "planner_output_placements"
+            ),
+            {"status": "unavailable", "reason": "planner_output_cost_unknown"},
+        )
+        if measured_interval_stage_estimate.get("status") == "available":
+            prediction_scope = "measured_interval_all_routes_latest_arrival"
+        elif analysis_scope == "automatic_pipeline_region":
+            prediction_scope = (
+                "automatic_pipeline_region_planner_estimate_"
+                "surrounding_logic_unpriced"
+            )
+        elif measured_path_stage_estimate.get("status") == "available":
+            prediction_scope = "measured_path_only"
+        else:
+            prediction_scope = "graph_cutset_found_but_interval_cost_unknown"
+        advice_by_index[index] = {
+            "status": "graph_interval_planner_estimate",
+            "root_instance": root,
+            "path_root_instance": path_root,
+            "analysis_scope": analysis_scope,
+            "target_period_ns": target_period_ns,
+            "graph_interval": graph_interval,
+            "measured_path_graph_interval": measured_path_graph_interval,
+            "planner_predicted_root_stage_ns": predicted_ns,
+            "planner_stage_delays_ns": stage_delays_ns,
+            "prediction_scope": prediction_scope,
+            "graph_arrival_estimate": graph_arrivals,
+            "measured_interval_arrival_estimate": measured_interval_arrivals,
+            "measured_interval_stage_estimate": measured_interval_stage_estimate,
+            "graph_candidate_ranking": graph_candidate_ranking,
+            "recommended_graph_candidate": (
+                graph_candidate_ranking[0] if graph_candidate_ranking else None
+            ),
+            "planner_graph_stage_estimate": planner_graph_stage_estimate,
+            "measured_path_stage_estimate": measured_path_stage_estimate,
+            "measured_path_meets_target": (
+                measured_interval_stage_estimate["worst_stage_ns"] <= target_period_ns
+                if measured_interval_stage_estimate.get("status") == "available"
+                and not measured_interval_stage_estimate.get("alignment_required")
+                else max(measured_path_stage_estimate["stage_delays_ns"], default=0.0)
+                <= target_period_ns
+                if measured_path_stage_estimate["status"] == "available"
+                and analysis_scope != "automatic_pipeline_region"
+                else None
+            ),
+            "planner_added_stage_boundary_count": len(cuts),
+            "added_cut_count": len(graph_placements),
+            "placements": placement_rows,
+            "bottleneck": (
+                {
+                    "instance": getattr(landscape.floor_blame, "inst_path", None),
+                    "function": getattr(landscape.floor_blame, "func_name", None),
+                    "floor_ns": landscape.floor_ns,
+                }
+                if predicted_ns > target_period_ns
+                else None
+            ),
+            "bypass_analysis": (
+                "graph_supported_candidate" if bypass_candidates else "not_established"
+            ),
+            "bypass_candidates": bypass_candidates,
+            "assumptions": [
+                "existing SWEEP delay-axis model",
+                "one target clock and same-clock setup path",
+                "parallel/control alignment requires designer review",
+                "memory request, state update, and protocol semantics are not inferred; MUX bypass candidates require designer review",
+            ],
+        }
+    return advice_by_index
+
+
 def PLAN_PIPELINE_PLACEMENTS(landscape, budget_units, fixed_placements=None):
     """Plan concrete physical placements while retaining PLAN_CUTS's budget.
 
@@ -3252,22 +5248,28 @@ def WRITE_SWEEP_HISTORY(parser_state, multimain_timing_params, build_complete):
                     "slices_built": None,
                     "pipeline_stages": None,
                 }
+        final_record = BUILD_FINAL_MAIN_RECORD(
+            goal_mhz,
+            SWEEP_OUTCOMES.get(main_func_name),
+            failures.get(main_func_name),
+            depth,
+            fit_status,
+        )
+        if retained and retained.get("timing_reports"):
+            final_record["timing_reports"] = retained["timing_reports"]
         mains[main_func_name] = {
             "goal_mhz": goal_mhz,
             "iterations": SWEEP_HISTORY.get(main_func_name, {}).get("iterations", []),
-            "final": BUILD_FINAL_MAIN_RECORD(
-                goal_mhz,
-                SWEEP_OUTCOMES.get(main_func_name),
-                failures.get(main_func_name),
-                depth,
-                fit_status,
-            ),
+            "final": final_record,
         }
     doc = {
         "schema_version": SWEEP_HISTORY_SCHEMA_VERSION,
         "build_complete": build_complete,
         "stop_on_over_capacity": STOP_ON_OVER_CAPACITY,
         "observations": SYNTHESIS_OBSERVATIONS,
+        "selected_timing_reports": (
+            retained.get("timing_reports") if retained else None
+        ),
         "fit_status": fit_status,
         "mains": mains,
     }
@@ -4277,20 +6279,24 @@ def RECORD_CONFIRMATION_RESULTS(
     WRITE_SWEEP_HISTORY(parser_state, multimain_timing_params, build_complete=False)
 
 
-def PREDICTED_STAGE_NS(cuts, landscape):
-    # Worst combinational stage plus one launch/setup cost. The latter is zero
-    # for legacy backends or incomplete component evidence.
+def PREDICTED_STAGE_DELAYS_NS(cuts, landscape):
+    """Return the launch/setup-inclusive estimate for each planned stage."""
     bounds = [-1] + list(cuts) + [landscape.total_units - 1]
-    worst = 0.0
+    stage_delays = []
     for i in range(len(bounds) - 1):
         w = 0.0
         for u in range(bounds[i] + 1, bounds[i + 1] + 1):
             w += landscape.weight[u]
-        worst = max(worst, w)
-    stage_ns = worst * landscape.units_to_ns
-    if worst > 0.0:
-        stage_ns += landscape.stage_overhead_ns
-    return stage_ns
+        stage_ns = w * landscape.units_to_ns
+        if w > 0.0:
+            stage_ns += landscape.stage_overhead_ns
+        stage_delays.append(stage_ns)
+    return stage_delays
+
+
+def PREDICTED_STAGE_NS(cuts, landscape):
+    """Return the existing worst-stage result for callers that need one value."""
+    return max(PREDICTED_STAGE_DELAYS_NS(cuts, landscape), default=0.0)
 
 
 def APPLY_PIPELINE_PLACEMENTS(
@@ -6874,8 +8880,9 @@ def RUN_AS_WRITTEN_CHECKS(goal_mains, parser_state):
             flush=True,
         )
         main_inst_to_async_result[main_inst] = my_thread_pool.apply_async(
-            SYN.SYN_TOOL.SYN_AND_REPORT_TIMING,
+            SYN.RUN_INST_SYN_AND_REPORT_TIMING,
             (main_inst, main_logic, parser_state, zero_clk_tpl),
+            {"run_purpose": "as_written_check"},
         )
     for main_inst, target_mhz in goal_mains:
         main_logic = parser_state.LogicInstLookupTable[main_inst]
@@ -7464,7 +9471,9 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
             synthesis_attempts += 1
             print(f"Running syn w timing params... (sweep iteration {synthesis_attempts}, decision {iteration})", flush=True)
             print(f"Elapsed time: {SYN.ELAPSED_STR()}...", flush=True)
-            timing_report = SYN.RUN_MULTIMAIN_SYN(parser_state, multimain_timing_params)
+            timing_report = SYN.RUN_MULTIMAIN_SYN(
+                parser_state, multimain_timing_params, run_purpose="sweep_iteration"
+            )
             seen_implementations[implementation] = timing_report
             RECORD_SYNTHESIS_OBSERVATION(parser_state, multimain_timing_params, timing_report, synthesis_attempts)
         for plan in plans.values():
@@ -8908,7 +10917,9 @@ def DO_SEEDED_CONFIRM_OR_SWEEP(parser_state, multimain_timing_params):
     while True:
         confirmation_iteration += 1
         print("Running confirmation synthesis with pipelining pinned from the previous pass...", flush=True)
-        timing_report = SYN.RUN_MULTIMAIN_SYN(parser_state, multimain_timing_params)
+        timing_report = SYN.RUN_MULTIMAIN_SYN(
+            parser_state, multimain_timing_params, run_purpose="confirmation"
+        )
         RECORD_SYNTHESIS_OBSERVATION(parser_state, multimain_timing_params, timing_report,
                                      f"confirmation-{confirmation_iteration}")
         failed_non_mcp = set()
@@ -9066,7 +11077,11 @@ def DO_THROUGHPUT_SWEEP(
             sys.exit(-1)
         else:
             # Regular multi main top comb logic
-            timing_report = SYN.RUN_MULTIMAIN_SYN(parser_state, multimain_timing_params)
+            timing_report = SYN.RUN_MULTIMAIN_SYN(
+                parser_state,
+                multimain_timing_params,
+                run_purpose="comb_characterization",
+            )
 
         RECORD_SYNTHESIS_OBSERVATION(parser_state, multimain_timing_params, timing_report, "comb")
         # Print a little timing info to characterize comb logic
@@ -9722,6 +11737,7 @@ def RECORD_SYNTHESIS_OBSERVATION(parser_state, params, report, iteration):
         input_signature=getattr(report, "input_signature", None),
         elapsed_seconds=getattr(report, "elapsed_seconds", None),
         optional_report_ms=getattr(report, "optional_report_ms", None),
+        timing_reports=getattr(report, "timing_artifacts", None),
         implementation_signature=IMPLEMENTATION_SIGNATURE(
             parser_state, params
         ),
@@ -9864,7 +11880,9 @@ def CONFIRM_PROVISIONAL_MCP_SEEDS(report, parser_state, params, seen_implementat
         print("[sweep] MCP confirm-down candidate already observed; reusing it.", flush=True)
         trial = seen_implementations[signature]
     else:
-        trial = SYN.RUN_MULTIMAIN_SYN(parser_state, params)
+        trial = SYN.RUN_MULTIMAIN_SYN(
+            parser_state, params, run_purpose="mcp_confirm_down"
+        )
         RECORD_SYNTHESIS_OBSERVATION(parser_state, params, trial, "mcp-confirm-down")
         if signature is not None:
             seen_implementations[signature] = trial

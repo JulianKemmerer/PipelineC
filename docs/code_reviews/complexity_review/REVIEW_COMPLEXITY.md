@@ -84,6 +84,8 @@ The 31 substantive nonlegacy modules contain **79,445 physical lines**, **56,426
 
 The highest LOGIC score belongs to C-only `MERGE_COMB_LOGIC`; the Pypeline priority is its shared graph mutation and trim/collapse machinery. Conversely, short code can be consequential: the CC_TOOLS parser defect below sits in a low-CCN function. Template-heavy RAW_VHDL also understates its maintenance burden in branch metrics.
 
+**Growth from manual timing feedback** (working tree based on `32eb1082`). The figures above predate it. Timing reports, path attribution and cut advice added about 4,300 net lines to the compiler, of which `SYN.py` took 1,828 and `SWEEP.py` 2,018. Overlap between these diagnostics and the AUTO features is expected; combining and reorganizing that code is future work ([SWEEP review](SWEEP_COMPLEXITY_REVIEW.md#duplication-and-simplification)).
+
 ## Reproduced findings
 
 All reproductions and their exact limits are in [REVIEW_EXPERIMENTS.md](REVIEW_EXPERIMENTS.md).
@@ -91,7 +93,7 @@ All reproductions and their exact limits are in [REVIEW_EXPERIMENTS.md](REVIEW_E
 | Finding | Evidence | Impact and next action |
 |---|---|---|
 | Scoped operator registrations outlive their scope identity | A new unrelated function reused a freed function's ID and received its NEGATE registration | Potential wrong implementation selection. Replace integer-ID ownership and test reparse/nested-scope lifetime. No complete miscompiled design was demonstrated. |
-| Quartus clock commands lack separators | The real shared writer, with mocked IO and three clocks, concatenated three commands on one line | Malformed generated constraints: a Quartus build of three clocks ignores them and stops at the crossing ([#422](../../issues_inventory.md#issue-422)). Emit one command per line and validate Tcl structure. |
+| Quartus clock commands lack separators | The real shared writer, with mocked IO and three clocks, concatenated three commands on one line | Fixed (working tree based on `a4510e43`): each command ends its line, which `quartus_timing_unit_test` checks in the written file and `quartus_three_clock_groups_test` in a real build. Generated Tcl still has no structural check. |
 | cocotb debug helper cannot write zero | Executing the actual generated helper template left a signal at 7 after a write of 0 | Incorrect stimulus through that helper. Distinguish absent argument from a falsy value. |
 | CC_TOOLS accepts missing timing | Parsing a string with no timing returned a path with clock and delay both None | Invalid report object can reach downstream code. Validate the measurement before returning success. |
 | STA chooses endpoint polarity before setup cost | Synthetic cells made run_sta return 11 ns while max(arrival + setup) was 19 ns | Algorithmic underestimation counterexample. Compare complete endpoint costs. Real-library error magnitude was not measured. |

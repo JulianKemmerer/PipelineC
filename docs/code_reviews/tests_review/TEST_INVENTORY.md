@@ -3608,6 +3608,7 @@ Added:
 - `pipelined_unit_synth_top` (`synth_device_models`)
 - `postponed_signature_annotations_<form>_known_issue` (`known_issues`; forms `main`, `param` and `return`)
 - `postponed_struct_fields` (`elab`; #462)
+- `quartus_timing_unit_test` (`unit`) — one clock-group command per line, raw and normalized nodes, worst same-clock setup checks, separate crossings and malformed rows with arc order explicitly unavailable
 - `quoted_struct_annotation_known_issue` (`known_issues`; #461)
 - `raw_mode_compound_local_known_issue` (`known_issues`)
 - `reversed_bit_slice_known_issue` (`known_issues`)
@@ -3670,8 +3671,10 @@ Added:
 - `struct_postponed_annotations_test` (`native_sim`)
 - `struct_replace_const_test_comb` (`native_vs_vhdl_sim`)
 - `struct_signed_prefix_test_comb` (`native_vs_vhdl_sim`)
+- `timing_attribution_unit_test` (`unit`) — source locations and repeated origins survive hierarchy attribution; escaped Yosys names, exact top-output and state/feedback aliases, pipeline boundaries, concrete AUTO_PIPELINE traversal, per-port input tracking for data and control, nested and reconvergent routes, state, memory, fixed-latency, clock-crossing and opaque-HDL barriers, verified output cuts, unverified bit-internal candidates, minimum cutsets, shared graph and register records, intermediate wrapper and core step matches, measured live-result MUX detection, unrelated-state and held-only MUX rejection, unconnected-wrapper rejection, latest arrivals across parallel routes, ranked one-cycle cut surfaces, multi-stage placement estimates, automatic-pipeline-region fallback scope, alignment mismatches, unknown route costs, complete measured-step accounting and target-first candidate ranking are covered; a 200-lane bus ranked without trying combinations; unresolved intervals listing only what stopped their trace; names and source records written once in the JSON
 - `top_global_shadows_library_known_issue` (`known_issues`)
 - `top_level_reader_order_test` (`build_report_device_models`)
+- `untimed_clock_known_issue` (`known_issues`; a clock with a goal that got no timing result is missing from the verdict)
 - `var_ref_struct_elem_test_comb` (`native_vs_vhdl_sim`)
 - `variable_shift_amount_width_<form>_known_issue` (`known_issues`; forms `narrow_right`, `wide_right` and `narrow_left`; issue #443)
 - `verilator_run_all_known_issue` (`known_issues`)
@@ -3698,12 +3701,14 @@ Fixed and promoted out of `known_issues`:
 - `native_struct_replace_cast_known_issue` (added after the snapshot; #401), now `native_sim:native_struct_replace_cast_test`, which also checks that `_make` and `_replace` keep `NamedTuple`'s errors and that a field write does not rebuild the other fields
 - `nested_interface_wire_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `unit:nested_interface_wire_test`
 - `postponed_struct_fields_known_issue` (added after the snapshot; #462), now `elab:postponed_struct_fields`; `native_sim:struct_postponed_annotations_test` covers the other forms
+- `quartus_three_clock_groups_known_issue` (added after the snapshot; #422), now `multi_clock:quartus_three_clock_groups_test`, whose wrapper requires a PASS line for each clock
 - `reserved_module_name_<form>_known_issue` (two registrations, added after the snapshot, shared-bus spike reproducers), now `native_vs_vhdl_sim:reserved_module_name_<form>_comb` (their design was renamed to `inst/reserved_module_name_test.py`)
 - `sim_control_hyphen_known_issue` (added after the snapshot; #440), now `native_vs_vhdl_sim:_sim-control_test_comb` (its design was renamed to `inst/_sim-control_test.py`)
 - `sim_finish_debug_print_race_test` (its row says where)
 - `stateless_caller_sim_state_known_issue` (its row says where; its design was renamed to `inst/stateless_caller_sim_state_test.py`)
 - `struct_signed_prefix_known_issue` (its row says where; its design was renamed to `inst/struct_signed_prefix_test.py`)
 - `top_level_reader_order_known_issue` (its row says where)
+- `vivado_unconstrained_main_path_<form>_known_issue` (two registrations, added after the snapshot; #420, forms `async_wire` and `mmcm`), now `synth_vivado:vivado_unconstrained_main_path_<form>_test` (their design was renamed to `inst/vivado_unconstrained_main_path_test.py`)
 
 Moved to another category:
 
@@ -3712,11 +3717,12 @@ Moved to another category:
 
 Gained cases:
 
+- `auto_fsm_attribution_test`: ordered steps with no Vivado `delay_type` place no scheduler boundary
 - `auto_pipeline_ram_test`: the memory contract with interleaved ports `("r", "w", "r")`, whose two readers share one array argument
 - `built_hardware_current_test` checks simulation-mode changes with and without a hardware read of `context.is_sim`
 - `built_hardware_sim_test` checks the recorded target and separate hardware and testbench simulation modes in its sky130 replay
 - `cocotb_verdict_test`: a `sim_assert` failing on the `sim_finish()` cycle
-- `device_models_sta_test`: the abc script (`-fast` or plain) selecting model versions and recipe
+- `device_models_sta_test`: the abc script (`-fast` or plain) selecting model versions and recipe, structured path attachment and verified mapped aliases, and no planner decomposition from a report that has a separate routing delay
 - `diagram_render_test`: its feedback-data case draws the wire `diagram_test`'s second new case adds
 - `diagram_test`: two cases, the second a wire of an interface nesting an interface, whose forward data is not feedback
 - `doc_links_test`: a complete `## Table of Contents` in every Markdown file of 400 or more lines, not only the design docs
@@ -3730,7 +3736,8 @@ Gained cases:
 - `interface_test`: a `.stream_t` names its interface only when it is a struct, not when a scalar or array type every user shares
 - `interface_type_error_test`: a global wire of a 2-D array of `.fwd_t`; a `Reg`, `Feedback` and local of a 2-D array of halves, a local typed by an alias of a half, a copy of a port's half (an argument, an instance's return, an unpacking) and a call returning a bare half bound to a name, next to copies of its fields that elaborate; the `_if` naming lint on global wires holding an interface
 - `module_compound_const_known_issue`: its design gained a fifth form (a struct taken from a module-level table by a loop)
-- `openxc7_unit_test`: `PATH` vs `OSS_CAD_SUITE` resolution precedence and `PYPELINEC_YOSYS_GHDL_PLUGIN` fallback to `-m ghdl`; `GHDL_PREFIX` for OSS CAD Suite's and Debian's GHDL library layouts
+- `name_index_test`: elaborated wrapper IO registers and forward latency from a source path with spaces
+- `openxc7_unit_test`: `PATH` vs `OSS_CAD_SUITE` resolution precedence and `PYPELINEC_YOSYS_GHDL_PLUGIN` fallback to `-m ghdl`; `GHDL_PREFIX` for OSS CAD Suite's and Debian's GHDL library layouts, endpoint cells and pins, cross-domain reports, final publication and cache provenance
 - `ram_test`: named RAM role mappings, repeated-kind arrays, interleaved physical port ordering, model keyword binding and hardware (signal, loop parameter and predefined VHDL) and metadata name conflicts; init contents kept out of the name descriptions of all four RAM factories
 - `raw_mode_compound_local_known_issue`: unpacking onto struct fields and the port form of `INTRF_ASSIGN` (#415)
 - `reset_sim_timeline_test`: the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset
@@ -3749,6 +3756,8 @@ Gained cases:
 - `sim_print_test` (`native_sim`): one case
 - `src_module_import_test`: two (`SYN_TOOL is None` cache helpers returning `None`, and default `--comb` fallback without `pyrtl` or synthesis tools installed)
 - `stream_ram_test`: repeated read request/response interface arrays
+- `sweep_evidence_test`: common timing evidence for complete and partial paths, measured zero, multiple clocks, older reports and optional-query failures, stable advice pairing, missing and shared clocks, isolated constraints, pin roles and Vivado delay accounting, and one printed path per missed clock
+- `syn_cache_test`: frequency-only PyRTL reports identify their fresh or reused log and matching input signature
 - `valid_join_test`: homogeneous branch arrays, equivalent factory types and reserved or colliding branch-name validation
 - `waves_native_vcd`, `waves_native_fst`: the `hs_wave` signals of a wire of a stream interface and of a 1-bit valid and ready
 

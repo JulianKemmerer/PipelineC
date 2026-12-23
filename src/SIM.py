@@ -268,6 +268,7 @@ _SETTINGS_OUTSIDE_BUILD_INPUTS = frozenset(
     (
         "src_file",  # recorded as the absolute top path instead
         "out_dir",
+        "timing_console",
         "jobs",
         "syn_cache",
         "syn_cache_prune",

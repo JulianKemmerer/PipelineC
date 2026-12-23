@@ -262,6 +262,25 @@ def get_tests() -> list:
         ("example_arty_top", EXAMPLES_PYPELINE_DIR / "arty" / "top.py", [], VIVADO),
     ]:
         tests.append(_synth_test(name, [path, "--comb"] + extra_args, tool))
+    # A MAIN whose registers are reached only through paths with no timing
+    # requirement: Vivado reports them with an empty slack, which
+    # VIVADO.PARSE_EXTRA_PATHS must skip (issue #420). One build per form,
+    # since the first crash ends the run: async_wire (one register sampling an
+    # async wire from another clock) and mmcm (an MMCM in raw vhdl(), whose
+    # feedback path is unconstrained). About 1.5 min each on the A7-100T part.
+    for form in ("async_wire", "mmcm"):
+        tests.append(
+            _synth_test(
+                f"vivado_unconstrained_main_path_{form}_test",
+                [
+                    INST_DIR / "vivado_unconstrained_main_path_test.py",
+                    "-D", f"FORM={form}",
+                    "--comb",
+                    "--part", "xc7a100tcsg324-1",
+                ],
+                VIVADO,
+            )
+        )
     # Route the short ROM program on pico-ice and synthesize it for Arty A7-35T.
     for name, part, tool in (
         ("riscv_fit_pico_ice", "ICE40UP5K-SG48", OPEN_TOOLS),

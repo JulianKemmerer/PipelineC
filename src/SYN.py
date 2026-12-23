@@ -26,6 +26,7 @@ AUTO_MULTI_CYCLE.py.
 
 import contextlib
 import datetime
+import functools
 import hashlib
 import json
 import math
@@ -107,13 +108,721 @@ def ELAPSED_STR():
     return DURATION_STR(timer() - START_TIME)
 
 
+def _TIMING_RUN_CONTEXT(inst_name, parser_state, timing_params, purpose):
+    lookup = getattr(timing_params, "TimingParamsLookupTable", timing_params)
+    variant = None
+    lookup_get = getattr(lookup, "get", None)
+    if lookup_get is not None:
+        if inst_name is not None:
+            instance_params = lookup_get(inst_name)
+            if instance_params is not None:
+                variant = instance_params.GET_HASH_EXT(lookup, parser_state)
+        else:
+            variants = []
+            for main_inst in sorted(getattr(parser_state, "main_mhz", {})):
+                main_params = lookup_get(main_inst)
+                if main_params is not None:
+                    variants.append(
+                        (main_inst, main_params.GET_HASH_EXT(lookup, parser_state))
+                    )
+            variant = dict(variants) if variants else None
+    clocks = []
+    # Per-instance tops use a separate characterization constraint.
+    for main_inst in sorted(
+        getattr(parser_state, "main_mhz", {}) if inst_name is None else ()
+    ):
+        try:
+            target_mhz = GET_TARGET_MHZ(main_inst, parser_state)
+            # The port name uses the design clock, even with a different synthesis goal.
+            clock_name = "clk_" + VHDL.CLK_EXT_STR(main_inst, parser_state)
+        except (KeyError, TypeError, ValueError):
+            continue
+        clocks.append(
+            {
+                "main": main_inst,
+                "constrained_name": clock_name,
+                "target_mhz": target_mhz,
+            }
+        )
+    return {
+        "tool": getattr(SYN_TOOL, "__name__", None),
+        "part": getattr(parser_state, "part", None),
+        "measured_instance": inst_name,
+        "purpose": purpose,
+        "timing_variant": variant,
+        "clock_targets": clocks,
+        "_multimain_params": timing_params if inst_name is None else None,
+        "_parser_state": parser_state,
+        "_timing_lookup": lookup,
+        "invocation_directory": os.getcwd(),
+    }
+
+
+def _TIMING_CLOCK_DOMAINS(targets):
+    """Keep shared ports together and independent equal-rate clocks distinct."""
+    domains = {}
+    for target in targets:
+        name = target.get("constrained_name")
+        if not name:
+            continue
+        domain = domains.setdefault(
+            name,
+            {
+                "constrained_name": name,
+                "mains": set(),
+                "aliases": set(),
+                "rates": set(),
+            },
+        )
+        if target.get("main"):
+            domain["mains"].add(target["main"])
+        if target.get("tool_name"):
+            domain["aliases"].add(target["tool_name"])
+        if target.get("target_mhz") is not None:
+            domain["rates"].add(target["target_mhz"])
+    for domain in domains.values():
+        rates = domain.pop("rates")
+        domain["target_mhz"] = next(iter(rates)) if len(rates) == 1 else None
+    return domains
+
+
+def TIMING_CLOCK_TARGET(context, name, tool_name=None):
+    """Return the unique design domain identified by a timing path, if any."""
+    domains = context.get("_clock_domains")
+    if domains is None:
+        domains = _TIMING_CLOCK_DOMAINS(context.get("clock_targets") or ())
+    if name in domains:
+        return domains[name]
+    matches = [
+        domain
+        for domain in domains.values()
+        if name in domain["mains"]
+        or (
+            tool_name
+            and (
+                tool_name == domain["constrained_name"]
+                or tool_name in domain["aliases"]
+            )
+        )
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    if (
+        not matches
+        and len(domains) == 1
+        and (name == "clk" or (name is None and not tool_name))
+    ):
+        return next(iter(domains.values()))
+    return None
+
+
+def _TIMING_ARTIFACT_DIRECTORY(report):
+    if not SYN_OUTPUT_DIRECTORY:
+        return None
+    output_dir = os.path.abspath(SYN_OUTPUT_DIRECTORY)
+    log_path = getattr(report, "log_path", None)
+    if log_path:
+        log_path = os.path.abspath(log_path)
+        try:
+            if os.path.commonpath((output_dir, log_path)) == output_dir:
+                return os.path.dirname(log_path)
+        except ValueError:
+            pass
+    return output_dir
+
+
+def _TIMING_REPORT_STATUS(path, clock):
+    if clock.get("target_assignment") == "isolated_constraint":
+        return "characterization"
+    slack = path["timing"].get("slack_ns")
+    if slack is not None:
+        return "miss" if slack < 0 else "pass"
+    target_mhz = clock.get("target_mhz")
+    frequency_mhz = path["timing"].get("frequency_mhz")
+    if target_mhz is not None and frequency_mhz is not None:
+        return "miss" if frequency_mhz < target_mhz else "pass"
+    delay = path["timing"].get("delay_ns")
+    if target_mhz and delay is not None:
+        # Backends normalize delay to one clock period, including MCPs.
+        return "miss" if delay > 1000.0 / target_mhz else "pass"
+    return "unknown"
+
+
+def _TIMING_SOURCE_TEXT(attribution):
+    lines = []
+    if not isinstance(attribution, dict):
+        return lines
+    matches = attribution.get("matches", ())
+    for match in matches:
+        source = match.get("source") or {}
+        for kind in ("call_sites", "definition"):
+            values = source.get(kind, ())
+            if isinstance(values, dict):
+                values = [values]
+            for location in values or ():
+                if not isinstance(location, dict) or not location.get("path"):
+                    continue
+                suffix = f":{location['line']}"
+                if location.get("column") is not None:
+                    suffix += f":{location['column']}"
+                lines.append(f"{location['path']}{suffix}")
+    return lines
+
+
+def _TIMING_MEASUREMENT_TEXT(timing):
+    fields = (
+        ("delay", "delay_ns", "ns"),
+        ("slack", "slack_ns", "ns"),
+        ("frequency", "frequency_mhz", "MHz"),
+        ("requirement", "requirement_ns", "ns"),
+    )
+    values = [
+        f"{label} {timing[key]:.6g} {unit}"
+        for label, key, unit in fields
+        if timing.get(key) is not None
+    ]
+    if timing.get("cycles") is not None:
+        values.append(f"{timing['cycles']} cycle(s)")
+    return ", ".join(values) or "measurement unavailable"
+
+
+def _TIMING_COMPONENTS_TEXT(components):
+    values = [
+        f"{key.removesuffix('_ns')} {value:.6g} ns"
+        for key, value in components.items()
+        if value is not None
+    ]
+    return ", ".join(values) or "unavailable"
+
+
+def _TIMING_TARGET_TEXT(clock):
+    target = clock.get("target_mhz")
+    period = clock.get("period_ns")
+    if period is None and target:
+        period = 1000.0 / target
+    goal = f"target {target:g} MHz" if target else "target unavailable"
+    if clock.get("target_assignment") == "isolated_constraint":
+        goal = "isolated constraint"
+    return f"{goal}, period {period:.6g} ns" if period else goal
+
+
+def _TIMING_ENDPOINT_TEXT(endpoint):
+    name = endpoint.get("name") or "unreported"
+    if endpoint.get("pin"):
+        name += "/" + endpoint["pin"]
+    details = ", ".join(
+        filter(None, (endpoint.get("primitive_type"), endpoint.get("pin_role")))
+    )
+    return f"{name} ({details})" if details else name
+
+
+def _TIMING_ADVICE_TEXT(advice):
+    if not advice:
+        return []
+    lines = [
+        f"cut advice: {advice.get('status', 'unavailable')} at {advice.get('root_instance') or 'unresolved root'}"
+    ]
+    placements = advice.get("placements") or advice.get("minimum_graph_cutset") or ()
+    if placements:
+        lines.append(
+            f"{len(placements)} graph-supported cut(s), review parallel data and control alignment"
+        )
+        predicted = advice.get("planner_predicted_root_stage_ns")
+        if predicted is not None:
+            lines.append(f"region planner estimate {predicted:.6g} ns")
+        for key, label in (
+            ("measured_interval_stage_estimate", "represented interval"),
+            ("graph_cutset_stage_estimate", "represented routes"),
+            ("measured_path_stage_estimate", "measured path only"),
+        ):
+            estimate = advice.get(key) or {}
+            if (
+                estimate.get("status") == "available"
+                and estimate.get("worst_stage_ns") is not None
+            ):
+                lines.append(
+                    f"{label} estimated worst stage {estimate['worst_stage_ns']:.6g} ns"
+                )
+                break
+        else:
+            lines.append("whole-path cost unavailable")
+    if advice.get("prediction_scope"):
+        lines.append(f"prediction scope: {advice['prediction_scope']}")
+    for placement in placements:
+        outputs = ", ".join(placement.get("affected_outputs", ())) or "unknown outputs"
+        lines.append(
+            f"  {placement.get('kind', 'output')} {placement.get('instance')} ({outputs})"
+        )
+        for connection in placement.get("connected_inputs", ()):
+            lines.append(
+                f"    {connection.get('port')} driven by {connection.get('driver_wire')}"
+            )
+        lines.extend(_TIMING_SOURCE_TEXT({"matches": [placement]}))
+    for mux in advice.get("bypass_candidates", ()):
+        lines.append(f"possible live-result bypass at {mux['mux_instance']}")
+        if mux.get("capture_input"):
+            lines.append(f"  represented segment ends at {mux['capture_input']}")
+        saved = ", ".join(mux["state_derived_value"]["state_sources"])
+        lines.append(
+            f"  check {mux['selector']['driver_wire']} and the saved value {saved}"
+        )
+        lines.append("  Review request timing, state updates and handshake alignment.")
+        lines.extend(_TIMING_SOURCE_TEXT({"matches": [mux]}))
+    bottleneck = advice.get("bottleneck")
+    if bottleneck:
+        lines.append(
+            f"remaining bottleneck: {bottleneck.get('function')} at {bottleneck.get('instance')}"
+        )
+        if bottleneck.get("floor_ns") is not None:
+            lines.append(f"  floor {bottleneck['floor_ns']:.6g} ns")
+    return lines
+
+
+def _TIMING_WRAPPER_TEXT(wrapper):
+    return (
+        f"  wrapper {wrapper['instance']}: input Reg={wrapper['input_register']}, "
+        f"core cycles={wrapper['core_latency_cycles']}, output Reg={wrapper['output_register']}, "
+        f"forward cycles={wrapper['forward_latency_cycles']}"
+    )
+
+
+def _TIMING_REPORT_TEXT(evidence, json_reference, text_reference):
+    lines = [
+        "PypelineC timing evidence",
+        f"Tool: {evidence['run'].get('tool')}",
+        f"Purpose: {evidence['run'].get('purpose')}",
+        f"Instance: {evidence['run'].get('measured_instance')}",
+        f"Part: {evidence['run'].get('part')}",
+        f"Timing variant: {evidence['run'].get('timing_variant')}",
+        f"Input identity: {evidence['run'].get('identity')}",
+        f"Cache origin: {evidence['run'].get('cache_origin')}",
+        f"Original report: {evidence['run'].get('artifact')}",
+        f"JSON: {json_reference}",
+        f"Text: {text_reference}",
+        f"Source path base: {evidence.get('source_resolution_base')}",
+        "",
+    ]
+    clocks = {
+        clock["constrained_name"] or "unreported": clock for clock in evidence["clocks"]
+    }
+    for name, clock in clocks.items():
+        if clock.get("result") == "missing":
+            lines.append(f"[missing] {name}, {_TIMING_TARGET_TEXT(clock)}")
+    if not evidence["paths"]:
+        lines.append("No timing paths were returned.")
+    for path in evidence["paths"]:
+        clock = clocks.get(path["clock"], {})
+        status = _TIMING_REPORT_STATUS(path, clock)
+        timing = path["timing"]
+        launch = path["endpoints"]["launch"]
+        capture = path["endpoints"]["capture"]
+        lines.extend(
+            [
+                f"[{status}] {path['clock']} ({path['scope']}) "
+                f"{_TIMING_MEASUREMENT_TEXT(timing)}, {_TIMING_TARGET_TEXT(clock)}",
+                f"  launch: {_TIMING_ENDPOINT_TEXT(launch)}",
+                f"  capture: {_TIMING_ENDPOINT_TEXT(capture)}",
+                f"  components: {_TIMING_COMPONENTS_TEXT(path['components'])}",
+            ]
+        )
+        attribution = path.get("attribution") or {}
+        for endpoint_name in ("launch", "capture"):
+            endpoint = attribution.get("endpoints", {}).get(endpoint_name, {})
+            for location in _TIMING_SOURCE_TEXT(endpoint):
+                lines.append(f"  source {endpoint_name}: {location}")
+            for match in endpoint.get("matches", ()):
+                source = match.get("source") or {}
+                pipeline = evidence["pipeline_boundaries"].get(
+                    source.get("pipeline_instance")
+                )
+                if not isinstance(pipeline, dict):
+                    continue
+                wrapper = pipeline.get("explicit_wrapper")
+                if wrapper:
+                    lines.append(_TIMING_WRAPPER_TEXT(wrapper))
+                cuts = pipeline.get("internal_cut_positions", ())
+                lines.append(
+                    f"  existing boundaries {pipeline.get('instance')}: "
+                    f"{pipeline.get('total_latency_cycles')} cycle(s), "
+                    f"input regs={pipeline.get('input_registers')}, "
+                    f"internal cuts={len(cuts)}, "
+                    f"output regs={pipeline.get('output_registers')}, "
+                    f"explicit state regs={len(pipeline.get('explicit_state_registers', ()))}, "
+                    f"fixed latency={pipeline.get('fixed_function_latency')}"
+                )
+        for region in attribution.get("pipeline_regions", ()):
+            core = evidence["pipeline_boundaries"][region["pipeline_instance"]]
+            lines.append(_TIMING_WRAPPER_TEXT(core["explicit_wrapper"]))
+            lines.append(
+                f"    internal cuts={len(core['internal_cut_positions'])}, "
+                f"matched steps={len(region['matched_steps'])}, "
+                f"steps inside core={len(region['core_steps'])}"
+            )
+            if not region["core_steps"]:
+                lines.append(
+                    "    Wrapper names alone do not establish a path through the core."
+                )
+        contributions = path.get("contributions") or {}
+        if contributions.get("functions"):
+            reported = contributions.get("reported_logic_ns")
+            lines.append(
+                f"  logic path: {reported:.6g} ns reported"
+                if reported is not None
+                else "  logic path (ordered increments)"
+            )
+            for function in contributions["functions"]:
+                lines.append(
+                    f"    {function.get('function')} {function['delay_ns']:.6g} ns "
+                    f"({len(function.get('steps', ()))} step(s))"
+                )
+                for location in _TIMING_SOURCE_TEXT(
+                    {"matches": [{"source": function.get("source", {})}]}
+                ):
+                    lines.append(f"      source: {location}")
+            if contributions.get("other_delay_ns") is not None:
+                lines.append(
+                    f"    Other delay {contributions['other_delay_ns']:.6g} ns"
+                )
+            if contributions.get("routing_steps_ns") is not None:
+                lines.append(
+                    f"    Routing delay {contributions['routing_steps_ns']:.6g} ns"
+                )
+        if path["steps"] is None:
+            lines.append(
+                "  ordered steps unavailable: "
+                + str(path["evidence_status"].get("steps"))
+            )
+        else:
+            for number, step in enumerate(path["steps"]):
+                lines.append(f"  step {number + 1}: {json.dumps(step, sort_keys=True)}")
+        lines.extend("  " + line for line in _TIMING_ADVICE_TEXT(path.get("advice")))
+    return "\n".join(lines) + "\n"
+
+
+def _WRITE_TEXT_ATOMIC(path, text):
+    temporary = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
+    with open(temporary, "w", encoding="utf-8") as output:
+        output.write(text)
+    os.replace(temporary, path)
+
+
+def _WORST_TIMING_PATH(paths):
+    """The slowest path, preferring the row with ordered steps among equals."""
+
+    def rank(path):
+        slack = path["timing"].get("slack_ns")
+        if slack is None:
+            slack = -float(path["timing"].get("delay_ns") or 0.0)
+        return slack, path["steps"] is None
+
+    return min(paths, key=rank, default=None)
+
+
+def _PRINT_TIMING_EVIDENCE(evidence, artifacts):
+    if TIMING_CONSOLE == "off":
+        return
+    # An isolated measurement has no design goal to miss.
+    if TIMING_CONSOLE != "all" and evidence["run"].get("measured_instance") is not None:
+        return
+    clocks = {
+        clock["constrained_name"] or "unreported": clock for clock in evidence["clocks"]
+    }
+    paths_by_clock = {}
+    misses_by_clock = {}
+    for path in evidence["paths"]:
+        paths_by_clock.setdefault(path["clock"], []).append(path)
+        if _TIMING_REPORT_STATUS(path, clocks.get(path["clock"], {})) == "miss":
+            misses_by_clock.setdefault(path["clock"], []).append(path)
+    n_misses = sum(map(len, misses_by_clock.values()))
+    print(
+        f"[timing] {evidence['run'].get('purpose')} ({evidence['run'].get('cache_origin') or 'origin unknown'}): "
+        f"{len(evidence['paths'])} path(s), {n_misses} miss(es); "
+        f"JSON {artifacts['json']}; details {artifacts['text']}",
+        flush=True,
+    )
+    for clock_name, clock in sorted(clocks.items()):
+        paths = paths_by_clock.get(clock_name, ())
+        statuses = {_TIMING_REPORT_STATUS(path, clock) for path in paths}
+        if not paths:
+            status = "missing"
+        elif "miss" in statuses:
+            status = "miss"
+        elif len(statuses) == 1:
+            status = next(iter(statuses))
+        else:
+            status = "unknown"
+        measured = _WORST_TIMING_PATH(paths)
+        measured_text = (
+            _TIMING_MEASUREMENT_TEXT(measured["timing"]) if measured else "no path"
+        )
+        print(
+            f"[timing] clock {clock.get('design_clock_name') or clock_name}: {status}; {_TIMING_TARGET_TEXT(clock)}; {measured_text}",
+            flush=True,
+        )
+    # One late endpoint can stand for hundreds of bits of the same bus, so the
+    # default prints each clock's critical path and leaves the rest to the files.
+    if TIMING_CONSOLE == "all":
+        shown = evidence["paths"]
+    else:
+        shown = [_WORST_TIMING_PATH(paths) for paths in misses_by_clock.values()]
+    for path in shown:
+        clock = clocks.get(path["clock"], {})
+        print(
+            f"[timing] {path['clock']} {path['scope']}: "
+            f"{_TIMING_REPORT_STATUS(path, clock)}; "
+            f"{_TIMING_ENDPOINT_TEXT(path['endpoints']['launch'])} -> "
+            f"{_TIMING_ENDPOINT_TEXT(path['endpoints']['capture'])}; "
+            f"{_TIMING_MEASUREMENT_TEXT(path['timing'])}",
+            flush=True,
+        )
+        endpoints = (path.get("attribution") or {}).get("endpoints", {})
+        for role, endpoint in endpoints.items():
+            for location in _TIMING_SOURCE_TEXT(endpoint):
+                print(f"[timing] {role}: {location}", flush=True)
+        for line in _TIMING_ADVICE_TEXT(path.get("advice")):
+            print(f"[timing] {line}", flush=True)
+        others = len(misses_by_clock.get(path["clock"], ())) - 1
+        if TIMING_CONSOLE != "all" and others > 0:
+            print(
+                f"[timing] {others} more late path(s) of {path['clock']} in {artifacts['text']}",
+                flush=True,
+            )
+
+
+def _TIMING_JSON_INTERVAL(interval):
+    """A graph interval with names relative to `root_instance`.
+
+    `path_edges` holds positions in `path_nodes`. `route_branches` is left out:
+    it repeats the edges of the nodes with several successors.
+    """
+    prefix = str(interval["root_instance"]) + LOGIC.SUBMODULE_MARKER
+
+    def relative(value):
+        if isinstance(value, str):
+            return value.removeprefix(prefix)
+        if isinstance(value, dict):
+            return {relative(key): relative(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [relative(item) for item in value]
+        return value
+
+    result = {
+        key: value if key == "root_instance" else relative(value)
+        for key, value in interval.items()
+        if key != "route_branches"
+    }
+    position = {node: index for index, node in enumerate(interval["path_nodes"])}
+    if "path_edges" in interval:
+        result["path_edges"] = [
+            [position[source], position[target]]
+            for source, target in interval["path_edges"]
+        ]
+    return result
+
+
+def TIMING_JSON_RECORD(evidence):
+    """The evidence as its JSON file stores it: repeated data is written once.
+
+    One failing build of a deep design reports thousands of late paths, and an
+    instance name can have hundreds of characters. Matches refer to one source
+    record per instance in `instance_sources`, and a name equal to its
+    endpoint's `name` is left out of the rest of that path's row.
+    """
+    instance_sources = {}
+
+    def without_sources(attributed):
+        result = dict(attributed)
+        if "matches" in result:
+            result["matches"] = [dict(match) for match in result["matches"]]
+            for match in result["matches"]:
+                if match.get("instance") is not None and "source" in match:
+                    # Only endpoint matches name their pipeline boundaries.
+                    instance_sources.setdefault(match["instance"], {}).update(
+                        match.pop("source")
+                    )
+        return result
+
+    paths = []
+    for path in evidence["paths"]:
+        path = dict(path)
+        names = {side: endpoint["name"] for side, endpoint in path["endpoints"].items()}
+        path["endpoints"] = {
+            side: {
+                key: value
+                for key, value in endpoint.items()
+                if key != "cell" or value != names[side]
+            }
+            for side, endpoint in path["endpoints"].items()
+        }
+        backend = path["backend"]
+        repeated = {
+            f"{prefix}_{kind}_name": names[side]
+            for side, prefix in (("launch", "start"), ("capture", "end"))
+            for kind in ("cell", "reg")
+        }
+        path["backend"] = {
+            **backend,
+            "raw_path": {
+                key: value
+                for key, value in backend["raw_path"].items()
+                if key not in repeated or value != repeated[key]
+            },
+        }
+        attribution = path["attribution"]
+        if isinstance(attribution, dict) and "endpoints" in attribution:
+            endpoints = {}
+            for side, endpoint in attribution["endpoints"].items():
+                endpoints[side] = without_sources(endpoint)
+                if endpoint.get("name") == names[side]:
+                    del endpoints[side]["name"]
+                endpoints[side]["alias_matches"] = [
+                    without_sources(alias)
+                    for alias in endpoint.get("alias_matches", ())
+                ]
+            path["attribution"] = {
+                **attribution,
+                "endpoints": endpoints,
+                "steps": [
+                    {**step, "match": without_sources(step["match"])}
+                    for step in attribution.get("steps", ())
+                ],
+            }
+        paths.append(path)
+    return {
+        **evidence,
+        "paths": paths,
+        "instance_sources": instance_sources,
+        "graph_intervals": {
+            ref: _TIMING_JSON_INTERVAL(interval)
+            for ref, interval in evidence["graph_intervals"].items()
+        },
+    }
+
+
+def PUBLISH_TIMING_REPORT(report, run_context=None):
+    """Write one normalized JSON and text report for a returned timing result."""
+    if report is None or not hasattr(report, "path_reports"):
+        return None
+    directory = _TIMING_ARTIFACT_DIRECTORY(report)
+    if directory is None:
+        return None
+    try:
+        os.makedirs(directory, exist_ok=True)
+        context = dict(run_context or {})
+        raw_log = getattr(report, "log_path", None)
+        if raw_log:
+            try:
+                context["artifact"] = os.path.relpath(
+                    os.path.abspath(raw_log), os.path.abspath(SYN_OUTPUT_DIRECTORY)
+                )
+            except ValueError:
+                context["artifact"] = raw_log
+        evidence = SERIALIZE_TIMING_EVIDENCE(report, context)
+        digest = evidence["run"].get("identity") or JSON_DIGEST(
+            {
+                "tool": context.get("tool"),
+                "part": context.get("part"),
+                "instance": context.get("measured_instance"),
+                "purpose": context.get("purpose"),
+                "variant": context.get("timing_variant"),
+            }
+        )
+        identity = re.sub(r"[^A-Za-z0-9]+", "", str(digest))[:12] or "noid"
+        tool = re.sub(
+            r"[^A-Za-z0-9]+", "_", str(context.get("tool") or "synth")
+        ).lower()
+        purpose = (
+            re.sub(r"[^A-Za-z0-9]+", "_", str(context.get("purpose") or "timing"))
+            .strip("_")
+            .lower()
+        )
+        with _TIMING_PUBLICATION_LOCK:
+            if raw_log:
+                backend_stem = os.path.splitext(os.path.basename(raw_log))[0]
+                backend_stem = (
+                    re.sub(r"[^A-Za-z0-9]+", "_", backend_stem).strip("_").lower()
+                )
+                stem = f"{backend_stem}_{identity}_{purpose}"
+            else:
+                stem = f"{tool}_{identity}_{purpose}"
+            # Backend consumers discover raw logs with e.g. vivado*.log. Keep
+            # diagnostics out of those globs even when a cached result is republished.
+            stem = os.path.join(directory, "timing_" + stem)
+            attempt = _TIMING_PUBLICATION_ATTEMPTS.get(stem, 0) + 1
+            _TIMING_PUBLICATION_ATTEMPTS[stem] = attempt
+            stem += f"_{attempt:04d}"
+            json_path = stem + ".timing.json"
+            text_path = stem + ".timing.log"
+            json_reference = os.path.relpath(json_path, SYN_OUTPUT_DIRECTORY)
+            text_reference = os.path.relpath(text_path, SYN_OUTPUT_DIRECTORY)
+            artifacts = {"json": json_reference, "text": text_reference}
+            evidence["artifacts"] = artifacts
+            _write_json_atomic(json_path, TIMING_JSON_RECORD(evidence))
+            _WRITE_TEXT_ATOMIC(
+                text_path,
+                _TIMING_REPORT_TEXT(evidence, json_reference, text_reference),
+            )
+            report.timing_artifacts = artifacts
+            _PRINT_TIMING_EVIDENCE(evidence, artifacts)
+        return artifacts
+    except Exception as error:
+        print(f"WARNING: could not publish timing evidence: {error}", flush=True)
+        return None
+
+
+def RUN_INST_SYN_AND_REPORT_TIMING(
+    inst_name,
+    logic,
+    parser_state,
+    TimingParamsLookupTable,
+    run_purpose="per_instance",
+    is_final_top=False,
+):
+    """Run an instance synthesis and publish its report before a caller reduces it."""
+    if is_final_top:
+        report = SYN_TOOL.SYN_AND_REPORT_TIMING(
+            inst_name,
+            logic,
+            parser_state,
+            TimingParamsLookupTable,
+            is_final_top=True,
+        )
+    else:
+        report = SYN_TOOL.SYN_AND_REPORT_TIMING(
+            inst_name, logic, parser_state, TimingParamsLookupTable
+        )
+    return _PUBLISH_TIMING_REPORT_RESULT(
+        report, inst_name, parser_state, TimingParamsLookupTable, run_purpose
+    )
+
+
+def _PUBLISH_TIMING_REPORT_RESULT(
+    report, inst_name, parser_state, timing_params, purpose
+):
+    if hasattr(report, "path_reports"):
+        try:
+            context = _TIMING_RUN_CONTEXT(
+                inst_name, parser_state, timing_params, purpose
+            )
+        except Exception as error:
+            # Context is diagnostic too. Keep a usable report even with partial metadata.
+            print(f"WARNING: incomplete timing context: {error}", flush=True)
+            context = {"purpose": purpose, "measured_instance": inst_name}
+        PUBLISH_TIMING_REPORT(report, context)
+    return report
+
+
 @PHASED("whole-design synthesis")
-def RUN_MULTIMAIN_SYN(parser_state, multimain_timing_params):
-    """SYN_TOOL.SYN_AND_REPORT_TIMING_MULTIMAIN, then one line saying how long
-    that whole-design run took and the build's elapsed time."""
+def RUN_MULTIMAIN_SYN(
+    parser_state, multimain_timing_params, run_purpose="whole_design"
+):
+    """Run whole-design synthesis, publish its report and print run duration."""
     started = timer()
     report = SYN_TOOL.SYN_AND_REPORT_TIMING_MULTIMAIN(
         parser_state, multimain_timing_params
+    )
+    _PUBLISH_TIMING_REPORT_RESULT(
+        report, None, parser_state, multimain_timing_params, run_purpose
     )
     seconds = timer() - started
     cache_hit = getattr(report, "cache_hit", None) is True
@@ -154,6 +863,19 @@ def ELAPSED_SUMMARY_STR():
 
 OUTPUT_DIR_NAME = "pipelinec_output"
 SYN_OUTPUT_DIRECTORY = None  # Auto created with pid and filename or from user
+TIMING_CONSOLE = "misses"  # How much structured timing evidence the build prints
+TIMING_PATH_ANALYZER = None  # Optional driver callback for planner-based path advice
+
+
+def SET_TIMING_PATH_ANALYZER(analyzer):
+    """Configure optional timing advice without making SYN import SWEEP."""
+    global TIMING_PATH_ANALYZER
+    TIMING_PATH_ANALYZER = analyzer
+
+
+# Keeps each report's console lines together
+_TIMING_PUBLICATION_LOCK = threading.Lock()
+_TIMING_PUBLICATION_ATTEMPTS = {}  # Report path without its attempt number -> last attempt
 TOP_LEVEL_MODULE = None  # Holds the name of the top level module
 SYN_TOOL = None  # Attempts to figure out from part number
 # Tri-state override for the mux path-delay cache key (see
@@ -792,7 +1514,7 @@ def WRITE_CLK_CONSTRAINTS_FILE(multimain_timing_params, parser_state, inst_name=
                                     + clock_name1
                                     + "] -group [get_clocks "
                                     + clock_name2
-                                    + "]"
+                                    + "]\n"
                                 )
                                 clk_sets.add(clk_set)
             elif SYN_TOOL is DIAMOND:
@@ -859,6 +1581,7 @@ def DEL_ALL_CACHES():
     import AUTO_FSM
 
     _FUNC_SUBTREE_HAS_STATE_cache = {}
+    _COMPILED_INSTANCE_LABEL_PATTERN.cache_clear()
     AUTO_PIPELINE.DEL_PIPELINE_CACHES()
     AUTO_FSM.DEL_AUTO_FSM_SUBTREE_CACHE()
 
@@ -1182,19 +1905,980 @@ def SERIALIZE_PATH_REPORT(path):
         "path_group",
         "start_reg_name",
         "end_reg_name",
+        "start_cell_name",
+        "end_cell_name",
+        "start_net_name",
+        "end_net_name",
+        "tool_clock_name",
+        "start_port_name",
         "start_pin_name",
         "end_pin_name",
+        "endpoint_consistency",
+        "start_cell_type",
+        "end_cell_type",
+        "start_aliases",
+        "end_aliases",
+        "start_node_name",
+        "end_node_name",
+        "critical_endpoint_kind",
+        "critical_endpoint_pin",
+        "critical_output_port",
+        "timing_artifact_status",
         "source_ns_per_clock",
+        "launch_clock",
+        "capture_clock",
+        "launch_edge",
+        "capture_edge",
+        "clock_relationship",
+        "check_type",
         "requirement_ns",
         "slack_ns",
         "path_delay_ns",
         "data_path_ns",
+        "logic_delay",
+        "launch_clock_to_q_ns",
+        "combinational_delay_ns",
+        "routing_delay_ns",
+        "setup_ns",
+        "ncycles",
+        "frequency_mhz",
         "logic_levels",
         "path_elements",
     )
     result = {k: getattr(path, k, None) for k in fields}
     result["netlist_resources"] = sorted(getattr(path, "netlist_resources", ()) or ())
     return result
+
+
+# Schema version for the common diagnostic timing evidence in this module.
+_TIMING_EVIDENCE_SCHEMA_VERSION = 1
+
+
+def _TIMING_EVIDENCE_VALUE(value):
+    """Return a stable JSON value without losing zero or unordered evidence."""
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    if isinstance(value, dict):
+        return {
+            str(key): _TIMING_EVIDENCE_VALUE(item)
+            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+        }
+    if isinstance(value, (list, tuple)):
+        return [_TIMING_EVIDENCE_VALUE(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        return [
+            _TIMING_EVIDENCE_VALUE(item)
+            for item in sorted(value, key=lambda item: str(item))
+        ]
+    if hasattr(value, "__dict__"):
+        return _TIMING_EVIDENCE_VALUE(vars(value))
+    return str(value)
+
+
+def _TIMING_PIN_ROLE(tool, primitive, cell, pin):
+    """Describe known primitive pins without guessing the designer's signal name."""
+    if not pin:
+        return None
+    tool = (tool or "").upper()
+    if tool == "VIVADO":
+        if primitive in ("FDRE", "FDSE", "FDCE", "FDPE"):
+            return {
+                "C": "register clock",
+                "Q": "register output",
+                "D": "register data",
+                "CE": "register enable",
+                "R": "synchronous reset",
+                "S": "synchronous set",
+                "CLR": "asynchronous clear",
+                "PRE": "asynchronous preset",
+            }.get(pin)
+        if primitive in ("RAMB18E1", "RAMB36E1", "RAMB18E2", "RAMB36E2"):
+            return {
+                "ENARDEN": "RAM enable (port A)",
+                "ENBWREN": "RAM enable (port B)",
+                "ADDRARDADDR": "RAM address (port A)",
+                "ADDRBWRADDR": "RAM address (port B)",
+                "WEA": "RAM write enable (port A)",
+                "WEBWE": "RAM write enable (port B)",
+            }.get(pin.split("[", 1)[0])
+    if tool == "OPEN_TOOLS" and (
+        primitive == "ICESTORM_LC" or (cell or "").endswith("_LC")
+    ):
+        return {
+            "CEN": "register enable",
+            "SR": "register set/reset",
+            "CLK": "register clock",
+        }.get(pin)
+    return None
+
+
+def _TIMING_PATH_ENDPOINT(path, prefix, tool):
+    port = getattr(path, prefix + "_port_name", None)
+    cell = getattr(path, prefix + "_cell_name", None)
+    if cell is None:
+        cell = getattr(path, prefix + "_reg_name", None)
+    pin = getattr(path, prefix + "_pin_name", None)
+    cell_type = getattr(path, prefix + "_cell_type", None)
+    net = getattr(path, prefix + "_net_name", None)
+    if (
+        net is None
+        and pin is None
+        and getattr(path, prefix + "_cell_name", None) is None
+    ):
+        net = getattr(path, prefix + "_reg_name", None)
+    role = _TIMING_PIN_ROLE(tool, cell_type, cell, pin)
+    return {
+        **({"pin_role": role} if role else {}),
+        "kind": "port"
+        if port is not None
+        else "cell_pin"
+        if pin is not None
+        else "net"
+        if net is not None
+        else "name",
+        "name": port or cell or net,
+        "cell": cell,
+        "net": net,
+        "pin": pin,
+        "port": port,
+        "primitive_type": cell_type,
+        "aliases": _TIMING_EVIDENCE_VALUE(getattr(path, prefix + "_aliases", ()) or ()),
+    }
+
+
+def _SOURCE_LOCATION(source, line, col=None, end_line=None, end_col=None, base=None):
+    if not source or line is None:
+        return None
+    absolute = os.path.abspath(source)
+    base = os.path.abspath(base or os.getcwd())
+    try:
+        relative = os.path.relpath(absolute, base)
+        path = relative if not relative.startswith(".." + os.sep) else absolute
+    except ValueError:
+        path = absolute
+    result = {
+        "path": path,
+        "line": int(line),
+        "column": int(col) + 1 if col is not None else None,
+    }
+    if end_line is not None:
+        result["end_line"] = int(end_line)
+    if end_col is not None:
+        result["end_column"] = int(end_col) + 1
+    return result
+
+
+def _TIMING_WRAPPER_BOUNDARIES(inst, table, parser_state, timing_lookup):
+    """Find the nearest explicit wrapper and count its serial registers once."""
+    marker = LOGIC.SUBMODULE_MARKER
+    while inst:
+        logic = table.get(inst)
+        flags = getattr(logic, "pipeline_io_registers", None)
+        if flags is not None:
+            children = logic.sub_inst_to_auto_pipeline_latency
+            if len(children) != 1:
+                return None
+            core = inst + marker + next(iter(children))
+            params = timing_lookup.get(core)
+            try:
+                cycles = params.GET_TOTAL_LATENCY(parser_state, timing_lookup)
+            except (AttributeError, KeyError, TypeError, ValueError):
+                cycles = None
+            return {
+                "instance": inst,
+                "core_instance": core,
+                "input_register": flags[0],
+                "output_register": flags[1],
+                "core_latency_cycles": cycles,
+                "forward_latency_cycles": cycles + sum(flags)
+                if cycles is not None
+                else None,
+            }
+        inst = inst.rpartition(marker)[0]
+    return None
+
+
+def TIMING_PIPELINE_BOUNDARIES(inst, parser_state, timing_lookup, cache=None):
+    """Read existing pipeline cuts and wire lifetimes for one matched instance."""
+    if parser_state is None or timing_lookup is None:
+        return None
+    cache = cache if cache is not None else {}
+    key = (inst, id(timing_lookup))
+    if key in cache:
+        return cache[key]
+    table = getattr(parser_state, "LogicInstLookupTable", {})
+    logic = table.get(inst)
+    params = timing_lookup.get(inst) if hasattr(timing_lookup, "get") else None
+    if logic is None or params is None:
+        return None
+    fixed = getattr(parser_state, "func_fixed_latency", {}).get(logic.func_name)
+    try:
+        total_latency = params.GET_TOTAL_LATENCY(parser_state, timing_lookup)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        total_latency = None
+    record = {
+        "instance": inst,
+        "function": logic.func_name,
+        "total_latency_cycles": total_latency,
+        "explicit_wrapper": _TIMING_WRAPPER_BOUNDARIES(
+            inst, table, parser_state, timing_lookup
+        ),
+        "input_registers": bool(getattr(params, "_has_input_regs", False)),
+        "internal_cut_positions": list(getattr(params, "_slices", ()) or ()),
+        "exact_bit_boundaries": _TIMING_EVIDENCE_VALUE(
+            getattr(params, "_exact_bit_boundaries", None)
+        ),
+        "output_registers": bool(getattr(params, "_has_output_regs", False)),
+        "fixed_parameters": bool(getattr(params, "params_are_fixed", False)),
+        "fixed_function_latency": fixed,
+        "explicit_state_registers": sorted(getattr(logic, "state_regs", {}) or {}),
+        "feedback_variables": sorted(getattr(logic, "feedback_vars", {}) or {}),
+        "wire_register_lifetimes": None,
+        "pipeline_map_status": "unavailable",
+    }
+    try:
+        import AUTO_PIPELINE
+
+        snapshot = AUTO_PIPELINE.CAPTURE_CONCRETE_PIPELINE(
+            inst, timing_lookup, parser_state
+        )
+        pipeline_map = AUTO_PIPELINE.GET_PIPELINE_MAP(
+            inst, logic, parser_state, timing_lookup
+        )
+        hdl_params = AUTO_PIPELINE.PiplineHDLParams(
+            inst, logic, parser_state, timing_lookup, pipeline_map
+        )
+        # A replay snapshot includes every wire type of every descendant.
+        # The timing view needs only the physical banks, keyed relative to inst.
+        record["concrete_pipeline"] = {
+            relative: {field: value for field, value in row.items() if field != "types"}
+            for relative, row in snapshot.items()
+            if row.get("input")
+            or row.get("output")
+            or row.get("slices")
+            or row.get("exact_bits")
+        }
+        record["pipeline_stage_count"] = pipeline_map.num_stages
+        record["wire_register_lifetimes"] = [
+            {"wire": wire, "start_stage": span[0], "end_stage": span[1]}
+            for wire, span in sorted(hdl_params.wire_to_reg_stage_start_end.items())
+            if span[0] is not None or span[1] is not None
+        ]
+        record["pipeline_map_status"] = "available"
+    except Exception as error:
+        record["pipeline_map_status"] = "failed: " + error.__class__.__name__
+    cache[key] = record
+    return record
+
+
+def TIMING_INSTANCE_SOURCE_LOCATIONS(
+    inst,
+    parser_state,
+    base,
+    timing_lookup=None,
+    boundary_cache=None,
+    include_pipeline=False,
+):
+    table = getattr(parser_state, "LogicInstLookupTable", {})
+    marker = LOGIC.SUBMODULE_MARKER
+    locations = {"call_sites": [], "definition": None}
+    logic = table.get(inst)
+    meta = getattr(logic, "ast_meta", None)
+    if meta is not None:
+        locations["definition"] = _SOURCE_LOCATION(
+            getattr(meta, "src_file", None),
+            getattr(meta, "line", None),
+            getattr(meta, "col", None),
+            base=base,
+        )
+    descriptions = getattr(parser_state, "pypeline_name_descriptions", {})
+    origins = [
+        info
+        for info in descriptions.get(getattr(logic, "func_name", None), ())
+        if getattr(info, "kind", None) == "function"
+        and getattr(info, "source", None)
+        and getattr(info, "line", None) is not None
+    ]
+    if origins:
+        origin = min(
+            origins,
+            key=lambda info: (
+                str(info.source),
+                int(info.line),
+                str(getattr(info, "symbol", "")),
+            ),
+        )
+        locations["definition"] = _SOURCE_LOCATION(
+            origin.source, origin.line, base=base
+        )
+    if include_pipeline:
+        locations["pipeline"] = TIMING_PIPELINE_BOUNDARIES(
+            inst, parser_state, timing_lookup, boundary_cache
+        )
+    if marker not in inst:
+        return locations
+    parent, local = inst.rsplit(marker, 1)
+    parent_logic = table.get(parent)
+    if parent_logic is None:
+        return locations
+    origins = getattr(parent_logic, "submodule_instance_to_source_origins", {}).get(
+        local, ()
+    )
+    for origin in sorted(origins, key=lambda item: tuple(str(value) for value in item)):
+        if len(origin) >= 4:
+            source, line, col, end_line = origin[:4]
+            end_col = origin[4] if len(origin) > 4 else None
+        else:
+            continue
+        location = _SOURCE_LOCATION(
+            source, line, col, end_line=end_line, end_col=end_col, base=base
+        )
+        if location is not None:
+            locations["call_sites"].append(location)
+    return locations
+
+
+def _TIMING_NAME_ATTRIBUTION(
+    name,
+    by_main,
+    parser_state,
+    base,
+    timing_lookup=None,
+    boundary_cache=None,
+    include_pipeline=False,
+):
+    if not name:
+        return {"name": name, "status": "missing_name"}
+    matches = []
+    for main_inst, row in sorted(by_main.items()):
+        owner = next(
+            (owner for candidate, owner in row["cells"] if candidate == name), None
+        )
+        if owner is None:
+            if any(candidate == name for candidate, _owner in row["cells"]):
+                matches.append(
+                    {
+                        "main_instance": main_inst,
+                        "instance": None,
+                        "status": "unmatched_suffix",
+                        "source": {"call_sites": [], "definition": None},
+                    }
+                )
+            continue
+        # The trie already established the label chain. Preserve string offsets
+        # when converting plain nextpnr dots for the slash-based position helper.
+        position_name = (
+            name.replace(".", "/") if "/" not in name and "\\" not in name else name
+        )
+        position = INSTANCE_LABEL_POSITION(position_name, owner, parser_state)
+        if position < 0:
+            suffix = name
+        else:
+            labels = [
+                VHDL.WIRE_TO_VHDL_NAME(local, parser_state)
+                for local in owner.split(LOGIC.SUBMODULE_MARKER)[1:]
+            ]
+            suffix = name[position + len(labels[-1]) :].lstrip("/.") if labels else ""
+        owner_logic = getattr(parser_state, "LogicInstLookupTable", {}).get(owner)
+        matches.append(
+            {
+                "main_instance": main_inst,
+                "instance": owner,
+                "function": getattr(owner_logic, "func_name", None),
+                "match_kind": "main"
+                if owner == main_inst
+                else "emitted_instance_hierarchy",
+                "uncertainty": "unmatched_suffix"
+                if suffix
+                else "instance_prefix_confirmed",
+                "unmatched_suffix": suffix,
+                "source": TIMING_INSTANCE_SOURCE_LOCATIONS(
+                    owner,
+                    parser_state,
+                    base,
+                    timing_lookup,
+                    boundary_cache,
+                    include_pipeline,
+                ),
+            }
+        )
+    return {
+        "name": name,
+        "status": "matched"
+        if any(match.get("instance") for match in matches)
+        else "unmatched_suffix"
+        if matches
+        else "no_hierarchy_match",
+        "matches": matches,
+    }
+
+
+def _TIMING_STEP_REGIONS(steps, parser_state, timing_lookup, boundary_cache):
+    """Separate intermediate wrapper matches from steps inside the calculation."""
+    table = getattr(parser_state, "LogicInstLookupTable", {})
+    regions = {}
+    owners = {}
+    for step in steps:
+        matches = step["match"].get("matches", ())
+        if len(matches) != 1 or not (owner := matches[0].get("instance")):
+            continue
+        if owner not in owners:
+            owners[owner] = _TIMING_WRAPPER_BOUNDARIES(
+                owner, table, parser_state, timing_lookup
+            )
+        wrapper = owners[owner]
+        if wrapper is None:
+            continue
+        core = wrapper["core_instance"]
+        if core not in regions:
+            if not TIMING_PIPELINE_BOUNDARIES(
+                core, parser_state, timing_lookup, boundary_cache
+            ):
+                continue
+            regions[core] = {"matched_steps": set(), "core_steps": set()}
+        region = regions[core]
+        region["matched_steps"].add(step["index"])
+        if owner == core or owner.startswith(core + LOGIC.SUBMODULE_MARKER):
+            region["core_steps"].add(step["index"])
+    return [
+        {
+            "pipeline_instance": core,
+            "matched_steps": sorted(region["matched_steps"]),
+            "core_steps": sorted(region["core_steps"]),
+        }
+        for core, region in regions.items()
+    ]
+
+
+def TIMING_PATH_ATTRIBUTION(
+    path,
+    parser_state,
+    timing_lookup,
+    base=None,
+    main_instance_hint=None,
+    boundary_cache=None,
+):
+    """Map path endpoint and ordered resource names to compiler instances.
+
+    Original backend spellings remain in the result. Hierarchy matches are
+    reported with every source call site and the matched function definition.
+    The hierarchy trie is consulted once per path, regardless of path length.
+    """
+    if parser_state is None or timing_lookup is None:
+        return None
+    base = base or os.getcwd()
+    start = getattr(path, "start_cell_name", None) or getattr(
+        path, "start_reg_name", None
+    )
+    end = getattr(path, "end_cell_name", None) or getattr(path, "end_reg_name", None)
+    start_aliases = list(getattr(path, "start_aliases", ()) or ())
+    end_aliases = list(getattr(path, "end_aliases", ()) or ())
+    ordered_names = []
+    for name in start_aliases + end_aliases:
+        if isinstance(name, str) and name and name not in ordered_names:
+            ordered_names.append(name)
+    for item in getattr(path, "path_elements", None) or ():
+        if isinstance(item, dict):
+            for key in ("instance", "cell", "resource", "source", "sink", "net"):
+                name = item.get(key)
+                if isinstance(name, str) and name and name not in ordered_names:
+                    ordered_names.append(name)
+        elif isinstance(item, str) and item and item not in ordered_names:
+            ordered_names.append(item)
+
+    class _PathNames:
+        start_reg_name = start
+        end_reg_name = end
+        netlist_resources = ordered_names
+
+    try:
+        by_main = PATH_CELLS_BY_MAIN(
+            _PathNames(),
+            parser_state,
+            timing_lookup,
+            main_instance_hint=main_instance_hint,
+            diagnostic=True,
+        )
+    except Exception as error:
+        return {"status": "hierarchy_match_failed", "error": error.__class__.__name__}
+    if boundary_cache is None:
+        boundary_cache = {}
+    endpoints = {
+        "launch": _TIMING_NAME_ATTRIBUTION(
+            start,
+            by_main,
+            parser_state,
+            base,
+            timing_lookup,
+            boundary_cache,
+            True,
+        ),
+        "capture": _TIMING_NAME_ATTRIBUTION(
+            end,
+            by_main,
+            parser_state,
+            base,
+            timing_lookup,
+            boundary_cache,
+            True,
+        ),
+    }
+    endpoints["launch"]["alias_matches"] = [
+        _TIMING_NAME_ATTRIBUTION(
+            name, by_main, parser_state, base, timing_lookup, boundary_cache
+        )
+        for name in start_aliases
+    ]
+    endpoints["capture"]["alias_matches"] = [
+        _TIMING_NAME_ATTRIBUTION(
+            name, by_main, parser_state, base, timing_lookup, boundary_cache
+        )
+        for name in end_aliases
+    ]
+    steps = []
+    for index, item in enumerate(getattr(path, "path_elements", None) or ()):
+        names = []
+        if isinstance(item, dict):
+            names = [
+                item.get(key)
+                for key in ("instance", "cell", "resource", "source", "sink", "net")
+            ]
+        elif isinstance(item, str):
+            names = [item]
+        seen = set()
+        for name in names:
+            if not isinstance(name, str) or not name or name in seen:
+                continue
+            seen.add(name)
+            steps.append(
+                {
+                    "index": index,
+                    "name": name,
+                    "match": _TIMING_NAME_ATTRIBUTION(
+                        name, by_main, parser_state, base, timing_lookup, boundary_cache
+                    ),
+                }
+            )
+    return {
+        "endpoints": endpoints,
+        "steps": steps,
+        "pipeline_regions": _TIMING_STEP_REGIONS(
+            steps, parser_state, timing_lookup, boundary_cache
+        ),
+    }
+
+
+def _SAFE_TIMING_PATH_ATTRIBUTION(path, run_context):
+    if run_context.get("purpose") in (
+        "delay_measurement",
+        "path_delay_measurement",
+    ):
+        # These reports measure an isolated function delay for the planner's
+        # scalar cache. Keep the ordered backend names, but don't build a full
+        # design hierarchy map for each unconstrained characterization result.
+        return {
+            "status": "deferred_for_isolated_measurement",
+            "reason": "raw_backend_path_preserved",
+        }
+    main_instance_hint = run_context.get("measured_instance")
+    if main_instance_hint is None:
+        target = TIMING_CLOCK_TARGET(
+            run_context,
+            getattr(path, "path_group", None),
+            getattr(path, "tool_clock_name", None),
+        )
+        if target and len(target["mains"]) == 1:
+            main_instance_hint = next(iter(target["mains"]))
+    try:
+        attribution = TIMING_PATH_ATTRIBUTION(
+            path,
+            run_context.get("_parser_state"),
+            run_context.get("_timing_lookup"),
+            run_context.get("invocation_directory"),
+            main_instance_hint,
+            run_context["_boundary_cache"],
+        )
+        # An instance can occur in thousands of optional endpoint queries.
+        # Keep one snapshot per implementation, outside the per-path data.
+        for endpoint in (attribution or {}).get("endpoints", {}).values():
+            for match in endpoint.get("matches", ()):
+                source = match["source"]
+                pipeline = source.pop("pipeline", None)
+                if pipeline:
+                    source["pipeline_instance"] = pipeline["instance"]
+        return attribution
+    except Exception as error:
+        return {"status": "failed", "error": error.__class__.__name__}
+
+
+def TIMING_STEP(item):
+    """Classify one ordered increment consistently for attribution and stage costing."""
+    if not isinstance(item, dict):
+        return None, None
+    delay = next(
+        (
+            item[key]
+            for key in ("increment_ns", "incremental_delay_ns", "delay_ns", "delay")
+            if isinstance(item.get(key), (int, float))
+        ),
+        None,
+    )
+    kind = str(item.get("kind") or item.get("delay_type") or "").lower()
+    if "setup" in kind:
+        # Vivado adds its setup row to the required time, so a cost is negative.
+        if delay is not None and item.get("phase") == "capture":
+            delay = -delay
+        return "setup", delay
+    if (
+        "clock_to_q" in kind
+        or "clk-to-q" in kind
+        or (kind == "source" and item.get("phase") == "launch")
+    ):
+        return "launch", delay
+    if kind == "clock" or item.get("phase") in ("launch", "capture"):
+        return "clock", delay
+    if (
+        kind == "routing"
+        or kind.split(" ", 1)[0] == "net"
+        or item.get("resource_kind") == "net"
+    ):
+        return "routing", delay
+    return "logic", delay
+
+
+def TIMING_PATH_CONTRIBUTIONS(path, attribution):
+    """Keep successive visits in path order and leave ambiguous increments unassigned."""
+    steps = getattr(path, "path_elements", None)
+    if steps is None:
+        return {"status": "unavailable", "functions": [], "other_delay_ns": None}
+    owners = {}
+    for row in (attribution or {}).get("steps", ()):
+        for match in row.get("match", {}).get("matches", ()):
+            if match.get("instance"):
+                owners.setdefault(row["index"], {})[match["instance"]] = match
+
+    functions = []
+    totals = {}
+    counts = {}
+    last_instance = None
+    other = 0.0
+    for index, item in enumerate(steps):
+        kind, delay = TIMING_STEP(item)
+        if delay is None or kind == "clock":
+            continue
+        totals[kind] = totals.get(kind, 0.0) + delay
+        counts[kind] = counts.get(kind, 0) + 1
+        if kind != "logic":
+            continue
+        candidates = owners.get(index, {})
+        deepest = [
+            inst
+            for inst in candidates
+            if not any(
+                other_inst.startswith(inst + LOGIC.SUBMODULE_MARKER)
+                for other_inst in candidates
+            )
+        ]
+        if len(deepest) != 1:
+            other += delay
+            last_instance = None
+            continue
+        instance = deepest[0]
+        if instance != last_instance:
+            match = candidates[instance]
+            functions.append(
+                {
+                    "instance": instance,
+                    "function": match.get("function"),
+                    "delay_ns": 0.0,
+                    "steps": [],
+                    "source": match.get("source"),
+                }
+            )
+            last_instance = instance
+        functions[-1]["delay_ns"] += delay
+        functions[-1]["steps"].append(
+            {
+                "index": index,
+                "resource": item.get("resource")
+                or item.get("instance")
+                or item.get("cell"),
+                "delay_ns": delay,
+            }
+        )
+
+    reported = getattr(path, "combinational_delay_ns", None)
+    if reported is None:
+        reported = getattr(path, "logic_delay", None)
+        # nextpnr includes both endpoint arcs in its labeled logic total.
+        if reported is not None and getattr(path, "logic_includes_endpoints", False):
+            reported -= totals.get("launch", 0.0) + totals.get("setup", 0.0)
+    accounting = "ordered_step_total_only"
+    if reported is not None:
+        # Each printed increment and the component total can round by half a unit.
+        precision = getattr(path, "step_precision_ns", 0.0)
+        tolerance = max(1e-6, (counts.get("logic", 0) + 2) * precision / 2)
+        remainder = reported - totals.get("logic", 0.0)
+        if remainder < -tolerance:
+            accounting = "attributed_steps_exceed_reported_logic_component"
+            functions = []
+            other = None
+        else:
+            accounting = "reconciled_to_reported_logic_component"
+            if remainder > tolerance:
+                other += remainder
+    return {
+        "status": "inconsistent"
+        if other is None
+        else "available"
+        if "logic" in totals
+        else "no_data_steps",
+        "functions": functions,
+        "other_delay_ns": other if "logic" in totals or reported is not None else None,
+        "ordered_step_total_ns": totals.get("logic"),
+        "reported_logic_ns": reported,
+        "launch_clock_to_q_steps_ns": totals.get("launch"),
+        "routing_steps_ns": totals.get("routing"),
+        "setup_steps_ns": totals.get("setup"),
+        "accounting_status": accounting,
+    }
+
+
+def SERIALIZE_TIMING_EVIDENCE(report, run_context=None):
+    """Normalize common timing evidence while retaining each backend's fields.
+
+    This is diagnostic data; it does not replace ParsedTimingReport or change
+    the sweep's path selection. Missing optional fields remain null and the
+    backend record retains the values and coverage information it supplied.
+    """
+    run_context = dict(run_context or {})
+    paths = TIMING_REPORT_PATHS(report)
+    paths = sorted(
+        paths,
+        key=lambda path: (
+            str(getattr(path, "path_group", "")),
+            str(getattr(path, "scope", "")),
+            str(getattr(path, "start_reg_name", "")),
+            str(getattr(path, "end_reg_name", "")),
+            str(getattr(path, "start_pin_name", "")),
+            str(getattr(path, "end_pin_name", "")),
+        ),
+    )
+    tool = run_context.get("tool") or getattr(SYN_TOOL, "__name__", None)
+    cache_hit = getattr(report, "cache_hit", None)
+    run = {
+        "tool": tool,
+        "part": run_context.get("part"),
+        "measured_instance": run_context.get("measured_instance"),
+        "purpose": run_context.get("purpose"),
+        "timing_variant": run_context.get("timing_variant"),
+        "identity": run_context.get("identity")
+        or getattr(report, "input_signature", None),
+        "cache_origin": run_context.get("cache_origin")
+        or ("cached" if cache_hit is True else "fresh" if cache_hit is False else None),
+        "artifact": run_context.get("artifact") or getattr(report, "log_path", None),
+        "cache_hit": cache_hit,
+    }
+    domains = _TIMING_CLOCK_DOMAINS(run_context.get("clock_targets") or ())
+    run_context["_clock_domains"] = domains
+    run_context["_boundary_cache"] = {}
+    reported_domains = set()
+    clock_by_name = {}
+    serialized_paths = []
+    for index, path in enumerate(paths):
+        attribution = getattr(
+            path, "attribution", None
+        ) or _SAFE_TIMING_PATH_ATTRIBUTION(path, run_context)
+        contributions = TIMING_PATH_CONTRIBUTIONS(path, attribution)
+        clock_name = getattr(path, "path_group", None)
+        tool_clock_name = getattr(path, "tool_clock_name", None)
+        clock_key = str(clock_name) if clock_name is not None else "unreported"
+        target = TIMING_CLOCK_TARGET(run_context, clock_name, tool_clock_name)
+        target_mhz = getattr(path, "target_mhz", None)
+        target_assignment = "backend" if target_mhz is not None else "unreported"
+        if run.get("measured_instance") is not None:
+            target_mhz = None
+            target_assignment = "isolated_constraint"
+        elif target:
+            reported_domains.add(target["constrained_name"])
+            target_mhz = target["target_mhz"]
+            target_assignment = (
+                "single_design_clock" if clock_name in (None, "clk") else "name_match"
+            )
+        clock_by_name.setdefault(
+            clock_key,
+            {
+                "constrained_name": clock_name,
+                "design_clock_name": target["constrained_name"]
+                if target
+                else clock_name,
+                "result": "reported",
+                "tool_name": tool_clock_name,
+                "target_mhz": target_mhz,
+                "target_assignment": target_assignment,
+                "period_ns": getattr(path, "source_ns_per_clock", None),
+                "launch_clock": getattr(path, "launch_clock", None),
+                "capture_clock": getattr(path, "capture_clock", None),
+                "launch_edge": getattr(path, "launch_edge", None),
+                "capture_edge": getattr(path, "capture_edge", None),
+                "relationship": getattr(path, "clock_relationship", None),
+            },
+        )
+        raw = {
+            key: _TIMING_EVIDENCE_VALUE(value)
+            for key, value in sorted(vars(path).items())
+            if not key.startswith("_")
+        }
+        path_elements_present = hasattr(path, "path_elements")
+        path_elements = getattr(path, "path_elements", None)
+        path_coverage = getattr(path, "coverage_status", None)
+        if path_elements is None:
+            steps = None
+            step_status = "unavailable" if path_elements_present else "absent"
+        else:
+            steps = _TIMING_EVIDENCE_VALUE(path_elements)
+            if path_elements:
+                step_status = "available"
+            else:
+                step_status = (
+                    path_coverage.get("steps")
+                    if isinstance(path_coverage, dict)
+                    else None
+                )
+                if isinstance(step_status, dict):
+                    step_status = step_status.get("status")
+                if step_status in ("complete", "available", "success", "ok"):
+                    step_status = "empty"
+                elif step_status is None:
+                    step_status = "empty_unverified"
+        data_delay = getattr(path, "data_path_ns", None)
+        data_delay_source = "data_path_ns"
+        timing = {
+            "check": getattr(path, "check_type", None),
+            "requirement_ns": getattr(path, "requirement_ns", None),
+            "slack_ns": getattr(path, "slack_ns", None),
+            "delay_ns": getattr(path, "path_delay_ns", None),
+            "reported_data_delay_ns": data_delay,
+            "data_delay_source": data_delay_source if data_delay is not None else None,
+            "frequency_mhz": getattr(path, "frequency_mhz", None),
+            "cycles": getattr(path, "ncycles", None),
+        }
+        serialized_paths.append(
+            {
+                "id": f"path_{index:04d}",
+                "scope": getattr(path, "scope", None),
+                "clock": clock_key,
+                "timing": timing,
+                "endpoints": {
+                    "launch": _TIMING_PATH_ENDPOINT(path, "start", tool),
+                    "capture": _TIMING_PATH_ENDPOINT(path, "end", tool),
+                },
+                "steps": steps,
+                "components": {
+                    "launch_ns": getattr(path, "launch_clock_to_q_ns", None),
+                    "combinational_ns": getattr(path, "combinational_delay_ns", None),
+                    "routing_ns": getattr(path, "routing_delay_ns", None),
+                    "setup_ns": getattr(path, "setup_ns", None),
+                },
+                "contributions": _TIMING_EVIDENCE_VALUE(contributions),
+                "attribution": _TIMING_EVIDENCE_VALUE(attribution),
+                "advice": _TIMING_EVIDENCE_VALUE(getattr(path, "advice", None)),
+                "evidence_status": {
+                    "steps": step_status,
+                    "coverage": _TIMING_EVIDENCE_VALUE(
+                        getattr(path, "coverage_status", None)
+                    ),
+                },
+                "backend": {"name": tool, "raw_path": raw},
+            }
+        )
+    for name in domains.keys() - reported_domains:
+        clock_by_name.setdefault(
+            name,
+            {
+                "constrained_name": name,
+                "design_clock_name": name,
+                "target_mhz": domains[name]["target_mhz"],
+                "target_assignment": "design",
+                "tool_name": None,
+                "period_ns": None,
+                "result": "missing",
+                "launch_clock": None,
+                "capture_clock": None,
+                "launch_edge": None,
+                "capture_edge": None,
+                "relationship": None,
+            },
+        )
+    intervals = {}
+    interval_ids = {}
+    analysis_status = "not_configured"
+    if TIMING_PATH_ANALYZER is not None:
+        try:
+            advice = TIMING_PATH_ANALYZER(paths, run_context, serialized_paths)
+            if advice is not None:
+                for path_id, path_advice in advice.items():
+                    if isinstance(path_id, int) and 0 <= path_id < len(
+                        serialized_paths
+                    ):
+                        # Keep the path's own placement and cost, but store a
+                        # shared graph interval only once for all its bit lanes.
+                        row = dict(path_advice)
+                        for field in ("graph_interval", "measured_path_graph_interval"):
+                            interval = row.get(field)
+                            if not interval:
+                                continue
+                            key = id(interval)
+                            if key not in interval_ids:
+                                ref = f"interval_{len(intervals):04d}"
+                                interval_ids[key] = ref
+                                intervals[ref] = _TIMING_EVIDENCE_VALUE(interval)
+                            row[field] = {
+                                "id": interval_ids[key],
+                                "status": interval["status"],
+                            }
+                        serialized_paths[path_id]["advice"] = _TIMING_EVIDENCE_VALUE(
+                            row
+                        )
+                analysis_status = "complete"
+            else:
+                analysis_status = "unavailable"
+        except Exception as error:
+            analysis_status = "failed: " + error.__class__.__name__
+    return {
+        "schema_version": _TIMING_EVIDENCE_SCHEMA_VERSION,
+        "run": run,
+        "clocks": [clock_by_name[name] for name in sorted(clock_by_name)],
+        "paths": serialized_paths,
+        "pipeline_boundaries": {
+            record["instance"]: _TIMING_EVIDENCE_VALUE(record)
+            for record in run_context["_boundary_cache"].values()
+        },
+        "graph_intervals": intervals,
+        "source_resolution_base": run_context.get("invocation_directory"),
+        "analysis_status": analysis_status,
+        "non_timing_paths": [
+            _TIMING_EVIDENCE_VALUE(SERIALIZE_PATH_REPORT(path))
+            for path in sorted(
+                getattr(report, "diagnostic_paths", ()) or (),
+                key=lambda item: str(getattr(item, "tool_clock_name", "")),
+            )
+        ],
+        "coverage": _TIMING_EVIDENCE_VALUE(getattr(report, "coverage", None)),
+        "optional_query_error": _TIMING_EVIDENCE_VALUE(
+            getattr(report, "optional_query_error", None)
+        ),
+        "backend": {
+            "name": tool,
+            "original_artifact": run["artifact"],
+            "input_signature": _TIMING_EVIDENCE_VALUE(
+                getattr(report, "input_signature", None)
+            ),
+            "cache_hit": cache_hit,
+        },
+    }
 
 
 _PATH_TRIE_INST = "\0inst"
@@ -1225,6 +2909,19 @@ def _VHDL_INSTANCE_TRIE(parser_state):
     return tries
 
 
+# Each elaborated instance hierarchy reuses one compiled matching expression.
+@functools.lru_cache(maxsize=None)
+def _COMPILED_INSTANCE_LABEL_PATTERN(labels):
+    pattern = (
+        r"(?:^|/|\\)"
+        + "".join(re.escape(label) + r"(?:/|\.\\)" for label in labels[:-1])
+        + "("
+        + re.escape(labels[-1])
+        + r")(?=[/.]|$)"
+    )
+    return re.compile(pattern)
+
+
 def INSTANCE_LABEL_POSITION(name, inst, parser_state):
     """Where instance `inst`'s own VHDL label starts in a timing report's cell
     name (lower case), or -1. The labels VHDL emission gives the instances from
@@ -1241,20 +2938,21 @@ def INSTANCE_LABEL_POSITION(name, inst, parser_state):
     ]
     if not labels:
         return -1
-    pattern = (
-        r"(?:^|/|\\)"
-        + "".join(re.escape(label) + r"(?:/|\.\\)" for label in labels[:-1])
-        + "("
-        + re.escape(labels[-1])
-        + r")(?=[/.]|$)"
-    )
     position = -1
-    for match in re.finditer(pattern, name.lower()):
+    pattern = _COMPILED_INSTANCE_LABEL_PATTERN(tuple(labels))
+    for match in pattern.finditer(name.lower()):
         position = match.start(1)
     return position
 
 
-def PATH_CELLS_BY_MAIN(path_report, parser_state, TimingParamsLookupTable):
+def PATH_CELLS_BY_MAIN(
+    path_report,
+    parser_state,
+    TimingParamsLookupTable,
+    *,
+    diagnostic=False,
+    main_instance_hint=None,
+):
     """Which MAIN, and which instance inside it, each name on a timing path
     belongs to.
 
@@ -1265,8 +2963,10 @@ def PATH_CELLS_BY_MAIN(path_report, parser_state, TimingParamsLookupTable):
     None when the name continues into hierarchy that was not recognized
     (more than a cell plus a pin below the last matched instance), so the
     caller cannot claim to know where it is. Names in other tools' formats
-    match no MAIN and are left out: an empty result means "no hierarchy
-    evidence", never "nothing on this path"."""
+    match no MAIN in sweep policy. Diagnostic callers also resolve flattened
+    hierarchy and exact aliases for declared state, feedback and MAIN outputs.
+    An empty result means "no hierarchy evidence",
+    never "nothing on this path"."""
     names = []
     for name in [path_report.start_reg_name, path_report.end_reg_name] + sorted(
         getattr(path_report, "netlist_resources", None) or ()
@@ -1275,25 +2975,125 @@ def PATH_CELLS_BY_MAIN(path_report, parser_state, TimingParamsLookupTable):
             names.append(name)
     if not names:
         return {}
+    if all(name.startswith("$") and not name.startswith("$flatten") for name in names):
+        # Yosys primitive cell names carry no emitted MAIN hierarchy. Avoid
+        # asking VHDL for each MAIN entity here: GET_ENTITY_NAME may have to
+        # build a full pipeline map just to discover that these names cannot
+        # match it. Flattened hierarchy starts with $flatten and still needs
+        # the normal resolver below.
+        return {}
     prefixes = {}
-    for main_inst in parser_state.main_mhz:
-        entity = VHDL.GET_ENTITY_NAME(
-            main_inst,
-            parser_state.LogicInstLookupTable[main_inst],
-            TimingParamsLookupTable,
-            parser_state,
-        )
-        prefixes[entity.lower() + "/"] = main_inst
+    hinted_main = main_instance_hint
+    if hinted_main not in getattr(parser_state, "main_mhz", {}):
+        hinted_main = None
+    hinted_entities = set()
+    if hinted_main is not None:
+        for name in names:
+            normalized = _PATH_HIERARCHY(name)
+            if ".\\" in normalized:
+                hinted_entities.add(normalized.split(".\\", 1)[0])
+        # A clock is not evidence that an unrelated hierarchy belongs to this
+        # MAIN. Only use the fast path for its own flattened entity prefix.
+        if len(hinted_entities) == 1:
+            entity = next(iter(hinted_entities))
+            function = parser_state.LogicInstLookupTable[hinted_main].func_name
+            # VHDL.GET_ENTITY_NAME's form: foo must not claim foo_bar's entity.
+            if re.fullmatch(re.escape(function.lower()) + r"_\d+clk_[0-9a-f]+", entity):
+                prefixes[entity] = hinted_main
+    if not prefixes:
+        for main_inst in parser_state.main_mhz:
+            entity = VHDL.GET_ENTITY_NAME(
+                main_inst,
+                parser_state.LogicInstLookupTable[main_inst],
+                TimingParamsLookupTable,
+                parser_state,
+            )
+            prefixes[entity.lower()] = main_inst
+    output_aliases = {}
+    state_aliases = {}
+    for entity, main_inst in prefixes.items() if diagnostic else ():
+        logic = parser_state.LogicInstLookupTable.get(main_inst)
+        if logic is None:
+            continue
+        aliases = set()
+        for output in getattr(logic, "outputs", ()) or ():
+            output_name = VHDL.WIRE_TO_VHDL_NAME(output, logic).lower()
+            aliases.add(entity + "_" + output_name + "_output_reg")
+            aliases.add(str(logic.func_name).lower() + "_" + output_name)
+        for alias in aliases:
+            output_aliases.setdefault(alias, set()).add(main_inst)
+        for state_kind, state_table in (
+            ("state_register", getattr(logic, "state_regs", {})),
+            ("feedback", getattr(logic, "feedback_vars", {})),
+        ):
+            for state_wire in state_table or {}:
+                state_name = VHDL.WIRE_TO_VHDL_NAME(state_wire, logic).lower()
+                for alias in (entity + "." + state_name, entity + "_" + state_name):
+                    state_aliases.setdefault(alias, set()).add(
+                        (main_inst, state_kind, state_wire)
+                    )
+    output_aliases = {
+        alias: next(iter(mains))
+        for alias, mains in output_aliases.items()
+        if len(mains) == 1
+    }
+    state_aliases = {
+        alias: next(iter(matches))
+        for alias, matches in state_aliases.items()
+        if len(matches) == 1
+    }
     tries = _VHDL_INSTANCE_TRIE(parser_state)
     by_main = {}
     for name in names:
-        lower = name.lower()
-        main_inst = next((m for p, m in prefixes.items() if lower.startswith(p)), None)
+        normalized = _PATH_HIERARCHY(name) if diagnostic else name.lower()
+        state_alias = state_aliases.get(normalized)
+        if state_alias is not None:
+            main_inst, state_kind, state_wire = state_alias
+            row = by_main.setdefault(
+                main_inst, {"start": None, "end": None, "cells": []}
+            )
+            if name == path_report.start_reg_name:
+                row["start"] = main_inst
+            if name == path_report.end_reg_name:
+                row["end"] = main_inst
+            row["cells"].append((name, main_inst))
+            row.setdefault("state_aliases", []).append(
+                {"name": name, "kind": state_kind, "wire": state_wire}
+            )
+            continue
+        output_main = output_aliases.get(normalized)
+        main_inst = output_main
+        if main_inst is None:
+            entity = (
+                re.split(r"[/\.]", normalized, maxsplit=1)[0]
+                if diagnostic
+                else normalized.partition("/")[0]
+            )
+            if diagnostic or "/" in normalized:
+                main_inst = prefixes.get(entity)
         if main_inst is None:
             continue
+        if output_main is not None:
+            row = by_main.setdefault(
+                main_inst, {"start": None, "end": None, "cells": []}
+            )
+            if name == path_report.start_reg_name:
+                row["start"] = main_inst
+            if name == path_report.end_reg_name:
+                row["end"] = main_inst
+            row["cells"].append((name, main_inst))
+            continue
+        # Walk the emitted labels once. nextpnr uses dots and flattened Yosys
+        # uses .\ between escaped identifiers. Primitive names may contain dots.
+        suffix = normalized[len(entity) :]
+        if suffix.startswith(".\\"):
+            rest = [segment.split(".", 1)[0] for segment in suffix[2:].split(".\\")]
+        elif suffix.startswith("."):
+            rest = suffix[1:].split(".")
+        else:
+            rest = suffix.split("/")[1:]
         node = tries.get(main_inst, {})
         owner = main_inst
-        rest = lower.split("/")[1:]
         consumed = 0
         for label in rest:
             child = node.get(label)
@@ -1845,13 +3645,17 @@ def GENERATE_FINAL_BITSTREAM(parser_state, multimain_timing_params):
     print("================== Generating Bitstream ==================", flush=True)
     generate_bitstream = getattr(SYN_TOOL, "GENERATE_BITSTREAM", None)
     if generate_bitstream is not None:
-        return generate_bitstream(parser_state, multimain_timing_params)
+        report = generate_bitstream(parser_state, multimain_timing_params)
+        return _PUBLISH_TIMING_REPORT_RESULT(
+            report, None, parser_state, multimain_timing_params, "final_implementation"
+        )
     # Backends without an explicit bitstream hook keep the historical path.
-    return SYN_TOOL.SYN_AND_REPORT_TIMING(
+    return RUN_INST_SYN_AND_REPORT_TIMING(
         None,
         None,
         parser_state,
         multimain_timing_params.TimingParamsLookupTable,
+        run_purpose="final_implementation",
         is_final_top=True,
     )
 
@@ -1880,8 +3684,12 @@ def RUN_INST_SYN_AND_UPDATE_CACHE(
         flush=True,
     )
     print(f"Elapsed time: {ELAPSED_STR()}...", flush=True)
-    inst_sweep_state.timing_report = SYN_TOOL.SYN_AND_REPORT_TIMING(
-        inst_name, logic, parser_state, TimingParamsLookupTable
+    inst_sweep_state.timing_report = RUN_INST_SYN_AND_REPORT_TIMING(
+        inst_name,
+        logic,
+        parser_state,
+        TimingParamsLookupTable,
+        run_purpose="instance_sweep",
     )
 
     # Write pipeline delay cache
@@ -2557,6 +4365,10 @@ def _PATH_REPORT_DELAY_COMPONENTS(path_report):
     values = [getattr(path_report, name, None) for name in names]
     if any(value is None for value in values):
         return None
+    # Vivado and nextpnr report these for display, beside a routing delay that
+    # belongs to none of them. Don't let their sum match the total by chance.
+    if getattr(path_report, "routing_delay_ns", None) is not None:
+        return None
     components = {name: float(value) for name, value in zip(names, values)}
     components["path_delay_ns"] = float(path_report.path_delay_ns)
     component_sum = sum(components[name] for name in names)
@@ -2954,6 +4766,14 @@ def REUSE_SYNTHESIS_LOG(
             return f.read()
     REUSE_ONLY_MISS()
     return None
+
+
+def WITH_TIMING_LOG(report, log_path, manifest, cache_hit):
+    """Attach the actual backend log and input identity on fresh and reused runs."""
+    report.log_path = log_path
+    report.input_signature = manifest["signature"]
+    report.cache_hit = cache_hit
+    return report
 
 
 def RECORD_SYNTHESIS_LOG(tool, log_path, manifest):
@@ -3420,7 +5240,9 @@ def _HAS_SYNTHESIS_LOG(directory):
     # directory written before the design diagram replaced it may still hold one
     try:
         return any(
-            name.endswith(".log") and name != "pipeline_map.log"
+            name.endswith(".log")
+            and name != "pipeline_map.log"
+            and not name.endswith(".timing.log")
             for name in os.listdir(directory)
         )
     except OSError:
@@ -3470,8 +5292,12 @@ def STORED_MEASUREMENT(logic, parser_state, inst_name=None, TimingParamsLookupTa
         return None
     try:
         with REUSE_ONLY():
-            report = SYN_TOOL.SYN_AND_REPORT_TIMING(
-                inst_name, logic, parser_state, TimingParamsLookupTable
+            report = RUN_INST_SYN_AND_REPORT_TIMING(
+                inst_name,
+                logic,
+                parser_state,
+                TimingParamsLookupTable,
+                run_purpose="stored_measurement",
             )
     except SynthesisNotStored:
         return None
@@ -3591,8 +5417,9 @@ def MEASURE_DELAYS(func_names, parser_state, refine_opaque=False):
             flush=True,
         )
         func_name_to_async_result[func_name] = my_thread_pool.apply_async(
-            SYN_TOOL.SYN_AND_REPORT_TIMING,
+            RUN_INST_SYN_AND_REPORT_TIMING,
             (inst_name, logic, parser_state, TimingParamsLookupTable),
+            {"run_purpose": "delay_measurement"},
         )
     for func_name, my_async_result in func_name_to_async_result.items():
         logic = parser_state.FuncLogicLookupTable[func_name]
@@ -3863,8 +5690,9 @@ def ADD_PATH_DELAY_TO_LOOKUP(parser_state, root_func_names=None):
                     )
                     # Start Syn
                     my_async_result = my_thread_pool.apply_async(
-                        SYN_TOOL.SYN_AND_REPORT_TIMING,
+                        RUN_INST_SYN_AND_REPORT_TIMING,
                         (inst_name, logic, parser_state, TimingParamsLookupTable),
+                        {"run_purpose": "path_delay_measurement"},
                     )
                     func_name_to_async_result[logic_func_name] = my_async_result
                     func_name_to_async_owner[logic_func_name] = logic_func_name

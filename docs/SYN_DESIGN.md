@@ -36,6 +36,7 @@ elsewhere and only calls into this layer.
   - [Shared synthesis store (`--syn_cache DIR`)](#shared-synthesis-store---syn_cache-dir)
   - [Stored measurements](#stored-measurements)
 - [7. Constraints and output files](#7-constraints-and-output-files)
+  - [Timing evidence sidecars](#timing-evidence-sidecars)
   - [Build output: `name_index.log`](#build-output-name_indexlog)
   - [Also produced: source locations on stdout/`[sweep]` messages](#also-produced-source-locations-on-stdoutsweep-messages)
   - [Also produced: elapsed time on stdout](#also-produced-elapsed-time-on-stdout)
@@ -227,8 +228,41 @@ Each returns a `ParsedTimingReport`: `orig_text` (the tool log) and
 | `path_group`, `source_ns_per_clock` | the clock group and its launch-edge period |
 | `start_reg_name`, `end_reg_name`, `netlist_resources` | endpoint and resource names, for attribution (approximate, see [`SWEEP_DESIGN.md`](SWEEP_DESIGN.md#3-the-refinement-loop)) |
 | `start_port_name` (optional) | the top-level input port a path starts at, when `start_reg_name` is None — DEVICE_MODELS only; other tools name such a port in `start_reg_name` |
-| `launch_clock_to_q_ns`, `combinational_delay_ns`, `setup_ns` (optional) | a decomposition of `path_delay_ns`; DEVICE_MODELS provides it, and it becomes the timing-components sidecar of §6 |
+| `launch_clock_to_q_ns`, `combinational_delay_ns`, `setup_ns` (optional) | a decomposition of `path_delay_ns`; DEVICE_MODELS provides it, and it becomes the timing-components sidecar of §6. A report that also has `routing_delay_ns` (Vivado, nextpnr) shows them only in its timing evidence |
 | area fields (optional) | measured cell area (`total_cell_area`, `area_unit`, ...) — DEVICE_MODELS only |
+
+`SYN.SERIALIZE_TIMING_EVIDENCE` supplies a version-one diagnostic view next to
+the backend contract. It keeps run context, one clock record per clock name,
+and the paths from `TIMING_REPORT_PATHS` before register-bank grouping. Each
+path retains the common timing and endpoint fields, ordered steps when
+available, delay components, attribution/advice slots, evidence status and
+the backend's raw path fields. Missing fields remain null; measured zero is
+kept as zero. Backend coverage and optional-query errors remain separate from
+the base timing report, so this representation does not change the
+`path_reports` contract or timing verdicts. The analyzer receives the same
+sorted raw paths as the normalized rows, before bank grouping. Sorting one
+list independently would attach advice to different endpoints.
+
+`TIMING_CLOCK_TARGET` resolves constrained names and backend aliases using
+clock ports, with the goal from `GET_TARGET_MHZ`. A shared port can have
+many MAINs. Frequency alone cannot merge two ports. Unreported domains get
+a `missing` row. A per-instance constraint is a characterization even if its
+raw slack is negative. Frequency-only reports retain the measured MHz.
+Quartus keeps the worst valid same-clock slack per group. Crossings remain
+in the diagnostic list, outside the sweep, and a report with no same-clock
+result fails validation. A clock whose only reported path is a crossing gets
+a `missing` row, and the build still passes on its other clocks, as it does
+for any clock the tool returned no same-clock path for
+(`known_issues:untimed_clock_known_issue`).
+
+`TIMING_STEP` classifies launch, logic, routing, setup and clock increments.
+Vivado reports clock-to-Q within logic, and nextpnr includes both endpoints.
+`TIMING_PATH_CONTRIBUTIONS` reconciles combinational increments within the
+printed precision, preserves repeated visits in order and leaves ambiguous
+costs unassigned. It suppresses unsupported breakdowns. Clock distribution
+and setup stay outside the data-path total. A setup cost is positive in every
+backend; Vivado prints it as a negative capture-side increment. Compact Vivado paths retain the
+requirement, period, slack and cycle count when the ratio is integral.
 
 To write their project files and constraints, backends call back into a small
 part of `SYN.py`: `SYN_OUTPUT_DIRECTORY`, `TOP_LEVEL_MODULE`,
@@ -239,7 +273,7 @@ so a path holding a space breaks it, [#451](issues_inventory.md#issue-451)),
 `WRITE_CLK_CONSTRAINTS_FILE` (§7). A single-instance run wraps its table in an
 `AUTO_PIPELINE.MultiMainTimingParams`, imported inside the function.
 
-Vivado and DEVICE_MODELS also return `input_signature`, `log_path`, and
+Vivado, DEVICE_MODELS, Open Tools, PyRTL and Quartus also return `input_signature`, `log_path`, and
 `cache_hit`, which sweep observations keep; AUTO_FSM reopens a retained
 DEVICE_MODELS log's mapped netlist to name flattened sky130 endpoints. Vivado
 additionally returns optional `extra_paths`, `coverage` and `utilization`.
@@ -316,7 +350,10 @@ whole-design report back to MAIN instances by entity-name prefix.
 names. It places each endpoint and netlist cell in its MAIN (exact
 `<entity>/` prefix) and in the deepest instance whose VHDL labels prefix the
 name, using a trie of `VHDL.WIRE_TO_VHDL_NAME` local names cached per
-instance table. A name that continues into unknown hierarchy gets no owner.
+instance table. It also recognizes exact aliases for declared top-level
+output registers, function-output nets, and declared state/feedback registers.
+An alias is assigned only when it identifies one MAIN and, for state, one
+declared wire; names that continue into unknown hierarchy get no owner.
 Names in other tools' formats match no MAIN, an empty result. The sweep
 uses this to tell a MAIN that owns a path from one it only crosses
 ([`SWEEP_DESIGN.md` §3](SWEEP_DESIGN.md#3-the-refinement-loop)).
@@ -795,6 +832,95 @@ has no timing path should be marked
 *starting* with `Fmax (MHz):`, so a traceback quoting the script's `print` line can
 no longer parse as a number.
 
+### Timing evidence sidecars
+
+Every returned `ParsedTimingReport` passes through the common timing publisher,
+including isolated function measurements, sweep iterations, AUTO_FSM and
+AUTO_MULTI_CYCLE jobs, and final implementation reports. It writes a
+`*.timing.json` and a `*.timing.log` beside the backend log. The `timing_` prefix
+excludes these files from backend globs such as `vivado*.log`. Then comes
+the sanitized backend log stem when available, followed by an input identity,
+run purpose and attempt number; reports without a backend log use a tool and
+identity fallback. `_TIMING_PUBLICATION_ATTEMPTS` counts attempts per name, so
+the order in which parallel jobs finish doesn't change a report's name.
+`_HAS_SYNTHESIS_LOG` excludes these diagnostic logs from backend log discovery. DEVICE_MODELS' own `*_timing.json` input is a separate
+artifact and keeps its cache identity rules.
+
+The JSON schema version 1 keeps run identity and cache provenance, per-clock
+targets, paths before register-bank grouping, endpoint pins and primitive types,
+ordered backend steps, measured timing components, source matches, pipeline
+boundary snapshots and optional advice. `instance_sources` holds the source
+locations of each matched `instance`, and its `pipeline_instance` indexes
+`pipeline_boundaries` by instance name. Its advice's graph interval
+`id` indexes `graph_intervals`. An interval shared by many bit lanes occupies
+one entry. Each lane keeps its own pins, delays, attribution and advice.
+`TIMING_JSON_RECORD` writes the rest of what paths repeat once, since a failing
+build of a deep design has thousands of late paths with names of several
+hundred characters: interval names are relative to the interval's
+`root_instance`, `path_edges` holds positions in `path_nodes`, and a cell,
+attributed or raw register name is left out when it equals the endpoint's
+`name`.
+Caches last only for the current measurement. The concrete snapshot lists
+registered descendants and omits replay-only wire types.
+Missing or uncertain evidence remains
+explicit. `.timing.log` renders the same evidence for inspection. Sweep
+observations and final MAIN verdicts retain references to the selected report;
+whole-design final implementation results remain identified by their run
+purpose.
+
+`--timing_console {misses,all,off}` changes only the extra console detail.
+`misses` is the default: it prints clock summaries, expands the worst path of
+each clock that misses its goal (`_WORST_TIMING_PATH`) and counts the clock's
+other late paths. It prints nothing for isolated measurements, which have no
+design goal to miss. `all` expands every path and isolated measurements too. `off`
+suppresses the added timing block. All returned reports still produce both
+sidecars. A build that performs no synthesis, including an unchanged build,
+`--no_synth`, and simulation-only execution, does no report publication.
+
+Source attribution uses the live parser metadata and timing-parameter table;
+it does not wait for `name_index.log`. Diagnostic hierarchy lookup also
+accepts flattened and dotted names and unique MAIN aliases. Ordinary sweep
+path ownership keeps its original entity/label rules. Endpoint snapshots
+can show the nearest explicit IO wrapper and add its enabled registers once
+to its own core's measured latency. An intermediate step can match that
+wrapper even when both endpoints are elsewhere. Each `pipeline_regions`
+entry references the core in `pipeline_boundaries`. Its zero-based
+`matched_steps` include the wrapper and its children, while `core_steps`
+include only the calculation and its children. Multiple names for one
+step count once. A wrapper match alone gives no evidence for increasing
+the calculation's depth. Unknown pin roles keep the raw pin.
+
+`SYN.py` exposes a callback boundary
+that the build driver connects to SWEEP. The optional analysis is read-only and
+never participates in timing verdicts or placement decisions. Root planner
+stages include launch/setup overhead; a measured-path stage estimate is
+reported only when ordered attribution and timing accounting fully reconcile,
+and otherwise names why it is unavailable. When the measured root has no legal
+slice landscape, the analyzer can use a uniquely identified AUTO_PIPELINE
+region, or a nested region under it, as its planner root. The report labels
+that scope and keeps the original measured path root. Its local estimate does
+not price surrounding logic; a separate whole-interval estimate is reported
+only when the represented route costs and candidate placements can be priced.
+Graph-supported candidates require a confirmed route through the recursive
+Logic hierarchy. The graph retains input ports but conservatively treats every
+connected input of a combinational child as a possible cause of each child
+output. State, feedback, memory, fixed-latency, clock-crossing and opaque-HDL
+children are barriers. Physical registers stop traversal through ordinary and
+AUTO_PIPELINE children alike. Hierarchy bookkeeping positions alone do not.
+A tagged child with missing timing parameters remains a barrier.
+Only instance-output placements count as a verified graph cut. One-boundary
+bit-internal placements may appear as unverified alternatives because the
+graph cannot align path bits inside an operation. The graph propagates latest
+arrivals over represented parallel routes and reconvergence; if a route has an
+unpriced leaf, known arrivals remain available but the complete interval cost
+is unavailable. The planner's output set and graph cutsets are priced under
+their stated scopes. The advice includes connected input ports and drivers so
+related data and control signals can be reviewed for alignment. A possible
+state-derived MUX bypass requires the MUX to drive the saved register.
+The designer still checks its use. Memory requests, state
+updates and protocol alignment are not inferred. See
+[SWEEP limitations](SWEEP_DESIGN.md#8-limitations-and-future-work).
+
 ### Build output: `name_index.log`
 
 Every successful build, including `--no_synth`, writes
@@ -893,6 +1019,7 @@ observation, `fit_status` is `unknown`.
 | `--part PARTSTR` | target that FPGA part instead of `PART(...)` in the source; setting both differently is an error |
 | `-j N` / `--jobs N` | cap synthesis runs in flight and AUTO_FSM search workers (default `config/num_processes.cfg`). Really a memory knob -- see §4 |
 | `--comb` | no pipelining; one synthesis run reporting combinational fmax per clock |
+| `--timing_console {misses,all,off}` | choose added timing-path console detail; default `misses` expands the worst path of each clock missing its goal while keeping concise pass summaries. It never disables sidecar reports |
 | `--no_synth` | write the final top and its VHDL file list, honoring fixed latencies and skipping whole-design synthesis |
 | `--full_hier_syn` | synthesize every hierarchy level for path delays; opaque `vhdl()` text starts at zero estimated delay |
 | `--no_hier_syn` | Collect geometry from required primitive operators; opaque `vhdl()` text starts at zero. Skip combinational frontier measurements and hierarchical fallback. AUTO_MCP endpoint evidence and AUTO_FSM calibration remain independent consumers. Usable stored measurements can still replace estimates (§6). |

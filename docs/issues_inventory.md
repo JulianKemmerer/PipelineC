@@ -123,9 +123,7 @@ example to place the entry.
 | [#357](#issue-357) | Both | A `char` register with an integer initial value: invalid VHDL in C, rejected in Python | Yes, GHDL |
 | [#371](#issue-371) | Both | `@pipeline_latency`/`FUNC_LATENCY` on a wire-only body produces invalid VHDL | Yes, GHDL |
 | [#288](#issue-288) | Both | A function with no timing path stops vendor-tool builds (constant-only functions fixed) | No |
-| [#420](#issue-420) | Both | A Vivado build crashes when a `@MAIN`'s registers are reached only through paths with no timing requirement | Python yes, Vivado; C from the code |
 | [#137](#issue-137) | Both | Internal user clocks are left unconstrained in Quartus | No |
-| [#422](#issue-422) | Both | A Quartus build of a design with three or more clocks ignores its clock groups and stops at a clock crossing | Python yes, Quartus; C from the code |
 | [#446](#issue-446) | Both | Timing a function fails when its ports outnumber the part's I/O (nextpnr-ice40, GateMate, Efinity Trion) | Python yes, nextpnr-ice40, GateMate and Efinity; C from the code |
 | [#71](#issue-71) | Both | `f().x` crashes the elaborator | Yes |
 | [#304](#issue-304) | Both | A missing input file gives an unhelpful error | Yes |
@@ -854,20 +852,6 @@ example to place the entry.
 - **Where to look:** `src/SYN.py` `SET_MEASURED_DELAY_FROM_REPORT` stops the build with `No timing paths reported!`; Vivado stops earlier, in `VIVADO.ParsedTimingReport` (`Bad synthesis log?`). The clearer message is `PYRTL.NO_TIMING_PATHS_ERROR_TEXT` (`src/PYRTL.py`). `SYN.LOGIC_IS_ZERO_DELAY` decides which functions are never timed; merged [PR #310][p310] and [PR #374][p374] widened it.
 - **Workaround:** `#pragma FUNC_WIRES <function>` in C, `@wires` in Python.
 
-### Issue #420
-
-**[a Vivado build crashes when a `@MAIN`'s registers are reached only through paths with no timing requirement][i420]**
-
-- **Front ends:** both. Reproduced with Python designs; C designs reach the same Vivado backend.
-- **What happens:** `VIVADO.EXTRA_PATHS_TCL` asks Vivado for the worst path into each `@MAIN`'s sequential cells. When no path into them has a timing requirement, Vivado returns one in path group `(none)` with an empty slack and requirement, and `VIVADO.PARSE_EXTRA_PATHS` stops the build with `ValueError: could not convert string to float: ''`. Two forms reach it in `--comb` builds for the Arty A7-100T part (`xc7a100tcsg324-1`, Vivado 2019.2):
-  - a `@MAIN` whose only register samples an `ASYNC` wire written on another clock (paths between different clocks are cut);
-  - a `@MAIN` whose only sequential cell is an `MMCME2_BASE` in raw `vhdl()`, the way a design brings its clock generator into Pypeline: the MMCM's feedback path, `CLKFBOUT` to `CLKFBIN`, has no requirement.
-
-  A `@MAIN` whose only register is fed from an input port stops earlier, at [#288][i288]'s `Bad synthesis log?`.
-- **Where to look:** the per-`@MAIN` queries in `VIVADO.EXTRA_PATHS_TCL` are optional evidence that must never fail a build (its comment). `VIVADO.PARSE_EXTRA_PATHS` already skips a row with no usable requirement (`requirement <= 0`), but only after converting slack, requirement, data path delay and period with `float()`; skipping a row with an empty slack or requirement there treats it the same way.
-- **Reproduce:** `run_all.py --category known_issues -t vivado_unconstrained_main_path_async_wire_known_issue -j 1`, and `-t vivado_unconstrained_main_path_mmcm_known_issue`. Both need Vivado; without it the build fails too, so read the log for the `ValueError`.
-- **Workaround:** give the `@MAIN` a register-to-register path on its own clock: a second synchronizer register after the one that samples the async wire, or other registered logic beside the MMCM whose result reaches an output. Both forms pass with that change on the part above. Or build with `--no_synth` and run Vivado yourself.
-
 ### Issue #137
 
 **[internal user clocks are left unconstrained in Quartus][i137]**
@@ -876,16 +860,6 @@ example to place the entry.
 - **What happens:** clocks generated inside the design (C `CLK_MHZ`, Python `make_clock` on a `Wire`) are constrained with `create_clock … [get_nets {clk_…}]`. Quartus cannot match those names, so the clock stays unconstrained. Vivado accepts them.
 - **Where to look:** `SYN.WRITE_CLK_CONSTRAINTS_FILE` (`src/SYN.py:533`, `get_nets` at `:573`).
 - **Workaround:** per the issue thread, Quartus accepts the full hierarchical net name of the register driving the clock; edit the constraint by hand.
-
-### Issue #422
-
-**[a Quartus build of a design with three or more clocks ignores its clock groups and stops at a clock crossing][i422]**
-
-- **Front ends:** both. Reproduced with a Python design; C designs reach the same writer.
-- **What happens:** for Quartus, `SYN.WRITE_CLK_CONSTRAINTS_FILE` writes one `set_clock_groups -asynchronous` command per pair of clocks, with no newline between them. Three clocks give three commands on one line of `clocks.sdc`. Quartus Lite 20.1 (part `5CEBA4F23C8`) ignores them (`Ignored set_clock_groups at clocks.sdc(4)`), times a crossing between two of the clocks like a same-clock path, and `QUARTUS.PathReport` stops the build with `Multiple clocks in path report?`. A design with two clocks gets a single command.
-- **Where to look:** the Quartus branch of `SYN.WRITE_CLK_CONSTRAINTS_FILE`. The [SYN complexity review](code_reviews/complexity_review/SYN_COMPLEXITY_REVIEW.md#duplication-and-simplification) found the joined commands with mocked file IO. Ending each command with a newline fixes the file.
-- **Reproduce:** `run_all.py --category known_issues -t quartus_three_clock_groups_known_issue -j 1`. Needs Quartus.
-- **Workaround:** with Quartus, keep a design to two clocks, or build with `--no_synth` and write the clock groups yourself.
 
 ### Issue #446
 
@@ -1735,8 +1709,6 @@ example to place the entry.
 [i414]: https://github.com/JulianKemmerer/PipelineC/issues/414
 [i415]: https://github.com/JulianKemmerer/PipelineC/issues/415
 [i416]: https://github.com/JulianKemmerer/PipelineC/issues/416
-[i420]: https://github.com/JulianKemmerer/PipelineC/issues/420
-[i422]: https://github.com/JulianKemmerer/PipelineC/issues/422
 [i425]: https://github.com/JulianKemmerer/PipelineC/issues/425
 [i436]: https://github.com/JulianKemmerer/PipelineC/issues/436
 [i438]: https://github.com/JulianKemmerer/PipelineC/issues/438

@@ -349,6 +349,44 @@ def test_auto_tag_names_preserve_instance_hierarchy():
     pypeline.RESET_AUTO_MULTI_CYCLE_TRACKING()
 
 
+def test_wrapper_timing_metadata_preserves_explicit_reg_boundaries():
+    from types import SimpleNamespace
+
+    import LOGIC
+
+    source = textwrap.dedent("""
+        import sys
+        sys.path.insert(0, {repo!r})
+        from pypeline import MAIN, hw_func, uint8_t, make_auto_pipeline_with_io_regs
+
+        @hw_func
+        def square(x: uint8_t) -> uint8_t:
+            return x * x
+
+        wrapped = make_auto_pipeline_with_io_regs(square, True, True)
+
+        @MAIN
+        def top(x: uint8_t) -> uint8_t:
+            return wrapped(x)
+    """)
+    with tempfile.TemporaryDirectory(prefix="wrapper timing ") as tmp:
+        state = _parse(tmp, "registers", source.format(repo=REPO_SRC))
+        [(inst, wrapper)] = [
+            (name, logic)
+            for name, logic in state.LogicInstLookupTable.items()
+            if logic.pipeline_io_registers is not None
+        ]
+        assert wrapper.pipeline_io_registers == (True, True)
+        [local] = wrapper.sub_inst_to_auto_pipeline_latency
+        core = inst + LOGIC.SUBMODULE_MARKER + local
+        for depth in (0, 3):
+            lookup = {core: SimpleNamespace(GET_TOTAL_LATENCY=lambda *_: depth)}
+            record = SYN.TIMING_PIPELINE_BOUNDARIES(core, state, lookup)
+            boundary = record["explicit_wrapper"]
+            assert boundary["instance"] == inst and boundary["core_instance"] == core
+            assert boundary["forward_latency_cycles"] == depth + 2
+
+
 if __name__ == "__main__":
     from _test_main import run_module_tests
 

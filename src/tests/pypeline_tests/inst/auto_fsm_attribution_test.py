@@ -14,6 +14,7 @@ sys.path[:0] = [
 ]
 
 import AUTO_FSM
+import DEVICE_MODELS
 import SYN
 import VIVADO
 
@@ -144,6 +145,32 @@ def test_vivado_coordinates_follow_the_fsm_instance_on_cells_only():
         ("operand_mux", 2.0),
         ("unit", 9.0),
     ]
+
+
+def test_only_vivado_arcs_place_a_scheduler_boundary():
+    # Open Tools and Device Models keep ordered steps for the timing report. The
+    # same cell names with no delay_type must not start correcting the schedule.
+    schedule, provenance = design()
+    inst = "top/fsm_call_caller_py_l79_c8"
+    step = dict(resource=inst + "/mult_py_l22_c5/lut/O", arrival_ns=9.0)
+    path = dict(
+        start_reg_name=inst + "/st_r_reg",
+        end_reg_name=inst + "/v0_r_reg",
+        path_delay_ns=9.5,
+    )
+    aliases = ["fsm_call_caller_py_l79_c8"]
+
+    def attribute(**kind):
+        elements = [dict(step, **kind)]
+        return AUTO_FSM._attribute_path(
+            dict(path, path_elements=elements), schedule, provenance, aliases
+        )
+
+    assert [b["kind"] for b in attribute(delay_type="LUT2")["boundaries"]] == ["unit"]
+    open_tools = attribute(kind="logic", resource_kind="cell_pin")
+    without_steps = AUTO_FSM._attribute_path(path, schedule, provenance, aliases)
+    del open_tools["path"], without_steps["path"]
+    assert open_tools == without_steps
 
 
 def test_unit_stage_measurements_follow_the_elaborated_fsm_instance():
@@ -380,7 +407,7 @@ def test_flattened_sky130_endpoints_use_only_verified_netlist_aliases():
         )
         (root / "device_models_timing.json").write_text(json.dumps(timing))
         observation = dict(log_path=str(root / "device_models.log"))
-        aliases, status = AUTO_FSM._mapped_endpoint_aliases(observation)
+        aliases, status = DEVICE_MODELS.MAPPED_ENDPOINT_ALIASES(observation)
         assert "verified" in status
         path = dict(
             start_reg_name="$auto$ff:17",
@@ -396,7 +423,7 @@ def test_flattened_sky130_endpoints_use_only_verified_netlist_aliases():
             and row["node_ids"] == ["a", "b"]
         )
         (root / "mapped.json").write_bytes(mapped + b" ")
-        aliases, status = AUTO_FSM._mapped_endpoint_aliases(observation)
+        aliases, status = DEVICE_MODELS.MAPPED_ENDPOINT_ALIASES(observation)
         assert not aliases and "differs" in status
 
 

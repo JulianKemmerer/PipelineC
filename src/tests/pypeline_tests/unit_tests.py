@@ -641,10 +641,28 @@ def get_tests() -> list:
             cmd=[INST_DIR / "module_prefix_unit_test.py"],
         )
     )
+    # Common path hierarchy attribution keeps all source origins and the
+    # non-mutating timing advice callback reuses the existing cut planner.
+    tests.append(
+        Test(
+            name="timing_attribution_unit_test",
+            category="unit",
+            cmd=[INST_DIR / "timing_attribution_unit_test.py"],
+        )
+    )
+    # Quartus timing rows preserve raw and normalized nodes, clock pairs and
+    # slack without inferring ordered arcs from the resource set; pure fixtures.
+    tests.append(
+        Test(
+            name="quartus_timing_unit_test",
+            category="unit",
+            cmd=[INST_DIR / "quartus_timing_unit_test.py"],
+        )
+    )
     # DEVICE_MODELS sky130 STA diagnostics and fixed internal synthesis
-    # recipes: component sums, endpoint semantics, structured arc traces,
-    # and recipe-scoped cache/artifact identities. Uses tiny mapped-JSON
-    # fixtures only; no external synthesis tool is invoked.
+    # recipes: component sums, endpoint semantics, authenticated structured
+    # arc traces and aliases, and recipe-scoped cache/artifact identities.
+    # Uses tiny mapped-JSON fixtures only; no external synthesis tool is invoked.
     tests.append(
         Test(
             name="device_models_sta_test",

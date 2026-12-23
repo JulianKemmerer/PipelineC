@@ -4849,6 +4849,8 @@ def make_auto_pipeline_with_io_regs(
             return ap(x)
 
     auto_pipelined.auto_pipeline = ap
+    # Keep these explicit Reg boundaries separate from the core's .latency.
+    auto_pipelined.pipeline_io_registers = (bool(has_input_reg), bool(has_output_reg))
     return auto_pipelined
 
 

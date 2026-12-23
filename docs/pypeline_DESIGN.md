@@ -1667,7 +1667,10 @@ wraps `AUTO_PIPELINE(func, latency=, start_latency=, max_latency=, name=)` with 
 unconditional `Reg[T]` boundary registers. It returns the wrapped callable with
 `.return_t` and `.auto_pipeline` metadata, so library code can read
 `.auto_pipeline.latency`. The constraints are passed through unchanged, so they
-cover the core only and never the boundary registers.
+cover the core only and never the boundary registers. The callable also
+carries `.pipeline_io_registers`, the two input/output flags copied into
+`Logic` for timing reports. Forward latency adds each enabled boundary once
+to the core depth and excludes any waiting time for handshakes.
 
 `make_stream_auto_pipeline` uses the helper, and so do the DSP factories in valid_only
 mode (`make_fir`, `make_fir_decim`, `make_dc_block`, `make_moving_avg`, `make_magnitude`)

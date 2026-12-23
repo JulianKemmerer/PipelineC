@@ -84,7 +84,6 @@ builds of the repository examples and small test designs.
   - [Write-only FIFOs leave `ready` undriven](#write-only-fifos-leave-ready-undriven)
   - [XPM FIFO depths must be powers of two](#xpm-fifo-depths-must-be-powers-of-two)
   - [Errors that exit with status 0](#errors-that-exit-with-status-0)
-  - [Quartus clock groups run together](#quartus-clock-groups-run-together)
   - [Quartus does not find user clocks](#quartus-does-not-find-user-clocks)
   - [Tools without multi-clock constraints](#tools-without-multi-clock-constraints)
   - [Vivado clock groups make every pair asynchronous](#vivado-clock-groups-make-every-pair-asynchronous)
@@ -1534,7 +1533,7 @@ Quartus periods are clipped at 80000 ns. With more than one clock, each tool doe
 | Tool | File | More than one clock |
 |---|---|---|
 | Vivado | `clocks.xdc` | `set_clock_groups -name async_clks_group -asynchronous -group [get_clocks *] -group [get_clocks *]` |
-| Quartus | `clocks.sdc` | `set_clock_groups -asynchronous -group [get_clocks a] -group [get_clocks b]` for each pair, written without newlines, so with three or more clocks they run together on one line, which Quartus ignores with warnings ([section 15](#quartus-clock-groups-run-together)) |
+| Quartus | `clocks.sdc` | `set_clock_groups -asynchronous -group [get_clocks a] -group [get_clocks b]` for each pair, one command per line (Quartus ignores commands that share a line) |
 | Diamond | `clocks.sdc` (Synplify) or `.ldc` (LSE) | nothing ("rely on clock cross path detection error in timing report") |
 | open tools (nextpnr) | `clocks.py` | `ctx.addClock("clk_50p0", 50.0)` per clock and nothing else ("All clock assumed async in nextpnr constraints") |
 | CC tools | `clocks.ccf` | the file holds only `#TODO` |
@@ -1550,7 +1549,7 @@ never read it:
 | Tool | How the file reaches the tool | Report parser and clocks |
 |---|---|---|
 | Vivado | `read_xdc` in the generated Tcl | per clock path group, plus per-MAIN and per-MCP queries |
-| Quartus | `read_sdc` / `SDC_FILE` assignment | per clock; a path whose launch and latch clocks differ stops the build |
+| Quartus | `read_sdc` / `SDC_FILE` assignment | worst same-clock path per clock, crossings kept separately |
 | Diamond | `prj_src add` | per clock (Synplify); LSE reports everything as `clk` |
 | open tools (nextpnr) | `--pre-pack clocks.py` | per clock, `(posedge -> posedge)` sections only |
 | Gowin | `add_file -type sdc` | the first path of each clock group |
@@ -1579,12 +1578,13 @@ built-in async FIFO, `CDC2` registers and `ASYNC_WIRE` paths get nothing from Pi
 ### Timing reports and the sweep
 
 Each backend's report parser returns the worst path per path group, which is a clock
-name. Cross-clock paths are left out: nextpnr prints `Critical path report for
-cross-domain path ...` sections, but `OPEN_TOOLS` reads only the `(posedge -> posedge)`
-per-clock reports. With Vivado's blanket clock groups, cross-clock paths are not timed at
-all. Quartus and Diamond stop the build with `Multiple clocks in path report?` if a
-reported path's launch and latch clocks differ. Diamond's LSE parser prints `TODO multiple
-clock domains for LSE!!` and reports every path as `clk`.
+name. Open Tools retains cross-domain paths separately from nextpnr's
+per-clock results. With Vivado's blanket clock groups, cross-clock paths are
+not timed at all. Quartus keeps crossings as diagnostics and requires at least
+one same-clock setup path. Diamond stops the build with
+`Multiple clocks in path report?` if a path's launch and latch clocks differ.
+Diamond's LSE parser prints `TODO multiple clock domains for LSE!!` and
+reports every path as `clk`.
 
 A `--comb` build prints one line per clock, for example from the ECP5 build of
 `examples/async_clock_crossing.c`:
@@ -1689,7 +1689,6 @@ driver script that runs `pypelinec` and checks the output
 | [Write-only FIFOs leave `ready` undriven](#write-only-fifos-leave-ready-undriven) | yes | small |
 | [XPM FIFO depths must be powers of two](#xpm-fifo-depths-must-be-powers-of-two) | yes, Vivado 2019.2 | small |
 | [Errors that exit with status 0](#errors-that-exit-with-status-0) | from the code | small |
-| [Quartus clock groups run together](#quartus-clock-groups-run-together) | yes | trivial |
 | [Quartus does not find user clocks](#quartus-does-not-find-user-clocks) | yes, Quartus Lite 20.1 | small for input pins, medium for generated clocks |
 | [Tools without multi-clock constraints](#tools-without-multi-clock-constraints) | yes | small, plus per-tool checks |
 | [Vivado clock groups make every pair asynchronous](#vivado-clock-groups-make-every-pair-asynchronous) | yes | small |
@@ -1849,41 +1848,6 @@ From the code.
 **Fix idea.** Exit with a nonzero status in the first (or raise).
 
 **Test.** `async_fifo_path_unit_test.py` checks the built-in choice with no tool.
-
-### Quartus clock groups run together
-
-*Verified* (the constraint writer called once per tool, with two and with three clocks;
-`quartus_three_clocks.c`, three MAINs at 100, 50 and 25 MHz on a Cyclone V part, built
-with Quartus Prime Lite 20.1 and `--comb`).
-
-**What happens.** One `set_clock_groups` per pair of clocks, written without a newline.
-With three clocks (the Quartus build's 100, 50 and 25 MHz) the file ends in one line:
-
-```
-set_clock_groups -asynchronous -group [get_clocks clk_100p0] -group [get_clocks clk_50p0]set_clock_groups -asynchronous -group [get_clocks clk_100p0] -group [get_clocks clk_25p0]set_clock_groups -asynchronous -group [get_clocks clk_50p0] -group [get_clocks clk_25p0]
-```
-
-Quartus reads the line as one command with extra arguments and ignores all of it:
-
-```
-Warning (332174): Ignored filter at clocks.sdc(4): _col4set_clock_groups could not be matched with a clock
-Warning (332049): Ignored set_clock_groups at clocks.sdc(4): Argument -group with value _col4set_clock_groups could not match any element of the following types: ( clk )
-Warning (332049): Ignored set_clock_groups at clocks.sdc(4): The clock clk_100p0 was found in more than one -group argument. A clock cannot be in a different group from itself.
-```
-
-So with three or more clocks no clock is asynchronous to any other in Quartus. The test
-design has no paths between its clocks and still builds. In a design with crossings,
-Quartus times the cross-clock paths, and if one of them is the worst path of a clock,
-`QUARTUS.py` stops the build with `Multiple clocks in path report?`.
-
-**Where.** `SYN.WRITE_CLK_CONSTRAINTS_FILE`, the `QUARTUS` branch.
-
-**Fix idea.** Add the newline. Better, write the single command of the next-but-one entry,
-which needs no pairs.
-
-**Test.** An in-process test that loads a parsed two-clock design, adds a third clock to
-`parser_state` and calls `WRITE_CLK_CONSTRAINTS_FILE` with `SYN.SYN_TOOL` set to each
-backend module; no tools need to be installed.
 
 ### Quartus does not find user clocks
 
@@ -2715,9 +2679,8 @@ Decisions to make:
 - **Clock groups.** Use the one-command-per-design form
   (`set_clock_groups -asynchronous -group [get_clocks {a}] -group [get_clocks {b}] ...`) on
   every SDC-style tool ([Tools without multi-clock constraints](#tools-without-multi-clock-constraints)).
-  That removes the exception that stops multi-clock builds on Gowin and Efinity, and the
-  run-together lines Quartus ignores, with no front-end work. Gowin's support for the
-  command has not been checked.
+  That removes the exception that stops multi-clock builds on Gowin and Efinity, with no
+  front-end work. Gowin's support for the command has not been checked.
 - **Synchronizers and `ASYNC` wires.** For PipelineC's own timing runs, clock groups are
   enough: the paths are not part of any MAIN's timing. For real hardware, emit a final
   constraints file with the same groups. If per-path limits are wanted later

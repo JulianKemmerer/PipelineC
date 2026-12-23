@@ -38,6 +38,28 @@ in bytes) to the program.
   C programs and prebuilt ELFs default to GPIO and console. ISA tests enable
   the report by default. Use `-D RUN_REPORT=0` for an ISA test with GPIO and console.
 
+## Table of Contents
+
+- [Memories](#memories)
+- [Commands](#commands)
+  - [Native simulation](#native-simulation)
+  - [The multi-cycle cores](#the-multi-cycle-cores)
+- [Measurement top](#measurement-top)
+- [Checklist](#checklist)
+- [Afterwards: the audio design](#afterwards-the-audio-design)
+
+## Memories
+
+The UP5K has 5,280 LUT4s and as many flip-flops, no distributed RAM, 30 block RAMs
+of 4 Kbit (EBR, 15 KiB in all) and four SPRAMs. Block RAM and SPRAM read on a clock edge,
+and only EBR takes initial contents from the bitstream.
+
+- **The single-cycle core** reads its memories combinationally, so they become logic: the
+  ROM is reduced to LUTs, and the DMEM and register file become flip-flops. Only small
+  programs fit, such as the three below.
+- **The multi-cycle cores** read on a clock edge, so the IMEM, DMEM and register file go
+  in EBR, the register file taking four of them.
+
 ## Commands
 
 From `examples/pypeline/pico_ice/`, with `OSS_CAD_SUITE` set as the

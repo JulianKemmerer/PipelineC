@@ -367,7 +367,44 @@ def test_shared_store(out):
     _expect(ran == 0 and stored >= 1 and stored == results_line(log1)[2], "second build synthesized nothing")
     h1 = json.load(open(os.path.join(out, "s1", "top", "sweep_history.json")))
     h2 = json.load(open(os.path.join(out, "s2", "top", "sweep_history.json")))
-    _expect(h1["mains"]["top"]["final"] == h2["mains"]["top"]["final"], "same results from the store")
+    fresh = h1["mains"]["top"]["final"]
+    cached = h2["mains"]["top"]["final"]
+    _expect(fresh["observation_origin"] == "synthesis", "first build synthesized")
+    _expect(
+        cached == dict(fresh, observation_origin="cache"), "same results from the store"
+    )
+    for directory, history, origin in (("s1", h1, "fresh"), ("s2", h2, "cached")):
+        observation = history["retained_observation"]
+        files = observation["timing_reports"]
+        with open(os.path.join(out, directory, files["json"])) as f:
+            report = json.load(f)
+        metadata = report["run"]
+        _expect(
+            metadata["cache_origin"] == origin,
+            "timing report identifies the log source",
+        )
+        _expect(
+            metadata["identity"]
+            and metadata["identity"] == observation["input_signature"],
+            "matching input identity",
+        )
+        _expect(
+            os.path.isfile(os.path.join(out, directory, metadata["artifact"])),
+            "original log exists",
+        )
+        _expect(
+            os.path.dirname(files["text"]) == os.path.dirname(metadata["artifact"]),
+            "adjacent timing report",
+        )
+        _expect(
+            not os.path.basename(files["text"]).startswith("pyrtl_"),
+            "separate from backend log discovery",
+        )
+        [path] = report["paths"]
+        _expect(
+            path["timing"]["frequency_mhz"] > 0 and not path["steps"],
+            "frequency-only result",
+        )
 
 
 def path_delays(log):

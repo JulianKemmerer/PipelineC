@@ -6,6 +6,7 @@ tests openxc7_bitstream_test and sweep_float32_openxc7. These tests pin the
 configuration/selection behavior and the parsing of nextpnr-xilinx reports.
 """
 
+import json
 import os
 import sys
 import tempfile
@@ -175,10 +176,20 @@ def test_openxc7_timing_parser_reads_nextpnr_xilinx_report():
     assert path.path_group == "clk_25p0"
     assert abs(path.path_delay_ns - (1000.0 / 199.08)) < 1e-9
     assert path.source_ns_per_clock == 1000.0 / 25.0
-    # Register and net names, for the sweep's critical path attribution
+    # Legacy names remain the first/last nets used by sweep decisions.
     assert path.start_reg_name.startswith("blink_0clk_c4b4c111/")
     assert path.end_reg_name is not None
     assert len(path.netlist_resources) == 7
+    assert OPEN_TOOLS.NODE_TO_ELEM(path.start_net_name) == path.start_reg_name
+    assert OPEN_TOOLS.NODE_TO_ELEM(path.end_net_name) == path.end_reg_name
+    assert path.start_cell_name == "$auto$ff.cc:266:slice$1711"
+    assert path.start_pin_name == "Q"
+    assert path.end_cell_name == "$auto$ff.cc:266:slice$1731"
+    assert path.end_pin_name == "SR"
+    assert path.endpoint_consistency == "match"
+    assert path.path_elements
+    assert path.path_elements[0]["kind"] == "source"
+    assert path.path_elements[-1]["kind"] == "setup"
 
 
 def test_openxc7_clock_alias_needs_one_constrained_clock_at_that_frequency():
@@ -191,6 +202,73 @@ def test_openxc7_clock_alias_needs_one_constrained_clock_at_that_frequency():
     )
     report = OPEN_TOOLS.ParsedTimingReport(text)
     assert list(report.path_reports) == ["blink_0clk_c4b4c111.clk"]
+    path = report.path_reports["blink_0clk_c4b4c111.clk"]
+    evidence = SYN.SERIALIZE_TIMING_EVIDENCE(
+        report,
+        {"clock_targets": [{"constrained_name": "clk_25p0", "target_mhz": 25.0}]},
+    )
+    assert evidence["paths"][0]["clock"] == "blink_0clk_c4b4c111.clk"
+    clocks = {row["constrained_name"]: row for row in evidence["clocks"]}
+    assert clocks[path.path_group]["target_mhz"] is None
+    assert clocks["clk_25p0"]["result"] == "missing"
+    assert path.tool_clock_name == "blink_0clk_c4b4c111.clk"
+
+
+def test_open_tools_keeps_per_clock_paths_and_separate_cross_domain_evidence():
+    text = """\
+Info: constraining clock net 'clk_a' to 100.00 MHz
+Info: constraining clock net 'clk_b' to 80.00 MHz
+Info: Propagating clock constraints...
+Info:     derived 100.0 MHz for net 'renamed_a' (through BUFG 'buf_a')
+Info: Critical path report for clock 'renamed_a' (posedge -> posedge):
+Info:       type curr total name
+Info:   clk-to-q  1.00  1.00 Source start_ff.Q
+Info:    routing  2.00  3.00 Net route_a (0,0) -> (1,0)
+Info:                          Sink calc_a.I0
+Info:      logic  4.00  7.00 Source calc_a.O
+Info:    routing  1.00  8.00 Net route_b (1,0) -> (2,0)
+Info:                          Sink end_ff.D
+Info:      setup  0.50  8.50 Source end_ff.D
+Info: 4.00 ns logic, 3.00 ns routing
+Info: Critical path report for clock 'clk_b' (posedge -> posedge):
+Info:       type curr total name
+Info:   clk-to-q  1.00  1.00 Source b_start.Q
+Info:    routing  1.00  2.00 Net b_route (0,0) -> (1,0)
+Info:                          Sink b_end.D
+Info:      setup  0.50  2.50 Source b_end.D
+Info: 1.00 ns logic, 1.00 ns routing
+Info: Critical path report for cross-domain path 'posedge clk_a' -> '<async>':
+Info:       type curr total name
+Info:   clk-to-q  1.00  1.00 Source cross_start.Q
+Info:    routing  1.00  2.00 Net cross_route (0,0) -> (1,0)
+Info:                          Sink cross_end.D
+Info:      setup  0.50  2.50 Source cross_end.D
+Info: 1.00 ns logic, 1.00 ns routing
+Info: Max frequency for clock 'renamed_a': 90.00 MHz (FAIL at 100.00 MHz)
+Info: Max frequency for clock 'clk_b': 81.00 MHz (PASS at 80.00 MHz)
+"""
+    report = OPEN_TOOLS.ParsedTimingReport(text)
+    assert set(report.path_reports) == {"clk_a", "clk_b"}
+    assert report.path_reports["clk_a"].tool_clock_name == "renamed_a"
+    assert report.path_reports["clk_a"].endpoint_consistency == "match"
+    assert report.path_reports["clk_a"].end_cell_name == "end_ff"
+    assert report.path_reports["clk_b"].target_mhz == 80.0
+    assert len(report.diagnostic_paths) == 1
+    assert report.diagnostic_paths[0].clock_relationship == "asynchronous"
+    evidence = SYN.SERIALIZE_TIMING_EVIDENCE(
+        report,
+        {
+            "clock_targets": [
+                {"constrained_name": "clk_a", "target_mhz": 100.0},
+                {"constrained_name": "clk_b", "target_mhz": 80.0},
+            ]
+        },
+    )
+    clocks = {clock["constrained_name"]: clock for clock in evidence["clocks"]}
+    assert clocks["clk_a"]["tool_name"] == "renamed_a"
+    assert clocks["clk_a"]["target_mhz"] == 100.0
+    assert clocks["clk_b"]["target_mhz"] == 80.0
+    assert len(evidence["non_timing_paths"]) == 1
 
 
 def test_openxc7_bitstream_conversion_is_an_explicit_backend_operation():
@@ -211,6 +289,35 @@ def test_openxc7_bitstream_conversion_is_an_explicit_backend_operation():
         assert calls == [(parser_state, timing_params)]
     finally:
         SYN.SYN_TOOL = old_tool
+
+
+def test_final_timing_publication_and_cache_provenance():
+    from unittest.mock import patch
+
+    with (
+        tempfile.TemporaryDirectory() as directory,
+        patch.object(SYN, "SYN_OUTPUT_DIRECTORY", directory),
+        patch.object(SYN, "SYN_TOOL", OPEN_TOOLS),
+    ):
+        log = os.path.join(directory, "open_tools_final.log")
+        for hit in (False, True):
+            report = SYN.WITH_TIMING_LOG(
+                OPEN_TOOLS.ParsedTimingReport(NEXTPNR_XILINX_BLINK_REPORT),
+                log,
+                {"signature": "abc123"},
+                hit,
+            )
+            with patch.object(OPEN_TOOLS, "GENERATE_BITSTREAM", return_value=report):
+                result = SYN.GENERATE_FINAL_BITSTREAM(SimpleNamespace(), {})
+            assert result is report
+            run = json.loads(
+                (Path(directory) / report.timing_artifacts["json"]).read_text()
+            )["run"]
+            assert run["purpose"] == "final_implementation"
+            assert run["artifact"] == "open_tools_final.log"
+            assert run["identity"] == "abc123"
+            assert run["cache_origin"] == ("cached" if hit else "fresh")
+        assert len(list(Path(directory).glob("*.timing.json"))) == 2
 
 
 def test_openxc7_uses_existing_open_tools_backend_selection():
