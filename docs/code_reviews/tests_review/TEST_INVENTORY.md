@@ -3559,7 +3559,6 @@ Added:
 - `bit_store_test_comb` (`native_vs_vhdl_sim`)
 - `c_inst_array_order_known_issue` (`known_issues`)
 - `canonical_callable_struct` (`elab`)
-- `class_qualified_method_<form>_known_issue` (`known_issues`; #465, forms `read` and `write`)
 - `compound_target_type_known_issue` (`known_issues`)
 - `conditional_feedback_known_issue` (`known_issues`; issue #146's Pypeline `Feedback` form)
 - `conditional_global_decl_test` (`elab_introspect`)
@@ -3681,6 +3680,7 @@ Added:
 Fixed and promoted out of `known_issues`:
 
 - `bool_constant_known_issue` (added after the snapshot, #412), now `native_vs_vhdl_sim:bool_constant_test_comb` in `inst/bool_constant_test.py`, with literal and evaluated operands and register initializers
+- `class_qualified_method_<form>_known_issue` (added after the snapshot; #465, forms `read` and `write`), now cases in `native_vs_vhdl_sim:struct_method_test_comb` (queries) and `elab_introspect:struct_method_error_test` (the rejected write)
 - `canonical_callable_struct_known_issue` (added after the snapshot; #437), now `elab:canonical_callable_struct`, whose design also elaborates an `@interface` form
 - `factory_module_closure_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `unit:factory_module_closure_test`
 - `global_wire_bit_select_<form>_known_issue` (four registrations, added after the snapshot; forms `imported_bit`, `imported_slice`, `imported_store` and `top_first_read`), now the one `native_vs_vhdl_sim:global_wire_bit_select_test_comb` (their design was renamed to `inst/global_wire_bit_select_test.py` and runs every form in one build)

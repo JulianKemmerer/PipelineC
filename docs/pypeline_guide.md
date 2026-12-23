@@ -1472,6 +1472,10 @@ def example() -> uint32_t:
     return area + point.x
 ```
 
+A method that only reads `self` can also be called through its struct, as in
+`point_t.area(point)`, with a receiver of that struct whose type is known at the call:
+bind a computed receiver such as `a if s else b` to a local first.
+
 A method that writes `self` writes the updated struct back to its receiver. If it also
 declares a return type, that value remains the call's visible result while the updated
 receiver is written back. Updates take effect in expression evaluation order, so a later

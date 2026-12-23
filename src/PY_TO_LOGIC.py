@@ -5121,14 +5121,104 @@ class FuncElaborator:
     def _has_method_call(self, expr):
         """An unselected method must neither write back nor advance its registers."""
         for node in ast.walk(expr):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                owner = self._peek_target_ctype(node.func.value)
-                method = _pypeline_mod.get_struct_method(owner, node.func.attr)
+            if isinstance(node, ast.Call):
+                method = None
+                if isinstance(node.func, ast.Attribute):
+                    owner = self._peek_target_ctype(node.func.value)
+                    method = _pypeline_mod.get_struct_method(owner, node.func.attr)
+                method = method or self._class_qualified_method(node.func)
                 if method is not None and not getattr(
                     method, "_pypeline_handshake_method", False
                 ):
                     return True
         return False
+
+    def _class_qualified_method(self, func):
+        """The struct method `func` names without a receiver, as point_t.total."""
+        target = self._try_eval_const(func)
+        if inspect.isfunction(target) and hasattr(
+            target, "_pypeline_struct_method_owner"
+        ):
+            return target
+        return None
+
+    def _receiver_form_call(self, expr):
+        """Rewrite point_t.total(p, ...) as p.total(...)."""
+        method = self._class_qualified_method(expr.func)
+        if method is None:
+            self._reject_wrapped_method(expr)
+            return expr
+        name = getattr(method, "_pypeline_struct_method_name", None) or getattr(
+            expr.func, "attr", None
+        )
+        if name is None:
+            return expr
+        if getattr(method, "_pypeline_method_modifies", False):
+            raise ElaborationError(
+                f"Modifying method '{name}()' must be called as receiver.{name}(...)",
+                expr,
+            )
+        args = list(expr.args)
+        keywords = list(expr.keywords)
+        receiver = args.pop(0) if args else None
+        if receiver is None:
+            for keyword in keywords:
+                if keyword.arg == "self":
+                    receiver = keyword.value
+                    keywords.remove(keyword)
+                    break
+        owner = method._pypeline_struct_method_owner
+        receiver_type = None if receiver is None else self._peek_target_ctype(receiver)
+        if receiver_type is None or _inner_ctype_to_str(
+            receiver_type, self.parser_state
+        ) != _inner_ctype_to_str(owner, self.parser_state):
+            if receiver is None:
+                problem = ""
+            elif receiver_type is None:
+                problem = (
+                    f", and the type of '{ast.unparse(receiver)}' is not known there; "
+                    f"assign it to a '{owner.__name__}' local first"
+                )
+            else:
+                given = _pypeline_mod._struct_by_ctype_name.get(
+                    receiver_type, receiver_type
+                )
+                problem = (
+                    f", not '{ast.unparse(receiver)}', which has type "
+                    f"'{getattr(given, '__name__', given)}'"
+                )
+            raise ElaborationError(
+                f"'{ast.unparse(expr.func)}()' needs a '{owner.__name__}' receiver "
+                f"as its first argument{problem}",
+                expr,
+            )
+        bound = ast.copy_location(
+            ast.Attribute(value=receiver, attr=name, ctx=ast.Load()), expr.func
+        )
+        return ast.copy_location(
+            ast.Call(func=bound, args=args, keywords=keywords), expr
+        )
+
+    def _reject_wrapped_method(self, expr):
+        """A partial, or a bound method under another name, hides the receiver."""
+        target = self._try_eval_const(expr.func)
+        if isinstance(target, functools.partial) or (
+            getattr(target, "_is_auto_pipeline_pragma", False)
+            or getattr(target, "_is_auto_fsm_pragma", False)
+        ):
+            wrapped = target.func
+        elif inspect.ismethod(target) and not isinstance(expr.func, ast.Attribute):
+            wrapped = target
+        else:
+            return
+        if not hasattr(wrapped, "_pypeline_struct_method_owner"):
+            return
+        name = getattr(wrapped, "_pypeline_struct_method_name", wrapped.__name__)
+        raise ElaborationError(
+            f"'{ast.unparse(expr.func)}()' wraps struct method '{name}()'; "
+            f"call it as receiver.{name}(...)",
+            expr,
+        )
 
     def _elab_if_expr(self, expr: ast.IfExp):
         """Elaborate a Python ternary expression:
@@ -5572,6 +5662,7 @@ class FuncElaborator:
         return port_return, LOGIC.BOOL_C_TYPE
 
     def _elab_call(self, expr):
+        expr = self._receiver_form_call(expr)
         # AUTO_PIPELINE(func) instance call: MY_AP(x) — elaborate func as the
         # real submodule instance and tag it for auto-pipelining with the
         # instance's latency constraint and canonical latency-cache key. MY_AP
@@ -5833,6 +5924,13 @@ class FuncElaborator:
             raise ElaborationError(
                 f"Cannot call '{expr.func.id}': its elaboration-time value is "
                 f"a non-callable {type(tag_probe).__name__}",
+                expr,
+            )
+        elif isinstance(expr.func, (ast.IfExp, ast.BoolOp)):
+            raise ElaborationError(
+                f"Unsupported call form: '{ast.unparse(expr.func)}' is not a function "
+                "known at elaboration time; choose between calls, not between "
+                "functions",
                 expr,
             )
         else:

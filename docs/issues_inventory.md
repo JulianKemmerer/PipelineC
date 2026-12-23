@@ -142,7 +142,6 @@ example to place the entry.
 | [#462](#issue-462) | Python | `@struct` fields are `ForwardRef` under `from __future__ import annotations` | Yes |
 | [#463](#issue-463) | Python | A call to a hardware function defined later in the same file or module fails to elaborate | Yes |
 | [#464](#issue-464) | Python | A struct constructor as the value of a runtime-index element write stops the build | Yes |
-| [#465](#issue-465) | Python | A struct method called through its class (`point_t.total(p)`) does not elaborate | Yes |
 | [#362](#issue-362) | Python | Unsupported constructs crash with internal errors | Yes |
 | [#414](#issue-414) | Python | An operator implementation with `Reg` state crashes elaboration, and native simulation gives all its uses one state | Yes |
 | [#445](#issue-445) | Python | `register_inferred_ops(cmp=True)` stops every build that compares integers | Yes |
@@ -1265,22 +1264,6 @@ example to place the entry.
 - **Reproduce:** `run_all.py --category known_issues -t ctor_var_index_write_known_issue -j 1` (XFAIL while the bug is present).
 - **Workaround:** bind the value to a typed local first.
 
-### Issue #465
-
-**[A struct method called through its class fails to elaborate][i465]**
-
-- **Front end:** Python.
-- **What happens:** native simulation returns `point_t.total(p)`, and elaboration stops with `'None' has
-  no field 'x'`. A method that writes its receiver, `point_t.move(p, 1)`, fails the same
-  way in elaboration and is rejected by native simulation.
-- **Where to look:** `FuncElaborator._elab_call` finds no receiver in the class form, so the method is
-  elaborated as a plain function whose `self` has no type. Treating the first argument as
-  the receiver is the likely fix; rejecting the class form by name in both paths is the
-  smaller one.
-- **Reproduce:** `run_all.py --category known_issues -k class_qualified_method -j 1` (XFAIL while the
-  bug is present).
-- **Workaround:** call the method on the value, `p.total()`.
-
 ### Issue #362
 
 **[unsupported Python constructs crash with internal errors][i362]**
@@ -1747,7 +1730,6 @@ example to place the entry.
 [i462]: https://github.com/JulianKemmerer/PipelineC/issues/462
 [i463]: https://github.com/JulianKemmerer/PipelineC/issues/463
 [i464]: https://github.com/JulianKemmerer/PipelineC/issues/464
-[i465]: https://github.com/JulianKemmerer/PipelineC/issues/465
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

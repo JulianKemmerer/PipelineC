@@ -886,14 +886,12 @@ def get_tests() -> list:
     # Elaboration-only failures; native simulation runs each design. One
     # registration per form, since the first failure stops the build. Issues
     # #461 (quoted annotation), #462 (postponed annotations), #463 (callee
-    # defined later), #464 (constructor at a runtime index) and #465 (method
-    # called through its class).
+    # defined later) and #464 (constructor at a runtime index).
     for name, design, forms in (
         ("quoted_struct_annotation", "quoted_struct_annotation", (None,)),
         ("postponed_struct_fields", "postponed_struct_fields", (None,)),
         ("later_callee", "later_callee", ("return", "operand", "field", "no_args")),
         ("ctor_var_index_write", "ctor_var_index_write", (None,)),
-        ("class_qualified_method", "class_qualified_method", ("read", "write")),
     ):
         for form in forms:
             tests.append(

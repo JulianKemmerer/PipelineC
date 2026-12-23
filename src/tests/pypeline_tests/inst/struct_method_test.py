@@ -80,6 +80,14 @@ class point_t(NamedTuple):
     def xfer(self, offset: uint8_t) -> uint8_t:
         return self.x + offset
 
+    def ticks(self) -> uint8_t:
+        count: Reg[uint8_t]
+        count += 1
+        return count
+
+    def xfer_by_class(self, offset: uint8_t) -> uint8_t:
+        return point_t.xfer(self, offset)
+
 
 @struct
 class selector_t(NamedTuple):
@@ -106,6 +114,8 @@ def make_point(x: uint8_t) -> point_t:
 
 position: Wire[point_t]
 
+CORNER = point_t(x=4, y=5)
+
 
 @MAIN(50.0)
 def check_struct_method() -> uint8_t:
@@ -123,6 +133,24 @@ def check_struct_method() -> uint8_t:
     sim_assert(stepped == 5 + 2 * cycle, "method Reg state persists per instance")
     sim_assert(point.x_plus_one() == stepped + 1, "methods instantiate other functions")
     sim_assert(point.xfer(2) == point.x + 2, "method names are local to their struct")
+    sim_assert(point_t.area(point) == point.area(), "a method called through its class")
+    sim_assert(point_t.xfer(point, 2) == point.x + 2, "class form with an argument")
+    sim_assert(
+        point_t.xfer(offset=3, self=point) == point.x + 3, "receiver passed by keyword"
+    )
+    sim_assert(point.xfer_by_class(4) == point.x + 4, "class form on self")
+    sim_assert(point_t.area(point_t(x=2, y=3)) == 6, "class form on a temporary")
+    sim_assert(point_t.area(CORNER) == 20, "class form on a module constant")
+    sim_assert(point_t.area(make_point(1 + cycle)) == 2 + 2 * cycle, "on an instance")
+    read_x = point_t.x_plus_one
+    sim_assert(read_x(point) == point.x + 1, "class method bound to a local name")
+    ticks = point_t.ticks
+    selected: uint8_t = ticks(point) if cycle else uint8_t(0)
+    sim_assert(selected == cycle, "an unselected class alias keeps its Reg")
+    anded: uint1_t = (cycle != 0) and (ticks(point) == 1)
+    sim_assert(anded == (cycle == 1), "a skipped 'and' operand keeps its Reg")
+    ored: uint1_t = (cycle == 0) or (ticks(point) == 1)
+    sim_assert(ored == 1, "a skipped 'or' operand keeps its Reg")
     holder: holder_t = holder_t(point=point_t(x=4, y=0))
     nested = holder.advance_point(2) + holder.point.x
     sim_assert(nested == 10, "nested method writes back through its owner")

@@ -300,6 +300,15 @@ receiver directly. `_prescan_written_globals` also treats a modifying method's
 receiver path as written, so a method update of a `Wire` participates in the
 existing access ownership checks.
 
+`_receiver_form_call` rewrites a class-qualified call of a method that keeps its
+receiver (`point_t.total(p)`) to `p.total()` before the call is resolved, after
+checking that the first argument has the owner's C type. The method is found by
+the callee's value, so an alias or list entry is rewritten too, and
+`_has_method_call` gates it like any method call. A modifying method
+called that way raises `ElaborationError`, as native simulation raises
+`TypeError`. `_reject_wrapped_method` raises it for a method inside a
+`functools.partial`, `AUTO_PIPELINE`, `AUTO_FSM` or a bound-method alias.
+
 `_writable_method_receiver` binds each dynamic index once so the receiver read
 and write address the same element. Replacing `self` with a constructor such as
 `self = point_t(x=self.y, y=self.x)` evaluates the entire constructor before
@@ -546,8 +555,9 @@ list inside an unrolled loop, reach the final branch. If the same
 live callable, it is elaborated exactly like a bare-name call (`_elaborate_live_func`,
 labeled with the resolved callable's own `__name__` since the call-site expression has no
 useful name of its own). A non-callable bare loop binding raises an `ElaborationError`
-naming the variable and its Python type; any other non-callable expression raises
-`NotImplementedError("Unsupported call form: ...")`, naming the AST shape. This is what
+naming the variable and its Python type; a conditional or `and`/`or` callee raises
+`ElaborationError("Unsupported call form: ...")`, and any other non-callable expression
+raises `NotImplementedError("Unsupported call form: ...")`, naming the AST shape. This is what
 lets a per-iteration closure list
 built at elaboration time (`ADDERS = [make_adder(1), make_adder(2), ...]`, each call site
 indexed by an unrolled loop's ordinal) be called directly, without funneling every op
