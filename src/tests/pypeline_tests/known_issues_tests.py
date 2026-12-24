@@ -957,10 +957,10 @@ def get_tests() -> list:
                     expect_fail=True,
                 )
             )
-    # A clock the tool returns no same-clock path for gets neither a PASS nor
-    # a FAIL line and the build still succeeds: here a 50 MHz clock whose only
-    # register samples another clock's. Quartus does the same to a clock made
-    # by logic, whose create_clock it ignores (#137).
+    # Issue #472. A clock the tool returns no same-clock path for gets neither
+    # a PASS nor a FAIL line and the build still succeeds: here a 50 MHz clock
+    # whose only register samples another clock's. Quartus does the same to a
+    # clock made by logic, whose create_clock it ignores (#137).
     tests.append(
         Test(
             name="untimed_clock_known_issue",
