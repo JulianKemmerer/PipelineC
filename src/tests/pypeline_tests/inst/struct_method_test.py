@@ -2,6 +2,7 @@
 """Struct methods elaborate as instances and agree in native and VHDL simulation."""
 
 import sys
+import types
 from pathlib import Path
 from typing import NamedTuple
 
@@ -21,6 +22,11 @@ from pypeline import (
     uint4_t,
     uint8_t,
 )
+from floating_point import float32_t, register_float_ops
+from stream import make_stream_t
+
+register_float_ops(float32_t)
+stream8_t = make_stream_t(uint8_t)
 
 
 @hw_func
@@ -114,7 +120,22 @@ def make_point(x: uint8_t) -> point_t:
 
 position: Wire[point_t]
 
+def plain_point(x: uint8_t) -> point_t:
+    return point_t(x=x, y=3)
+
+
+@hw_func
+def counter_point() -> point_t:
+    count: Reg[uint8_t]
+    count += 1
+    return point_t(x=count, y=0)
+
+
 CORNER = point_t(x=4, y=5)
+CORNER_LIST = [point_t(x=3, y=4)]
+NS = types.SimpleNamespace(area=CORNER.area)
+XF = stream8_t.xfer
+BEAT = stream8_t(data=1, valid=1)
 
 
 @MAIN(50.0)
@@ -142,6 +163,51 @@ def check_struct_method() -> uint8_t:
     sim_assert(point_t.area(point_t(x=2, y=3)) == 6, "class form on a temporary")
     sim_assert(point_t.area(CORNER) == 20, "class form on a module constant")
     sim_assert(point_t.area(make_point(1 + cycle)) == 2 + 2 * cycle, "on an instance")
+    sim_assert(point_t.area(CORNER_LIST[0]) == 12, "on a constant list element")
+    sim_assert(NS.area() == 20, "a bound method stored under its own name")
+    sim_assert(
+        point_t.area(point if cycle else make_point(7))
+        == (point.area() if cycle else uint8_t(14)),
+        "class form on a conditional expression",
+    )
+    sim_assert(point_t.area(plain_point(2 + cycle)) == 6 + 3 * cycle, "on a call")
+    sim_assert(
+        point_t.x_plus_one(counter_point()) == cycle + 2,
+        "a receiver from a Reg function is not folded to a constant",
+    )
+    picks: selector_t = selector_t(index=0)
+    corners: point_t[2] = [point_t(x=2, y=2), point_t(x=3, y=3)]
+    sim_assert(point_t.area(corners[picks.take()]) == 4, "class form on an element")
+    sim_assert(picks.index == 1, "a class-form receiver is evaluated once")
+    later: point_t = point_t(x=10, y=0)
+    sim_assert(
+        point_t.xfer(offset=later.advance(1), self=later) == 21,
+        "self= is read in keyword order",
+    )
+    one_half: float32_t = float32_t.as_const(1.5)
+    two_quarter: float32_t = float32_t.as_const(2.25)
+    addend: float32_t = two_quarter if cycle else one_half
+    sim_assert(
+        float32_t.to_uint(float32_t.as_const(1.5), uint8_t) == 1,
+        "class form on a constructed constant",
+    )
+    sim_assert(
+        float32_t.to_bits(float32_t.as_const(1.5)) == 0x3FC00000,
+        "class form to_bits on a constructed constant",
+    )
+    sim_assert(
+        float32_t.to_uint(addend + addend, uint8_t) == 3 + cycle,
+        "class form on an operator result",
+    )
+    beat: stream8_t = stream8_t(data=7, valid=1)
+    ready: uint1_t = cycle
+    sim_assert(XF(beat, ready) == ready, "a handshake method under a local alias")
+    sim_assert(stream8_t.xfer(BEAT, ready) == ready, "handshake on a constant")
+    spare: stream8_t = stream8_t(data=9, valid=1)
+    sim_assert(
+        stream8_t.xfer(beat if ready else spare, ready) == ready,
+        "handshake on a computed receiver",
+    )
     read_x = point_t.x_plus_one
     sim_assert(read_x(point) == point.x + 1, "class method bound to a local name")
     ticks = point_t.ticks

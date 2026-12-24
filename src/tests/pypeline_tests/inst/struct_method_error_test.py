@@ -7,11 +7,12 @@ simulation rejects, by exception type and message.
   an alias, a list or a constant choice under a conditional expression or
   and/or, is wired to the branch clock enable.
 - test_elab_errors: a partial, bound-method alias or AUTO_PIPELINE of a method,
-  a callee selected at run time, a modifying method on a temporary or a module constant, a
-  method the struct doesn't define, a to_uint() destination that isn't an
-  unsigned integer type or comes with a second argument, extra positional
-  arguments to a method and to a plain function, and a keyword argument to a
-  handshake method.
+  nested or not, a class-qualified call with no receiver, two receivers or a
+  receiver of another type, a callee selected at run time, a modifying method on
+  a temporary or a module constant, a method the struct doesn't define, a
+  to_uint() destination that isn't an unsigned integer type or comes with a
+  second argument, extra positional arguments to a method and to a plain
+  function, and a keyword argument to a handshake method.
 - test_native_errors: the receiver, missing-method and to_uint() cases, a
   method without `self`, a modifying method called through its class, and a
   modifying method called from a function decorated before its struct
@@ -43,6 +44,7 @@ from pypeline import (  # noqa: E402
 _HEADER = f"""
 import functools
 import sys
+import types
 sys.path[:0] = [{SRC_DIR!r}, {INCLUDE_DIR!r}]
 from typing import NamedTuple
 from pypeline import AUTO_PIPELINE, MAIN, Reg, hw_func, int8_t, struct, uint1_t, uint8_t
@@ -82,6 +84,10 @@ TICK_LIST = [point_t.ticks]
 ORIGIN_TICKS = ORIGIN.ticks
 PARTIAL_TICKS = functools.partial(point_t.ticks)
 PIPELINED_TOTAL = AUTO_PIPELINE(point_t.total)
+PARTIAL_PIPELINED_TOTAL = functools.partial(PIPELINED_TOTAL)
+NS = types.SimpleNamespace(ORIGIN_TICKS=ORIGIN.ticks, total=ORIGIN.ticks)
+PARTIAL_XFER = functools.partial(stream8_t.xfer)
+BOUND_XFER = stream8_t(data=1, valid=1).xfer
 """
 
 
@@ -198,17 +204,49 @@ def m(x: uint8_t) -> uint8_t:
     _expect_elab_error(
         """
 @MAIN
-def m(x: uint8_t, s: uint1_t) -> uint8_t:
-    p: point_t = point_t(x=x, y=0)
-    return point_t.total(p if s else p)
+def m(x: uint8_t) -> uint8_t:
+    return point_t.total(5)
 """,
-        "class_qualified_unknown_receiver",
-        "the type of 'p if s else p' is not known there",
+        "class_qualified_int",
+        "not '5', which has type 'uint3_t'",
+    )
+    _expect_elab_error(
+        """
+@MAIN
+def m(x: uint8_t) -> uint8_t:
+    return point_t.total(1.5)
+""",
+        "class_qualified_float",
+        "not '1.5', which has type 'float'",
+    )
+    _expect_elab_error(
+        """
+@MAIN
+def m(x: uint8_t) -> uint8_t:
+    return point_t.total([x, x])
+""",
+        "class_qualified_list",
+        "not '[x, x]', which has type 'list'",
+    )
+    _expect_elab_error(
+        """
+@MAIN
+def m(x: uint8_t) -> uint8_t:
+    p: point_t = point_t(x=x, y=0)
+    return point_t.total(p, self=p)
+""",
+        "class_qualified_two_receivers",
+        "'point_t.total()' got multiple values for argument 'self'",
     )
     for call, tag, name in (
         ("PARTIAL_TICKS(p)", "partial_method", "ticks"),
         ("ORIGIN_TICKS()", "bound_method_alias", "ticks"),
         ("PIPELINED_TOTAL(p)", "pipelined_method", "total"),
+        ("PARTIAL_PIPELINED_TOTAL(p)", "nested_wrapper", "total"),
+        ("NS.ORIGIN_TICKS()", "namespace_bound_method", "ticks"),
+        ("NS.total()", "namespace_other_method_name", "ticks"),
+        ("PARTIAL_XFER(stream8_t(data=x, valid=1), 1)", "partial_handshake", "xfer"),
+        ("BOUND_XFER(1)", "bound_handshake", "xfer"),
     ):
         _expect_elab_error(
             f"""

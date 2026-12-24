@@ -300,14 +300,18 @@ receiver directly. `_prescan_written_globals` also treats a modifying method's
 receiver path as written, so a method update of a `Wire` participates in the
 existing access ownership checks.
 
-`_receiver_form_call` rewrites a class-qualified call of a method that keeps its
-receiver (`point_t.total(p)`) to `p.total()` before the call is resolved, after
-checking that the first argument has the owner's C type. The method is found by
-the callee's value, so an alias or list entry is rewritten too, and
-`_has_method_call` gates it like any method call. A modifying method
-called that way raises `ElaborationError`, as native simulation raises
-`TypeError`. `_reject_wrapped_method` raises it for a method inside a
-`functools.partial`, `AUTO_PIPELINE`, `AUTO_FSM` or a bound-method alias.
+`_elab_call` handles a class-qualified call of a method that keeps its receiver
+(`point_t.total(p)`) directly: `_class_qualified_method` finds the method by the
+callee's value, so an alias or list entry is found too, and `_has_method_call`
+gates it like any method call. `_split_class_receiver` takes the first argument,
+or `self=`, as the receiver. `_elab_class_receiver` elaborates it in Python's
+evaluation order and checks the resulting C type against the method's struct. A
+constant is bound by value, except when evaluating it would run an annotated
+hardware function, which is elaborated instead. A modifying method called that
+way raises `ElaborationError`, as native simulation raises `TypeError`.
+`_reject_wrapped_method` raises it for a method inside a `functools.partial`,
+`AUTO_PIPELINE` or `AUTO_FSM`, nested or not, and for a bound method called
+under a name other than its own.
 
 `_writable_method_receiver` binds each dynamic index once so the receiver read
 and write address the same element. Replacing `self` with a constructor such as
