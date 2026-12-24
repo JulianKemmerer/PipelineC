@@ -248,6 +248,7 @@ COMB_TEST_FILES = [
     # untyped local, a parameter, a Reg and a scalar wire (issue #408, and
     # #362's single-bit store), plus the hardware-index workaround.
     ("bit_store_test.py", INST_DIR, []),
+    ("untyped_compound_store_test.py", INST_DIR, []),
     # A scalar local declared without a value reads zero: before any write,
     # declared again in an unrolled loop, and declared again after a write
     # (the scalar forms of #425).

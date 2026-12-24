@@ -491,7 +491,7 @@ An `ast.NodeTransformer` applied by `_build_reg_sim_func` to the function body A
 Rules 1–2 cast typed writes, Rule 3 zeroes locals declared without a value, Rules 3b–4
 handle struct/array locals and registers, Rule 5 lowers augmented assignment onto Rules 2/4
 and Rule 6 tracks typed parameters like locals.
-Rule 7 rewrites integer bit stores. Rule 8 handles field names supplied by an expression.
+Rule 7 rewrites integer bit stores and stores through untyped locals. Rule 8 handles field names supplied by an expression.
 
 **Rule 1 — Annotated assignment** (`AnnAssign` with value, scalar int type):
 ```python
@@ -720,10 +720,11 @@ truncates the value to the slice's width, and keeps the base's ctype, normalizin
 result with `_sim_cast`. Elaboration accepts only a value exactly as wide as the slice
 (`PY_TO_LOGIC._try_elab_bit_slice_assign`).
 
-An untyped local is a name that a plain `name = ...` (or a tuple/list target) earlier in the
-same function binds, and the function does not declare `global` or `nonlocal`. Its value is
-only known at run time, so `_sim_bit_store` stores into a non-integer value (a Python list or
-dict local) in place and returns it, which is what Python's own `x[key] = v` does. The set of
+An untyped local is a name that a plain `name = ...` (or a tuple/list or chained target)
+earlier in the same function binds, and the function does not declare `global` or `nonlocal`.
+Its value is only known at run time, so `_sim_bit_store` hands a non-integer value to `_sim_local_store`
+(see [Stores through untyped locals](#stores-through-untyped-locals)), except in a
+`@sim_input`/`@sim_output` body, where it stores into the value in place. The set of
 untyped locals is per function (`visit_FunctionDef` saves and restores it): a nested `def`
 that stores into a list of the enclosing function must not rebind the name, which would make
 it local to the nested `def`. A `global` name is left out (`visit_Global`) so its store stays
@@ -734,6 +735,26 @@ store, and elaboration rejects these forms too
 `_sim_lens_set`, which raises a `TypeError` naming the form (see below). A slice puts its
 `ast.Slice` node in Rule 4's path list, so the rewritten body fails to compile and
 `_build_reg_sim_func` runs the function unrewritten, where the store raises `TypeError`.
+
+#### Stores through untyped locals
+
+Hardware copies a struct or array when a local is bound to it, whatever the binding says about
+its type. A binding without an annotation gives the rewriter no type, so every other store or
+`op=` rooted at an untyped local is resolved at run time:
+
+```python
+copy[0][1] = v      →    copy = _sim_local_store(copy, [(False, 0), (False, 1)], v)
+s.value += 1        →    s = _sim_local_store(s, [(True, "value")], 1, "iadd")
+```
+
+`_sim_local_store` walks the path. A struct, or a list whose first leaf is a `SimVal` or a
+struct, is copied along the path, so the value it was bound from keeps its contents, and the
+value written takes the width of the field or element. Anything else (a `dict`, an object, a
+list of plain Python values) is stored into in place, as Python would. A slice below the first
+step of a path is left as plain Python.
+
+A `@sim_input`/`@sim_output` body is not hardware, so these stores are not rewritten there:
+a store into a list bound to a local changes that list, as in any Python code.
 
 **Unpacking onto fields or elements** (`Assign` with a tuple/list target holding an
 `Attribute` or `Subscript`, and no starred target): `o.out_if.stream, o.in_if.ready = a, b`

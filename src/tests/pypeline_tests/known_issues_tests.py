@@ -104,40 +104,6 @@ def get_tests() -> list:
             needs_out_dir=True,
             expect_fail=True,
         ),
-        # Issue #438. A plain binding of a struct is inferred by the elaborator, but
-        # the native AST rewriter only supports field stores on typed locals.
-        Test(
-            "native_untyped_struct_store_known_issue",
-            "known_issues",
-            [
-                PYPELINE_SIM_DEBUG,
-                INST_DIR / "native_untyped_struct_store_design.py",
-                "--sim",
-                "--comb",
-                "--run",
-                "all",
-            ],
-            needs_out_dir=True,
-            expect_fail=True,
-            requires=["ghdl"],
-        ),
-        # Issue #438's array form: an element store through a plain binding
-        # changes the original array in native simulation, not in GHDL.
-        Test(
-            "native_untyped_array_store_known_issue",
-            "known_issues",
-            [
-                PYPELINE_SIM_DEBUG,
-                INST_DIR / "native_untyped_array_store_design.py",
-                "--sim",
-                "--comb",
-                "--run",
-                "all",
-            ],
-            needs_out_dir=True,
-            expect_fail=True,
-            requires=["ghdl"],
-        ),
         # Issue #411. A local first assigned inside a runtime if (if/else or ternary) is
         # unknown after the if; native simulation runs both as a mux.
         Test(
@@ -721,27 +687,6 @@ def get_tests() -> list:
                 expect_fail=True,
             )
         )
-    # Issue #438. Untyped compound locals are not tracked by the native
-    # field-store rewriter.
-    tests.append(
-        Test(
-            "native_untyped_struct_named_store_known_issue",
-            "known_issues",
-            [
-                PYPELINE_SIM_DEBUG,
-                INST_DIR / "native_untyped_struct_store_design.py",
-                "--sim",
-                "--comb",
-                "--run",
-                "all",
-                "-D",
-                "NAMED_FIELD=1",
-            ],
-            needs_out_dir=True,
-            expect_fail=True,
-            requires=["ghdl"],
-        )
-    )
     # A local has one type, and a declaration executed again starts it fresh
     # (issues_inventory.md#issue-425).
     # A struct declared again in an unrolled loop keeps the previous iteration's

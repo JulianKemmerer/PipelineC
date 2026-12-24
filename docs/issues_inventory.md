@@ -118,7 +118,6 @@ example to place the entry.
 | [#353](#issue-353) | Python | Two calls to one stateful function on one line share state in native simulation | Yes, GHDL |
 | [#355](#issue-355) | Python | `@sim_input` ignores its arguments and call site within a cycle | Yes |
 | [#379](#issue-379) | Python | Native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module | Yes, in process |
-| [#438](#issue-438) | Python | A store through a struct or array local bound without an annotation changes the original array, or crashes, in native simulation | Yes, native and GHDL |
 | [#444](#issue-444) | Python | `~` on a comparison of an `@enum` member, two structs or two arrays is Python's integer NOT in native simulation (-1 or -2, true in an `if`) | Yes, native and GHDL |
 | [#467](#issue-467) | Python | Native simulation ignores a function's parameter and return types under `from __future__ import annotations`: a value stays too wide, or the simulation crashes | Yes, native |
 | [#356](#issue-356) | Both | String literals containing `_` produce invalid VHDL | Yes, GHDL |
@@ -790,35 +789,6 @@ example to place the entry.
 - **Where to look:** the bare-name lookup in `FuncElaborator._elab_call` uses the module-prefixed name only when that name is already in `FuncLogicLookupTable`. `PARSE_FILE` Step 6 puts a stub there for every top-level hardware def of a discovered file. `ELABORATE_LIVE_ROOTS`, which `PREPARE_PIPELINE_LATENCY_SIM` calls, has no such stubs and elaborates callees on demand, so the first call keeps the bare name.
 - **Reproduce:** `src/tests/pypeline_tests/inst/live_root_submodule_labels_test.py` (registered in `known_issues_tests.py`) prints the native-simulation instance names the build does not have.
 - **Workaround:** define a `@MAIN` that reaches a `@pipeline_latency` function in the top design file.
-
-### Issue #438
-
-**[Native simulation: storing into a struct or array local bound without an annotation crashes, or changes the original][i438]**
-
-- **Front ends:** Python, native simulation only. The generated hardware copies the value
-  when the local is bound.
-- **Intended behavior:** a plain binding of a struct or array local (`copy = arr`) has
-  value semantics, as in hardware: a store through it changes only that local.
-- **What happens:**
-  - an array: after `copy = arr` and `copy[0] = 7`, native simulation reads 7 from
-    `arr[0]` too, while GHDL keeps `arr[0]`;
-  - a struct: after `changed = initial`, `changed.value = 7` raises
-    `AttributeError: can't set attribute` on the immutable NamedTuple, and
-    `changed['value'] = 7` raises `TypeError`. GHDL runs both with value semantics. A
-    struct bound from a call's result (`changed = make_record(a)`) raises the same way
-    natively.
-- **Where to look:** `pypeline._TypedAnnAssignRewriter` turns a field or element store
-  into an update of the whole value only for names in `_compound_declared`: compound
-  arguments and annotated locals. It leaves a plain binding out, even when the bound
-  value's type is known, so the store runs as Python on the shared list or the immutable
-  tuple.
-- **Reproduce:** `run_all.py --category known_issues -t native_untyped_array_store_known_issue -j 1`
-  for the array, and `native_untyped_struct_store_known_issue` and
-  `native_untyped_struct_named_store_known_issue` for the struct (XFAIL while the bug is
-  present; need GHDL). Each compares native simulation with GHDL, and the designs assert
-  the hardware's values.
-- **Workaround:** annotate the local where it is bound (`copy: uint8_t[2] = arr`,
-  `changed: record_t = initial`), or build the new value from its fields.
 
 ### Issue #444
 
@@ -1790,7 +1760,6 @@ example to place the entry.
 [i416]: https://github.com/JulianKemmerer/PipelineC/issues/416
 [i425]: https://github.com/JulianKemmerer/PipelineC/issues/425
 [i436]: https://github.com/JulianKemmerer/PipelineC/issues/436
-[i438]: https://github.com/JulianKemmerer/PipelineC/issues/438
 [i439]: https://github.com/JulianKemmerer/PipelineC/issues/439
 [i441]: https://github.com/JulianKemmerer/PipelineC/issues/441
 [i442]: https://github.com/JulianKemmerer/PipelineC/issues/442

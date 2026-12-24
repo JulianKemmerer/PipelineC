@@ -139,6 +139,18 @@ def get_tests() -> list:
             cmd=[PYPELINE_SIM, INST_DIR / "global_wires_sim_test.py", "--run", "10"],
         )
     )
+    tests.append(
+        Test(
+            name="untyped_compound_store_test",
+            category="native_sim",
+            cmd=[
+                PYPELINE_SIM,
+                INST_DIR / "untyped_compound_store_test.py",
+                "--run",
+                "all",
+            ],
+        )
+    )
     # The pico-ice i2s_rx_eth_tx example's blocks (single clock; the example's
     # async FIFO is not in either chain). The ADC model decodes into the sample
     # pairs the I2S MAC receives, including a negative one.
