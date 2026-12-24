@@ -851,9 +851,12 @@ targets, paths before register-bank grouping, endpoint pins and primitive types,
 ordered backend steps, measured timing components, source matches, pipeline
 boundary snapshots and optional advice. `instance_sources` holds the source
 locations of each matched `instance`, and its `pipeline_instance` indexes
-`pipeline_boundaries` by instance name. Its advice's graph interval
-`id` indexes `graph_intervals`. An interval shared by many bit lanes occupies
-one entry. Each lane keeps its own pins, delays, attribution and advice.
+`pipeline_boundaries` by instance name. A path's `advice` holds its `status`
+and an `id` into `cut_advice`, and a record's graph interval `id` indexes
+`graph_intervals`. An interval or advice record shared by many bit lanes
+occupies one entry: the tables of one record run to kilobytes per node, and a
+record per lane of a wide bus makes the file gigabytes. Each lane keeps its own
+pins, delays and attribution.
 `TIMING_JSON_RECORD` writes the rest of what paths repeat once, since a failing
 build of a deep design has thousands of late paths with names of several
 hundred characters: interval names are relative to the interval's

@@ -1286,7 +1286,11 @@ rule. `SYN.SET_TIMING_PATH_ANALYZER` is connected by the build driver to
 `ANALYZE_TIMING_EVIDENCE`, keeping `SYN.py` independent of `SWEEP.py`.
 The callback consumes each ordered raw path alongside its own evidence row
 and uses `SYN.TIMING_CLOCK_TARGET` for the goal. It reuses graphs and
-landscapes by root and intervals by both endpoints within a report. The
+landscapes by root and intervals by both endpoints within a report. Advice is
+computed once for the paths that share their endpoint instances, goal and
+`TIMING_ADVICE_INPUTS` (typically the bits of one bus), and the advice code
+reads no other part of a path's evidence: a new input it needs goes into that
+function. The
 sweep's `AUTO_MULTI_CYCLE_GROUP_FOR_PATH_REPORT` pin checks also protect a
 tagged path currently seeded at one cycle. The analyzer skips isolated
 measurements, multi-cycle checks and ambiguous endpoint pairs. For an

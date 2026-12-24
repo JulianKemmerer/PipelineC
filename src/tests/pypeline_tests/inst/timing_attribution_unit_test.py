@@ -301,6 +301,41 @@ def test_report_reuses_pipeline_and_graph_records_across_bit_lanes():
         assert launch["source"]["pipeline_instance"] == child
         ref = row["advice"]["graph_interval"]["id"]
         assert doc["graph_intervals"][ref]["root_instance"] == child
+    # The two bits have equal advice inputs: one record, computed and stored once.
+    assert doc["paths"][0]["advice"] is doc["paths"][1]["advice"]
+    record = SYN.TIMING_JSON_RECORD(doc)
+    assert list(record["cut_advice"]) == ["advice_0000"]
+    stored = record["cut_advice"]["advice_0000"]
+    assert stored == doc["paths"][0]["advice"]
+    for row in record["paths"]:
+        assert row["advice"] == {"id": "advice_0000", "status": stored["status"]}
+
+
+def test_advice_inputs_ignore_bit_names_and_keep_measured_delays():
+    def lane(bit, delay):
+        pin = f"a[{bit}]"
+        net = {"delay_type": f"net (fo={bit + 1})", "resource": pin}
+        logic = {"kind": "logic", "resource": pin, "increment_ns": delay}
+        match = {"name": pin, "matches": [{"instance": "main", "name": pin}]}
+        return SWEEP.TIMING_ADVICE_INPUTS(
+            {
+                "steps": [{**net, "kind": "net", "increment_ns": 0.2}, logic],
+                "attribution": {"steps": [{"index": 1, "match": match}]},
+            }
+        )
+
+    assert lane(0, 0.5) == lane(1, 0.5)
+    assert lane(0, 0.5) != lane(0, 0.7)
+    # A reduced step classifies as the whole one did.
+    for step in (
+        {"delay_type": "net (fo=3)", "increment_ns": 0.2},
+        {"kind": "setup", "phase": "capture", "increment_ns": -0.1},
+        {"kind": "source", "phase": "launch", "incremental_delay_ns": 0.3},
+        {"kind": "clock", "phase": "capture", "delay_ns": 10.0},
+        {"delay_type": "LUT6 (Prop_lut6_I0_O)", "resource_kind": "cell", "delay": 0.1},
+        "not a step",
+    ):
+        assert SYN.TIMING_STEP(SYN.TIMING_STEP_INPUTS(step)) == SYN.TIMING_STEP(step)
 
 
 def test_json_record_writes_repeated_data_once():
