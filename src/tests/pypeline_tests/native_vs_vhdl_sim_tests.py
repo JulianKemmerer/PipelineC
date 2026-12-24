@@ -149,6 +149,9 @@ COMB_TEST_FILES = [
     ("struct_method_test.py", INST_DIR, []),
     # Float/fixed methods convert numerically toward zero and expose raw bits.
     ("numeric_struct_method_test.py", INST_DIR, []),
+    # Parameter, return and method types, a factory's types, a register's and a
+    # global wire's under `from __future__ import annotations` (issue #467).
+    ("postponed_signature_annotations_test.py", INST_DIR, []),
     # Port annotations reaching a factory-local struct through a factory
     # argument (`p: src.pair_t`): the port must take the resolved type, not a
     # bare 'pair_t' (KeyError) or an unrelated same-named global's struct

@@ -2,8 +2,8 @@
 types reach @struct as typing.ForwardRef, and elaboration needs the types they
 name.
 
-Registered in elab_tests.py, and in known_issues_tests.py because native
-simulation does not cast top's postponed parameter type.
+Registered in elab_tests.py. struct_postponed_annotations_test.py simulates it, for
+top's own postponed parameter type (issue #467).
 """
 
 from __future__ import annotations

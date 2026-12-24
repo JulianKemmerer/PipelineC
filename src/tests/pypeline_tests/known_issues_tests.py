@@ -936,10 +936,9 @@ def get_tests() -> list:
     )
     # Elaboration-only failures; native simulation runs each design. One
     # registration per form, since the first failure stops the build. Issues
-    # #461 (quoted annotation), #463 (callee defined later), #464 (constructor
-    # at a runtime index) and #465 (method called through its class).
+    # #463 (callee defined later), #464 (constructor at a runtime index) and
+    # #465 (method called through its class).
     for name, design, forms in (
-        ("quoted_struct_annotation", "quoted_struct_annotation", (None,)),
         ("later_callee", "later_callee", ("return", "operand", "field", "no_args")),
         ("ctor_var_index_write", "ctor_var_index_write", (None,)),
         ("class_qualified_method", "class_qualified_method", ("read", "write")),
@@ -960,31 +959,6 @@ def get_tests() -> list:
                     expect_fail=True,
                 )
             )
-    # `from __future__ import annotations` keeps a function's parameter and
-    # return types as strings, which native simulation does not cast to (#467):
-    # a @MAIN with a parameter crashes, and another function's argument or
-    # result keeps a value too wide for its type. Elaboration builds these
-    # designs. One registration per form, since the first failure stops the
-    # simulation.
-    for form, design in (
-        ("main", "postponed_struct_fields"),
-        ("param", "postponed_signature_annotations"),
-        ("return", "postponed_signature_annotations"),
-    ):
-        tests.append(
-            Test(
-                name=f"postponed_signature_annotations_{form}_known_issue",
-                category="known_issues",
-                cmd=[
-                    PYPELINE_SIM,
-                    INST_DIR / f"{design}_design.py",
-                    "--run",
-                    "1",
-                    *(["-D", f"FORM={form}"] if form != "main" else []),
-                ],
-                expect_fail=True,
-            )
-        )
     # A clock the tool returns no same-clock path for gets neither a PASS nor
     # a FAIL line and the build still succeeds: here a 50 MHz clock whose only
     # register samples another clock's. Quartus does the same to a clock made

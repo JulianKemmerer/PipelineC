@@ -94,7 +94,8 @@ the same forms and give the same errors.
     keywords, defaults), a wrong count of arguments or targets, a misspelled name.
   - *Position:* a ternary arm, `and`/`or` operand, runtime `if`, loop, register
     initializer, argument, return, value of a runtime-index write.
-  - *Source:* used before its definition, imported, quoted or postponed annotations.
+  - *Source:* used before its definition, imported, postponed annotations (`from
+    __future__ import annotations`); a type written as a string must be an error.
   - *Hardware around it:* a plain function, a factory's, `Inst[f]`, a global FIFO,
     `AUTO_PIPELINE`, `AUTO_FSM`, a `@pipeline_latency` caller, two clock domains.
 

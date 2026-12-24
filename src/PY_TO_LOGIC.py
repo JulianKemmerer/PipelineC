@@ -503,13 +503,15 @@ def _resolved_annotation_to_ctype(result, parser_state=None):
     return str(result)
 
 
-def _annotation_to_ctype(ann, eval_ns=None, parser_state=None):
+def _annotation_to_ctype(ann, eval_ns=None, parser_state=None, what="an annotation"):
     """Convert Python AST annotation to C type string. Returns None if no annotation.
     If eval_ns provided, evaluates the annotation expression against that namespace.
     This handles: uint1_t[N], uint1_t[sum_widths(N,M)], point_t, etc.
     If parser_state provided, registers any live struct type the annotation evaluates
     to (e.g. an inline factory call like `make_foo_t(uint8_t, 2)` that's never bound to
     a module-level name, so _discover_structs_from_module would never see it).
+    An annotation that evaluates to a string is an ElaborationError saying that
+    `what` is no type.
     """
     if ann is None:
         return None
@@ -519,9 +521,16 @@ def _annotation_to_ctype(ann, eval_ns=None, parser_state=None):
             expr = ast.Expression(body=ann)
             ast.fix_missing_locations(expr)
             result = eval(compile(expr, "<annotation>", "eval"), eval_ns)
-            return _resolved_annotation_to_ctype(result, parser_state)
+            if not isinstance(result, str):
+                return _resolved_annotation_to_ctype(result, parser_state)
+        except _pypeline_mod.QuotedTypeError as e:
+            raise ElaborationError(str(e), ann) from None
         except Exception:
             pass  # fall through to static handling
+        else:
+            raise ElaborationError(
+                str(_pypeline_mod.QuotedTypeError(what, result)), ann
+            )
     # Static fallback (no eval_ns or eval failed)
     if isinstance(ann, ast.Name):
         return ann.id
@@ -608,8 +617,9 @@ def _callable_hash_fallback(val):
 
 def _closure_cells_ns(func_for_source):
     """Extract closure-cell variables (co_freevars/__closure__) for a function,
-    through pypeline._closure_values: on Python 3.14+ that includes the names
-    used only in local annotations, which earlier Pythons made closure cells.
+    through pypeline._closure_values: that includes the names used only in local
+    annotations where Python makes them no closure cells (from 3.14, or under
+    `from __future__ import annotations`).
     Does not recover names used only in parameter or return annotations --
     see _recover_annotation_closure_vars."""
     return {
@@ -629,6 +639,9 @@ def _recover_annotation_closure_vars(func_def, func_for_source, closure_ns):
     closures) so the same function gets the same closure_ns -- and therefore
     the same canonical name -- regardless of which caller reaches it first.
 
+    Under `from __future__ import annotations`, __annotations__ of a function no
+    decorator has seen holds the names themselves, as strings: nothing to recover.
+
     Deliberately limited to bare-name annotations: closure_ns feeds
     _canonical_func_name, so anything added here renames entities. Port types
     never depend on this: _elaborate_live_func hands FuncElaborator the resolved
@@ -636,6 +649,8 @@ def _recover_annotation_closure_vars(func_def, func_for_source, closure_ns):
     annotation form (`elem_t[n]`, `some_obj.attr_t`, `hw_return_type(f)`, ...).
     """
     ann_dict = getattr(func_for_source, "__annotations__", {})
+    if _pypeline_mod.annotations_postponed(func_for_source.__code__):
+        ann_dict = {k: v for k, v in ann_dict.items() if not isinstance(v, str)}
     for ast_arg in func_def.args.args:
         if isinstance(ast_arg.annotation, ast.Name):
             var_name = ast_arg.annotation.id
@@ -648,16 +663,35 @@ def _recover_annotation_closure_vars(func_def, func_for_source, closure_ns):
 
 
 def _check_annotation_names_kept(func_def, func_for_source, closure_ns):
-    """On Python 3.14+, raise for a name in a nested function's local
-    annotations that resolves nowhere: Python keeps no value for a factory
+    """Raise for a name in a nested function's annotations that resolves
+    nowhere: from Python 3.14 in local annotations, and under `from __future__
+    import annotations` in all of them, Python keeps no value for a factory
     variable a nested function uses only there, and only decoration inside the
-    factory records one (pypeline._capture_annotation_closure). Left alone,
-    the name would fall through _annotation_to_ctype's static fallback as a
-    bare type name and fail later with an unrelated message. Names the
-    fallback does handle (a predefined type not imported) pass."""
-    if sys.version_info < (3, 14) or ".<locals>." not in func_for_source.__qualname__:
+    factory records one (pypeline._capture_annotation_closure,
+    resolve_signature_annotations). Left alone, the name would fall through
+    _annotation_to_ctype's static fallback as a bare type name and fail later
+    with an unrelated message. Names the fallback does handle (a predefined
+    type not imported) pass."""
+    if (
+        not _pypeline_mod.local_annotations_dropped(func_for_source)
+        or ".<locals>." not in func_for_source.__qualname__
+    ):
         return
     code = func_for_source.__code__
+    # (what is annotated, its annotation, "local " for a local's)
+    annotated = [
+        (ast.unparse(stmt.target), stmt.annotation, "local ")
+        for stmt in ast.walk(func_def)
+        if isinstance(stmt, ast.AnnAssign)
+    ]
+    if _pypeline_mod.annotations_postponed(code):
+        # Still strings: no decorator evaluated them
+        ports = [(arg.arg, arg.annotation) for arg in func_def.args.args]
+        annotated += [
+            (name, ann, "")
+            for name, ann in [*ports, ("return", func_def.returns)]
+            if isinstance(func_for_source.__annotations__.get(name), str)
+        ]
     known = (
         set(code.co_varnames)
         | set(code.co_cellvars)
@@ -665,10 +699,8 @@ def _check_annotation_names_kept(func_def, func_for_source, closure_ns):
         | set(func_for_source.__globals__)
         | set(vars(builtins))
     )
-    for stmt in ast.walk(func_def):
-        if not isinstance(stmt, ast.AnnAssign):
-            continue
-        for node in ast.walk(stmt.annotation):
+    for target, annotation, local in annotated:
+        for node in ast.walk(annotation):
             if (
                 isinstance(node, ast.Name)
                 and node.id not in known
@@ -677,12 +709,13 @@ def _check_annotation_names_kept(func_def, func_for_source, closure_ns):
             ):
                 factory = func_for_source.__qualname__.split(".<locals>.")[-2]
                 raise ElaborationError(
-                    f"'{node.id}' in the annotation of '{ast.unparse(stmt.target)}' "
+                    f"'{node.id}' in the annotation of '{target}' "
                     f"in '{func_for_source.__qualname__}' "
-                    f"({code.co_filename}:{stmt.lineno}) is not defined in its "
-                    f"module or closure. On Python 3.14 and later, Python keeps no "
+                    f"({code.co_filename}:{annotation.lineno}) is not defined in its "
+                    f"module or closure. On Python 3.14 and later, or with `from "
+                    f"__future__ import annotations`, Python keeps no "
                     f"value for a variable of '{factory}' that the nested function "
-                    f"uses only in local annotations; pypelinec records one when "
+                    f"uses only in {local}annotations; pypelinec records one when "
                     f"the function is decorated inside '{factory}'. Decorate "
                     f"'{func_for_source.__name__}' with @hw_func."
                 )
@@ -2481,7 +2514,10 @@ class FuncElaborator:
                 ),
                 node,
             ) from None
-        except _pypeline_mod.ContextAccessError as e:
+        except (
+            _pypeline_mod.ContextAccessError,
+            _pypeline_mod.QuotedTypeError,
+        ) as e:
             raise ElaborationError(str(e), node) from None
         except Exception:
             return None
@@ -2953,12 +2989,18 @@ class FuncElaborator:
         """C type of a parameter (ann_key = its name) or the return ("return").
         Prefers the resolved value in port_annotations. Falls back to evaluating
         the AST annotation when there is none (a top-level def elaborated by
-        PARSE_FILE), or when it is a string: a quoted forward reference, or every
-        annotation under `from __future__ import annotations`."""
+        PARSE_FILE), or when it is a string: every annotation of an undecorated
+        function under `from __future__ import annotations`, or a type the user
+        quoted, which is an ElaborationError."""
         resolved = self.port_annotations.get(ann_key)
         if resolved is not None and not isinstance(resolved, str):
             return _resolved_annotation_to_ctype(resolved, self.parser_state)
-        return _annotation_to_ctype(ann, eval_ns, self.parser_state)
+        what = (
+            f"the return type of '{self.func_name}'"
+            if ann_key == "return"
+            else f"the type of parameter '{ann_key}' of '{self.func_name}'"
+        )
+        return _annotation_to_ctype(ann, eval_ns, self.parser_state, what)
 
     def _setup_inputs(self):
         eval_ns = self._make_eval_ns()
@@ -3893,7 +3935,10 @@ class FuncElaborator:
             raise _interface_half_local_error(var_name, owning_if_t, stmt.annotation)
         # Normal local variable
         typ = _annotation_to_ctype(
-            stmt.annotation, self._make_eval_ns(), self.parser_state
+            stmt.annotation,
+            self._make_eval_ns(),
+            self.parser_state,
+            f"the type of local '{stmt.target.id}'",
         )
         self._declare_var(var_name, typ, stmt.target)
         if stmt.value is not None:
@@ -7209,10 +7254,6 @@ class FuncElaborator:
                         )
                     )
             else:
-                if isinstance(visible_return, str):
-                    visible_return = _annotation_to_ctype(
-                        func_def.returns, merged_globals, self.parser_state
-                    )
                 internal_return = _method_result_struct(
                     method_owner,
                     getattr(func, "_pypeline_struct_method_name", func_def.name),
@@ -11424,7 +11465,7 @@ def _PARSE_FILE_ONCE(py_file, resolved_part=None):
                     or any(
                         getattr(_t, "_pypeline_is_interface", False)
                         for _t in (
-                            getattr(_top_level_callee, "__annotations__", None) or {}
+                            pypeline.resolve_signature_annotations(_top_level_callee)
                         ).values()
                     )
                 ):

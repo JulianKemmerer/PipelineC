@@ -54,6 +54,8 @@ from pypeline import (
     encode_param_value,
     hw_func,
     parse_func_source,
+    QuotedTypeError,
+    resolve_signature_annotations,
     struct,
     warn_interface_field_name,
     _describe,
@@ -149,7 +151,10 @@ def _plain_shape_of(paired_t):
 def is_interface_func(f):
     """True if any annotation of `f` is a whole `@interface`."""
     fn = inspect.unwrap(f) if callable(f) else f
-    anns = getattr(fn, "__annotations__", {}) or {}
+    try:
+        anns = resolve_signature_annotations(fn)
+    except QuotedTypeError:  # host Python, or an error for its own hardware use
+        return False
     return any(is_interface(t) for t in anns.values())
 
 
@@ -196,7 +201,7 @@ def callee_ports(fn):
     prefix/suffix convention is consulted.
     """
     fn = inspect.unwrap(fn)
-    anns = getattr(fn, "__annotations__", {}) or {}
+    anns = resolve_signature_annotations(fn)
     params = list(inspect.signature(fn).parameters)
     ret_t = anns.get("return")
     ret_fields = (
@@ -543,6 +548,7 @@ def make_hw_func_from_interface_func(f):
     definition (one hardware definition, many call-site instances).
     """
     orig = inspect.unwrap(f)
+    anns = resolve_signature_annotations(orig)
     if not is_interface_func(orig):
         raise InterfaceFuncError(
             f"{_qn(orig)!r} is not an interface function (no @interface annotations)"
@@ -554,7 +560,6 @@ def make_hw_func_from_interface_func(f):
     eval_ns = _func_eval_ns(orig)
     src, fdef = _parse(orig)
     _reject_control_flow(fdef)
-    anns = orig.__annotations__
     param_names = [a.arg for a in fdef.args.args]
     if "return" not in anns:
         raise InterfaceFuncError(f"interface function {_qn(orig)!r} needs a return annotation")
