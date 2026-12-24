@@ -97,6 +97,7 @@ example to place the entry.
 | [#202](#issue-202) | Both | Signed `%` gives the wrong sign when the divisor is negative | Yes, GHDL |
 | [#60](#issue-60) | Both | `a = b = x`: C crashes; Python drives only `a` | Yes |
 | [#122](#issue-122) | Both | Clock enables and FEEDBACK ready signals are pipelined like data | No |
+| [#146](#issue-146) | Both | C: a `static` declared inside an `if` never updates. Python: native simulation misses a declaration, or a local's type, inside a compile-time `if` or an unrolled loop | Yes, GHDL for C, native and GHDL for Python |
 | [#192](#issue-192) | Both | A feedback variable with no default assignment becomes an undriven net | Yes, GHDL for Python |
 | [#410](#issue-410) | Both | A `sim_print` or `sim_assert` inside a called function is dropped from the VHDL when the call's result is unused, and printed once for two calls with the same inputs | Python yes, GHDL; C from the code |
 | [#370](#issue-370) | Python | Factory calls that differ only inside a numpy array of over 1000 elements elaborate as one function | Yes |
@@ -114,7 +115,6 @@ example to place the entry.
 | [#367](#issue-367) | C | An explicit cast that narrows a signed value gives the wrong result | Yes, GHDL |
 | [#376](#issue-376) | C | A conversion between float formats wraps out-of-range values, and no timing sees its logic | Yes, GHDL |
 | [#82](#issue-82) | C | Reusing `--out_dir` silently builds the old code | Yes |
-| [#146](#issue-146) | C | A `static` declared inside an `if` never updates | Yes, GHDL |
 | [#353](#issue-353) | Python | Two calls to one stateful function on one line share state in native simulation | Yes, GHDL |
 | [#355](#issue-355) | Python | `@sim_input` ignores its arguments and call site within a cycle | Yes |
 | [#379](#issue-379) | Python | Native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module | Yes, in process |
@@ -596,8 +596,12 @@ example to place the entry.
   - `INTRF_ASSIGN(o.x_if, pair_if.a_if)`, a part of an input port as the source, is
     refused: `src forward half must be an input port argument (e.g. in_if), not an
     instance output field`.
+  - `INTRF_ASSIGN(o.out_if[name], in_if[name])`, a part whose name is computed, as in a
+    library's loop over the parts of any interface, is refused the same way. Native
+    simulation also refuses it on a global `Wire`, `Inst` or `Fifo` port (`got None and
+    None`), where elaboration connects it.
 
-  One part of a global `Wire`, `Inst` or `Fifo` port connects correctly.
+  One named part of a global `Wire`, `Inst` or `Fifo` port connects correctly.
 - **Where to look:** a port's two halves have one name, in the arguments and in the
   returned struct, and both lowerings look for the second half by the last attribute:
   `_port_ref` in `FuncElaborator._elab_INTRF_ASSIGN` (`src/PY_TO_LOGIC.py`), and
@@ -605,11 +609,14 @@ example to place the entry.
   that is the port `a_if` of `o.pair_if` instead of the part `a_if` of the port
   `pair_if`. Taking the port from the attribute next to the returned struct or the
   argument, and repeating the rest of the path on the other half, is the likely fix. Both
-  also accept only a bare name as the source.
-- **Reproduce:** `run_all.py --category known_issues -k intrf_assign_port_part -j 3` (XFAIL
+  also accept only a bare name as the source. For a computed name, native simulation
+  has to find the part's type when the statement runs, since `_declared_type` reads
+  the source only.
+- **Reproduce:** `run_all.py --category known_issues -k intrf_assign_port_part -j 4` (XFAIL
   while the bug is present), one registration per form.
 - **Workaround:** assign both directions: `o.pair_if.a_if = a_if` and
-  `o.a_if = pair_if.a_if`.
+  `o.a_if = pair_if.a_if`. With a computed name, `o.out_if[name] = in_if[name]` and
+  `o.in_if[name] = out_if[name]`.
 
 ### Issue #318
 
@@ -711,6 +718,16 @@ example to place the entry.
   for that form. `_build_reg_sim_func` collects declarations from the
   function's outer statement list. Declare the register or feedback there,
   with the use still conditional.
+- **A local's type is missed the same way** when the type's name is bound inside a
+  compile-time `if` (`t = make_uint_t(W)`) or by an unrolled loop (`for t in TYPES:`). In
+  native simulation `word: t = x` then silently keeps the bits that `t` drops (a `uint4_t`
+  holds 30, where GHDL reads 14), and a struct or array `word: t` raises
+  `UnboundLocalError`. `_sim_annotation_locals` looks up such names only in the outer
+  statement list, and `_TypedAnnAssignRewriter.visit_AnnAssign` leaves the statement as it
+  is when the lookup fails. Bind the type's name in the outer statement list or at module
+  level. A loop whose types differ gives one local two types, which is
+  [#425](#issue-425). Run `run_all.py --category known_issues -k nested_declaration -j 2`
+  for these forms and the register's.
 - **What happens:** the design used to be rejected; now it builds, but the register never takes the updated value. In the generated VHDL the incremented value only feeds the output, and `REG_VAR_count` keeps the old one.
 - **Where to look:** `C_AST_STATIC_NON_CONST_DECL_TO_LOGIC` (`src/C_TO_LOGIC.py:3384`), reached from the static-declaration check in `C_AST_DECL_TO_LOGIC` (`:3583`).
 - **Reproduce:**

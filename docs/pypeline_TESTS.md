@@ -684,6 +684,12 @@ the same module, `Inst[make_add(3)]` or a `Wire` of a struct with a method. From
 3.14 it stops with a `RecursionError`: decorating what the factory defines evaluates the
 module's annotations again ([#469](issues_inventory.md#issue-469)).
 
+`nested_declaration_<form>_known_issue` (`known_issues`) simulates declarations nested in a
+compile-time `if` or an unrolled loop, which native simulation misses
+([#146](issues_inventory.md#issue-146)): a register (`reg`) and a struct whose type the loop
+binds (`loop_struct`) stop with an `UnboundLocalError`, and a scalar whose type name is bound
+in the `if` or by the loop (`if_type`, `loop_type`) isn't truncated. The hardware is right.
+
 `live_root_default_ops_test.py` (`native_sim`) runs plain `sim_call` on ROM callers
 that contain an integer compare. It runs as a plain Python process, because
 `pypelinec` and `pypeline_sim.py` register the default soft operators before the
@@ -1278,9 +1284,10 @@ The remaining global wire tests:
   `intrf_assign_port_part_<form>_known_issue` (`known_issues`) connects one part of a port
   whose interface is made of interfaces, inside a hardware function: a part of an input
   port as the source is refused (`split`), a part of an output port as the destination
-  stops on a name the function doesn't use (`join`), and with the input port named like
+  stops on a name the function doesn't use (`join`), with the input port named like
   the part, both engines accept it and never drive the input's ready
-  (`join_same_name`). The design asserts that a word moves every cycle
+  (`join_same_name`), and a part with a computed name, `o.out_if[name]`, is refused
+  (`by_name`). The design asserts that a word moves every cycle
   ([#470](issues_inventory.md#issue-470)).
 - `nested_interface_wire_test` (`unit`, in process) checks that the `.wire_t` of an
   interface keeps both halves of a nested interface field and of an array of
