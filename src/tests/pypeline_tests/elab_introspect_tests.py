@@ -521,6 +521,16 @@ def get_tests() -> list:
             cmd=[INST_DIR / "struct_method_error_test.py"],
         )
     )
+    # A hardware type written as a string is refused in every position, with and
+    # without `from __future__ import annotations`, by elaboration and (where a
+    # decorator sees it) native simulation; host Python strings pass (issue #461).
+    tests.append(
+        Test(
+            name="quoted_type_error_test",
+            category="elab_introspect",
+            cmd=[INST_DIR / "quoted_type_error_test.py"],
+        )
+    )
     return tests
 
 

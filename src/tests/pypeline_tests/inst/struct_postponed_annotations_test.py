@@ -9,7 +9,7 @@ is defined.
 
 The design tests run a design through native simulation and elaboration
 (--no_synth). This module postpones its own annotations, so the in-process
-tests declare such types directly.
+tests declare such types directly, and functions using them (issue #467).
 """
 
 from __future__ import annotations
@@ -24,7 +24,16 @@ SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
 sys.path.insert(0, SRC)
 sys.path.insert(0, os.path.join(SRC, "..", "include", "pypeline"))
 
-from pypeline import Feedback, struct, uint1_t, uint8_t, uint12_t
+from pypeline import (
+    Feedback,
+    hw_arg_types,
+    hw_func,
+    hw_return_type,
+    struct,
+    uint1_t,
+    uint8_t,
+    uint12_t,
+)
 
 from interface import interface
 
@@ -80,6 +89,17 @@ def test_a_design_elaborates():
     _run("pypelinec", "--comb", "--no_synth", "--out_dir", "{out}")
 
 
+def test_a_main_with_a_struct_parameter_simulates():
+    # Its parameter was an integer, with no field x
+    path = os.path.join(os.path.dirname(__file__), "postponed_struct_fields_design.py")
+    proc = subprocess.run(
+        [sys.executable, os.path.join(SRC, "pypeline_sim.py"), path, "--run", "1"],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
 @struct
 class point_t(NamedTuple):
     x: uint8_t
@@ -111,6 +131,20 @@ def test_a_factory_struct_uses_the_factory_argument():
     pair_t = _make_pair_t(uint8_t)
     assert pair_t.typeof("a") is uint8_t and str(pair_t.typeof("b")) == "uint8_t[2]"
     assert pair_t(a=300, b=[256, 1]).a == 44
+
+
+def test_a_function_gives_its_types():
+    def make(elem_t):
+        @hw_func
+        def first(a: elem_t, p: point_t) -> elem_t[2]:
+            return [a, p.x]
+
+        return first
+
+    first = make(uint8_t)
+    assert hw_arg_types(first) == (uint8_t, point_t), hw_arg_types(first)
+    assert str(hw_return_type(first)) == str(first.return_t) == "uint8_t[2]"
+    assert hw_return_type(first) == uint8_t[2]
 
 
 def test_an_interface_splits_its_postponed_fields():

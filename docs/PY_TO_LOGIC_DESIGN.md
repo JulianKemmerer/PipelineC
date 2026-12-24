@@ -1384,15 +1384,17 @@ invokes `_elaborate_live_func`:
    an indented function ([Source Location String](#source-location-string)) carry the
    column the user sees.
 2. Closure variables are extracted with `pypeline._closure_values` (`_closure_cells_ns`)
-   — e.g. `{"LO_SIZE": 3, "HI_SIZE": 4, "OUT_SIZE": 7}`. On Python 3.14+ that includes
-   the factory variables the function uses only in local annotations, recorded when it
-   was decorated ([Lazy annotations](pypeline_DESIGN.md#lazy-annotations-python-314))
+   — e.g. `{"LO_SIZE": 3, "HI_SIZE": 4, "OUT_SIZE": 7}`. On Python 3.14+, or under `from
+   __future__ import annotations`, that includes the factory variables the function uses
+   only in local annotations, recorded when it was decorated
+   ([Lazy annotations](pypeline_DESIGN.md#lazy-annotations-python-314))
 3. Bare names used only in parameter or return annotations are recovered from
    `func.__annotations__` and merged into the closure namespace (for naming; the port
    types themselves come straight from `func.__annotations__`, see **Port types** below).
-   On Python 3.14+, a local-annotation name of a nested function that still resolves
-   nowhere stops elaboration with an `ElaborationError` asking for `@hw_func`
-   (`_check_annotation_names_kept`)
+   Where Python keeps no closure cell for it, a local-annotation name of a nested function
+   that still resolves nowhere stops elaboration with an `ElaborationError` asking for
+   `@hw_func` (`_check_annotation_names_kept`). Under the future import that also covers
+   the port annotations of an undecorated nested function, which are strings
 4. A **canonical name** is computed from the factory chain + its REAL captured argument
    values (or, as a fallback, closure variables — see Canonical function name format)
 5. Dedup check: if the canonical name is already in `FuncLogicLookupTable`, return the
@@ -1488,8 +1490,11 @@ therefore passes the function's own `__annotations__` to `FuncElaborator`
 covers every annotation form — `T`, `elem_t[n]`, `some_if_t.fwd_t`, `src.pair_t`,
 `hw_return_type(src)` — and uses the same objects `@hw_func`'s simulation casts arguments
 to. The AST is re-evaluated only when there is no resolved value: top-level `def`s
-elaborated by `PARSE_FILE` (their annotations name module globals), and string annotations
-(a quoted forward reference, or `from __future__ import annotations`).
+elaborated by `PARSE_FILE` (their annotations name module globals), and undecorated
+functions of a module with `from __future__ import annotations`, whose annotations are still
+strings. An annotation whose value is a string is a type the user quoted (`x: "uint8_t"`),
+which `_annotation_to_ctype` rejects with an `ElaborationError` at its line
+([Annotations that are strings](pypeline_DESIGN.md#annotations-that-are-strings)).
 
 **Nested factory functions** — factory-produced functions whose result is local to another
 factory (never bound at module level) — work the same way. The closure of the outer

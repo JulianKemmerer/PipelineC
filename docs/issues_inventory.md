@@ -120,7 +120,6 @@ example to place the entry.
 | [#379](#issue-379) | Python | Native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module | Yes, in process |
 | [#438](#issue-438) | Python | A store through a struct or array local bound without an annotation changes the original array, or crashes, in native simulation | Yes, native and GHDL |
 | [#444](#issue-444) | Python | `~` on a comparison of an `@enum` member, two structs or two arrays is Python's integer NOT in native simulation (-1 or -2, true in an `if`) | Yes, native and GHDL |
-| [#467](#issue-467) | Python | Native simulation ignores a function's parameter and return types under `from __future__ import annotations`: a value stays too wide, or the simulation crashes | Yes, native |
 | [#356](#issue-356) | Both | String literals containing `_` produce invalid VHDL | Yes, GHDL |
 | [#357](#issue-357) | Both | A `char` register with an integer initial value: invalid VHDL in C, rejected in Python | Yes, GHDL |
 | [#371](#issue-371) | Both | `@pipeline_latency`/`FUNC_LATENCY` on a wire-only body produces invalid VHDL | Yes, GHDL |
@@ -141,7 +140,6 @@ example to place the entry.
 | [#402](#issue-402) | Python | A module-level struct or array constant used directly in a hardware function does not elaborate | Yes |
 | [#469](#issue-469) | Python | From Python 3.14, `x: Inst[make_x(...)]` in the module that defines `make_x` recurses without end | Yes, Python 3.14 |
 | [#458](#issue-458) | Python | A plain Python helper called inside an expression, or as an annotated local's value, elaborates as a hardware function and stops the build | Yes |
-| [#461](#issue-461) | Python | A quoted struct annotation elaborates as an unknown type | Yes |
 | [#463](#issue-463) | Python | A call to a hardware function defined later in the same file or module fails to elaborate | Yes |
 | [#464](#issue-464) | Python | A struct constructor as the value of a runtime-index element write stops the build | Yes |
 | [#362](#issue-362) | Python | Unsupported constructs crash with internal errors | Yes |
@@ -844,24 +842,6 @@ example to place the entry.
 - **Workaround:** annotate the local (`same: uint1_t = p == q`), put the enum member
   on the right (`state == state_t.IDLE`), or compare with `!=` instead of inverting.
 
-### Issue #467
-
-**[Native simulation ignores parameter and return types under `from __future__ import annotations`][i467]**
-
-- **Front ends:** Python, native simulation only.
-- **Intended behavior:** the same values as without the future import.
-- **What happens:** the import keeps a function's parameter and return types as strings,
-  and native simulation does not cast to them. A `@MAIN` with a parameter crashes
-  (`'SimVal' object has no attribute 'x'` for a struct, `'str' object has no attribute
-  '_ctype_name'` for a scalar). An argument or result of another hardware function or of
-  a `@struct` method keeps a value too wide for its type, without an error.
-- **Where to look:** `_sim_type_wrap` in `src/pypeline.py` reads `fn.__annotations__` as
-  types. Evaluating the strings there first, in the function's globals and closure, is
-  the likely fix.
-- **Reproduce:** `run_all.py --category known_issues -k postponed_signature_annotations -j 1`
-  (XFAIL while the bug is present), one registration per form.
-- **Workaround:** leave the future import out of modules that define hardware functions.
-
 ## Invalid HDL, crashes and misleading errors
 
 ### Issue #356
@@ -1283,20 +1263,6 @@ example to place the entry.
   `inst/helper_in_expression_design.py`). A fix that rejects these calls with a new
   message changes the registrations to assert that message.
 - **Workaround:** assign the result to an untyped local first (`v = one()`), then use `v`.
-
-### Issue #461
-
-**[A quoted struct annotation elaborates as an unknown type][i461]**
-
-- **Front end:** Python.
-- **What happens:** with `p: "counter_t"` on a hardware function, elaboration stops with `'counter_t'
-  has no field 'x'`. Native simulation runs it.
-- **Where to look:** `_annotation_to_ctype` evaluates the string constant to `"counter_t"` and
-  `_resolved_annotation_to_ctype` keeps that string, so the port's type is the class name
-  and not its C type name. Evaluating a string result again in the same namespace is the
-  likely fix.
-- **Reproduce:** `run_all.py --category known_issues -t quoted_struct_annotation_known_issue -j 1` (XFAIL while the bug is present).
-- **Workaround:** leave the annotation unquoted.
 
 ### Issue #463
 
@@ -1790,10 +1756,8 @@ example to place the entry.
 [i458]: https://github.com/JulianKemmerer/PipelineC/issues/458
 [i459]: https://github.com/JulianKemmerer/PipelineC/issues/459
 [i460]: https://github.com/JulianKemmerer/PipelineC/issues/460
-[i461]: https://github.com/JulianKemmerer/PipelineC/issues/461
 [i463]: https://github.com/JulianKemmerer/PipelineC/issues/463
 [i464]: https://github.com/JulianKemmerer/PipelineC/issues/464
-[i467]: https://github.com/JulianKemmerer/PipelineC/issues/467
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

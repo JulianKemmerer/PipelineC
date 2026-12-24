@@ -671,6 +671,9 @@ def add(a: uint32_t, b: uint32_t) -> uint32_t:
 This describes a combinational adder: two 32-bit input ports, one 32-bit output port,
 and the logic `output = a + b`.
 
+A type is always written as the type itself, never as a string: `a: "uint32_t"` is an
+error, here and everywhere else a type goes.
+
 ### Void functions
 
 A function with no return annotation and no `return` statement is void — it has outputs

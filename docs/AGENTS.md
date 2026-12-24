@@ -123,6 +123,14 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   often), bring it up to date: rebase and push with `--force-with-lease` (the cleanest
   history), or, if you may not rewrite a pushed branch, merge master into it, which is
   also fine. After you push, check that the PR shows no conflicts.
+- **It arrives tested; the maintainer runs nothing.** Before you ask for review, run every
+  test the change reaches, whole categories where
+  [Choose what to run](../src/tests/pypeline_tests/AGENTS.md#choose-what-to-run) says so,
+  and without being asked. A pull request that lists a reachable test as not run isn't
+  ready, unless the test needs a vendor tool (Vivado, Quartus, ...): GHDL and the other
+  open-source tools [install easily](../src/tests/pypeline_tests/AGENTS.md#set-up-the-tools),
+  on another system in a Linux virtual machine. After a review round or an update from
+  master, rerun what that changed.
 - **One issue per pull request.** Write `Fixes #N` only when the change fixes every form
   the issue's intended behavior covers ([general case](../AGENTS.md#bugs-find-the-general-case)),
   since GitHub closes the issue on merge. Otherwise write `Part of #N`, say what remains
