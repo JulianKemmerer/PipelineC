@@ -253,7 +253,7 @@ in the diagnostic list, outside the sweep, and a report with no same-clock
 result fails validation. A clock whose only reported path is a crossing gets
 a `missing` row, and the build still passes on its other clocks, as it does
 for any clock the tool returned no same-clock path for
-(`known_issues:untimed_clock_known_issue`).
+([#472](issues_inventory.md#issue-472)).
 
 `TIMING_STEP` classifies launch, logic, routing, setup and clock increments.
 Vivado reports clock-to-Q within logic, and nextpnr includes both endpoints.
