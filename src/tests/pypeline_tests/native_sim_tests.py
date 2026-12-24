@@ -119,6 +119,9 @@ PLAIN_PYTHON_TEST_FILES = [
     # @struct and @interface field types postponed by
     # `from __future__ import annotations` are the types they name (issue #462).
     "struct_postponed_annotations_test.py",
+    # A store through an untyped local casts, raises and copies as the same
+    # store through a typed local does (issue #438).
+    "untyped_compound_store_forms_test.py",
 ]
 # fmt: on
 

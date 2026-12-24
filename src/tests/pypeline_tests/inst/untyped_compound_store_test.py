@@ -5,17 +5,29 @@ Hardware copies the value when the local is bound, so a store through it changes
 only that local (issue #438).
 """
 
+from enum import IntEnum, auto
 from typing import NamedTuple
 
 from pypeline import (
     MAIN,
+    Reg,
+    char_t,
+    enum,
     hw_func,
     sim_assert,
     sim_finish,
     sim_output,
+    sim_print,
     struct,
+    uint1_t,
     uint8_t,
 )
+
+
+@enum
+class mode_t(IntEnum):
+    IDLE = auto()
+    BUSY = auto()
 
 
 @struct
@@ -41,6 +53,7 @@ BOX = Box()
 
 @sim_output
 def record(a: uint8_t):
+    ADDED[:] = [0, 0, 0, 0]
     for i in range(4):
         value = a + i
         mem = MEM
@@ -56,7 +69,10 @@ def record(a: uint8_t):
 
 
 @MAIN
-def top(a: uint8_t) -> uint8_t:
+def top() -> uint8_t:
+    count: Reg[uint8_t] = 3
+    a: uint8_t = count
+    count += 7
     record(a)
 
     arr: uint8_t[2] = [1, 2]
@@ -70,7 +86,7 @@ def top(a: uint8_t) -> uint8_t:
     added[0] += 10
     added[1] = a + 300
     sim_assert(added[0] == 4)
-    sim_assert(added[1] == 44)
+    sim_assert(added[1] == a + 44)
     sim_assert(wide[0] == 250)
     sim_assert(wide[1] == 2)
 
@@ -95,7 +111,7 @@ def top(a: uint8_t) -> uint8_t:
     nested.data[1] = 6
     sim_assert(by_attr.value == 7)
     sim_assert(by_name.value == 8)
-    sim_assert(added_field.value == 9)
+    sim_assert(added_field.value == a + 9)
     sim_assert(nested.data[1] == 6)
     sim_assert(initial.value == a)
     sim_assert(initial.data[1] == 2)
@@ -114,10 +130,51 @@ def top(a: uint8_t) -> uint8_t:
     sim_assert(initial.value == a)
     sim_assert(arr[1] == 2)
 
-    chained = also_chained = arr
-    chained[0] = 13
-    sim_assert(chained[0] == 13)
-    sim_assert(arr[0] == 1)
+    text: uint8_t[2][2] = [[1, 2], [3, 4]]
+    text_copy = text
+    text_copy[0] = "xy"
+    wrapped = text
+    wrapped[0] = [300, 400]
+    driven = text
+    driven[1] = [a, a]
 
-    sim_finish()
+    words: char_t[2][2]
+    words_copy = words
+    words_copy[0] = "hi"
+
+    modes: mode_t[2] = [mode_t.IDLE, mode_t.IDLE]
+    modes_copy = modes
+    modes_copy[0] = mode_t.BUSY
+
+    changed_mode: uint1_t = modes_copy[0] == mode_t.BUSY
+    kept_mode: uint1_t = modes[0] == mode_t.IDLE
+    sim_assert(changed_mode)
+    sim_assert(kept_mode)
+    sim_print(f"modes={changed_mode},{kept_mode}", debug=True)
+    sim_print(f"copy={copy[0]},{arr[0]} added={added[0]},{added[1]}", debug=True)
+    sim_print(
+        f"grid={grid_copy[1][0]},{row[1]},{grid[1][0]},{grid[0][1]}", debug=True
+    )
+    sim_print(
+        f"fields={by_attr.value},{by_name.value},{added_field.value},"
+        f"{nested.data[1]},{initial.value},{initial.data[1]}",
+        debug=True,
+    )
+    sim_print(
+        f"called={called.value},{called.data[0]} "
+        f"unpacked={first.value},{second[1]},{arr[1]}",
+        debug=True,
+    )
+    sim_print(
+        f"rows={text_copy[0][0]},{text_copy[0][1]},{wrapped[0][0]},"
+        f"{wrapped[0][1]},{driven[1][0]},{text[0][0]},{text[1][0]}",
+        debug=True,
+    )
+    sim_print(
+        f"words={chr(words_copy[0][0])}{chr(words_copy[0][1])},{words[0][0] == 0}",
+        debug=True,
+    )
+
+    if a == 24:
+        sim_finish()
     return arr[0]

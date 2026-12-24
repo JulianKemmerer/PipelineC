@@ -10668,37 +10668,60 @@ def _sim_is_hw_compound(value):
         return hasattr(value, "_fields")
     while isinstance(value, list) and value:
         value = value[0]
-        if isinstance(value, SimVal) or hasattr(value, "_fields"):
+        if (
+            isinstance(value, SimVal)
+            or hasattr(value, "_fields")
+            or hasattr(value, "_pypeline_ctype_name")
+        ):
             return True
     return False
 
 
+def _sim_ctype_of(value):
+    """The ctype of a hardware value, an array's read from its first leaf and its
+    lengths, or None where the value does not carry one."""
+    dims = []
+    while isinstance(value, list) and value:
+        dims.append(len(value))
+        value = value[0]
+    if hasattr(value, "_fields"):
+        ctype = type(value)
+    else:
+        ctype = getattr(value, "_ctype", None)
+    if ctype is not None:
+        for dim in dims:
+            ctype = ctype[dim]
+    return ctype
+
+
 def _sim_cast_like(value, old):
-    """Cast value to the width of the array element old it replaces."""
-    if isinstance(old, SimVal) and isinstance(value, int):
-        return _sim_cast(value, old._ctype)
-    if isinstance(old, list) and isinstance(value, list):
-        return type(old)(map(_sim_cast_like, value, old))
-    return value
+    """Cast value to the type of the array element old it replaces, as a store
+    into a typed array does (_sim_cast_deep)."""
+    ctype = _sim_ctype_of(old)
+    return value if ctype is None else _sim_cast_deep(value, ctype)
 
 
 def _sim_local_store(base, path, value, op=None):
     """Store value at path in an untyped local, or apply `op=` there, and return
     what the local now holds: a copy for a struct or array, which hardware
     copies when it is bound, and base itself, stored into in place as plain
-    Python does, for anything else. Each path step is (is_attribute, key)."""
+    Python does, for anything else. Each path step is (is_attribute, key).
+    A slice of a struct or array raises, as it does on a typed local."""
     (is_attr, key), rest = path[0], path[1:]
     compound = _sim_is_hw_compound(base)
+    if compound and isinstance(key, slice):
+        raise TypeError(
+            "a slice store into a struct or array is not supported: "
+            "store one element at a time"
+        )
     is_field = isinstance(key, str) and hasattr(base, "_fields")
     old = None
-    if (
-        rest
-        or op is not None
-        or (compound and not is_field and not isinstance(key, slice))
-    ):
+    if rest or op is not None or (compound and not is_field):
         old = getattr(base, key) if is_field or is_attr else base[key]
     if rest:
         value = _sim_local_store(old, rest, value, op)
+        if value is old and not compound:
+            return base
     else:
         if op is not None:
             value = getattr(_operator, op)(old, value)
@@ -11491,6 +11514,7 @@ def _bit_store_key_node(subscript):
             args=[
                 slc.lower if slc.lower is not None else _ast.Constant(value=None),
                 slc.upper if slc.upper is not None else _ast.Constant(value=None),
+                *([slc.step] if slc.step is not None else []),
             ],
             keywords=[],
         )
@@ -12850,8 +12874,8 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
 
     def _build_local_store(self, target, value, op, ref_node):
         """`local.field[i] = value` on an untyped local  →  `local =
-        _sim_local_store(local, [path...], value)`. A slice below the first
-        step is left as plain Python."""
+        _sim_local_store(local, [path...], value)`. An extended subscript is
+        left as plain Python."""
         steps = []
         while not isinstance(target, _ast.Name):
             is_attr = isinstance(target, _ast.Attribute)
@@ -12859,7 +12883,7 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
                 key = _ast.Constant(value=target.attr)
             else:
                 key = _bit_store_key_node(target)
-                if key is None or (steps and isinstance(target.slice, _ast.Slice)):
+                if key is None:
                     return ref_node
             steps.append(
                 _ast.Tuple(elts=[_ast.Constant(value=is_attr), key], ctx=_ast.Load())

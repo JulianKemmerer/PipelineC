@@ -3676,6 +3676,7 @@ Added:
 - `top_global_shadows_library_known_issue` (`known_issues`)
 - `top_level_reader_order_test` (`build_report_device_models`)
 - `untimed_clock_known_issue` (`known_issues`; a clock with a goal that got no timing result is missing from the verdict)
+- `untyped_compound_store_forms_test` (`native_sim`)
 - `untyped_compound_store_test` (`native_sim`)
 - `untyped_compound_store_test_comb` (`native_vs_vhdl_sim`)
 - `var_ref_struct_elem_test_comb` (`native_vs_vhdl_sim`)

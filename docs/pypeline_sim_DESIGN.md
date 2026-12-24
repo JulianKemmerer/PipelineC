@@ -720,7 +720,7 @@ truncates the value to the slice's width, and keeps the base's ctype, normalizin
 result with `_sim_cast`. Elaboration accepts only a value exactly as wide as the slice
 (`PY_TO_LOGIC._try_elab_bit_slice_assign`).
 
-An untyped local is a name that a plain `name = ...` (or a tuple/list or chained target)
+An untyped local is a name that a plain `name = ...` (or a tuple/list target)
 earlier in the same function binds, and the function does not declare `global` or `nonlocal`.
 Its value is only known at run time, so `_sim_bit_store` hands a non-integer value to `_sim_local_store`
 (see [Stores through untyped locals](#stores-through-untyped-locals)), except in a
@@ -747,11 +747,17 @@ copy[0][1] = v      →    copy = _sim_local_store(copy, [(False, 0), (False, 1)
 s.value += 1        →    s = _sim_local_store(s, [(True, "value")], 1, "iadd")
 ```
 
-`_sim_local_store` walks the path. A struct, or a list whose first leaf is a `SimVal` or a
-struct, is copied along the path, so the value it was bound from keeps its contents, and the
-value written takes the width of the field or element. Anything else (a `dict`, an object, a
-list of plain Python values) is stored into in place, as Python would. A slice below the first
-step of a path is left as plain Python.
+`_sim_local_store` walks the path. A struct, or a list whose first leaf is a `SimVal`, a
+struct or an `@enum` member, is copied along the path, so the value it was bound from keeps its
+contents. The value written is cast to the field's type, or to the type read from the element it
+replaces (`_sim_ctype_of`), with `_sim_cast_deep` as a typed local's store is: a string fills a
+`char_t` or `uint8_t` row, and a string written to a scalar raises `TypeError`. A slice of a
+struct or array at any step raises `TypeError`: elaboration has no array slice store. Anything
+else (a `dict`, an object, a list of plain Python values) is stored into in place, as Python
+would.
+
+Elaboration reads only the first target of a chained `x = y = ...`, so chained assignment is
+not a supported way to bind a local.
 
 A `@sim_input`/`@sim_output` body is not hardware, so these stores are not rewritten there:
 a store into a list bound to a local changes that list, as in any Python code.
