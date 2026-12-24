@@ -183,6 +183,31 @@ def get_tests() -> list:
                 expect_fail=True,
             )
         )
+    # Issue #469. From Python 3.14 a module-level declaration whose annotation
+    # calls a factory of its own module (Inst[make_add(3)]) recurses without end:
+    # decorating what the factory defines evaluates the module's annotations
+    # again. Elaboration and native simulation stop with a RecursionError. Python
+    # 3.10 to 3.13 run the design. One registration per form, since the first
+    # stops the run.
+    for form in ("hw_func", "struct_method"):
+        tests.append(
+            Test(
+                f"factory_in_own_module_annotation_{form}_known_issue",
+                "known_issues",
+                [
+                    PYPELINEC,
+                    INST_DIR / "factory_in_own_module_annotation_design.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+            )
+        )
     # A @sim_input's once-per-cycle cache is keyed by the function alone: its
     # calls in one cycle all get the first call's result, whatever their
     # arguments, and a body with Reg state advances only the registers of the
@@ -830,6 +855,32 @@ def get_tests() -> list:
             expect_fail=True,
         )
     )
+    # Issue #470. INTRF_ASSIGN with one part of a port, inside a hardware
+    # function: a part of an input port as the source is refused (split), a part
+    # of an output port as the destination stops on a name the function doesn't
+    # use (join), and with the input port named like the part, both engines accept
+    # it and never drive the input's ready (join_same_name; the design's
+    # sim_assert catches it). One registration per form, since the first stops the
+    # run.
+    for form in ("split", "join", "join_same_name"):
+        tests.append(
+            Test(
+                name=f"intrf_assign_port_part_{form}_known_issue",
+                category="known_issues",
+                cmd=[
+                    PYPELINEC,
+                    INST_DIR / "intrf_assign_port_part_design.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+            )
+        )
     # A plain Python helper's call inside an expression, or as an annotated
     # local's value, is elaborated as a hardware function and stops the build;
     # it folds only as the whole value of an untyped local or as an `if`
@@ -885,11 +936,10 @@ def get_tests() -> list:
     )
     # Elaboration-only failures; native simulation runs each design. One
     # registration per form, since the first failure stops the build. Issues
-    # #461 (quoted annotation), #462 (postponed annotations), #463 (callee
-    # defined later) and #464 (constructor at a runtime index).
+    # #461 (quoted annotation), #463 (callee defined later) and #464
+    # (constructor at a runtime index).
     for name, design, forms in (
         ("quoted_struct_annotation", "quoted_struct_annotation", (None,)),
-        ("postponed_struct_fields", "postponed_struct_fields", (None,)),
         ("later_callee", "later_callee", ("return", "operand", "field", "no_args")),
         ("ctor_var_index_write", "ctor_var_index_write", (None,)),
     ):
@@ -909,6 +959,31 @@ def get_tests() -> list:
                     expect_fail=True,
                 )
             )
+    # `from __future__ import annotations` keeps a function's parameter and
+    # return types as strings, which native simulation does not cast to (#467):
+    # a @MAIN with a parameter crashes, and another function's argument or
+    # result keeps a value too wide for its type. Elaboration builds these
+    # designs. One registration per form, since the first failure stops the
+    # simulation.
+    for form, design in (
+        ("main", "postponed_struct_fields"),
+        ("param", "postponed_signature_annotations"),
+        ("return", "postponed_signature_annotations"),
+    ):
+        tests.append(
+            Test(
+                name=f"postponed_signature_annotations_{form}_known_issue",
+                category="known_issues",
+                cmd=[
+                    PYPELINE_SIM,
+                    INST_DIR / f"{design}_design.py",
+                    "--run",
+                    "1",
+                    *(["-D", f"FORM={form}"] if form != "main" else []),
+                ],
+                expect_fail=True,
+            )
+        )
     # A clock the tool returns no same-clock path for gets neither a PASS nor
     # a FAIL line and the build still succeeds: here a 50 MHz clock whose only
     # register samples another clock's. Quartus does the same to a clock made

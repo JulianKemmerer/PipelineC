@@ -116,6 +116,9 @@ PLAIN_PYTHON_TEST_FILES = [
     # A struct built with _replace() or _make() has its fields typed like one
     # built with the constructor, on a wire, in a typed local and in a Reg.
     "native_struct_replace_cast_test.py",
+    # @struct and @interface field types postponed by
+    # `from __future__ import annotations` are the types they name (issue #462).
+    "struct_postponed_annotations_test.py",
 ]
 # fmt: on
 

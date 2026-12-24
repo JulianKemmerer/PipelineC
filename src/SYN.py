@@ -625,10 +625,14 @@ def TIMING_JSON_RECORD(evidence):
 
     One failing build of a deep design reports thousands of late paths, and an
     instance name can have hundreds of characters. Matches refer to one source
-    record per instance in `instance_sources`, and a name equal to its
-    endpoint's `name` is left out of the rest of that path's row.
+    record per instance in `instance_sources`, a path's `advice` names a record
+    in `cut_advice`, and a name equal to its endpoint's `name` is left out of
+    the rest of that path's row.
     """
     instance_sources = {}
+    cut_advice = {}
+    advice_by_object = {}  # id(record) -> its cut_advice key
+    advice_by_content = {}  # record as JSON -> its cut_advice key
 
     def without_sources(attributed):
         result = dict(attributed)
@@ -645,6 +649,19 @@ def TIMING_JSON_RECORD(evidence):
     paths = []
     for path in evidence["paths"]:
         path = dict(path)
+        advice = path.get("advice")
+        if advice:
+            ref = advice_by_object.get(id(advice))
+            if ref is None:
+                # Separately computed records can still be equal: paths that
+                # differ only in delays the advice ended up not using.
+                content = json.dumps(advice, sort_keys=True)
+                ref = advice_by_content.setdefault(
+                    content, f"advice_{len(cut_advice):04d}"
+                )
+                cut_advice[ref] = advice
+                advice_by_object[id(advice)] = ref
+            path["advice"] = {"id": ref, "status": advice.get("status")}
         names = {side: endpoint["name"] for side, endpoint in path["endpoints"].items()}
         path["endpoints"] = {
             side: {
@@ -692,6 +709,7 @@ def TIMING_JSON_RECORD(evidence):
         **evidence,
         "paths": paths,
         "instance_sources": instance_sources,
+        "cut_advice": cut_advice,
         "graph_intervals": {
             ref: _TIMING_JSON_INTERVAL(interval)
             for ref, interval in evidence["graph_intervals"].items()
@@ -2513,6 +2531,26 @@ def _SAFE_TIMING_PATH_ATTRIBUTION(path, run_context):
         return {"status": "failed", "error": error.__class__.__name__}
 
 
+def TIMING_STEP_INPUTS(item):
+    """An ordered increment with only the fields TIMING_STEP reads."""
+    if not isinstance(item, dict):
+        return None
+    fields = (
+        "kind",
+        "phase",
+        "resource_kind",
+        "increment_ns",
+        "incremental_delay_ns",
+        "delay_ns",
+        "delay",
+    )
+    kept = {key: item[key] for key in fields if key in item}
+    # Unused beside a kind, and a net's delay type carries its own fanout.
+    if not item.get("kind"):
+        kept["delay_type"] = item.get("delay_type")
+    return kept
+
+
 def TIMING_STEP(item):
     """Classify one ordered increment consistently for attribution and stage costing."""
     if not isinstance(item, dict):
@@ -2819,10 +2857,15 @@ def SERIALIZE_TIMING_EVIDENCE(report, run_context=None):
         try:
             advice = TIMING_PATH_ANALYZER(paths, run_context, serialized_paths)
             if advice is not None:
+                converted = {}  # paths given one record object share its copy
                 for path_id, path_advice in advice.items():
                     if isinstance(path_id, int) and 0 <= path_id < len(
                         serialized_paths
                     ):
+                        if id(path_advice) in converted:
+                            row = converted[id(path_advice)]
+                            serialized_paths[path_id]["advice"] = row
+                            continue
                         # Keep the path's own placement and cost, but store a
                         # shared graph interval only once for all its bit lanes.
                         row = dict(path_advice)
@@ -2839,9 +2882,9 @@ def SERIALIZE_TIMING_EVIDENCE(report, run_context=None):
                                 "id": interval_ids[key],
                                 "status": interval["status"],
                             }
-                        serialized_paths[path_id]["advice"] = _TIMING_EVIDENCE_VALUE(
-                            row
-                        )
+                        row = _TIMING_EVIDENCE_VALUE(row)
+                        converted[id(path_advice)] = row
+                        serialized_paths[path_id]["advice"] = row
                 analysis_status = "complete"
             else:
                 analysis_status = "unavailable"

@@ -4208,7 +4208,9 @@ path coverage.
   same `@interface` (`_same_interface` compares the halves' C type names, so two calls of
   one factory, such as independent `make_stream_interface(T)` or `Fifo[T]` ends, match)
   and lowers to ordered forward (`src -> dst`) and feedback (`dst -> src`) leaf assignments
-  via synthetic temporaries (`intrf_src_*`), skipping feedback when `fb_t is None`.
+  via synthetic temporaries (`intrf_src_*`), skipping feedback when `fb_t is None`. For
+  port halves, `_port_ref` finds the other half by the operand's last attribute, which is
+  wrong for one part of a port ([#470](issues_inventory.md#issue-470)).
 
 ---
 

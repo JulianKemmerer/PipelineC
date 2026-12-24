@@ -3370,12 +3370,58 @@ def _TIMING_GRAPH_AUTO_PIPELINE_ROOTS(graph_interval, parser_state):
     return sorted(roots, key=lambda item: (item.count(marker), item))
 
 
+def TIMING_ADVICE_INPUTS(evidence):
+    """The part of one path's evidence that cut advice reads.
+
+    The bits of a bus differ in pin and net names but seldom in this, so paths
+    between the same instances with equal inputs share one advice record. The
+    advice code gets only this, so it can't depend on anything left out.
+    """
+    steps = evidence.get("steps")
+    if isinstance(steps, list):
+        steps = [SYN.TIMING_STEP_INPUTS(step) for step in steps]
+    owners = []
+    for row in (evidence.get("attribution") or {}).get("steps", ()):
+        instances = {
+            match.get("instance") for match in row.get("match", {}).get("matches", ())
+        }
+        matches = [
+            {"instance": instance}
+            for instance in sorted(i for i in instances if isinstance(i, str))
+        ]
+        owners.append({"index": row.get("index"), "match": {"matches": matches}})
+    contributions = evidence.get("contributions") or {}
+    kept = {
+        key: contributions.get(key)
+        for key in (
+            "status",
+            "accounting_status",
+            "other_delay_ns",
+            "routing_steps_ns",
+            "ordered_step_total_ns",
+        )
+    }
+    kept["functions"] = [
+        {"instance": visit["instance"], "function": visit.get("function")}
+        for visit in contributions.get("functions") or ()
+    ]
+    return {
+        "steps": steps,
+        "attribution": {"steps": owners},
+        "contributions": kept,
+        "components": {
+            "routing_ns": (evidence.get("components") or {}).get("routing_ns")
+        },
+    }
+
+
 def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
     """Return read-only cut advice for failing, same-clock setup paths.
 
     This runs after synthesis through SYN's public callback. It reuses the
     existing legal slice landscape and placement planner and never edits live
-    timing parameters or sweep state.
+    timing parameters or sweep state. Paths with the same endpoint instances,
+    goal and TIMING_ADVICE_INPUTS get the same record object.
     """
     parser_state = run_context.get("_parser_state")
     lookup = run_context.get("_timing_lookup")
@@ -3385,6 +3431,8 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
     if run_context.get("measured_instance") is not None:
         return {}
     advice_by_index = {}
+    first_with_inputs = {}
+    same_advice = {}  # path index -> the index whose advice it shares
     params = run_context.get("_multimain_params")
     mcp_groups = None
     graph_by_root = {}
@@ -3516,6 +3564,18 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
 
         marker = LOGIC.SUBMODULE_MARKER
         main, start_owner, end_owner = owner_pairs[0]
+        inputs = TIMING_ADVICE_INPUTS(evidence)
+        key = (
+            main,
+            start_owner,
+            end_owner,
+            target_period_ns,
+            json.dumps(inputs, sort_keys=True),
+        )
+        first = first_with_inputs.setdefault(key, index)
+        if first != index:
+            same_advice[index] = first
+            continue
         common = []
         for left, right in zip(start_owner.split(marker), end_owner.split(marker)):
             if left != right:
@@ -3530,7 +3590,7 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
                 root,
                 graph,
                 end_owner,
-                evidence,
+                inputs,
                 parser_state,
                 run_context.get("invocation_directory"),
             )
@@ -3669,7 +3729,7 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
             }
             minimum_cutset = TIMING_GRAPH_MINIMUM_CUTSET(graph_interval, output_options)
             graph_arrivals = TIMING_GRAPH_ARRIVAL_ESTIMATE(
-                graph_interval, parser_state, evidence
+                graph_interval, parser_state, inputs
             )
             ranked_cutset = TIMING_GRAPH_BEST_SINGLE_STAGE_CUTSET(
                 graph_interval,
@@ -3720,7 +3780,7 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
                     output_options[instance][0] for instance in minimum_cutset
                 ]
                 measured_cut_estimate = MEASURED_PATH_STAGE_DELAYS_NS(
-                    evidence, chosen_output_placements, landscape
+                    inputs, chosen_output_placements, landscape
                 )
                 estimate_available = measured_cut_estimate["status"] == "available"
                 graph_estimate_available = (
@@ -3917,13 +3977,13 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
                 }
             )
         measured_path_stage_estimate = MEASURED_PATH_STAGE_DELAYS_NS(
-            evidence, graph_placements, landscape
+            inputs, graph_placements, landscape
         )
         graph_arrivals = TIMING_GRAPH_ARRIVAL_ESTIMATE(
-            graph_interval, parser_state, evidence
+            graph_interval, parser_state, inputs
         )
         measured_interval_arrivals = TIMING_GRAPH_ARRIVAL_ESTIMATE(
-            measured_path_graph_interval, parser_state, evidence
+            measured_path_graph_interval, parser_state, inputs
         )
         measured_interval_stage_estimate = TIMING_GRAPH_PLACEMENT_STAGE_ESTIMATE(
             measured_path_graph_interval,
@@ -4054,6 +4114,9 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
                 "memory request, state update, and protocol semantics are not inferred; MUX bypass candidates require designer review",
             ],
         }
+    for index, first in same_advice.items():
+        if first in advice_by_index:
+            advice_by_index[index] = advice_by_index[first]
     return advice_by_index
 
 
