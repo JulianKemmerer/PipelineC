@@ -569,8 +569,9 @@ thing on every supported Python:
   only the `__annotate__` function until something reads the module's `__annotations__`
   attribute. `_module_annotations(module_globals)` returns the dict when present, else
   calls `__annotate__` with format `VALUE`, which evaluates the declarations executed so
-  far. While a module runs, every call evaluates them again, so the readers use only
-  what a declaration holds (its type, `volatile`), never the object's identity. Readers:
+  far. Each such call evaluates them again, so the readers use only what a declaration holds
+  (its type, `volatile`), never the object's identity, and an annotation that calls a
+  factory of its own module recurses ([#469](issues_inventory.md#issue-469)). Readers:
   `_build_reg_sim_func`'s global wire discovery, `_free_name_picker`,
   `pypeline_sim._discover_wire_names` and `PY_TO_LOGIC`'s global wire and clock
   discovery. The live annotations determine which

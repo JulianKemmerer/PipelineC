@@ -678,6 +678,12 @@ Python 3.14 and later when their mechanism is missing:
 - an undecorated nested function that uses such a local fails with an error naming the
   function to decorate.
 
+`factory_in_own_module_annotation_<form>_known_issue` (`known_issues`; forms `hw_func` and
+`struct_method`) simulates a module-level declaration whose annotation calls a factory of
+the same module, `Inst[make_add(3)]` or a `Wire` of a struct with a method. From Python
+3.14 it stops with a `RecursionError`: decorating what the factory defines evaluates the
+module's annotations again ([#469](issues_inventory.md#issue-469)).
+
 `live_root_default_ops_test.py` (`native_sim`) runs plain `sim_call` on ROM callers
 that contain an integer compare. It runs as a plain Python process, because
 `pypelinec` and `pypeline_sim.py` register the default soft operators before the
@@ -1269,6 +1275,13 @@ The remaining global wire tests:
   `handshake_syntax_error_test` (`elab_introspect`) checks each form's errors in
   elaboration and in native simulation, by exception type and message, in pairs of
   functions by form (`hs_*`, `INTRF_ASSIGN`, unpacking).
+  `intrf_assign_port_part_<form>_known_issue` (`known_issues`) connects one part of a port
+  whose interface is made of interfaces, inside a hardware function: a part of an input
+  port as the source is refused (`split`), a part of an output port as the destination
+  stops on a name the function doesn't use (`join`), and with the input port named like
+  the part, both engines accept it and never drive the input's ready
+  (`join_same_name`). The design asserts that a word moves every cycle
+  ([#470](issues_inventory.md#issue-470)).
 - `nested_interface_wire_test` (`unit`, in process) checks that the `.wire_t` of an
   interface keeps both halves of a nested interface field and of an array of
   interfaces, that 2-D array fields (of interfaces and plain) keep their dimensions in

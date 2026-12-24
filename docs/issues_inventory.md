@@ -109,6 +109,7 @@ example to place the entry.
 | [#411](#issue-411) | Python | A local first assigned inside a runtime `if` (or by a ternary) is unknown after the `if`; when the arms assign constants, the hardware holds the last arm's | Yes, GHDL for constants |
 | [#416](#issue-416) | Python | A wire that only a simulation-only `@MAIN` reads gets no port, so synthesis drops the hardware that computes it; one that only such a `@MAIN` drives stops elaboration | Yes |
 | [#456](#issue-456) | Python | Two names of one scope that become one VHDL name are accepted: locals, struct fields or global wires equal once made legal VHDL (`x`, `x_`) merge into one, and struct fields or global wires that differ only in case give invalid VHDL | Yes, GHDL |
+| [#470](#issue-470) | Python | `INTRF_ASSIGN` with one part of a port, inside a hardware function, leaves an input's ready undriven when that input has the part's name; other forms stop the build | Yes, native and GHDL |
 | [#318](#issue-318) | Unknown | Vivado removes logic it treats as a timing loop | No, needs Vivado |
 | [#367](#issue-367) | C | An explicit cast that narrows a signed value gives the wrong result | Yes, GHDL |
 | [#376](#issue-376) | C | A conversion between float formats wraps out-of-range values, and no timing sees its logic | Yes, GHDL |
@@ -137,6 +138,7 @@ example to place the entry.
 | [#443](#issue-443) | Python | A shift by a variable amount gives invalid VHDL unless the amount has ceil(log2(width)) bits, and native simulation truncates a wider amount | Yes, GHDL |
 | [#391](#issue-391) | Python | `AUTO_PIPELINE(f, latency=2)` of a function with a variable multiply cannot realize 2 clocks | Yes |
 | [#402](#issue-402) | Python | A module-level struct or array constant used directly in a hardware function does not elaborate | Yes |
+| [#469](#issue-469) | Python | From Python 3.14, `x: Inst[make_x(...)]` in the module that defines `make_x` recurses without end | Yes, Python 3.14 |
 | [#458](#issue-458) | Python | A plain Python helper called inside an expression, or as an annotated local's value, elaborates as a hardware function and stops the build | Yes |
 | [#461](#issue-461) | Python | A quoted struct annotation elaborates as an unknown type | Yes |
 | [#462](#issue-462) | Python | `@struct` fields are `ForwardRef` under `from __future__ import annotations` | Yes |
@@ -577,6 +579,39 @@ example to place the entry.
 - **Workaround:** choose names that differ by more than case and stay distinct once made
   legal VHDL ([Source Naming Rules](pypeline_guide.md#source-naming-rules)), `MemoryMap`
   device names included. Heed an "auto-mangled" warning: rename the name it reports.
+
+### Issue #470
+
+**[`INTRF_ASSIGN` with one part of a port, inside a hardware function, silently leaves the ready undriven or is refused](https://github.com/JulianKemmerer/PipelineC/issues/470)**
+
+- **Front end:** Python.
+- **Intended behavior:** `INTRF_ASSIGN` connects any `@interface`, nested ones included
+  ([the guide](pypeline_guide.md#the-stream-interface-validready-handshaking)), so one
+  part of a port connects in both directions, as a whole port does.
+- **What happens** (on `3a3d411e`): take a port `pair_if` whose interface has the parts
+  `a_if` and `b_if`. Inside a `@hw_func`:
+  - `INTRF_ASSIGN(o.pair_if.a_if, a_if)`, with an input port named like the part, builds
+    and simulates without an error, but connects only the forward half. `o.a_if.ready`
+    is never driven, so no word moves, in native simulation and in GHDL.
+  - `INTRF_ASSIGN(o.pair_if.a_if, x_if)`, with an input port of another name, stops with
+    `Unknown name 'a_if' in func 'join'`, a name the function doesn't use.
+  - `INTRF_ASSIGN(o.x_if, pair_if.a_if)`, a part of an input port as the source, is
+    refused: `src forward half must be an input port argument (e.g. in_if), not an
+    instance output field`.
+
+  One part of a global `Wire`, `Inst` or `Fifo` port connects correctly.
+- **Where to look:** a port's two halves have one name, in the arguments and in the
+  returned struct, and both lowerings look for the second half by the last attribute:
+  `_port_ref` in `FuncElaborator._elab_INTRF_ASSIGN` (`src/PY_TO_LOGIC.py`), and
+  `_intrf_port_assigns` (`src/pypeline.py`) for native simulation. For `o.pair_if.a_if`
+  that is the port `a_if` of `o.pair_if` instead of the part `a_if` of the port
+  `pair_if`. Taking the port from the attribute next to the returned struct or the
+  argument, and repeating the rest of the path on the other half, is the likely fix. Both
+  also accept only a bare name as the source.
+- **Reproduce:** `run_all.py --category known_issues -k intrf_assign_port_part -j 3` (XFAIL
+  while the bug is present), one registration per form.
+- **Workaround:** assign both directions: `o.pair_if.a_if = a_if` and
+  `o.a_if = pair_if.a_if`.
 
 ### Issue #318
 
@@ -1182,6 +1217,31 @@ example to place the entry.
 - **Where to look:** in `src/PY_TO_LOGIC.py`, step 4 of `FuncElaborator._elab_name` makes a module global into hardware only when it is an `int` or `bool`. For a base that is not a hardware variable, `_elab_ref_read` falls back to `_try_eval_const` and hands the value to `_elab_python_value`, which also accepts only an `int` or `bool`; a variable index never const-folds, so it reports an unknown base. A typed local goes through `_elab_compound_init_from_pyval`, which lays the value out element by element at the local's type. Possible fix: bind a compound constant that has a type (a `@struct` instance, or a name in the module's `__annotations__`) to an implicit typed local through that path, and give one that has none an error that names it and suggests a typed local.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t module_compound_const_known_issue -j 1` (XFAIL while the bug is present). The design, `src/tests/pypeline_tests/inst/module_compound_const_design.py`, has one line of each form; the build stops at the first.
 - **Workaround:** bind the constant to a typed local (`t: uint8_t[2] = T`, `k: pair_t = K`, or `r: pair_t = row` inside the loop) and use the local. WireGuard's synthesizable testbenches do this for every test-vector table they index with a register or write to a port ([`encrypt_syn_tb.py`](https://github.com/chili-chips/wireguard-fpga/blob/main/3.build/pypeline_build/src/chacha20poly1305/encrypt_syn_tb.py), [`decrypt_syn_tb.py`](https://github.com/chili-chips/wireguard-fpga/blob/main/3.build/pypeline_build/src/chacha20poly1305/decrypt_syn_tb.py), [`mac_components_tb.py`](https://github.com/chili-chips/wireguard-fpga/blob/main/3.build/pypeline_build/src/poly1305/mac_components_tb.py)), and `examples/pypeline/dsp/pdw/pdw_reset_test.py` binds its tables the same way.
+
+### Issue #469
+
+**[From Python 3.14, `x: Inst[make_x(...)]` in the module that defines `make_x` recurses without end](https://github.com/JulianKemmerer/PipelineC/issues/469)**
+
+- **Front end:** Python, on Python 3.14 and later.
+- **Intended behavior:** each module-level declaration is evaluated once, as before Python
+  3.14, and a module that is still running shows the declarations executed so far.
+- **What happens** (on `3a3d411e`): elaboration and native simulation stop with
+  `RecursionError: maximum recursion depth exceeded`. `pair: Wire[make_pair(uint8_t)]` does
+  the same when the struct has a method. A factory from another module doesn't recurse, but
+  it runs at every read of the annotations, 22 times in the native simulation of a design
+  with one such instance, so one that builds a large module slows the build down.
+- **Where to look:** `_module_annotations` (`src/pypeline.py`) calls the module's
+  `__annotate__` at each read, which evaluates every declaration again
+  ([lazy annotations](pypeline_DESIGN.md#lazy-annotations-python-314)). Decorating a
+  hardware function or a struct's method reads the annotations of its module
+  (`_sim_type_wrap`, `_build_reg_sim_func`), so evaluating the declaration runs the factory,
+  which decorates, which evaluates the declaration. Keeping the evaluated values per module
+  and declaration, and returning those there are while one is being evaluated, is the likely
+  fix.
+- **Reproduce:** `run_all.py --category known_issues -k factory_in_own_module_annotation -j 2`
+  on Python 3.14 (XFAIL while the bug is present), one registration per form.
+- **Workaround:** name the result first: `add3_hw = make_add(3)`, then
+  `add3: Inst[add3_hw]`.
 
 ### Issue #458
 
