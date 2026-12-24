@@ -129,6 +129,7 @@ example to place the entry.
 | [#304](#issue-304) | Both | A missing input file gives an unhelpful error | Yes |
 | [#451](#issue-451) | Both | A space in the output directory path breaks the build | Yes |
 | [#381](#issue-381) | Both | After the sweep meets timing, a failed trim trial is kept and the build ends TIMING NOT MET | Yes |
+| [#472](#issue-472) | Both | A build passes when a clock with a frequency goal was never timed | Python yes, nextpnr-ecp5 and Quartus; C from the code |
 | [#406](#issue-406) | Both | `--verilator --run all` crashes, and the Verilator model ignores `sim_finish()` | Yes, Python design |
 | [#442](#issue-442) | Python | Look-alike plain factory arguments (`"1"` and `1`, a list and a tuple, strings equal after sanitizing) give a factory's struct one canonical name with two identities | Yes |
 | [#441](#issue-441) | Python | A top-level global replaces a name a library-generated function uses during elaboration | Yes |
@@ -1010,6 +1011,17 @@ example to place the entry.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -k sweep_failed_trim` (about 75 seconds, XFAIL while the bug is present).
 - **Workaround:** none verified. The sweep log's `action=met` lines show the passing cut counts.
 
+### Issue #472
+
+**[a build passes when a clock with a frequency goal was never timed][i472]**
+
+- **Front ends:** both. Reproduced with Python designs; C designs reach the same verdict code.
+- **What happens:** a clock with a goal for which the tool returns no same-clock path gets no `PASS` or `FAIL` line, and the build exits 0. Reached by a clock domain with no register-to-register path (nextpnr-ecp5), where there is nothing to time, and by a clock made by logic under Quartus, whose `create_clock` is ignored ([#137](#issue-137)), where real logic goes unchecked. The timing reports list the clock as `missing`.
+- **Where to look:** the verdict loops over `timing_report.path_reports` in `SWEEP.DO_THROUGHPUT_SWEEP` (`--comb`), `DO_SEEDED_CONFIRM_OR_SWEEP`, `DO_PLANNED_THROUGHPUT_SWEEP` and `CHECK_INST_TIMING_REPORT_AND_ADJUST`; the goals come from `SYN.GET_CLK_TO_MHZ_AND_CONSTRAINTS_PATH`.
+- **Intended:** name every clock with a goal in the verdict. Failing the build for all of them would break legitimate designs.
+- **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t untimed_clock_known_issue -j 1`
+- **Workaround:** check that each clock has a `PASS` line.
+
 ### Issue #406
 
 **[`--verilator --run all` crashes, and the Verilator model ignores `sim_finish()`][i406]**
@@ -1745,6 +1757,7 @@ example to place the entry.
 [i463]: https://github.com/JulianKemmerer/PipelineC/issues/463
 [i464]: https://github.com/JulianKemmerer/PipelineC/issues/464
 [i465]: https://github.com/JulianKemmerer/PipelineC/issues/465
+[i472]: https://github.com/JulianKemmerer/PipelineC/issues/472
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310
