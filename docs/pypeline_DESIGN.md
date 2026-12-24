@@ -604,6 +604,14 @@ class point_t(NamedTuple):
 
 The `@struct` decorator sets up type identity, indexing and construction:
 
+**Field types are resolved first.** In a module with `from __future__ import annotations`,
+`NamedTuple` keeps every field type as a `typing.ForwardRef`. `resolve_field_annotations(cls,
+frame, decorator)` evaluates those against the globals and locals of the decorator's caller
+and puts the types in `cls.__annotations__`, which everything below reads. `@interface`
+calls it too, before it splits its fields. A name that is not visible there raises a
+`NameError` that names the class and the field, so in such a module a factory's struct can
+name that factory's own variables but not those of a function enclosing the factory.
+
 **1. Stamps logical type identity and source metadata.** `_pypeline_ctype_name`
 is the backend's C type key, derived from the class name, field types, and captured
 factory arguments in declaration order. It does not depend on the Python alias at a

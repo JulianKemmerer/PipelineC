@@ -2099,6 +2099,33 @@ class _CastDispatchMeta(type):
         return super().__call__(*args, **kwargs)
 
 
+def resolve_field_annotations(cls, frame, decorator):
+    """Replace the postponed field types of the NamedTuple `cls` with the types
+    they name (issue #462). Every field type in a module with
+    `from __future__ import annotations` reaches the decorator as a
+    typing.ForwardRef, which has no width and no C type name.
+    `frame` is the decorator's caller, whose names the class body could use.
+    `decorator` is the name for the error message."""
+    annotations = cls.__annotations__
+    postponed = (str, typing.ForwardRef)
+    if not any(isinstance(ann, postponed) for ann in annotations.values()):
+        return
+    resolved = {}
+    for field, ann in annotations.items():
+        if isinstance(ann, postponed):
+            source = getattr(ann, "__forward_arg__", ann)
+            try:
+                ann = eval(source, frame.f_globals, frame.f_locals)
+            except NameError as e:
+                raise NameError(
+                    f"{decorator} {cls.__name__!r} field {field!r}: {e}. With "
+                    "`from __future__ import annotations`, a field type must name "
+                    "a type visible where the class is defined"
+                ) from e
+        resolved[field] = ann
+    cls.__annotations__ = resolved
+
+
 def struct(cls=None, *, name=None):
     """Decorator that adds array subscript support and stamps a canonical C type name.
     The canonical name is derived from the class name, field types, and (for a
@@ -2248,6 +2275,7 @@ def _method_may_write_receiver(fn, owner, peer_methods, visiting=None):
 def _struct(cls, name, frame):
     if name is not None:
         _check_user_name(name, "@struct")
+    resolve_field_annotations(cls, frame, "@struct")
     cls.__class_getitem__ = classmethod(_struct_class_getitem)
 
     # Instance methods are hardware functions with an implicit receiver. Keep

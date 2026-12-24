@@ -1,7 +1,9 @@
 """@struct under `from __future__ import annotations` (issue #462): the field
-types reach elaboration as typing.ForwardRef.
+types reach @struct as typing.ForwardRef, and elaboration needs the types they
+name.
 
-Registered in known_issues_tests.py.
+Registered in elab_tests.py, and in known_issues_tests.py because native
+simulation does not cast top's postponed parameter type.
 """
 
 from __future__ import annotations
