@@ -742,9 +742,7 @@ target, which `visit_Assign` rewrites like any other (Rule 2's cast, Rule 4's le
 struct value is an immutable `NamedTuple`, so Python's own unpacking onto `o.out_if.stream`
 raised `AttributeError`. Python still does the unpacking into the temporaries, so any iterable
 works and a count mismatch raises `ValueError`, which elaboration rejects too
-(`_elab_unpack_assign`). The raw-mode method rewriter also uses
-`_sim_unpack_assignments` for targets on `self`, so a field swap reads both
-old values before the first write.
+(`_elab_unpack_assign`).
 
 **Handshake and interface helpers.** `visit_Call` uses `_hs_short_ports(a, b, a_name, b_name)`
 only for `hs_wave(prefix, a, b)`, preserving its diagnostic shorthand
@@ -980,8 +978,8 @@ function body and compiles it via `exec`. Returns `(transformed_fn_or_None, has_
 
 5. **Apply `_TypedAnnAssignRewriter`** — seeds typed parameters (Rule 6), then rewrites typed
    local, register and parameter writes, including augmented assignment (Rules 1–5 above).
-   Skipped entirely when `SIM_RAW_INTS=True`, so raw mode keeps plain Python semantics for
-   compound writes, `+=` included.
+   It also runs when `SIM_RAW_INTS=True`, with `casts=False`: zero-inits and compound writes
+   (`+=` included) are still rewritten, without width casts.
 
 6. **Apply `_SimLoopInstanceRewriter`** — wraps each source `for`/`while` iteration in an
    exception-safe `_sim_loop_enter`/`_sim_loop_exit` pair. The frame contains the source-loop
@@ -3073,8 +3071,8 @@ When `SIM_RAW_INTS=True`, three decoration-time changes are made:
 
 `raw` mode limitation: bit-indexing on the *result of arithmetic* (`(a + b)[0]`) fails since
 the result is plain `int`. Bit-indexing on struct fields still works because `_RawField(int)`
-subclass has `__getitem__`. A bit store into a local (`x[7:0] = y`) raises `TypeError`, since
-it needs `_TypedAnnAssignRewriter`'s Rule 7; a bit store into a scalar wire still works.
+subclass has `__getitem__`. A bit store into a local (`x[7:0] = y`) works through
+`_TypedAnnAssignRewriter`'s Rule 7, as does a bit store into a scalar wire.
 
 ---
 
@@ -3324,7 +3322,8 @@ Three decoration-time changes described in [Simulation Modes](#simulation-modes)
 achieve ~9× speedup vs. baseline in raw mode:
 
 - **Raw-mode `_sim_type_wrap` wrapper**: no boundary casting. **~3 s saved.**
-- **Skip `_TypedAnnAssignRewriter`**: no `_sim_cast` injected in body. **~3 s saved.**
+- **`_TypedAnnAssignRewriter` with `casts=False`**: no `_sim_cast` injected in body.
+  **~3 s saved.**
 - **`SimVal` arithmetic returns plain `int`**: breaks the `SimVal` chain after first op. **~3 s saved.**
 - **`_RawField` for struct fields**: `int` subclass preserving `__getitem__`; C-level arithmetic.
   Eliminates `_typed_new` calling `_int_new(SimVal,…)` for every struct field access. **~0.75 s saved.**

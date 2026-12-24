@@ -12368,7 +12368,8 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
         """Rule 6: track typed parameters (resolved annotation objects from the
         function's __annotations__) exactly like declared locals."""
         self._sig_anns = dict(sig_anns or {})
-        for arg in func_def.args.args + func_def.args.kwonlyargs:
+        args = func_def.args
+        for arg in args.posonlyargs + args.args + args.kwonlyargs:
             ann_val = sig_anns.get(arg.arg)
             if _is_compound_pypeline_type(ann_val):
                 self._compound_declared[arg.arg] = ann_val
@@ -13362,90 +13363,6 @@ def _build_reg_sim_func(fn):
     _typed_rewriter.visit(func_def)
     _ast.fix_missing_locations(func_def)
     _typed_rewriter_modified = _typed_rewriter.modified
-
-    if (
-        SIM_RAW_INTS
-        and _method_owner is not None
-        and getattr(orig_fn, "_pypeline_method_modifies", False)
-    ):
-
-        def self_path(target):
-            path = []
-            node = target
-            while isinstance(node, (_ast.Attribute, _ast.Subscript)):
-                if isinstance(node, _ast.Attribute):
-                    path.append(_ast.Constant(value=node.attr))
-                else:
-                    path.append(node.slice)
-                node = node.value
-            if isinstance(node, _ast.Name) and node.id == "self":
-                path.reverse()
-                return path
-            return None
-
-        class MethodReceiverWriteRewriter(_ast.NodeTransformer):
-            def __init__(self):
-                self.serial = _itertools.count()
-
-            def _store_receiver(self, path, value, node):
-                update = _ast.Call(
-                    func=_ast.Name(id="_sim_lens_set", ctx=_ast.Load()),
-                    args=[
-                        _ast.Name(id="self", ctx=_ast.Load()),
-                        _ast.List(elts=path, ctx=_ast.Load()),
-                        value,
-                    ],
-                    keywords=[],
-                )
-                assign = _ast.Assign(
-                    targets=[_ast.Name(id="self", ctx=_ast.Store())],
-                    value=update,
-                )
-                return _ast.copy_location(assign, node)
-
-            def visit_Assign(self, node):
-                if len(node.targets) == 1:
-                    target = node.targets[0]
-                    if (
-                        isinstance(target, (_ast.Tuple, _ast.List))
-                        and any(self_path(elt) is not None for elt in target.elts)
-                        and not any(
-                            isinstance(elt, _ast.Starred) for elt in target.elts
-                        )
-                    ):
-                        return _sim_unpack_assignments(
-                            node, target, self.serial, self.visit_Assign
-                        )
-                    path = self_path(target)
-                    if path is not None:
-                        self.generic_visit(node.value)
-                        return self._store_receiver(path, node.value, node)
-                return self.generic_visit(node)
-
-            def visit_AnnAssign(self, node):
-                path = self_path(node.target)
-                if path is not None and node.value is not None:
-                    self.generic_visit(node.value)
-                    return self._store_receiver(path, node.value, node)
-                return self.generic_visit(node)
-
-            def visit_AugAssign(self, node):
-                path = self_path(node.target)
-                if path is None:
-                    return self.generic_visit(node)
-                target_load = _copy.deepcopy(node.target)
-                for part in _ast.walk(target_load):
-                    if hasattr(part, "ctx"):
-                        part.ctx = _ast.Load()
-                value = _ast.BinOp(
-                    left=target_load,
-                    op=node.op,
-                    right=node.value,
-                )
-                _ast.copy_location(value, node)
-                return self._store_receiver(path, value, node)
-
-        MethodReceiverWriteRewriter().visit(func_def)
 
     if _method_owner is not None and getattr(
         orig_fn, "_pypeline_method_modifies", False

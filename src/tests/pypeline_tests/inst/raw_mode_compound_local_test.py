@@ -116,6 +116,20 @@ def intrf_assign_port(in_if: u8_if_t.fwd_t, out_if: u8_if_t.fb_t) -> relay_t:
     return o
 
 
+@hw_func
+def dynamic_field_store(x: uint8_t) -> pair_t:
+    o: pair_t
+    for k in ("lo", "hi"):
+        o[k] = x
+    return o
+
+
+@hw_func
+def scalar_no_cast(x: uint8_t) -> uint8_t:
+    y: uint8_t = x
+    return y
+
+
 def _fwd(data, valid):
     return u8_if_t.fwd_t(stream=u8_if_t.stream_t(data=data, valid=valid))
 
@@ -152,6 +166,58 @@ def test_bare_array_local_is_zero_initialized():
 
 def test_bare_scalar_local_is_zero_initialized():
     assert int(sim_call(bare_scalar_read, 3)) == 3
+
+
+def test_method_receiver_write_happens_once():
+    real, writes = pypeline._sim_lens_set, []
+
+    def spy(obj, path, value):
+        writes.append(list(path))
+        pypeline._sim_lens_set = real  # don't record its own recursion
+        try:
+            return real(obj, path, value)
+        finally:
+            pypeline._sim_lens_set = spy
+
+    pypeline._sim_lens_set = spy
+    try:
+        # A method's sim body binds _sim_lens_set when it is decorated.
+        @struct
+        class spied_t(NamedTuple):
+            x: uint8_t
+            y: uint8_t
+
+            def move(self, dx: uint8_t, /):  # self is positional-only here
+                self.x += dx
+
+            def swap_fields(self):
+                self.x, self.y = self.y, self.x
+
+        @hw_func
+        def spied_write(x: uint8_t) -> spied_t:
+            p: spied_t = spied_t(x=1, y=2)
+            p.move(x)
+            p.swap_fields()
+            return p
+
+        writes.clear()
+        r = sim_call(spied_write, 3)
+    finally:
+        pypeline._sim_lens_set = real
+    # [] is the call site storing the returned receiver back into `p`.
+    assert [w for w in writes if w] == [["x"], ["x"], ["y"]], writes
+    assert writes.count([]) == 0, writes
+    assert (int(r.x), int(r.y)) == (2, 4), r
+
+
+def test_dynamic_field_store_is_not_truncated():
+    r = sim_call(dynamic_field_store, 300)
+    assert (r.lo, r.hi) == (300, 300), r
+
+
+def test_scalar_local_is_not_cast():
+    r = sim_call(scalar_no_cast, 300)
+    assert (type(r), r) == (int, 300), r
 
 
 if __name__ == "__main__":

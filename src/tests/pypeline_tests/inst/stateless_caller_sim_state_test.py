@@ -19,8 +19,8 @@ forms where only that frame separates two instances:
 
 check() asserts all three, so the native-only loose registration self-checks.
 Registered in native_vs_vhdl_sim_tests.py (strict mode, cycle-compared against
-GHDL by pypeline_sim_debug.py) and in native_sim_tests.py (loose mode). Issue
-#382.
+GHDL by pypeline_sim_debug.py) and in native_sim_tests.py (loose and raw modes).
+Issue #382.
 """
 
 import os
