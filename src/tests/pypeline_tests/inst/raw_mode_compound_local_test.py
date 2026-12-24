@@ -1,21 +1,14 @@
 # pyright: reportInvalidTypeForm=none
-"""Known issue: raw-mode native simulation (--mode raw, SIM_RAW_INTS) crashes
-on struct and array locals that strict and loose modes run.
+"""Raw-mode native simulation (--mode raw, SIM_RAW_INTS) runs struct, array and
+bare locals with the hardware's answer, as strict and loose modes do.
 
-Raw mode skips _TypedAnnAssignRewriter, which zero-initializes a declaration
-without a value and turns a field or element write into a whole-value update.
-Without it a bare `o: pair_t`, `arr: uint8_t[4]` or `unset: uint8_t` binds no
-name (UnboundLocalError), and a field write to a NamedTuple struct raises
-AttributeError. Library code uses the first form: make_stream_fifo's
-stream_fifo declares `o: stream_fifo_t`, so raw mode can't run a design that
-calls it. The rewriter also lowers unpacking onto fields (`o.lo, o.hi = ...`)
-and the port form of INTRF_ASSIGN, which raw mode leaves to Python too; their
-tests start from a valued local, so each fails on its own form.
+Raw mode skips the width casts only: _TypedAnnAssignRewriter still
+zero-initializes a declaration without a value, turns a field or element write
+into a whole-value update and lowers unpacking onto fields and the port form of
+INTRF_ASSIGN. make_stream_fifo's stream_fifo declares `o: stream_fifo_t`.
 
 SIM_RAW_INTS is read at @hw_func decoration time, so this module sets it
-before defining its functions. Each test asserts the hardware's answer for
-one form. Registered in known_issues_tests.py with expect_fail=True: the
-module exits nonzero while the bug is present (XFAIL).
+before defining its functions.
 """
 
 import os

@@ -455,18 +455,6 @@ def get_tests() -> list:
             requires=["ghdl"],
         )
     )
-    # Raw-mode native sim (SIM_RAW_INTS) skips _TypedAnnAssignRewriter, so a
-    # bare struct, array or scalar local is unbound and a struct field write
-    # raises AttributeError; strict and loose run them. The module exits
-    # nonzero while the bug is present (issues_inventory.md#issue-415).
-    tests.append(
-        Test(
-            name="raw_mode_compound_local_known_issue",
-            category="known_issues",
-            cmd=[INST_DIR / "raw_mode_compound_local_test.py"],
-            expect_fail=True,
-        )
-    )
     # scope= registrations: ignored on a plain top-level @hw_func (PARSE_FILE
     # Step 7), a callee shared by a scoped and an unscoped caller is one
     # entity built under whichever came first, and a scoped matcher loses to

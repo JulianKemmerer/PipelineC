@@ -744,8 +744,7 @@ raised `AttributeError`. Python still does the unpacking into the temporaries, s
 works and a count mismatch raises `ValueError`, which elaboration rejects too
 (`_elab_unpack_assign`). The raw-mode method rewriter also uses
 `_sim_unpack_assignments` for targets on `self`, so a field swap reads both
-old values before the first write. Other raw-mode compound locals retain the
-[existing limitation](issues_inventory.md#issue-415).
+old values before the first write.
 
 **Handshake and interface helpers.** `visit_Call` uses `_hs_short_ports(a, b, a_name, b_name)`
 only for `hs_wave(prefix, a, b)`, preserving its diagnostic shorthand
@@ -3064,12 +3063,9 @@ When `SIM_RAW_INTS=True`, three decoration-time changes are made:
    directly. Eliminates per-call `isinstance` + `_is_scalar_pypeline_int` + `_sim_cast` for
    every typed parameter.
 
-2. **`_TypedAnnAssignRewriter` skipped** — the AST rewriter that injects `_sim_cast(expr, T)`
-   around typed local assignments is not applied. Generated sim body runs with plain
-   Python assignments. The rewriter also zero-initializes bare declarations (Rule 3) and
-   turns struct and array field and element writes into whole-value updates, so in raw mode
-   `o: pair_t` and `count: uint8_t` bind no name and `o.lo = x` fails
-   ([#415](issues_inventory.md#issue-415)).
+2. **No width casts** — `_TypedAnnAssignRewriter` still runs, so that a declaration without
+   a value is zero-initialized and struct and array field and element writes become
+   whole-value updates, but it injects no `_sim_cast(expr, T)` around assignments.
 
 3. **`SimVal` arithmetic returns plain `int`** — all arithmetic dunder methods return a plain
    Python `int` immediately. After the first arithmetic on a struct-field `SimVal`, all
@@ -3372,9 +3368,8 @@ apart, inside one `@MAIN`: a stateless wrapper called twice, each call reaching 
 two `make_stream_fifo` FIFOs, whose `make_fifo` models are called from one line of
 `stream_fifo`; and one fixed-latency AUTO_PIPELINE called from a stateless wrapper that is
 called twice. Its checker asserts each instance's own values. It runs through the strict
-`native_vs_vhdl_sim` GHDL comparison and through the multi-MAIN runner in loose mode. It
-can't run raw yet
-([#415](issues_inventory.md#issue-415)).
+`native_vs_vhdl_sim` GHDL comparison and through the multi-MAIN runner in loose and raw
+modes.
 
 `inst/self_check_field_by_name_test.py` compares native and GHDL values for
 named field writes on parameters, locals, registers, feedback and wires. It

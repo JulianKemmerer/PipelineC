@@ -182,9 +182,8 @@ def get_tests() -> list:
         # One register bank per loop iteration.
         ("sim_loop_reg_state", ("loose", "raw")),
         # One state per instance that only a stateless caller tells apart
-        # (issue #382). Not raw: raw mode leaves make_stream_fifo's struct
-        # local unbound (raw_mode_compound_local_known_issue).
-        ("stateless_caller_sim_state", ("loose",)),
+        # (issue #382).
+        ("stateless_caller_sim_state", ("loose", "raw")),
     ):
         for mode in modes:
             tests.append(
@@ -209,6 +208,15 @@ def get_tests() -> list:
             name="reg_aug_assign_convergence_test",
             category="native_sim",
             cmd=[PYPELINE_SIM, INST_DIR / "reg_aug_assign_test.py", "--run", "all"],
+        )
+    )
+    # Raw mode (SIM_RAW_INTS) drops the casts, not the zero-init of bare
+    # locals or the whole-value field and element writes (issue #415).
+    tests.append(
+        Test(
+            name="raw_mode_compound_local_test",
+            category="native_sim",
+            cmd=[INST_DIR / "raw_mode_compound_local_test.py"],
         )
     )
     # @MAIN arguments are undriven top-level input ports: native sim passes

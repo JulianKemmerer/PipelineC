@@ -12323,7 +12323,8 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
        name is a Python expression (for example, a loop variable).
     """
 
-    def __init__(self, eval_ns, ann_ctypes_out, annotation_locals):
+    def __init__(self, eval_ns, ann_ctypes_out, annotation_locals, casts=True):
+        self._casts = casts  # False in raw mode: zero-inits and writes only
         self._eval_ns = eval_ns
         self._annotation_locals = annotation_locals
         self._ann_ctypes_out = ann_ctypes_out  # filled in-place: key → ctype_obj
@@ -12378,6 +12379,8 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
         """Return a _sim_cast(value_node, __sim_ann_L_C_N__) Call node. A str
         literal goes to _sim_cast_deep instead, whose clear "use ord(...)"
         error the hot-path _sim_cast deliberately doesn't check for."""
+        if not self._casts:
+            return value_node
         key = f"__sim_ann_{ref_node.lineno}_{ref_node.col_offset}_{next(self._ann_serial)}__"
         self._ann_ctypes_out[key] = ctype
         is_str_literal = isinstance(value_node, _ast.Constant) and isinstance(
@@ -12407,6 +12410,8 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
         Use the declared type for a whole value or the leaf type for a
         Rule-4 partial write before it goes through _sim_lens_set.
         """
+        if not self._casts:
+            return value_node
         key = f"__sim_ann_{ref_node.lineno}_{ref_node.col_offset}_{next(self._ann_serial)}__deep__"
         self._ann_ctypes_out[key] = ctype
         return _ast.Call(
@@ -12440,7 +12445,7 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
             _ast.List(elts=path, ctx=_ast.Load()),
         ]
         leaf_ctype, runtime_type = _sim_store_leaf_ctype(root_ctype, kinds)
-        if runtime_type:
+        if runtime_type and self._casts:
             fn = "_sim_typed_lens_set"
             key = f"__sim_ann_{node.lineno}_{node.col_offset}_{next(self._ann_serial)}__root__"
             self._ann_ctypes_out[key] = root_ctype
@@ -13342,22 +13347,21 @@ def _build_reg_sim_func(fn):
     # Rewrite typed local annotations AFTER _GlobalWireRewriter (wire AnnAssigns are
     # already converted to Expr nodes) and BEFORE orig_body is sliced, so orig_body
     # picks up the rewritten Assign nodes.
-    # Skipped in SIM_RAW_INTS mode: no _sim_cast calls injected, plain Python
-    # arithmetic flows through unchanged.
+    # In SIM_RAW_INTS mode no _sim_cast calls are injected, so plain Python
+    # arithmetic flows through unchanged; declarations and compound writes are
+    # still rewritten, since they are what bind and update the local.
     annotation_locals = _sim_annotation_locals(func_def, _eval_ns)
     ann_ctypes_out: dict = {}
-    _typed_rewriter_modified = False
-    if not SIM_RAW_INTS:
-        _typed_rewriter = _TypedAnnAssignRewriter(
-            _eval_ns, ann_ctypes_out, annotation_locals
-        )
-        sig_types = dict(getattr(orig_fn, "__annotations__", {}))
-        if _method_owner is not None:
-            sig_types["self"] = _method_owner
-        _typed_rewriter.track_params(func_def, sig_types)
-        _typed_rewriter.visit(func_def)
-        _ast.fix_missing_locations(func_def)
-        _typed_rewriter_modified = _typed_rewriter.modified
+    _typed_rewriter = _TypedAnnAssignRewriter(
+        _eval_ns, ann_ctypes_out, annotation_locals, casts=not SIM_RAW_INTS
+    )
+    sig_types = dict(getattr(orig_fn, "__annotations__", {}))
+    if _method_owner is not None:
+        sig_types["self"] = _method_owner
+    _typed_rewriter.track_params(func_def, sig_types)
+    _typed_rewriter.visit(func_def)
+    _ast.fix_missing_locations(func_def)
+    _typed_rewriter_modified = _typed_rewriter.modified
 
     if (
         SIM_RAW_INTS
