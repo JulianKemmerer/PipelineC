@@ -42,7 +42,7 @@ week, **XS** hours. "Required" means StreamSoC cannot be rebuilt in Pypeline wit
 |---|---|---|---|---|
 | 1 | [Python software on the CPU](#1-python-software-on-the-cpu) (MicroPython-like) | Software + hardware | XL | No: C firmware keeps working |
 | 2 | [Shared resource bus and AXI memory-mapped library](#2-shared-resource-bus-and-axi-memory-mapped-library) | Library | L to XL | Yes |
-| 3 | [Generating module-level hardware from Python code](#3-generating-module-level-hardware-from-python-code) (library-made wires, FIFOs and instances, instance arrays; factory MAINs are done) | Compiler | M | No: hand-written wiring works, but gap 2's bus needs a hand-declared FIFO for each stream that crosses clocks |
+| 3 | [Generating module-level hardware from Python code](#3-generating-module-level-hardware-from-python-code) (library-made wires, FIFOs and instances, instance arrays; factory MAINs are done) | Compiler | M | No for one clock. Gap 2's bus on several clocks needs the FIFOs declared by the compiler, or by hand for each stream |
 | 4 | [Multi-cycle RISC-V CPU and block-RAM memories](#4-multi-cycle-risc-v-cpu-and-block-ram-memories) | Library | M | Yes |
 | 5 | [Dataflow device libraries](#5-dataflow-device-libraries) (Ethernet, FFT, camera, video, GPU) | Library | M each, L total | Yes |
 | 6 | [Functions shared by hardware and software](#6-functions-shared-by-hardware-and-software) | Compiler or tooling | M to L | No: duplicate the code by hand |
@@ -200,12 +200,14 @@ port. Pypeline has none of this; it has AXI-Stream only. The C code to replace i
   response, read request, read data; each data, id, valid, ready), built from user
   payload types. The Pypeline bus has the request/response channels a design declares,
   so a read-only or one-channel bus carries no dummy write channels. Each host's port
-  has only the channels it uses, and no id field: ids belong to the arbiters
+  has only the channels it uses, and no id field: only the device's port has ids
   ([bus types](shared_resource_bus_planning.md#bus-types)). Also the AXI4 memory-mapped
   payload types (`axi_write_req_t` ... `axi_read_data_t`, `axi32_host_to_dev_t`). Struct
   factories cover this well.
 - **The arbiter.** `dev_arb_pipelined`, the multiple-in-flight round-robin arbiter from M
-  hosts to N device ports, with id tagging and response routing by id.
+  hosts to N device ports, with id tagging and response routing by id, or without ids for a
+  simple device that answers in order
+  ([whose response it is](shared_resource_bus_planning.md#whose-response-it-is)).
 - **Host-side helpers.** `write_start_logic`, `read_start_logic` and the finish halves:
   the small FSMs a host calls each cycle to issue one transfer.
 - **Device adapters.** `axi_shared_bus_dev_ctrl_pipelined` (bus to the MIG's AXI port)
@@ -236,7 +238,7 @@ Two language points make this harder than a straight port:
   cannot declare those (gap 3). On one clock it doesn't have to: the whole bus fits in one
   `@hw_func`, which the design declares as one `Inst`
   ([the bus on one clock](shared_resource_bus_planning.md#the-bus-on-one-clock)). Hosts on
-  other clocks still need FIFOs that the design declares.
+  other clocks also need FIFOs, which the compiler is to add (gap 3).
 
 On the CPU side, StreamSoC's `MM_SHARED_AXI_TO_FROM_HOST` maps the DDR3 bus into the
 CPU's address space. In Pypeline, a bus attaches as a window of the
@@ -254,11 +256,13 @@ with single words, as in C, since the limit is then the MIG's AXI port
 ([the DDR3's rate](shared_resource_bus_planning.md#the-ddr3s-rate)). For write bursts, an
 option gives each host port its own crossings, 15 FIFOs in all
 ([throughput or area](shared_resource_bus_planning.md#throughput-or-area)).
-A Pypeline library can't declare a `Fifo[T]` (gap 3), so the design module declares them
-until the plan's compiler features do.
+A Pypeline library can't declare a `Fifo[T]` (gap 3), so the plan's compiler features for
+crossings come before the bus is used on several clocks.
 
-[shared_resource_bus_planning.md](shared_resource_bus_planning.md) plans the bus: a
-single-clock version first, built and tested before the multi-clock work.
+[shared_resource_bus_planning.md](shared_resource_bus_planning.md) plans the bus: first the
+[fixes and features](shared_resource_bus_planning.md#fix-first) that would otherwise leave
+workarounds in the source, then the bus on one clock with a block RAM and with the DDR3, and
+then several clocks.
 
 ## 3. Generating module-level hardware from Python code
 
@@ -352,7 +356,7 @@ library declares, moves to the design module (gap 3).
 |---|---|---|
 | Ethernet frame RX/TX | `include/net/eth_32.c` (410 lines), MAC filter, `axis32_max_len_limiter` | Width converters and struct-from-AXIS already exist. The 8 bit TX framing (`eth_8_tx`) and the RMII MACs are ported in [`include/pypeline/net`](../include/pypeline/net); `eth_8_rx` and `eth_32.c` are not |
 | Audio over Ethernet | `include/i2s/i2s_32b.h` (91), `eth_to_i2s/hardware/device.c` | Sample types and the deserializer glue. The I2S MAC, the sample types and the transmit side (the [pico-ice example](../examples/pypeline/pico_ice/README.md#i2s-audio-to-ethernet)) are ported in [`include/pypeline/i2s`](../include/pypeline/i2s); the receiving device (`eth_to_i2s`) is not |
-| FFT engine | `fft/hardware/device.c` (521: FSM, RAM 2:1 packing, butterfly), the shared parts of `fft/software/fft.h` | Omega ROM can be computed in Python; `rev()` needs a bit-reverse helper (gap 9) |
+| FFT engine | `fft/hardware/device.c` (521: FSM, RAM 2:1 packing, butterfly), the shared parts of `fft/software/fft.h` | Omega ROM can be computed in Python; `rev()` and the butterfly's shift need two fixes (gap 9) |
 | Power spectrum | `power/software/power.h` (`fixed_sqrt`, 111) | `limited_while` loops become `for` loops with an exit flag; `dsp/magnitude.py` computes I²+Q² but has no square root |
 | Camera control | `include/sccb/sccb.h` (571), `sccb/hardware/device.c` | I²C-like FSM; SIO_D needs separate `_o`/`_i`/`_t` ports (gap 8) |
 | Camera video | `dvp/hardware/dvp.h` decoder (113) | Small |
@@ -442,23 +446,27 @@ Pypeline hardware is Python, so a C program cannot call it. Options:
 
 ## 9. Small language gaps and bugs
 
-**Size XS each.** The [issues inventory](issues_inventory.md) tracks
-[#405](https://github.com/JulianKemmerer/PipelineC/issues/405) and its
-`reversed_bit_slice_known_issue` reproducer.
+**Size XS each.** The [issues inventory](issues_inventory.md) tracks the two bugs and their
+reproducers. The FFT needs both. They are fixed before it is ported, so that its source
+doesn't work around them.
 
 | Item | Status | Workaround |
 |---|---|---|
 | Reversed bit slice `x[0:7]`, which FFT `rev()` uses in C as `v(0, 31)` | **Bug ([#405](https://github.com/JulianKemmerer/PipelineC/issues/405)):** hardware silently emits `x(7 downto 0)`, not reversed; native simulation raises `ValueError: negative shift count` | Split to bits with `uint_to_array_le`, reverse them in a loop, rejoin with `array_to_uint_le` (native simulation and GHDL agree). A `bit_reverse()` helper would be better |
+| Shift by an amount wider than needed, which the FFT uses in C as `(uint16_t)1 << s` with a 16 bit `s` | **Bug ([#443](https://github.com/JulianKemmerer/PipelineC/issues/443)):** the VHDL is invalid unless the amount has ceil(log2(width)) bits, and native simulation truncates a wider one | Cast the amount to that many bits |
 | `limited_while(cond, i, N)` loops with a hardware condition (`fixed_sqrt`) | Not supported, as documented | `for i in range(N):` with an exit flag |
 
 ## Suggested order of work
 
-1. Gap 9 fixes as the port reaches them.
-2. Gap 4: a multi-cycle core with block-RAM memories, as
+Fixes and compiler features come before the code that would work around them, so that ported
+code isn't revisited.
+
+1. Gap 4: a multi-cycle core with block-RAM memories, as
    [cpu_planning.md](cpu_planning.md)'s milestones plan.
-3. Gap 2, in the order of the bus plan's [phases](shared_resource_bus_planning.md#phases):
-   on one clock, then across its three clocks, first with hand-made wiring. Its compiler
-   features are the parts of gap 3 that StreamSoC needs.
+2. Gap 2, in the order of the bus plan's [phases](shared_resource_bus_planning.md#phases):
+   the language work it needs, the bus on one clock with a block RAM and then the DDR3, and
+   several clocks. Its compiler features are the parts of gap 3 that StreamSoC needs.
+3. Gap 9's two bugs, before the FFT.
 4. The rest of gap 3, scoped by what later devices need.
 5. Gap 5 devices one at a time, then gap 7 for whole-SoC testing.
 6. Gaps 6 and 1 last, as their own projects.
