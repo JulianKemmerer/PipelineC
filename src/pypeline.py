@@ -12,6 +12,7 @@ Usage in user design files:
     # point_t[10] works as a type annotation after the class definition
 """
 
+import __future__ as _future
 import hashlib as _hashlib
 import typing
 import functools as _functools
@@ -1893,7 +1894,8 @@ def collapse_overflow_name(full: str, fallback_prefix: str, max_len: int) -> str
 # (docs/pypeline_DESIGN.md#lazy-annotations-python-314):
 #   - a name a function uses only in local annotations (`r: Reg[elem_t]`) is
 #     no longer one of its closure cells: _capture_annotation_closure records
-#     it at decoration, _closure_values merges it back in;
+#     it at decoration, _closure_values merges it back in. The same holds on
+#     every Python under `from __future__ import annotations`;
 #   - a module's globals hold an __annotate__ function instead of an
 #     __annotations__ dict: _module_annotations;
 #   - functools.wraps copies __annotate__ instead of the evaluated dict, so a
@@ -1901,7 +1903,8 @@ def collapse_overflow_name(full: str, fallback_prefix: str, max_len: int) -> str
 #     names are bound to by then: _wraps.
 
 # function -> {name: value} of the enclosing-scope names it uses only in local
-# annotations, recorded at decoration on Python 3.14+ (_capture_annotation_closure)
+# annotations, recorded at decoration when Python makes them no closure cells
+# (local_annotations_dropped, _capture_annotation_closure)
 _annotation_closures = _weakref.WeakKeyDictionary()
 
 # _closure_values' value for a closure cell not assigned yet
@@ -1927,18 +1930,33 @@ def parse_func_source(source, filename="<unknown>"):
     return _ast.increment_lineno(tree, -1)
 
 
+def annotations_postponed(code):
+    """True for code of a module with `from __future__ import annotations`,
+    where Python keeps every annotation as a string."""
+    return bool(getattr(code, "co_flags", 0) & _future.annotations.compiler_flag)
+
+
+def local_annotations_dropped(fn):
+    """True when Python makes no closure cell for a name that `fn` uses only in
+    local annotations: from Python 3.14, or under the future import."""
+    return _sys.version_info >= (3, 14) or annotations_postponed(
+        getattr(fn, "__code__", None)
+    )
+
+
 def _capture_annotation_closure(fn, frame):
     """Record the enclosing-scope values of the names a nested function uses
     only in local annotations (`r: Reg[elem_t]`, `x: chunks_t = ...`).
     Python before 3.14 made those names closure cells; 3.14 compiles no local
-    annotations, so once the factory returns nothing holds their values
+    annotations, and neither does any version under `from __future__ import
+    annotations`, so once the factory returns nothing holds their values
     (issue #417). Called at decoration, while the defining frame is still on
     the stack: `frame` is the decorator's caller, and the walk outward stops
     at the frame whose code holds fn's code. A def in a class body, or one
     whose defining frame has already returned, records nothing."""
-    if _sys.version_info < (3, 14):
-        return
     fn = _inspect.unwrap(fn)
+    if not local_annotations_dropped(fn):
+        return
     code = getattr(fn, "__code__", None)
     if code is None or ".<locals>." not in fn.__qualname__:
         return
@@ -1970,8 +1988,8 @@ def _capture_annotation_closure(fn, frame):
 def _closure_values(fn):
     """{name: value} of a Python function's closure, in co_freevars' (sorted)
     order: its closure cells (one not assigned yet holds _EMPTY_CELL), plus
-    on Python 3.14+ the names _capture_annotation_closure recorded, which
-    earlier Pythons made closure cells. Every closure reader goes through
+    the names _capture_annotation_closure recorded, which Python before 3.14
+    makes closure cells (local_annotations_dropped). Every closure reader goes through
     this, so identities, generated names and evaluation namespaces agree
     across Python versions. Pass the unwrapped function."""
     values = {}
@@ -1991,14 +2009,52 @@ def _module_annotations(module_globals):
     Fifo[T] declarations, ...) of the module whose globals dict is
     `module_globals`: while the module runs, those executed so far. Python
     3.14+ keeps an __annotate__ function in the globals instead of an
-    __annotations__ dict, until something reads the module's attribute."""
+    __annotations__ dict, until something reads the module's attribute.
+    Raises QuotedTypeError for a declaration written as a string."""
     annotations = module_globals.get("__annotations__")
-    if annotations is not None:
-        return annotations
-    annotate = module_globals.get("__annotate__")
-    if annotate is None:
-        return {}
-    return annotate(1)  # annotationlib.Format.VALUE
+    if annotations is None:
+        annotate = module_globals.get("__annotate__")
+        if annotate is None:
+            return {}
+        annotations = annotate(1)  # annotationlib.Format.VALUE
+    if any(isinstance(ann, str) for ann in annotations.values()):
+        _resolve_module_annotations(annotations, module_globals)
+    return annotations
+
+
+# (id of a module's globals, name) of the string annotations being evaluated: a
+# factory called in one decorates functions, which read the annotations again
+_module_annotations_in_progress = set()
+
+
+def _resolve_module_annotations(annotations, module_globals):
+    """Replace the strings in `annotations`, a module's, with the values they
+    name when `from __future__ import annotations` made them strings. A string
+    the user wrote is a QuotedTypeError when it declares a global wire. Any
+    other annotation of host Python stays as it is, and so does one that
+    doesn't evaluate."""
+    postponed = any(v is _future.annotations for v in module_globals.values())
+    for name in list(annotations):
+        text = annotations[name]
+        key = (id(module_globals), name)
+        if not isinstance(text, str) or key in _module_annotations_in_progress:
+            continue
+        _module_annotations_in_progress.add(key)
+        try:
+            value = eval(text, module_globals)
+            if postponed:
+                if not isinstance(value, str):
+                    annotations[name] = value
+                    continue
+                text, value = value, eval(value, module_globals)
+            if isinstance(value, (_WireType, _InputType, _OutputType)):
+                raise QuotedTypeError(f"the type of global {name!r}", text)
+        except (QuotedTypeError, ContextAccessError):
+            raise
+        except Exception:
+            continue
+        finally:
+            _module_annotations_in_progress.discard(key)
 
 
 def _wraps(fn):
@@ -2100,31 +2156,114 @@ class _CastDispatchMeta(type):
         return super().__call__(*args, **kwargs)
 
 
+class QuotedTypeError(TypeError):
+    """A hardware type written as a string (`x: "uint8_t"`, `Reg["uint8_t"]`)."""
+
+    def __init__(self, what, text):
+        super().__init__(
+            f"{what} is the string {text!r}, not a type. Write the type itself, "
+            "without quotes, or make it with a factory such as make_uint_t(width)."
+        )
+
+
+def _enclosing_names(code, frame):
+    """The locals of each function or class body that encloses `code` in the
+    source and is still on the stack from `frame` outward, the innermost's
+    first: names that an annotation in `code` can use besides its globals."""
+    names = {}
+    while frame is not None:
+        if any(const is code for const in frame.f_code.co_consts):
+            code = frame.f_code
+            if code.co_name == "<module>":
+                break
+            names = {**frame.f_locals, **names}
+        frame = frame.f_back
+    return names
+
+
+def _class_annotation_names(frame):
+    """The names that annotations in a class body can use besides its globals.
+    `frame` is the class decorator's caller, which runs that body."""
+    return {**_enclosing_names(frame.f_code, frame.f_back), **frame.f_locals}
+
+
+def _evaluated_annotations(annotations, postponed, global_names, names, what):
+    """`annotations` with each string replaced by the type it names, when
+    `postponed`: `from __future__ import annotations` made it a string.
+    Otherwise the user wrote that string, a QuotedTypeError, and so is a name
+    bound to a string. `what(key)` describes an annotation in an error."""
+    evaluated = {}
+    for key, ann in annotations.items():
+        # NamedTuple keeps a string as a typing.ForwardRef
+        text = getattr(ann, "__forward_arg__", ann)
+        if isinstance(text, str):
+            if not postponed:
+                raise QuotedTypeError(what(key), text)
+            try:
+                ann = eval(text, global_names, names)
+            except NameError as e:
+                raise NameError(
+                    f"{what(key)}: {e}. With `from __future__ import annotations`, "
+                    "it must name a type visible where it is declared"
+                ) from e
+            if isinstance(ann, str):
+                raise QuotedTypeError(what(key), ann)
+        evaluated[key] = ann
+    return evaluated
+
+
 def resolve_field_annotations(cls, frame, decorator):
     """Replace the postponed field types of the NamedTuple `cls` with the types
     they name (issue #462). Every field type in a module with
     `from __future__ import annotations` reaches the decorator as a
-    typing.ForwardRef, which has no width and no C type name.
+    typing.ForwardRef, which has no width and no C type name. So does a field
+    type that is a string anywhere else, which is a QuotedTypeError.
     `frame` is the decorator's caller, whose names the class body could use.
     `decorator` is the name for the error message."""
     annotations = cls.__annotations__
-    postponed = (str, typing.ForwardRef)
-    if not any(isinstance(ann, postponed) for ann in annotations.values()):
-        return
-    resolved = {}
-    for field, ann in annotations.items():
-        if isinstance(ann, postponed):
-            source = getattr(ann, "__forward_arg__", ann)
-            try:
-                ann = eval(source, frame.f_globals, frame.f_locals)
-            except NameError as e:
-                raise NameError(
-                    f"{decorator} {cls.__name__!r} field {field!r}: {e}. With "
-                    "`from __future__ import annotations`, a field type must name "
-                    "a type visible where the class is defined"
-                ) from e
-        resolved[field] = ann
-    cls.__annotations__ = resolved
+    if any(isinstance(ann, typing.ForwardRef) for ann in annotations.values()):
+        cls.__annotations__ = _evaluated_annotations(
+            annotations,
+            annotations_postponed(frame.f_code),
+            frame.f_globals,
+            _class_annotation_names(frame),
+            lambda field: f"the type of {decorator} {cls.__name__!r} field {field!r}",
+        )
+
+
+def resolve_signature_annotations(fn, frame=None, owner=None):
+    """The parameter and return types of `fn`, after replacing those that
+    `from __future__ import annotations` keeps as strings with the types they
+    name (issue #467); a string the user wrote is a QuotedTypeError. Call it
+    before the factory that defines `fn` returns: Python keeps no value for a
+    factory variable that only an annotation names. For a method of the @struct
+    `owner`, whose class body has returned, `frame` is the decorator's caller."""
+    annotations = getattr(fn, "__annotations__", None) or {}
+    if any(isinstance(ann, str) for ann in annotations.values()):
+        raw = _inspect.unwrap(fn)
+        if raw is not fn:
+            resolve_signature_annotations(raw, frame, owner)
+        if owner is not None:
+            # A method can take and return its own struct
+            names = {**_class_annotation_names(frame), owner.__name__: owner}
+        else:
+            names = {
+                name: value
+                for name, value in _closure_values(raw).items()
+                if value is not _EMPTY_CELL
+            }
+            names.update(_enclosing_names(raw.__code__, _sys._getframe(1)))
+        annotations = _evaluated_annotations(
+            annotations,
+            annotations_postponed(raw.__code__),
+            raw.__globals__,
+            names,
+            lambda key: f"the return type of {raw.__name__!r}"
+            if key == "return"
+            else f"the type of parameter {key!r} of {raw.__name__!r}",
+        )
+        fn.__annotations__ = annotations
+    return annotations
 
 
 def struct(cls=None, *, name=None):
@@ -2517,6 +2656,7 @@ def _struct(cls, name, frame):
     for method_name, method in tuple(method_defs.items()):
         original_method = _inspect.unwrap(method)
         original_method._pypeline_struct_method_owner = cls
+        resolve_signature_annotations(original_method, frame, cls)
         wrapped_method = _sim_type_wrap(original_method)
         for attr_name, attr_value in getattr(method, "__dict__", {}).items():
             if attr_name not in ("__wrapped__", "_is_hw_func", "return_t"):
@@ -2791,9 +2931,8 @@ def _check_sim_only_main(fn, kind, clock, reset, reset_registers, origin):
     process of the simulator: no ports and no hardware, so no arguments, no
     return value, and no clock or reset of its own. `fn` is its raw function."""
     what = f"@MAIN over {kind} '{fn.__qualname__}' at {origin}"
-    # `-> None` returns nothing, also as the string a postponed annotation is
-    returns = fn.__annotations__.get("return")
-    if _inspect.signature(fn).parameters or returns not in (None, "None"):
+    returns = fn.__annotations__.get("return")  # None for `-> None` too
+    if _inspect.signature(fn).parameters or returns is not None:
         raise TypeError(
             f"{what} takes no arguments and returns nothing: it is a simulation "
             f"process with no ports. Share values with it through Wire/Input/"
@@ -6686,11 +6825,19 @@ class _RegType:
         return str(self)
 
 
+def _check_type_in_brackets(kind, inner_type):
+    """Raise for Reg["uint8_t"] and the like; returns the type."""
+    if isinstance(inner_type, str):
+        raise QuotedTypeError(f"T in {kind}[T]", inner_type)
+    return inner_type
+
+
 class _RegMeta(type):
     def __getitem__(cls, inner_type):
         if not isinstance(inner_type, tuple):
-            return _RegType(inner_type)
+            return _RegType(_check_type_in_brackets("Reg", inner_type))
         base_type, *markers = inner_type
+        _check_type_in_brackets("Reg", base_type)
         role = reset = None
         for m in markers:
             if isinstance(m, _MultiCycleRole) and role is None:
@@ -6764,7 +6911,7 @@ class _FeedbackType:
 
 class _FeedbackMeta(type):
     def __getitem__(cls, inner_type):
-        return _FeedbackType(inner_type)
+        return _FeedbackType(_check_type_in_brackets("Feedback", inner_type))
 
 
 class Feedback(metaclass=_FeedbackMeta):
@@ -6823,8 +6970,9 @@ def _wire_ann_args(kind, item):
     ASYNC or a clock (from make_clock), plus VOLATILE alone or with a clock.
     ASYNC already behaves as VOLATILE, so naming both is an error."""
     if not isinstance(item, tuple):
-        return item, False, False, None
+        return _check_type_in_brackets(kind, item), False, False, None
     inner, *markers = item
+    _check_type_in_brackets(kind, inner)
     volatile = is_async = False
     clock = None
     for m in markers:
@@ -7366,6 +7514,7 @@ class _FifoMeta(type):
             raise TypeError(
                 f"Fifo[...] takes one data type, Fifo[T]; got Fifo{list(item)}"
             )
+        _check_type_in_brackets("Fifo", item)
         if (
             getattr(item, "_pypeline_is_interface", False)
             or _interface_half_of(item)[0] is not None
@@ -12404,10 +12553,12 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
                 self._eval_ns,
                 self._annotation_locals.get(node),
             )
-        except ContextAccessError:
+        except (ContextAccessError, QuotedTypeError):
             raise
         except Exception:
             return node
+        if isinstance(ann_val, str):
+            raise QuotedTypeError(f"the type of local {node.target.id!r}", ann_val)
         if _is_compound_pypeline_type(ann_val):
             # Bare struct/array local: track it (with its ctype, so later .field=/[i]=
             # writes can resolve the leaf ctype for casting) so subsequent writes get
@@ -14446,9 +14597,10 @@ def _sim_type_wrap(fn):
     """
     if is_hw_func(fn):
         return fn
-    # Python 3.14+: the factory locals fn names only in local annotations,
-    # while the factory frame is still live, before anything below reads
-    # fn's closure (_closure_values).
+    # The factory locals fn names only in local annotations, where Python keeps
+    # no closure cell for them (local_annotations_dropped), while the factory
+    # frame is still live, before anything below reads fn's closure
+    # (_closure_values).
     _capture_annotation_closure(fn, _sys._getframe(1))
     # Real argument values of every enclosing factory in fn's '.<locals>.'
     # chain, captured NOW while the live call stack still has them -- this is
@@ -14458,7 +14610,8 @@ def _sim_type_wrap(fn):
     # derived locals happen to survive into the closure.
     _factory_args = capture_factory_args(fn.__qualname__, _sys._getframe(1))
     fn._pypeline_name_info = _describe(fn, "function", _factory_args)
-    ann = fn.__annotations__
+    # Real types from here on, also under `from __future__ import annotations`
+    ann = resolve_signature_annotations(fn)
     try:
         params = list(_inspect.signature(fn).parameters.keys())
     except (ValueError, TypeError):
@@ -14762,8 +14915,8 @@ def hw_arg_types(func):
     function (e.g. a factory wrapping a caller-supplied function), instead of reaching
     into func.__annotations__ directly.
     """
-    fn = _inspect.unwrap(func)
-    return tuple(v for k, v in fn.__annotations__.items() if k != "return")
+    annotations = resolve_signature_annotations(_inspect.unwrap(func))
+    return tuple(v for k, v in annotations.items() if k != "return")
 
 
 def hw_return_type(func):
@@ -14771,8 +14924,7 @@ def hw_return_type(func):
 
     See hw_arg_types — the return-type counterpart for the same introspection use case.
     """
-    fn = _inspect.unwrap(func)
-    return fn.__annotations__["return"]
+    return resolve_signature_annotations(_inspect.unwrap(func))["return"]
 
 
 def is_hw_func(func):

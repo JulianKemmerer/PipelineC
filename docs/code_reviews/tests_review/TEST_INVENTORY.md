@@ -3607,10 +3607,10 @@ Added:
 - `numeric_struct_method_test` (`native_sim`)
 - `numeric_struct_method_test_comb` (`native_vs_vhdl_sim`)
 - `pipelined_unit_synth_top` (`synth_device_models`)
-- `postponed_signature_annotations_<form>_known_issue` (`known_issues`; forms `main`, `param` and `return`; issue #467)
+- `postponed_signature_annotations_test_comb` (`native_vs_vhdl_sim`; #467)
 - `postponed_struct_fields` (`elab`; #462)
 - `quartus_timing_unit_test` (`unit`) — one clock-group command per line, raw and normalized nodes, worst same-clock setup checks, separate crossings and malformed rows with arc order explicitly unavailable
-- `quoted_struct_annotation_known_issue` (`known_issues`; #461)
+- `quoted_type_error_test` (`elab_introspect`; #461)
 - `raw_mode_compound_local_known_issue` (`known_issues`)
 - `reversed_bit_slice_known_issue` (`known_issues`)
 - `riscv_board_arty` (`synth_vivado`)
@@ -3704,8 +3704,10 @@ Fixed and promoted out of `known_issues`:
 - `native_bit_store_known_issue` (added after the snapshot), now `native_vs_vhdl_sim:bit_store_test_comb` (its design, `inst/native_bit_store_design.py`, is removed)
 - `native_struct_replace_cast_known_issue` (added after the snapshot; #401), now `native_sim:native_struct_replace_cast_test`, which also checks that `_make` and `_replace` keep `NamedTuple`'s errors and that a field write does not rebuild the other fields
 - `nested_interface_wire_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `unit:nested_interface_wire_test`
+- `postponed_signature_annotations_<form>_known_issue` (three registrations, added after the snapshot; #467, forms `main`, `param` and `return`), now `native_vs_vhdl_sim:postponed_signature_annotations_test_comb` (their design was renamed to `inst/postponed_signature_annotations_test.py`)
 - `postponed_struct_fields_known_issue` (added after the snapshot; #462), now `elab:postponed_struct_fields`; `native_sim:struct_postponed_annotations_test` covers the other forms
 - `quartus_three_clock_groups_known_issue` (added after the snapshot; #422), now `multi_clock:quartus_three_clock_groups_test`, whose wrapper requires a PASS line for each clock
+- `quoted_struct_annotation_known_issue` (added after the snapshot; #461), now `elab_introspect:quoted_type_error_test`: a quoted type is an error, so the test asserts the message for each place a type goes (its design, `inst/quoted_struct_annotation_design.py`, is removed)
 - `reserved_module_name_<form>_known_issue` (two registrations, added after the snapshot, shared-bus spike reproducers), now `native_vs_vhdl_sim:reserved_module_name_<form>_comb` (their design was renamed to `inst/reserved_module_name_test.py`)
 - `sim_control_hyphen_known_issue` (added after the snapshot; #440), now `native_vs_vhdl_sim:_sim-control_test_comb` (its design was renamed to `inst/_sim-control_test.py`)
 - `sim_finish_debug_print_race_test` (its row says where)

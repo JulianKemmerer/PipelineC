@@ -1335,9 +1335,21 @@ The remaining global wire tests:
   types postponed by `from __future__ import annotations` (#462). A design runs in native
   simulation and elaborates with `--no_synth`. In process, the fields have the types they
   name, a factory's struct uses the factory's argument, and an unknown name raises a
-  `NameError` that names the field.
+  `NameError` that names the field. A MAIN that takes such a struct also simulates, and
+  `hw_arg_types` and `hw_return_type` give types.
   `postponed_struct_fields` (`elab`) elaborates a MAIN that takes such a struct as its
   parameter.
+- `postponed_signature_annotations_test_comb` (`native_vs_vhdl_sim`): the same import on
+  function signatures (#467): hardware functions, `@struct` methods (one takes and returns
+  its own struct), factory products, a function defined under an `if`, a register and a
+  global wire. Values too wide for a parameter or return type wrap alike in native
+  simulation and GHDL.
+- `quoted_type_error_test` (`elab_introspect`): a type written as a string
+  (`x: "uint8_t"`) is an error that names what the user wrote, wherever a type goes: a
+  parameter, return, local, field, method, global, factory argument or `Reg["uint8_t"]`.
+  Elaboration rejects each, and so does native simulation where a decorator sees the type.
+  Strings in host Python annotations are left alone, and an undecorated factory function
+  whose types Python didn't keep under the future import asks for `@hw_func`.
 - `struct_replace_const_test` (`native_vs_vhdl_sim`, `--comb`): module-level struct
   constants built with `_replace()` and `_make()`, which a hardware function reads
   through typed locals (the workaround for #402). Native simulation holds 300 in a

@@ -69,6 +69,7 @@ one paragraph per change.
 - [Naming Metadata](#naming-metadata)
   - [User names (`name=`)](#user-names-name)
 - [Lazy annotations (Python 3.14)](#lazy-annotations-python-314)
+  - [Annotations that are strings](#annotations-that-are-strings)
 - [Struct Support](#struct-support)
   - [`NamedTuple`](#namedtuple)
   - [`@struct` Decorator](#struct-decorator)
@@ -543,14 +544,17 @@ thing on every supported Python:
   (`r: Reg[elem_t]`, `x: chunks_t = ...`) is one of the function's closure cells. From
   3.14 the compiler skips local annotations, so nothing keeps that value once the
   factory returns ([#417](https://github.com/JulianKemmerer/PipelineC/issues/417)).
+  Every Python does the same in a module with `from __future__ import annotations`;
+  `local_annotations_dropped(fn)` is true in both cases.
   - `_capture_annotation_closure(fn, frame)` runs first in `_sim_type_wrap`, so for every
     `@hw_func`, `@MAIN`, `@wires`, `@sim_input`, `@sim_output` and `@pipeline_latency`
     function, while the factory frame is still on the stack. From the decorator's
     caller it walks outward to the frame whose code holds `fn`'s code. It collects the
     names in `fn`'s `AnnAssign` annotations that are not its own locals or closure
     cells, and records those bound in that frame in `_annotation_closures`, a
-    `WeakKeyDictionary` keyed by the function. It records nothing before 3.14, for a
-    def in a class body, or once the defining frame has returned.
+    `WeakKeyDictionary` keyed by the function. It records nothing where Python makes
+    the names closure cells, for a def in a class body, or once the defining frame has
+    returned.
   - `_closure_values(fn)` returns the closure cells merged with the recorded names, in
     sorted (`co_freevars`) order, with `_EMPTY_CELL` for a cell not assigned yet. Every
     closure reader uses it: identities (`_stable_key`), descriptions
@@ -583,6 +587,46 @@ thing on every supported Python:
   evaluated `__annotations__`, as `functools.wraps` did before 3.14. Every pypeline
   wrapper of a hardware function uses it.
 
+### Annotations that are strings
+
+An annotation is a string for one of two reasons, and only the first is supported:
+
+- **`from __future__ import annotations` made it one.** The import turns every annotation
+  of its module into a string, on every Python. The string is evaluated, once, to the type
+  it names.
+- **The user wrote it** (`x: "uint8_t"`). A type is never written as a string: this is a
+  `QuotedTypeError`, a `TypeError` that names the parameter, return, field, local or global
+  and the string. So is a name bound to a string, and `Reg["uint8_t"]`,
+  `Wire["uint8_t"]` and the like (`_check_type_in_brackets`).
+
+`annotations_postponed(code)` tells them apart by the flag the import sets on all code
+compiled in its module. One evaluator, `_evaluated_annotations`, serves the first two
+readers below. It looks a name up in the module's globals and in the functions and class
+bodies that enclose the annotation and are still running (`_enclosing_names`), and a name
+found in neither is a `NameError` that says which annotation needs it.
+
+- `resolve_signature_annotations(fn)` returns a function's parameter and return types and
+  stores them back in `fn.__annotations__`, so every later reader sees types. `_sim_type_wrap`
+  calls it at decoration, while the factory's own variables can still be read;
+  `hw_arg_types`, `hw_return_type`, `interface_func` and the elaborator's test for an
+  interface function call it for a function that may be undecorated. `_struct` calls it for
+  each method, which may then take and return its own struct under the import (without it,
+  Python itself rejects the name before the class exists).
+- `resolve_field_annotations(cls, frame, decorator)` does the same for the
+  [fields of a `@struct`](#struct-decorator) or `@interface`.
+- `_module_annotations` evaluates a module's own declarations, `leds: Output[uint8_t]`, and
+  stores the results. Under the import, one that doesn't evaluate stays a string. Without
+  it, only a string that names a `Wire`, `Input`, `Output`, `Inst` or `Fifo` is an error,
+  since any other belongs to host Python.
+- A local's annotation is evaluated where it is used: by `_TypedAnnAssignRewriter` in native
+  simulation and by `PY_TO_LOGIC._annotation_to_ctype` in elaboration. Both work on the
+  source, where a postponed annotation is ordinary code and only a quoted one gives a
+  string.
+
+An undecorated function has no decoration point. Elaboration evaluates its annotations from
+the source and rejects a quoted type there. Native simulation runs it as plain Python, which
+ignores its annotations.
+
 ---
 
 ## Struct Support
@@ -610,7 +654,9 @@ frame, decorator)` evaluates those against the globals and locals of the decorat
 and puts the types in `cls.__annotations__`, which everything below reads. `@interface`
 calls it too, before it splits its fields. A name that is not visible there raises a
 `NameError` that names the class and the field, so in such a module a factory's struct can
-name that factory's own variables but not those of a function enclosing the factory.
+name that factory's own variables, and those of a function enclosing the factory only while
+that function is still running. A field type written as a string is a
+[`QuotedTypeError`](#annotations-that-are-strings).
 
 **1. Stamps logical type identity and source metadata.** `_pypeline_ctype_name`
 is the backend's C type key, derived from the class name, field types, and captured
@@ -3040,6 +3086,7 @@ shared `Logic.vhdl_module_text` field (also used by the C frontend's `__vhdl__("
 | `hw_func` | Decorator for inner hardware functions; adds sim-mode type casting and register state management |
 | `hw_arg_types(func)` | Returns a hardware function's parameter types, in declaration order, as a tuple — reads through `__wrapped__`/`__annotations__` so it works on `@hw_func`-wrapped or plain functions alike |
 | `hw_return_type(func)` | Returns a hardware function's declared return type — same unwrapping as `hw_arg_types` |
+| `resolve_signature_annotations(fn, frame=, owner=)` | Returns a function's annotations with the strings of `from __future__ import annotations` replaced by the types they name; raises `QuotedTypeError` for a type the user wrote as a string ([Annotations that are strings](#annotations-that-are-strings)) |
 | `is_hw_func(func)` | Returns True if `func` is already `@hw_func`/`@MAIN`-decorated (checks the `_is_hw_func` marker `_sim_type_wrap` sets on its wrapper); used by factories (`make_auto_pipeline`, `make_stream_multi_cycle`, `make_stream_auto_pipeline`, `make_stream_auto_fsm`) to validate a caller-supplied `func` before calling it from their own hardware function body |
 | `parse_func_source(source, filename=)` | Parses a function's `inspect.getsource` text. An indented snippet is wrapped in a temporary suite (`if True:`) that is then removed, and its line numbers are restored to snippet-relative ones; columns stay the file's and every string keeps its text, since no line is re-indented, so any line left of the `def`'s body (a string's, a comment, a continuation line) parses. Shared by the elaborator (`PY_TO_LOGIC._elaborate_live_func`, `_parsed_func_def`, generated factory discovery), native simulation's `Reg` rewrite (`_build_reg_sim_func`), `_raw_vhdl_keeps_state`, `_capture_annotation_closure` and `interface_func`, which keeps the original source so `ast.get_source_segment` selects each node's text |
 | `sim_call(func, *args)` | Call a pypeline function in simulation mode with scoped operators active |

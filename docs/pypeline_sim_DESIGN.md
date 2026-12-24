@@ -846,10 +846,10 @@ the factory call site (elaboration/import time) instead of inside a later `sim_c
 This was deliberately chosen over having the factories silently call `hw_func(func)`
 themselves when `func` isn't yet decorated. It matches the convention
 (`make_negate`/`make_clz` factory examples above) of writing `@hw_func` on every inner
-hardware function definition. And on Python 3.14+, decoration records the factory
-variables `func` uses only in local annotations (see the "Closure Variable Caveat" below)
-only while `func`'s own factory is still running; a late `hw_func(func)` inside
-`make_auto_pipeline`, after that factory returned, could not.
+hardware function definition. And on Python 3.14+, or under `from __future__ import
+annotations`, decoration records the factory variables `func` uses only in local annotations
+(see the "Closure Variable Caveat" below) only while `func`'s own factory is still running; a
+late `hw_func(func)` inside `make_auto_pipeline`, after that factory returned, could not.
 
 **Combined effect:** with all four rules active, simulation accurately models hardware at
 every typed arithmetic operation, every typed scalar variable assignment, AND the canonical
@@ -1106,11 +1106,13 @@ unwrapped function.
 ### Closure Variable Caveat
 
 A name a function uses only in its parameter or return annotations (`def f(a: value_t)`)
-is never a closure cell, and on Python 3.14+ neither is one it uses only in local
-annotations (`a: value_t`). The local-annotation names come from `_closure_values`, which
+is never a closure cell, and on Python 3.14+, or under `from __future__ import annotations`,
+neither is one it uses only in local annotations (`a: value_t`). The local-annotation names
+come from `_closure_values`, which
 adds what `_capture_annotation_closure` recorded at decoration
 ([Lazy annotations](pypeline_DESIGN.md#lazy-annotations-python-314)). The signature's
-annotations are already-evaluated objects in `orig_fn.__annotations__`: before `exec`,
+annotations are already-evaluated objects in `orig_fn.__annotations__`
+([also under the future import](pypeline_DESIGN.md#annotations-that-are-strings)): before `exec`,
 each parameter's and the return's annotation is replaced by a generated name
 (`__ann_arg_<param>__`, `__ann_return__`) bound to that object in `new_globals`. That works
 for every annotation form (`x: some_fb_t[n]`), not just bare names.
