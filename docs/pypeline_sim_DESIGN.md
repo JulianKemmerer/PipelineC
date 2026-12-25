@@ -525,12 +525,12 @@ elaborates and simulates identically for exactly this reason: both backends reso
 loop iteration produced the narrower value.
 
 Like the elaborator side, **this free reassignment-across-widths behavior is specific to
-scalar int/uint locals**. A whole-value write to a `char_t` or `uint8_t` array local,
-parameter, register or feedback variable (at any nesting depth: Rule 2 finds the name in
-`_compound_declared` and gates on `_is_char_like_array`) goes through `_sim_cast_deep`.
-Each element takes the element type, and a string is zero-padded to the declared length,
-so a later element store finds every slot. Whole-value writes to structs and other arrays
-are not cast. The separate Rule 3/3b/4 lens machinery below (`_sim_lens_set` +
+scalar int/uint locals**. A whole-value write to an array local, parameter, register or
+feedback variable (at any nesting depth: Rule 2 finds the name in `_compound_declared`
+and gates on `_array_elem_ctype`) goes through `_sim_cast_deep`. Each element takes the
+element type, and a `char_t` or `uint8_t` string is zero-padded to the declared length,
+so a later element store finds every slot. Whole-value writes to structs are not cast.
+The separate Rule 3/3b/4 lens machinery below (`_sim_lens_set` +
 `_sim_cast_deep`) casts only the specific *leaf* ctype it can statically resolve. Neither
 path resizes a whole compound value to a differently-shaped declared type: a list of
 another length keeps its length
@@ -747,8 +747,8 @@ copy[0][1] = v      →    copy = _sim_local_store(copy, [(False, 0), (False, 1)
 s.value += 1        →    s = _sim_local_store(s, [(True, "value")], 1, "iadd")
 ```
 
-`_sim_local_store` walks the path. A struct, or a list whose first leaf is a `SimVal`, a
-struct or an `@enum` member, is copied along the path, so the value it was bound from keeps its
+`_sim_local_store` walks the path. A struct, or a list whose first leaf is a `SimVal` or a
+struct, is copied along the path, so the value it was bound from keeps its
 contents. The value written is cast to the field's type, or to the type read from the element it
 replaces (`_sim_ctype_of`), with `_sim_cast_deep` as a typed local's store is: a string fills a
 `char_t` or `uint8_t` row, and a string written to a scalar raises `TypeError`. A slice of a
@@ -897,13 +897,13 @@ such rows. These call sites use the same deep cast:
    annotated initializers, whole assignments (Rule 2) and partial writes
    such as `.field = "literal"` or `[i] = "literal"` (Rule 4).
 2. **Call-argument casting** (`_sim_cast_call_arg` for positional args, `_run_body`'s kwarg
-   loop) — gated by `_is_char_like_array(pt)` (true for an array, at any nesting depth,
-   whose ultimate element is `char`/`uint8_t`) rather than `isinstance(v, str)`, so both a
-   bare string *and* a nested list-of-strings (2D grid) are handled uniformly. This covers
+   loop) — gated by `_array_elem_ctype(pt)` (not `None` for any array) rather than
+   `isinstance(v, str)`, so a list of numbers, a bare string *and* a nested list-of-strings
+   (2D grid) are handled uniformly. This covers
    a string literal passed directly as a call argument (e.g. `echo_name("Current:")`) and
    `sim_call(fn, s="hello")`.
 3. **Return-value casting** (`_run_body`) — every returned value is cast, not just
-   scalar-int returns: a `_is_char_like_array(ret_t)` return type routes the result through
+   scalar-int returns: an array return type routes the result through
    `_sim_cast_deep` too, which is what makes `sim_call(some_char_returning_fn)` produce a
    `CharArray` (comparable to `str`) rather than a plain list.
 4. **`_typed_new`** (struct construction) — the array-of-scalar field-casting branch now

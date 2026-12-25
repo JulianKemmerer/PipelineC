@@ -920,7 +920,6 @@ def make_mem_map_stream(mem_map, register_request=False, custom_input_modes=None
             processing = pending
         elif accepted:
             request = incoming
-        # The annotation keeps native struct field stores working (#438).
         device_inputs: inputs_t = mem_map_inputs
         if register_request:
             for name in status_names:

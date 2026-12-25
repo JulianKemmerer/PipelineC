@@ -20,16 +20,15 @@ import pypeline
 from pypeline import sim_call
 
 DESIGN = """
-from enum import IntEnum, auto
+from typing import NamedTuple
 
 from pypeline import *
 
 RESULT = []
 
-@enum
-class mode_t(IntEnum):
-    IDLE = auto()
-    BUSY = auto()
+@struct
+class rec_t(NamedTuple):
+    value: uint8_t
 
 @hw_func
 def store(a: uint8_t) -> uint8_t:
@@ -45,15 +44,13 @@ def _run(source, binding, statement):
     with tempfile.TemporaryDirectory(prefix="untyped_compound_store_") as tmpdir:
         path = os.path.join(tmpdir, "design.py")
         with open(path, "w") as f:
-            f.write(
-                DESIGN.format(source=source, binding=binding, statement=statement)
-            )
+            f.write(DESIGN.format(source=source, binding=binding, statement=statement))
         spec = importlib.util.spec_from_file_location("untyped_store_design", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         try:
             sim_call(module.store, 1)
-        except (TypeError, ValueError) as e:
+        except (AttributeError, TypeError, ValueError) as e:
             return type(e), str(e)
         x, src = module.RESULT[0]
         return _plain(x), _plain(src)
@@ -67,7 +64,7 @@ def _plain(value):
     return int(value) if isinstance(value, int) else value
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _both(ctype, init, statement):
     source = f"src: {ctype} = {init}"
     return (
@@ -123,11 +120,12 @@ def test_array_slice_stores_raise():
         assert "slice store" in untyped[1], (statement, untyped)
 
 
-def test_enum_array_is_copied():
-    untyped = _run(
-        "src = [mode_t.IDLE, mode_t.IDLE]", "x = src", "x[0] = mode_t.BUSY"
-    )
-    assert untyped == ([2, 1], [1, 1]), untyped
+def test_misspelled_field_raises_like_typed():
+    for statement in ("x.valeu = 1", 'x["valeu"] = 1', "x.valeu += 1"):
+        untyped, typed = _both("rec_t", "rec_t(value=a)", statement)
+        assert untyped[0] is AttributeError, (statement, untyped)
+        if statement == "x.valeu = 1":
+            assert untyped == typed, (statement, untyped, typed)
 
 
 def test_element_without_a_ctype():

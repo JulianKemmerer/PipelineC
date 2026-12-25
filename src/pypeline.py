@@ -10306,19 +10306,6 @@ def _sim_cast_deep(value, ctype):
     return _sim_array_value([_sim_cast_deep(v, elem_ctype) for v in value], elem_ctype)
 
 
-def _is_char_like_array(ctype):
-    """True if ctype is an array (at any nesting depth) whose ultimate scalar element
-    is char or uint8_t. Gates deep casting at call boundaries and previously
-    declared whole-array assignments so other array types pass through."""
-    elem = _array_elem_ctype(ctype)
-    while elem is not None and _array_elem_ctype(elem) is not None:
-        elem = _array_elem_ctype(elem)
-    return elem is not None and getattr(elem, "_ctype_name", None) in (
-        "char",
-        "uint8_t",
-    )
-
-
 def strlen(arr) -> int:
     """Simulation-mode strlen(): returns the declared array length (element count) of
     arr, matching the hardware elaborator's constant-fold semantics -- NOT a runtime scan
@@ -10669,11 +10656,7 @@ def _sim_is_hw_compound(value):
         return hasattr(value, "_fields")
     while isinstance(value, list) and value:
         value = value[0]
-        if (
-            isinstance(value, SimVal)
-            or hasattr(value, "_fields")
-            or hasattr(value, "_pypeline_ctype_name")
-        ):
+        if isinstance(value, SimVal) or hasattr(value, "_fields"):
             return True
     return False
 
@@ -10717,7 +10700,7 @@ def _sim_local_store(base, path, value, op=None):
         )
     is_field = isinstance(key, str) and hasattr(base, "_fields")
     old = None
-    if rest or op is not None or (compound and not is_field):
+    if rest or op is not None or compound:
         old = getattr(base, key) if is_field or is_attr else base[key]
     if rest:
         value = _sim_local_store(old, rest, value, op)
@@ -12795,7 +12778,7 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
             if ctype is None:
                 if target.id in self._compound_declared:
                     ctype = self._compound_declared[target.id]
-                    if _is_char_like_array(ctype):
+                    if _array_elem_ctype(ctype) is not None:
                         self.modified = True
                         node.value = self._make_deep_cast(node.value, ctype, node)
                     return node
@@ -14040,15 +14023,15 @@ def _sim_cast(val, ctype):
 def _sim_cast_call_arg(pt, v):
     """Cast a hw_func call argument to its declared parameter ctype pt, for
     simulation. Scalar int/SimVal args get bit-accurate truncation (existing
-    behavior); a char/uint8_t-array-shaped param (at any nesting depth) is routed
-    through _sim_cast_deep, which accepts either a bare Python str or a (possibly
-    nested) list, mirroring the elaboration-side string-literal-argument handling
+    behavior); an array param (at any nesting depth) is routed through
+    _sim_cast_deep, which accepts a (possibly nested) list, or a bare Python str
+    for char/uint8_t arrays, mirroring the elaboration-side string-literal-argument handling
     in PY_TO_LOGIC._elab_call."""
     if pt is None:
         return v
     if (type(v) is int or type(v) is SimVal) and _is_scalar_pypeline_int(pt):
         return _sim_cast(v, pt)
-    if _is_char_like_array(pt):
+    if _array_elem_ctype(pt) is not None:
         return _sim_cast_deep(v, pt)
     if isinstance(v, str) and _is_scalar_pypeline_int(pt):
         raise TypeError(_str_to_scalar_message(v, pt))
@@ -14716,7 +14699,7 @@ def _sim_type_wrap(fn):
                 and _is_scalar_pypeline_int(pt)
             ):
                 new_kwargs[k] = _sim_cast(v, pt)
-            elif pt is not None and _is_char_like_array(pt):
+            elif pt is not None and _array_elem_ctype(pt) is not None:
                 new_kwargs[k] = _sim_cast_deep(v, pt)
             elif isinstance(v, str) and _is_scalar_pypeline_int(pt):
                 raise TypeError(_str_to_scalar_message(v, pt))
@@ -14764,7 +14747,7 @@ def _sim_type_wrap(fn):
             and _is_scalar_pypeline_int(ret_t)
         ):
             result = _sim_cast(result, ret_t)
-        elif ret_t is not None and _is_char_like_array(ret_t):
+        elif ret_t is not None and _array_elem_ctype(ret_t) is not None:
             result = _sim_cast_deep(result, ret_t)
         elif isinstance(result, str) and _is_scalar_pypeline_int(ret_t):
             raise TypeError(_str_to_scalar_message(result, ret_t))
