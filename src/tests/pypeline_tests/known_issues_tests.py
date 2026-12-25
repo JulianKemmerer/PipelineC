@@ -957,12 +957,54 @@ def get_tests() -> list:
             requires=["ghdl"],
         )
     )
+    # A field of a hardware function's result, `make_pair(x).y`, fails to
+    # elaborate wherever make_pair is defined; native simulation runs it. Issue
+    # #71; inst/later_callee_test.py's other forms (native_vs_vhdl_sim) check
+    # #463's fix.
+    tests.append(
+        Test(
+            name="later_callee_field_known_issue",
+            category="known_issues",
+            cmd=[
+                PYPELINEC,
+                INST_DIR / "later_callee_test.py",
+                "--comb",
+                "--no_synth",
+                "-D",
+                "FORM=field",
+            ],
+            needs_out_dir=True,
+            expect_fail=True,
+        )
+    )
+    # Native simulation of a function with a typed local stops with a
+    # NameError when the function calls one defined after it: the rewritten
+    # function runs with a copy of its module's globals, taken before the
+    # later function is defined. Elaboration builds the same design
+    # (elab:later_callee_typed_local).
+    tests.append(
+        Test(
+            name="later_callee_typed_local_native_known_issue",
+            category="known_issues",
+            cmd=[
+                PYPELINEC,
+                INST_DIR / "later_callee_test.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+                "-D",
+                "FORM=typed_local",
+            ],
+            needs_out_dir=True,
+            expect_fail=True,
+        )
+    )
     # Elaboration-only failures; native simulation runs each design. One
     # registration per form, since the first failure stops the build. Issues
-    # #463 (callee defined later), #464 (constructor at a runtime index) and
-    # #465 (method called through its class).
+    # #464 (constructor at a runtime index) and #465 (method called through
+    # its class).
     for name, design, forms in (
-        ("later_callee", "later_callee", ("return", "operand", "field", "no_args")),
         ("ctor_var_index_write", "ctor_var_index_write", (None,)),
         ("class_qualified_method", "class_qualified_method", ("read", "write")),
     ):

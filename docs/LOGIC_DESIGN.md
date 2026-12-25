@@ -175,6 +175,7 @@ parser_state.pypeline_global_insts      # global instance/FIFO wire -> PY_TO_LOG
 parser_state.clk_cross_var_info         # var name -> LOGIC.ClkCrossVarInfo
 parser_state.pypeline_wire_decls        # global wire key -> PY_TO_LOGIC.WireDecl
 parser_state.file_to_module_prefix      # design .py file -> module prefix of its names (None: top)
+parser_state.pypeline_unelaborated_defs # hw name -> top-level def PARSE_FILE Step 7 has yet to elaborate
 parser_state.pypeline_file_imports      # {(importing .py, imported .py)}, for the design diagram
 parser_state.pypeline_clock_names       # clock (mhz, name) -> its Python name
 parser_state.pypeline_clock_syn_mhz     # clock (mhz, name) -> its syn_mhz

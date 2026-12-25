@@ -443,6 +443,39 @@ def get_tests() -> list:
                 needs_out_dir=True,
             )
         )
+    # A call to a hardware function defined later in its file or module
+    # (#463's fix). One registration per form, since the first elaboration
+    # error stops the build; typed_local is in elab_tests.py, and field and
+    # typed_local's native simulation are known issues.
+    for form in (
+        "return",
+        "operand",
+        "argument",
+        "statement",
+        "local",
+        "keyword",
+        "no_args",
+        "struct_local",
+        "module",
+        "module_attr",
+    ):
+        tests.append(
+            Test(
+                name=f"later_callee_{form}_comb",
+                category="native_vs_vhdl_sim",
+                cmd=[
+                    PYPELINE_SIM_DEBUG,
+                    INST_DIR / "later_callee_test.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+            )
+        )
     # An index or field of a wire reached through a module imported under a
     # VHDL reserved word (`import ... as bus`): the module is found by its
     # Python name (#431's fix). One registration per form.

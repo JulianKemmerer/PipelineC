@@ -247,7 +247,9 @@ Design file (.py)
 - Parses the source again with `ast.parse`
 - Collects top-level `def` statements that have type annotations (`_is_hardware_func`)
 - Two-pass: first registers stubs in `FuncLogicLookupTable` (so recursive calls resolve),
-  then elaborates each function body
+  then elaborates each function body in source order; a call to a function whose turn
+  has not come yet elaborates that function first
+  ([Elaboration ordering](#elaboration-ordering--sub-files-first))
 
 ---
 
@@ -3473,8 +3475,20 @@ This guarantees that all sub-file functions are fully elaborated before the top 
 elaboration begins. If the top file calls a sub-file function
 (`rv = pypeline_tests.accumulator(data_in)`), the callee is already complete in
 `FuncLogicLookupTable` — no stub lookup race. The stubs registered in step 6 still
-exist as forward references for recursive calls within a single file; they are never
-hit cross-file as long as this ordering is maintained.
+exist as forward references for recursive calls.
+
+Within the list, Step 7 elaborates each file's defs in source order, so a call can reach
+a callee whose turn has not come: one defined later in its file, or in a module that
+imports the caller's module back (two modules importing each other list the one imported
+second first). Step 7 first records every def it elaborates in
+`ParserState.pypeline_unelaborated_defs` (hw name -> def, file, module globals, module
+prefix, whether it is a `@MAIN`), and `_elaborate_top_level_def` elaborates one def from
+there, which it leaves. `_elab_call` calls it when a bare-name or module-qualified call
+finds its callee there, before using the table entry, which is still the step 6 stub;
+Step 7 then skips that def. The def leaves `pypeline_unelaborated_defs` before its body
+is elaborated, so a recursive call finds the stub, as when the callee came first. On
+demand or in its turn, a def is elaborated the same way: with its own file, module
+globals and prefix, and a `@MAIN`'s clock context.
 
 This same guarantee now holds at any import depth: `_process_imports` recurses into a
 sub-module's own imports **before** appending that sub-module to `files_to_elaborate`,
@@ -3582,9 +3596,10 @@ raises naming both functions.
 This happens at three sites in `PARSE_FILE`:
 
 - **Stub registration** (step 6): `FuncLogicLookupTable[hw_name] = stub`
-- **Elaboration** (step 7): `FuncElaborator` is constructed with `module_prefix`; its
-  `__init__` computes `self.func_name = hw_name` so that `logic.func_name` and all
-  submodule reference strings use the mangled name automatically.
+- **Elaboration** (step 7, `_elaborate_top_level_def`): `FuncElaborator` is constructed
+  with `module_prefix`; its `__init__` computes `self.func_name = hw_name` so that
+  `logic.func_name` and all submodule reference strings use the mangled name
+  automatically.
 - **`main_mhz` registration**: uses `hw_name` so the synthesiser sees `file_a_main` as
   the MAIN entry point, not `main`.
 
@@ -3594,7 +3609,9 @@ file's functions before any is elaborated, so the table holds both the top file'
 `_elab_call`, a bare `step(x)` accepts a table entry only when that entry's
 `pypeline_entity_callables` callable is the object the calling module binds `step` to.
 It tries the bare key, then the sub-file's prefixed key, then `_elaborate_live_func` on
-the live binding (which finds an imported function's own key). Before this check, a
+the live binding (which finds an imported function's own key). An accepted entry whose
+def Step 7 has not reached yet is elaborated first
+([Elaboration ordering](#elaboration-ordering--sub-files-first)). Before this check, a
 sub-file's `step` resolved to the top file's `step`, still an empty stub because
 sub-files elaborate first, and trimming crashed with `KeyError: None`
 (`cross_file_helper_name_test.py`). A `@MAIN` named after its own module (`counter.py`
@@ -3621,8 +3638,9 @@ The AST for such a call has `expr.func` as `ast.Attribute` rather than `ast.Name
 1. Verifies the base (`'pypeline_tests'`) is a `types.ModuleType` in `module_globals`.
 2. Fetches the callable via `getattr(base_obj, attr_name)`.
 3. Computes `callee_name = f"{actual_module}_{attr_name}"` (e.g. `'pypeline_tests_accumulator'`).
-4. Looks up `callee_name` in `FuncLogicLookupTable` — because sub-files are elaborated
-   first, this is always a fully-elaborated Logic(), never a stub.
+4. Looks up `callee_name` in `FuncLogicLookupTable` — a fully-elaborated Logic(), never a
+   stub: sub-files are elaborated first, and a def Step 7 has not reached yet (in a
+   module importing the caller's back) is elaborated first by `_elaborate_top_level_def`.
 5. If not found (factory closure not yet elaborated): falls through to
    `_elaborate_live_func(callee_name, live_func)`.
 

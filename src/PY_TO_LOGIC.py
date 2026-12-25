@@ -5795,7 +5795,10 @@ class FuncElaborator:
             aliases = getattr(self.parser_state, "module_alias_to_actual", {})
             actual = aliases.get(base_name, base_name)
             callee_name = HW_FUNC_NAME(actual, attr_name)
-            # Check if already pre-elaborated (top-level def from sub-file)
+            # Check if already pre-elaborated (top-level def from sub-file),
+            # or elaborate it now if Step 7 has yet to reach it
+            if callee_name in self.parser_state.pypeline_unelaborated_defs:
+                _elaborate_top_level_def(self.parser_state, callee_name)
             callee_def = self.parser_state.FuncLogicLookupTable.get(callee_name)
             if callee_def is None or (
                 callee_def.ast_meta is None and self.context_analysis.fields(live_func)
@@ -5831,6 +5834,8 @@ class FuncElaborator:
                 if entry is not None and (
                     bound is None or entity is None or entity is bound
                 ):
+                    if key in self.parser_state.pypeline_unelaborated_defs:
+                        return _elaborate_top_level_def(self.parser_state, key)
                     return entry
                 return None
 
@@ -9112,6 +9117,53 @@ def _elaborate_main(parser_state, fn, name, owner, context_values):
     return logic
 
 
+def _elaborate_top_level_def(parser_state, hw_name):
+    """PARSE_FILE Step 7 for one top-level def of a discovered file: elaborate
+    it from parser_state.pypeline_unelaborated_defs, which it leaves, and
+    replace its Step 6 stub in FuncLogicLookupTable. Step 7 calls it in source
+    order; FuncElaborator._elab_call calls it first for a callee defined later
+    than its caller, whose table entry is still the stub with no ports.
+
+    The def leaves pypeline_unelaborated_defs before its body is elaborated,
+    so a recursive call finds the stub instead of elaborating the def again."""
+    node, file_path, fglobals, mod_prefix, is_main = (
+        parser_state.pypeline_unelaborated_defs.pop(hw_name)
+    )
+    live_func = fglobals.get(node.name)
+    parser_state.pypeline_context_fields_used.update(
+        parser_state.pypeline_context_analysis.fields(live_func)
+    )
+    print(f"  elaborating func: {hw_name}")
+    body_context = (
+        _context_values(
+            parser_state,
+            live_func._pypeline_main.clock,
+            main_name=hw_name,
+        )
+        if is_main
+        else None
+    )
+    elab = FuncElaborator(
+        node,
+        parser_state,
+        file_path,
+        fglobals,
+        module_prefix=mod_prefix,
+        context_values=body_context,
+    )
+    logic = elab.elaborate()
+    parser_state.FuncLogicLookupTable[hw_name] = logic
+    if getattr(live_func, "_is_func_wires_pragma", False):
+        parser_state.func_marked_wires.add(hw_name)
+    if is_main:
+        _set_main_clock(
+            parser_state,
+            hw_name,
+            _clock_identity(live_func._pypeline_main.clock),
+        )
+    return logic
+
+
 def _elaborate_registered_mains(parser_state, elaborated_ids, files_to_elaborate):
     """PARSE_FILE Step 7.2: elaborate, in registration order, each registered
     @MAIN that Step 7 did not elaborate as a top-level def of a discovered
@@ -11521,42 +11573,24 @@ def _PARSE_FILE_ONCE(py_file, resolved_part=None):
         raise ElaborationError(str(exc)) from None
 
     # ── Step 7: elaborate all functions ──
+    # In source order, except that a call elaborates a callee defined later
+    # first (_elaborate_top_level_def), which this loop then skips.
     for node, file_path, fglobals, mod_prefix in all_func_defs:
         hw_name = HW_FUNC_NAME(mod_prefix, node.name)
         live_func = fglobals.get(node.name)
-        fields = analysis.fields(live_func)
-        if fields and id(live_func) not in main_func_ids:
+        if analysis.fields(live_func) and id(live_func) not in main_func_ids:
             print(f"  deferring context-dependent func: {hw_name}")
             continue
-        parser_state.pypeline_context_fields_used.update(fields)
-        print(f"  elaborating func: {hw_name}")
-        body_context = (
-            _context_values(
-                parser_state,
-                live_func._pypeline_main.clock,
-                main_name=hw_name,
-            )
-            if id(live_func) in main_func_ids
-            else None
-        )
-        elab = FuncElaborator(
+        parser_state.pypeline_unelaborated_defs[hw_name] = (
             node,
-            parser_state,
             file_path,
             fglobals,
-            module_prefix=mod_prefix,
-            context_values=body_context,
+            mod_prefix,
+            id(live_func) in main_func_ids,
         )
-        logic = elab.elaborate()
-        parser_state.FuncLogicLookupTable[hw_name] = logic
-        if getattr(fglobals.get(node.name), "_is_func_wires_pragma", False):
-            parser_state.func_marked_wires.add(hw_name)
-        if id(fglobals.get(node.name)) in main_func_ids:
-            _set_main_clock(
-                parser_state,
-                hw_name,
-                _clock_identity(fglobals[node.name]._pypeline_main.clock),
-            )
+    for hw_name in list(parser_state.pypeline_unelaborated_defs):
+        if hw_name in parser_state.pypeline_unelaborated_defs:
+            _elaborate_top_level_def(parser_state, hw_name)
 
     # ── Step 7.2: every other registered @MAIN, under its MAIN name ──
     # Running the design registered it, so native sim runs it: one made by a
