@@ -5796,9 +5796,13 @@ class FuncElaborator:
             actual = aliases.get(base_name, base_name)
             callee_name = HW_FUNC_NAME(actual, attr_name)
             # Check if already pre-elaborated (top-level def from sub-file),
-            # or elaborate it now if Step 7 has yet to reach it
-            if callee_name in self.parser_state.pypeline_unelaborated_defs:
-                _elaborate_top_level_def(self.parser_state, callee_name)
+            # or elaborate it now if Step 7 has yet to reach it. A
+            # context-dependent callee is specialized for this caller's
+            # context below instead, as _bound_entry does for a bare name.
+            if not self.context_analysis.fields(live_func):
+                _check_not_recursive(self.parser_state, callee_name, expr)
+                if _queued_top_level_def(self.parser_state, callee_name, live_func):
+                    _elaborate_top_level_def(self.parser_state, callee_name)
             callee_def = self.parser_state.FuncLogicLookupTable.get(callee_name)
             if callee_def is None or (
                 callee_def.ast_meta is None and self.context_analysis.fields(live_func)
@@ -5834,6 +5838,7 @@ class FuncElaborator:
                 if entry is not None and (
                     bound is None or entity is None or entity is bound
                 ):
+                    _check_not_recursive(self.parser_state, key, expr)
                     if key in self.parser_state.pypeline_unelaborated_defs:
                         return _elaborate_top_level_def(self.parser_state, key)
                     return entry
@@ -7205,6 +7210,13 @@ class FuncElaborator:
         # so it stays None on any not-yet-elaborated stub.
         if existing is not None and existing.ast_meta is not None:
             return existing  # dedup: already elaborated, reuse it
+        # A top-level def Step 7 has yet to reach (called through an alias, a
+        # list, a wrapper, ...): elaborate it as Step 7 does, with its own
+        # module's globals and prefix, so Step 7 does not elaborate it again.
+        if not forced_key and not context_fields and method_owner is None:
+            _check_not_recursive(self.parser_state, key, func_def)
+            if _queued_top_level_def(self.parser_state, key, func, func_for_source):
+                return _elaborate_top_level_def(self.parser_state, key)
 
         # Include the defining module's globals so that names imported at the top of
         # the closure's source file (e.g. vga_pos_t imported in vga/timing.py) are
@@ -7326,7 +7338,8 @@ class FuncElaborator:
         # scoped to this function so nested callees inherit them.
         import pypeline as _pypeline
 
-        saved = _pypeline._push_scoped_registrations(func)
+        scope = [func, _pypeline._push_scoped_registrations(func)]
+        _active_scopes.append(scope)
         try:
             elab = FuncElaborator(
                 func_def,
@@ -7347,7 +7360,8 @@ class FuncElaborator:
             elab.logic.func_name = key
             logic = elab.elaborate()
         finally:
-            _pypeline._pop_scoped_registrations(saved)
+            _active_scopes.pop()
+            _pypeline._pop_scoped_registrations(scope[1])
         logic.func_name = key
         logic.pipeline_io_registers = getattr(func, "pipeline_io_registers", None)
         if getattr(func, "_is_func_wires_pragma", False):
@@ -9117,15 +9131,44 @@ def _elaborate_main(parser_state, fn, name, owner, context_values):
     return logic
 
 
+# Operator registrations scoped to a function (register_operator(...,
+# scope=f)) that _elaborate_live_func has pushed, innermost last: [f, what
+# pypeline._push_scoped_registrations(f) returned].
+_active_scopes = []
+
+
+def _queued_top_level_def(parser_state, hw_name, *funcs):
+    """Whether hw_name is a top-level def Step 7 has yet to elaborate whose
+    module binds its name to one of funcs (the callable a call reached)."""
+    entry = parser_state.pypeline_unelaborated_defs.get(hw_name)
+    return entry is not None and entry[2].get(entry[0].name) in funcs
+
+
+def _check_not_recursive(parser_state, hw_name, node):
+    """Raise if hw_name is a top-level def being elaborated, which a call in
+    its own body (or in a callee's) reaches again."""
+    stack = parser_state.pypeline_elaborating_defs
+    if hw_name in stack:
+        cycle = " -> ".join(stack[stack.index(hw_name) :] + [hw_name])
+        raise ElaborationError(
+            f"recursive call to '{hw_name}' ({cycle}): a hardware function "
+            "cannot call itself, directly or through other functions",
+            node,
+        )
+
+
 def _elaborate_top_level_def(parser_state, hw_name):
     """PARSE_FILE Step 7 for one top-level def of a discovered file: elaborate
     it from parser_state.pypeline_unelaborated_defs, which it leaves, and
     replace its Step 6 stub in FuncLogicLookupTable. Step 7 calls it in source
-    order; FuncElaborator._elab_call calls it first for a callee defined later
-    than its caller, whose table entry is still the stub with no ports.
+    order; FuncElaborator calls it first for a callee defined later than its
+    caller, whose table entry is still the stub with no ports.
 
-    The def leaves pypeline_unelaborated_defs before its body is elaborated,
-    so a recursive call finds the stub instead of elaborating the def again."""
+    The def leaves pypeline_unelaborated_defs before its body is elaborated
+    and is on pypeline_elaborating_defs while it is, so a recursive call
+    raises (_check_not_recursive) instead of elaborating it again. The
+    caller's scoped operator registrations are suspended meanwhile, so the
+    def gets the operators it gets in its own turn."""
     node, file_path, fglobals, mod_prefix, is_main = (
         parser_state.pypeline_unelaborated_defs.pop(hw_name)
     )
@@ -9143,15 +9186,26 @@ def _elaborate_top_level_def(parser_state, hw_name):
         if is_main
         else None
     )
-    elab = FuncElaborator(
-        node,
-        parser_state,
-        file_path,
-        fglobals,
-        module_prefix=mod_prefix,
-        context_values=body_context,
-    )
-    logic = elab.elaborate()
+    suspended = _active_scopes[:]
+    for _, saved in reversed(suspended):
+        _pypeline_mod._pop_scoped_registrations(saved)
+    _active_scopes.clear()
+    parser_state.pypeline_elaborating_defs.append(hw_name)
+    try:
+        elab = FuncElaborator(
+            node,
+            parser_state,
+            file_path,
+            fglobals,
+            module_prefix=mod_prefix,
+            context_values=body_context,
+        )
+        logic = elab.elaborate()
+    finally:
+        parser_state.pypeline_elaborating_defs.pop()
+        _active_scopes[:] = suspended
+        for scope in suspended:
+            scope[1] = _pypeline_mod._push_scoped_registrations(scope[0])
     parser_state.FuncLogicLookupTable[hw_name] = logic
     if getattr(live_func, "_is_func_wires_pragma", False):
         parser_state.func_marked_wires.add(hw_name)

@@ -3592,6 +3592,7 @@ Added:
 - `invert_enum_struct_array_comparison_known_issue` (`known_issues`; issue #444)
 - `keyword_call_error_test` (`elab_introspect`)
 - `keyword_call_test_comb` (`native_vs_vhdl_sim`)
+- `later_callee_elab_test` (`elab_introspect`; #463)
 - `later_callee_field_known_issue` (`known_issues`; #71, the `make_pair(x).y` form of #463's reproducer, which fails wherever the callee is defined)
 - `later_callee_typed_local` (`elab`; #463)
 - `later_callee_typed_local_native_known_issue` (`known_issues`)

@@ -3563,6 +3563,9 @@ class ParserState:
         # -> (def, file, module globals, module prefix, is a @MAIN); a call
         # elaborates its callee from here first (PY_TO_LOGIC._elaborate_top_level_def)
         self.pypeline_unelaborated_defs = {}
+        # Hw names of the defs _elaborate_top_level_def is elaborating, outermost
+        # first; a call to one of them is recursion (_check_not_recursive)
+        self.pypeline_elaborating_defs = []
         # Pypeline import edges (importing file, imported file), absolute .py
         # paths, both files queued for elaboration or not (DIAGRAM's file tree)
         self.pypeline_file_imports = set()

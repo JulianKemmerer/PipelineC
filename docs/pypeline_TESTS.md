@@ -2076,6 +2076,7 @@ VHDL generator and one simulation model. Coverage:
 |---|---|---|
 | `later_callee_<form>_comb` | `native_vs_vhdl_sim` | A call to a hardware function defined later in its file elaborates, and both simulators check its result, for each form of `inst/later_callee_test.py`: a return, an operand, a nested argument, a statement (the callee drives a wire), an untyped local, a keyword argument, a callee without arguments, and a callee returning a struct; `module` calls by bare name inside an imported module, and `module_attr` through a module that imports the caller's module back ([#463](https://github.com/JulianKemmerer/PipelineC/issues/463)) |
 | `later_callee_typed_local` | `elab` | The same for a typed local holding the call, whose native simulation is a known issue (`known_issues:later_callee_typed_local_native_known_issue`) |
+| `later_callee_elab_test` | `elab_introspect` | A def elaborated first for a call is elaborated as in its own turn: through an alias or a list, with its own module's globals and prefix and only once; by a module-qualified call to a context-dependent `@MAIN`, specialized for the caller's clock; without the caller's scoped operator registrations. Direct or mutual recursion is an `ElaborationError` naming the cycle |
 
 ## Interface function coverage
 

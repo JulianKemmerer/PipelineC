@@ -197,6 +197,17 @@ def get_tests() -> list:
             cmd=[INST_DIR / "cross_file_helper_name_test.py"],
         )
     )
+    # A def elaborated first for a call to it (#463) is elaborated as in its
+    # own turn: reached through an alias or a list, under a caller's scoped
+    # operators, or by a module-qualified call to a context-dependent MAIN;
+    # recursion is an error naming the cycle.
+    tests.append(
+        Test(
+            name="later_callee_elab_test",
+            category="elab_introspect",
+            cmd=[INST_DIR / "later_callee_elab_test.py"],
+        )
+    )
     # In-process PARSE_FILE regression test for _elaborate_live_func's
     # struct-registration fallback -- checks
     # parser_state.struct_to_field_type_dict directly for a struct defined
