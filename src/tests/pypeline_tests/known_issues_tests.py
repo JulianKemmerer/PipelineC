@@ -959,12 +959,10 @@ def get_tests() -> list:
     )
     # Elaboration-only failures; native simulation runs each design. One
     # registration per form, since the first failure stops the build. Issues
-    # #463 (callee defined later), #464 (constructor at a runtime index) and
-    # #465 (method called through its class).
+    # #463 (callee defined later) and #464 (constructor at a runtime index).
     for name, design, forms in (
         ("later_callee", "later_callee", ("return", "operand", "field", "no_args")),
         ("ctor_var_index_write", "ctor_var_index_write", (None,)),
-        ("class_qualified_method", "class_qualified_method", ("read", "write")),
     ):
         for form in forms:
             tests.append(
