@@ -14,6 +14,10 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   function name, grep all of `docs/` and `README.md`, tables included. Rewrite only what
   the change makes false or incomplete: a command that still works keeps its one
   spelling.
+- **Contributor docs include the GitHub templates:** a change to what an issue or pull
+  request should say updates [`CONTRIBUTING.md`](../CONTRIBUTING.md), this file and both
+  templates in `.github/` (`ISSUE_TEMPLATE/issue.md`, `PULL_REQUEST_TEMPLATE.md`)
+  together. `rg` skips that hidden directory unless you pass `--hidden`.
 - **Audience separation:** the user guides (`README.md`, `docs/README.md`,
   `docs/pypeline_guide.md`) are for people who use `pypelinec`, not for compiler
   contributors, and cover workflows, CLI usage and behavior in plain terms.
@@ -96,7 +100,7 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   who uses PypelineC: always ask, though nobody has to answer.
 - **Put their answer first, in their own words.** Never write it for them or fill it in
   from what you know about them (git config, files, memory). If they decline, leave it
-  out; if you can't ask, say in your report what they should add.
+  and its heading out; if you can't ask, say in your report what they should add.
 - **Ask once,** not for every draft, and not when the human is the maintainer.
 
 ## Issues
@@ -110,10 +114,11 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   new issue, unless it builds wrong hardware. One that crashes instead of giving a clear
   error belongs on [#362](issues_inventory.md#issue-362).
 - **When you find a bug to address later,** including a form your own change leaves
-  broken, draft a GitHub issue: a title, the human's [introduction](#introductions), what
-  happens with a minimal reproducing snippet, the observed effect and any workaround. It
-  names files by repo path only, never a scratch or other machine-local path. File the
-  general case, with its intended behavior
+  broken, draft a GitHub issue under the headings of the
+  [issue template](../.github/ISSUE_TEMPLATE/issue.md): a title, the human's
+  [introduction](#introductions), what happens with a minimal reproducing snippet, the
+  observed effect and any workaround. It names files by repo path only, never a scratch or
+  other machine-local path. File the general case, with its intended behavior
   ([general case](../AGENTS.md#bugs-find-the-general-case)). If an issue and
   reproducer already cover the same bug, extend them. Otherwise register a reproducer
   ([Known-issue reproducers](../src/tests/pypeline_tests/AGENTS.md#known-issue-reproducers))
@@ -153,8 +158,9 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   and extend the issue ([Issues](#issues)): the remaining forms keep the inventory entry
   and a reproducer, since a design-doc note that a form is "not covered" tracks nothing.
 - **The description is the human's [introduction](#introductions), then your report**
-  ([Before you report](../AGENTS.md#before-you-report)), one command per line with its
-  result, naming by test the failures you also see on unmodified master.
+  ([Before you report](../AGENTS.md#before-you-report)), under the headings of the
+  [pull request template](../.github/PULL_REQUEST_TEMPLATE.md): one command per line with
+  its result, naming by test the failures you also see on unmodified master.
 
 ## Handing work over
 
