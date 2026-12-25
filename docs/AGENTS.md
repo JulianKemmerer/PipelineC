@@ -162,6 +162,27 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   [pull request template](../.github/PULL_REQUEST_TEMPLATE.md): one command per line with
   its result, naming by test the failures you also see on unmodified master.
 
+## Reviewing a pull request
+
+- **Review it merged into current master,** in a copy outside the repo. Run the tests of
+  its fix on unmodified master too, where they must fail. A reachable test it lists as not
+  run is a point for the author, but run it yourself before you give a verdict.
+- **Look for untested cases in the first round**
+  ([general case](../AGENTS.md#bugs-find-the-general-case)): for each condition the new
+  code branches on, build a design that takes the other branch, using the forms in
+  [Language features](../src/AGENTS.md#language-features), and compare native simulation
+  with GHDL. Run what fails on unmodified master too: a form that passes there is a
+  regression, and one that fails there is either part of the issue (so not yet
+  `Fixes #N`) or a separate bug ([Issues](#issues)).
+- **Treat a later round as a full review:** read the whole diff again and try new forms.
+  Don't only check off the last round's points: one given with an example may be fixed
+  for that example alone.
+- **Give every point at once,** what blocks the merge first and small cleanups apart. Each
+  blocking point has a minimal design, what it does and should do, and the cause. Try a
+  fix before you suggest it.
+- **If it has no [introduction](#introductions),** end with a friendly request for one,
+  never as a condition for merging.
+
 ## Handing work over
 
 **Finished work for review** (a tree, copy or patch) is reported like a pull request

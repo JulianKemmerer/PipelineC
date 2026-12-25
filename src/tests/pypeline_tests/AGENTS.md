@@ -122,7 +122,8 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   comment saying why. `ruff format` re-indents docstrings, and the test would then pass
   with the bug present.
 - **Assert only intended behavior:** the next contributor reads every value a test
-  asserts as intended. A test that a fast path skips work checks what the path leaves
+  asserts as intended. Don't test as working a form the guide says is not supported,
+  even if it happens to run. A test that a fast path skips work checks what the path leaves
   untouched (an unchanged field is the same object), not a value the hardware never
   holds (a `uint8_t` field holding 300), which a harmless later fix would break. Work an
   expected number out from the raw tool report or the design, never from what the code
