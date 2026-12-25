@@ -945,7 +945,7 @@ python3 src/pypeline_sim.py DESIGN.py --run 1000 --mode strict
 |---|---|
 | `strict` (default) | Typed values with masking/sign behavior at every operation and assignment |
 | `loose` | Typed `SimVal` values and bit indexing, without arithmetic-width masking |
-| `raw` | Plain Python integers for maximum speed; no casting and no reliable bit indexing on arithmetic results. |
+| `raw` | Plain Python integers for maximum speed; no casting and no reliable bit indexing on arithmetic results. A string passed to or returned from a hardware function stays a Python string ([#476](issues_inventory.md#issue-476)) |
 
 `--run` takes a cycle count, or `all` to run until `sim_finish()` (with a safety cap).
 Native simulation completes the final pass of every `@MAIN` on the finishing cycle.

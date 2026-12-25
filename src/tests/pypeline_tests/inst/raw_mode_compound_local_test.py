@@ -38,6 +38,7 @@ pypeline.SIM_RAW_INTS = True
 from pypeline import (  # noqa: E402
     INTRF_ASSIGN,
     NamedTuple,
+    char_t,
     hw_func,
     sim_call,
     struct,
@@ -125,6 +126,21 @@ def dynamic_field_store(x: uint8_t) -> pair_t:
 
 
 @hw_func
+def string_array_store(x: uint8_t) -> char_t[4]:
+    s: char_t[4] = "ab"
+    s[1] = x
+    return s
+
+
+@hw_func
+def string_assigned_later(x: uint8_t) -> uint8_t:
+    s: uint8_t[4]
+    s = "ab"
+    s[1] = x
+    return s[0] + s[1] + s[3]
+
+
+@hw_func
 def scalar_no_cast(x: uint8_t) -> uint8_t:
     y: uint8_t = x
     return y
@@ -187,7 +203,7 @@ def test_method_receiver_write_happens_once():
             x: uint8_t
             y: uint8_t
 
-            def move(self, dx: uint8_t, /):  # self is positional-only here
+            def move(self, dx: uint8_t):
                 self.x += dx
 
             def swap_fields(self):
@@ -204,15 +220,20 @@ def test_method_receiver_write_happens_once():
         r = sim_call(spied_write, 3)
     finally:
         pypeline._sim_lens_set = real
-    # [] is the call site storing the returned receiver back into `p`.
-    assert [w for w in writes if w] == [["x"], ["x"], ["y"]], writes
-    assert writes.count([]) == 0, writes
+    # A second wrap of an already lowered write would add a [] path.
+    assert writes == [["x"], ["x"], ["y"]], writes
     assert (int(r.x), int(r.y)) == (2, 4), r
 
 
 def test_dynamic_field_store_is_not_truncated():
     r = sim_call(dynamic_field_store, 300)
     assert (r.lo, r.hi) == (300, 300), r
+
+
+def test_string_value_becomes_the_arrays_elements():
+    r = sim_call(string_array_store, 65)
+    assert [int(c) for c in r] == [97, 65, 0, 0], r
+    assert sim_call(string_assigned_later, 1) == 98
 
 
 def test_scalar_local_is_not_cast():

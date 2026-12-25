@@ -994,6 +994,17 @@ def get_tests() -> list:
                 expect_fail=True,
             )
         )
+    # Issue #476. Raw-mode native sim (SIM_RAW_INTS) hands a hardware function's
+    # string argument or result on as a Python string, so comparing an element
+    # is silently false; strict, loose and the hardware convert it.
+    tests.append(
+        Test(
+            name="raw_mode_string_arg_known_issue",
+            category="known_issues",
+            cmd=[INST_DIR / "raw_mode_string_arg_test.py"],
+            expect_fail=True,
+        )
+    )
     return tests
 
 

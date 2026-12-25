@@ -3059,19 +3059,24 @@ When `SIM_RAW_INTS=True`, three decoration-time changes are made:
 1. **Raw `_sim_type_wrap` wrapper** — no arg-casting loop, no result cast; pushes the
    instance frame like the strict wrapper, then calls the model, `sim_body_fn` or `fn`
    directly. Eliminates per-call `isinstance` + `_is_scalar_pypeline_int` + `_sim_cast` for
-   every typed parameter.
+   every typed parameter. A string argument or result isn't turned into its array's
+   elements either, which is a bug ([#476](issues_inventory.md#issue-476)).
 
 2. **No width casts** — `_TypedAnnAssignRewriter` still runs, so that a declaration without
    a value is zero-initialized and struct and array field and element writes become
-   whole-value updates, but it injects no `_sim_cast(expr, T)` around assignments.
+   whole-value updates, but it injects no `_sim_cast(expr, T)` around assignments. A `char`
+   or `uint8_t` array still goes through `_sim_cast_deep`, which turns a string into its
+   elements and leaves their values as they are.
 
 3. **`SimVal` arithmetic returns plain `int`** — all arithmetic dunder methods return a plain
    Python `int` immediately. After the first arithmetic on a struct-field `SimVal`, all
    subsequent values are plain `int` and bypass `SimVal` dispatch entirely.
 
 `raw` mode limitation: bit-indexing on the *result of arithmetic* (`(a + b)[0]`) fails since
-the result is plain `int`. Bit-indexing on struct fields still works because `_RawField(int)`
-subclass has `__getitem__`. A bit store into a local (`x[7:0] = y`) works through
+the result is plain `int`. Bit-indexing a struct field works on the value its constructor
+gave it, since the `_RawField(int)` subclass has `__getitem__`; a field written since
+(`o.lo = x`) holds what was written, a plain `int` included.
+A bit store into a local (`x[7:0] = y`) works through
 `_TypedAnnAssignRewriter`'s Rule 7, as does a bit store into a scalar wire.
 
 ---

@@ -12410,9 +12410,11 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
         """Return a _sim_cast_deep(value_node, __sim_ann_L_C_N__) Call node.
 
         Use the declared type for a whole value or the leaf type for a
-        Rule-4 partial write before it goes through _sim_lens_set.
+        Rule-4 partial write before it goes through _sim_lens_set. Without
+        casts (raw mode) only a char or uint8_t array still needs it: a string
+        value becomes its elements there, uncast.
         """
-        if not self._casts:
+        if not self._casts and not _is_char_like_array(ctype):
             return value_node
         key = f"__sim_ann_{ref_node.lineno}_{ref_node.col_offset}_{next(self._ann_serial)}__deep__"
         self._ann_ctypes_out[key] = ctype

@@ -121,6 +121,7 @@ example to place the entry.
 | [#379](#issue-379) | Python | Native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module | Yes, in process |
 | [#438](#issue-438) | Python | A store through a struct or array local bound without an annotation changes the original array, or crashes, in native simulation | Yes, native and GHDL |
 | [#444](#issue-444) | Python | `~` on a comparison of an `@enum` member, two structs or two arrays is Python's integer NOT in native simulation (-1 or -2, true in an `if`) | Yes, native and GHDL |
+| [#476](#issue-476) | Python | `--mode raw` native simulation passes a string to or from a hardware function unconverted, so comparing one of its characters is silently false | Yes, native and GHDL |
 | [#356](#issue-356) | Both | String literals containing `_` produce invalid VHDL | Yes, GHDL |
 | [#357](#issue-357) | Both | A `char` register with an integer initial value: invalid VHDL in C, rejected in Python | Yes, GHDL |
 | [#371](#issue-371) | Both | `@pipeline_latency`/`FUNC_LATENCY` on a wire-only body produces invalid VHDL | Yes, GHDL |
@@ -892,6 +893,30 @@ example to place the entry.
 - **Workaround:** annotate the local (`same: uint1_t = p == q`), put the enum member
   on the right (`state == state_t.IDLE`), or compare with `!=` instead of inverting.
 
+### Issue #476
+
+**[`--mode raw` native simulation passes a string argument to a `char_t` array parameter unconverted](https://github.com/JulianKemmerer/PipelineC/issues/476)**
+
+- **Front ends:** Python, native simulation only, and only `--mode raw`.
+- **Intended behavior:** the string becomes the array's elements, padded with zeros, as in
+  strict and loose modes and in hardware.
+- **What happens** (on `c5f5eadf`): a string passed to a `char_t[N]` or `uint8_t[N]`
+  parameter, by position, by keyword or to a struct method, stays a Python string in the
+  callee, and so does one a function returns (`return "ab"`) in its caller. `s[0]` is
+  then `'a'`, so `s[0] == 97` is silently false. Reading an element past the string's
+  end raises `IndexError`, and storing into the parameter raises `ValueError` or
+  `TypeError`.
+- **Where to look:** the raw branch of `_sim_type_wrap` (`src/pypeline.py`) converts no
+  arguments or results; the other branch converts strings through `_sim_cast_call_arg`
+  and `_sim_cast_deep`. Choosing the parameters and result that need it once, at
+  decoration (`_is_char_like_array`), and converting only `str` values would keep raw
+  mode's other calls as fast as they are.
+- **Reproduce:** `run_all.py --category known_issues -t raw_mode_string_arg_known_issue -j 1`
+  (XFAIL while the bug is present). `inst/raw_mode_string_arg_test.py` has one test per
+  form.
+- **Workaround:** assign the string to a declared local first (`s: char_t[4] = "ab"`, or
+  `s: char_t[4] = f(x)` for a result), or use `--mode loose`.
+
 ## Invalid HDL, crashes and misleading errors
 
 ### Issue #356
@@ -1370,6 +1395,7 @@ example to place the entry.
   | `@struct` on a class that does not subclass `NamedTuple` | `AttributeError: type object … has no attribute '_fields'` | `struct` (`src/pypeline.py:1305`) |
   | A string literal inside a struct constructor or a list of rows, in an annotated initializer, a whole assignment or a `return`: `rec = record_t(name="AB")` for a `char_t[4]` field, `grid: char_t[2][4] = ["AB", "CD"]` or `grid = ["AB", "CD"]`. The same constructor passed as a call argument elaborates, as does a row store `grid[1] = "CD"`. Native simulation runs every form | `NotImplementedError: Unsupported constant value: 'AB'` | `_elab_compound_init`, which `_elab_ann_assign`, `_elab_assign` and `_elab_return` call, sends the leaf expression to `_elab_expr` without its target type, so it reaches the untyped constant branch of `_elab_expr` instead of the typed `_elab_str_literal` path |
   | A bit store into a struct field or an array element, `s.f[3:0] = v` or `a[1][0] = v` | `ValueError: substring not found` | `FuncElaborator._try_elab_bit_slice_assign` handles a bare-name base only, so the store reaches `_emit_var_ref_assign`, which takes the bit index for an array index (newer than the baseline). Native simulation fails too: `_sim_lens_set` raises a `TypeError` naming the form for a single bit; for a slice, `_TypedAnnAssignRewriter` Rule 4 puts the slice node in its lens path, the rewritten body does not compile, and the function runs unrewritten |
+  | Positional-only parameters, `def add(a: uint8_t, b: uint8_t, /)`, which native simulation runs | `ElaborationError: Unknown name 'a' in func 'add'`; for a struct method, `struct method 'move' must take 'self' first` | `FuncElaborator._setup_inputs` and the method check read `func_def.args.args` only, which leaves out `args.posonlyargs` |
   | A function annotated `-> None` with no `return`, which native simulation runs | `ElaborationError: Function '…' has return type 'None' but its return value was never wired to a driver … a 'return' statement's expression failed to elaborate`, though there is no `return` | the undriven-return check at the end of `FuncElaborator`'s body elaboration (`self._return_type is not None`) takes the `None` annotation for a return type (newer than the baseline) |
 
   Supporting a hardware bit index is a feature request of its own, [Discussion #323][d323].
