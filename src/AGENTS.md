@@ -74,9 +74,8 @@ the same forms and give the same errors.
   `_prescan_written_globals` when global wires can be read or driven.
 - **A native rewriter sees only the AST:** a form decided by an operand's type (an
   instance's result has no declared type) is resolved at run time by a helper the
-  rewritten code calls. Raw mode (`SIM_RAW_INTS`) skips `_TypedAnnAssignRewriter`
-  ([#415](../docs/issues_inventory.md#issue-415)): a form lowered there fails in raw mode,
-  so add it to the issue's reproducer.
+  rewritten code calls. Raw mode (`SIM_RAW_INTS`) runs `_TypedAnnAssignRewriter` without
+  its casts: a lowering added there must also work on uncast values.
 - **Know the ways in.** MAINs come from `@MAIN` on a def, factories, `Inst[f]` and global
   FIFOs (whose late MAINs and crossing functions are made after clock assignment). Bodies
   are elaborated by `PARSE_FILE`, as callees, and by `ELABORATE_LIVE_ROOTS` (native

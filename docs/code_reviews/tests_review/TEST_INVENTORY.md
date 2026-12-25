@@ -3613,7 +3613,7 @@ Added:
 - `postponed_struct_fields` (`elab`; #462)
 - `quartus_timing_unit_test` (`unit`) — one clock-group command per line, raw and normalized nodes, worst same-clock setup checks, separate crossings and malformed rows with arc order explicitly unavailable
 - `quoted_type_error_test` (`elab_introspect`; #461)
-- `raw_mode_compound_local_known_issue` (`known_issues`)
+- `raw_mode_compound_local_test` (`native_sim`; #415)
 - `reversed_bit_slice_known_issue` (`known_issues`)
 - `riscv_board_arty` (`synth_vivado`)
 - `riscv_board_arty_sim` (`native_sim`)
@@ -3668,6 +3668,7 @@ Added:
 - `stateful_operator_known_issue` (`known_issues`)
 - `stateful_unselected_operand_known_issue` (`known_issues`; #460)
 - `stateless_caller_sim_state_loose_test` (`native_sim`)
+- `stateless_caller_sim_state_raw_test` (`native_sim`)
 - `stateless_caller_sim_state_test_comb` (`native_vs_vhdl_sim`)
 - `struct_method_error_test` (`elab_introspect`)
 - `struct_method_test` (`native_sim`)
@@ -3748,7 +3749,7 @@ Gained cases:
 - `name_index_test`: elaborated wrapper IO registers and forward latency from a source path with spaces
 - `openxc7_unit_test`: `PATH` vs `OSS_CAD_SUITE` resolution precedence and `PYPELINEC_YOSYS_GHDL_PLUGIN` fallback to `-m ghdl`; `GHDL_PREFIX` for OSS CAD Suite's and Debian's GHDL library layouts, endpoint cells and pins, cross-domain reports, final publication and cache provenance
 - `ram_test`: named RAM role mappings, repeated-kind arrays, interleaved physical port ordering, model keyword binding and hardware (signal, loop parameter and predefined VHDL) and metadata name conflicts; init contents kept out of the name descriptions of all four RAM factories; forced block RAM/ROM VHDL styles and latency validation
-- `raw_mode_compound_local_known_issue`: unpacking onto struct fields and the port form of `INTRF_ASSIGN` (#415)
+- `raw_mode_compound_local_test`: unpacking onto struct fields and the port form of `INTRF_ASSIGN` (#415); a method receiver written once per store, a positional-only `self` included; a runtime-named field store and a typed scalar left uncast
 - `reset_sim_timeline_test`: the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset
 - `reset_sweep_path_test`: one case
 - `riscv_configurations_test`: write-back and `other`-only execute registers: cycle counts, round trips and stage limits, PC register and bypass notation, and execute input notation and limits

@@ -153,7 +153,6 @@ example to place the entry.
 | [#366](#issue-366) | Python | AUTO_FSM deeply opened schedules may fail to elaborate | No, needs a long AUTO_FSM search |
 | [#175](#issue-175) | C | IO registers on functions that touch global wires break the build (Python fixed) | No |
 | [#388](#issue-388) | C | Any C float `+` or `*` stops the build at `GET_RAW_HDL_WIRES_DECL_TEXT` | Yes |
-| [#415](#issue-415) | Python | `--mode raw` native simulation crashes on struct and array locals | Yes |
 | [#398](#issue-398) | Python | No formal equivalence check of generated HDL against the source or another build (feature request) | No, from the issue |
 | [#168](#issue-168) | Both | Enum literals shared by two enum types can produce invalid VHDL | No |
 | [#365](#issue-365) | Both | `--coarse --sweep` may crash on narrow leaves | Not reproduced |
@@ -1534,23 +1533,6 @@ example to place the entry.
 - **Reproduce:** the minimal `float_add.c` in the issue, built with `src/pipelinec float_add.c --comb --no_synth --out_dir out`. It has no reproducer in `known_issues_tests.py`.
 - **Workaround:** none known.
 
-### Issue #415
-
-**[`--mode raw` native simulation crashes on struct and array locals][i415]**
-
-- **Front ends:** Python, native simulation only, and only `--mode raw`.
-- **What happens:** raw mode (`SIM_RAW_INTS`) skips `_TypedAnnAssignRewriter`, which zero-initializes a declaration without a value and turns a field or element write into an update of the whole value. Without it:
-  - `o: pair_t`, `arr: uint8_t[4]` or `unset: uint8_t` binds no name, so the first `o.lo = x`, `arr[1] = x`, `return o` or read of `unset` raises `UnboundLocalError`. A scalar declared again, in a later iteration of a loop, keeps its earlier value;
-  - `o: pair_t = pair_t(lo=1, hi=2)` then `o.lo = x` raises `AttributeError: can't set attribute`, because a `NamedTuple` field can't be assigned. A string-subscript store such as
-    `o['lo'] = x` raises `TypeError` for the same immutable record.
-
-  - the rewriter also lowers unpacking onto fields (`o.lo, o.hi = x, y`) and the port form of `INTRF_ASSIGN(o.out_if, in_if)`. Raw mode leaves them to Python: the unpacking raises `AttributeError`, and `INTRF_ASSIGN` raises its `RuntimeError` for a call it was never lowered for.
-
-  Strict and loose modes run all seven. Library code uses the first form, so raw mode can't run a design that calls `make_stream_fifo` (`stream_fifo` declares `o: stream_fifo_t`).
-- **Where to look:** `_build_reg_sim_func` in `src/pypeline.py` (`if not SIM_RAW_INTS:` around `_TypedAnnAssignRewriter`) and [Raw Mode Detail](pypeline_sim_DESIGN.md#raw-mode-detail). Keeping the rewriter's zero-initialization and whole-value field and element writes in raw mode, and skipping only its casts, is the likely fix.
-- **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t raw_mode_compound_local_known_issue -j 1` (XFAIL while the bug is present). `inst/raw_mode_compound_local_test.py` has one test per form. Once it passes, also add `"raw"` to the `stateless_caller_sim_state` modes in `native_sim_tests.py`.
-- **Workaround:** `--mode loose`, which keeps the rewriter and skips only the width masking.
-
 ## Missing features that block designs
 
 ### Issue #398
@@ -1797,7 +1779,6 @@ example to place the entry.
 [i410]: https://github.com/JulianKemmerer/PipelineC/issues/410
 [i411]: https://github.com/JulianKemmerer/PipelineC/issues/411
 [i414]: https://github.com/JulianKemmerer/PipelineC/issues/414
-[i415]: https://github.com/JulianKemmerer/PipelineC/issues/415
 [i416]: https://github.com/JulianKemmerer/PipelineC/issues/416
 [i425]: https://github.com/JulianKemmerer/PipelineC/issues/425
 [i436]: https://github.com/JulianKemmerer/PipelineC/issues/436
