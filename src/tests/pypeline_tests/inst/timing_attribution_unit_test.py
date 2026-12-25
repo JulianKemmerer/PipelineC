@@ -1455,7 +1455,7 @@ def test_graph_uses_concrete_auto_pipeline_boundaries():
         ]
 
 
-def _state_mux_parser(connected_saved_value=True):
+def _state_mux_parser(connected_saved_value=True, downstream_state_mux=False):
     marker = LOGIC.SUBMODULE_MARKER
     root = _logic("top")
     root.inputs = ["sel", "sample"]
@@ -1476,6 +1476,13 @@ def _state_mux_parser(connected_saved_value=True):
     }
     if connected_saved_value:
         root.wire_driven_by["mux" + marker + "iffalse"] = "saved"
+    if downstream_state_mux:
+        root.inputs.append("state_select")
+        root.submodule_instances["state_update"] = "MUX_uint8_t"
+        root.wire_driven_by["saved"] = "state_update" + marker + "out"
+        root.wire_driven_by["state_update" + marker + "cond"] = "state_select"
+        root.wire_driven_by["state_update" + marker + "iftrue"] = "mux" + marker + "out"
+        root.wire_driven_by["state_update" + marker + "iffalse"] = "saved"
 
     producer = _logic("producer")
     producer.inputs = ["in"]
@@ -1486,15 +1493,19 @@ def _state_mux_parser(connected_saved_value=True):
     sink = _logic("sink")
     sink.inputs = ["enable"]
     sink.outputs = ["out"]
+    lookup = {
+        "main": root,
+        "main" + marker + "producer": producer,
+        "main" + marker + "mux": mux,
+        "main" + marker + "sink": sink,
+    }
+    if downstream_state_mux:
+        state_update = _logic("MUX_uint8_t")
+        state_update.inputs = ["cond", "iftrue", "iffalse"]
+        state_update.outputs = ["out"]
+        lookup["main" + marker + "state_update"] = state_update
     return (
-        SimpleNamespace(
-            LogicInstLookupTable={
-                "main": root,
-                "main" + marker + "producer": producer,
-                "main" + marker + "mux": mux,
-                "main" + marker + "sink": sink,
-            }
-        ),
+        SimpleNamespace(LogicInstLookupTable=lookup),
         "main" + marker + "producer",
         "main" + marker + "mux",
         "main" + marker + "sink",
@@ -1522,6 +1533,7 @@ def test_live_result_mux_requires_separately_traced_state_driver():
         candidates = SWEEP.TIMING_GRAPH_BYPASS_CANDIDATES(interval, parser_state)
     assert len(candidates) == 1, candidates
     assert candidates[0]["status"] == "possible_live_result_bypass"
+    assert candidates[0]["entered_by"] == "live value"
     assert candidates[0]["selector"]["port"] == "cond"
     assert candidates[0]["live_result"]["port"] == "iftrue"
     assert candidates[0]["state_derived_value"]["port"] == "iffalse"
@@ -1536,6 +1548,96 @@ def test_live_result_mux_requires_separately_traced_state_driver():
     assert not SWEEP.TIMING_GRAPH_BYPASS_CANDIDATES(
         unresolved_interval, unresolved_state
     )
+
+
+def test_mux_select_path_needs_measured_mux_name_and_preserves_state_alternative():
+    parser_state, producer, mux, sink = _state_mux_parser()
+    marker = LOGIC.SUBMODULE_MARKER
+    root = parser_state.LogicInstLookupTable["main"]
+    root.wire_driven_by[mux[len("main" + marker) :] + marker + "cond"] = (
+        "producer" + marker + "out"
+    )
+    root.wire_driven_by[mux[len("main" + marker) :] + marker + "iftrue"] = "sample"
+    interval = SWEEP.TIMING_GRAPH_INTERVAL("main", producer, sink, parser_state)
+    mux_inputs = {
+        connection["port"]: connection
+        for connection in interval["input_connections"]
+        if connection["instance"] == mux
+    }
+    assert mux_inputs["cond"]["port_on_measured_route"] is True, mux_inputs
+    assert mux_inputs["iftrue"]["driver_reaches_start"] is False, mux_inputs
+    with patch.object(
+        SYN,
+        "TIMING_INSTANCE_SOURCE_LOCATIONS",
+        return_value={"definition": {"path": "mux.py", "line": 9}},
+    ):
+        assert not SWEEP.TIMING_GRAPH_BYPASS_CANDIDATES(
+            interval, parser_state, measured_mux_instances=()
+        )
+        [candidate] = SWEEP.TIMING_GRAPH_BYPASS_CANDIDATES(
+            interval, parser_state, measured_mux_instances={mux}
+        )
+    assert candidate["entered_by"] == "select", candidate
+    assert candidate["state_derived_value"]["port"] == "iffalse", candidate
+    assert candidate["live_result"]["port"] == "iftrue", candidate
+
+
+def test_mux_can_feed_a_register_through_another_mux():
+    parser_state, producer, mux, sink = _state_mux_parser(downstream_state_mux=True)
+    graph = SWEEP.TIMING_DEPENDENCY_GRAPH("main", parser_state)
+    interval = SWEEP.TIMING_GRAPH_INTERVAL(
+        "main", producer, sink, parser_state, graph=graph
+    )
+    with patch.object(
+        SYN,
+        "TIMING_INSTANCE_SOURCE_LOCATIONS",
+        return_value={"definition": {"path": "mux.py", "line": 11}},
+    ):
+        [candidate] = SWEEP.TIMING_GRAPH_BYPASS_CANDIDATES(
+            interval, parser_state, graph=graph
+        )
+    assert candidate["mux_instance"] == mux, candidate
+    assert candidate["state_derived_value"]["update_driver"].endswith(
+        LOGIC.SUBMODULE_MARKER + "state_update"
+    ), candidate
+
+
+def test_measured_mux_bypass_starts_and_ends_at_any_block_with_registers():
+    # The path starts and ends at registers inside these blocks, so opaque HDL such as a
+    # RAM's is no obstacle there. A block it passes through between them still is.
+    for middle in (False, True):
+        parser_state, producer, mux, sink = _state_mux_parser(downstream_state_mux=True)
+        lookup = parser_state.LogicInstLookupTable
+        for block in (producer, sink):
+            lookup[block].state_regs = {"ram_read": "uint8_t"}
+            lookup[block].vhdl_module_text = "entity ram_core is end entity;"
+        graph = SWEEP.TIMING_DEPENDENCY_GRAPH("main", parser_state)
+        assert "opaque_hdl_boundary" in graph["barriers"][producer], graph["barriers"]
+        launch = "main" if middle else producer
+        visits = [
+            {"instance": producer, "function": "producer"},
+            {"instance": mux, "function": "MUX_uint8_t"},
+        ]
+        with patch.object(
+            SYN,
+            "TIMING_INSTANCE_SOURCE_LOCATIONS",
+            return_value={"definition": {"path": "mux.py", "line": 13}},
+        ):
+            candidates = SWEEP._MEASURED_MUX_BYPASSES(
+                "main",
+                graph,
+                launch,
+                sink,
+                {"contributions": {"functions": visits}},
+                parser_state,
+                None,
+            )
+        if middle:
+            assert not candidates, candidates
+        else:
+            [candidate] = candidates
+            assert candidate["launch_boundary"] == producer, candidate
+            assert candidate["mux_instance"] == mux, candidate
 
 
 def test_segment_between_stateful_children_needs_measured_mux_and_its_own_state():
@@ -1649,6 +1751,41 @@ def test_timing_report_publishes_graph_supported_mux_bypass():
     assert advice["bypass_candidates"][0]["state_derived_value"]["state_sources"] == [
         "main" + LOGIC.SUBMODULE_MARKER + "@state:saved"
     ]
+
+
+def test_timing_advice_explains_possible_non_transfer_path():
+    advice = {
+        "root_instance": "main",
+        "bypass_candidates": [
+            {
+                "mux_instance": "main____mux",
+                "entered_by": "select",
+                "selector": {"driver_wire": "arriving"},
+                "live_result": {"driver_wire": "arrived"},
+                "state_derived_value": {"state_sources": ["main____@state:held"]},
+                "source": {
+                    "call_sites": [
+                        {"path": "include/pypeline/riscv/staged_core.py", "line": 430}
+                    ],
+                    # The first MUX of this type in the design, not this one.
+                    "definition": {"path": "include/pypeline/other.py", "line": 12},
+                },
+            }
+        ],
+    }
+    lines = SYN._TIMING_ADVICE_TEXT(advice)
+    assert not any("other.py" in line for line in lines), lines
+    assert (
+        "possible path no transfer takes, at include/pypeline/riscv/staged_core.py:430"
+        in lines
+    )
+    assert "  This picks between the register held and the live value." in lines
+    assert "  The path enters by the select." in lines
+    assert (
+        "  If the design always waits a clock edge here, read the register instead."
+        in lines
+    )
+    assert "  A register stage added elsewhere will not cut this path." in lines
 
 
 def test_timing_report_finds_minimum_graph_cutset_outside_root_plan():

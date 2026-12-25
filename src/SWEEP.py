@@ -2447,10 +2447,43 @@ def TIMING_GRAPH_INTERVAL(
     }
 
 
-def TIMING_GRAPH_BYPASS_CANDIDATES(graph_interval, parser_state, base=None):
-    """Find muxes with a measured live input and a separately driven state input."""
+def TIMING_GRAPH_BYPASS_CANDIDATES(
+    graph_interval,
+    parser_state,
+    base=None,
+    *,
+    graph=None,
+    measured_mux_instances=(),
+):
+    """Find live MUX alternatives to values held in stateful registers."""
     if graph_interval.get("status") != "confirmed_interval":
         return []
+    measured_mux_instances = set(measured_mux_instances)
+    incoming = {}
+    if graph is not None:
+        for source, target in graph.get("edges", ()):
+            incoming.setdefault(target, set()).add(source)
+
+    def state_update_reaches_mux(connection, instance):
+        state_drivers = connection.get("state_drivers", {})
+        if graph is None:
+            return instance in state_drivers.values()
+        for state_node in connection.get("state_sources", ()):
+            driver = state_drivers.get(state_node)
+            if driver is None:
+                continue
+            pending = [driver]
+            visited = set()
+            while pending:
+                node = pending.pop()
+                if node == instance:
+                    return True
+                if node in visited:
+                    continue
+                visited.add(node)
+                pending.extend(incoming.get(node, ()))
+        return False
+
     by_instance = {}
     for connection in graph_interval.get("input_connections", ()):
         by_instance.setdefault(connection["instance"], {})[connection["port"]] = (
@@ -2468,36 +2501,55 @@ def TIMING_GRAPH_BYPASS_CANDIDATES(graph_interval, parser_state, base=None):
         relevant = [connections[port] for port in inputs]
         if any(connection.get("source") is None for connection in relevant):
             continue
+        data_ports = (first_data_port, second_data_port)
         live_inputs = [
             connections[port]
-            for port in (first_data_port, second_data_port)
+            for port in data_ports
             if connections[port].get("driver_reaches_start")
             and connections[port].get("port_on_measured_route")
         ]
         state_inputs = [
             connections[port]
-            for port in (first_data_port, second_data_port)
+            for port in data_ports
             if len(connections[port].get("state_sources", ())) == 1
-            and instance in connections[port]["state_drivers"].values()
             and not connections[port].get("driver_reaches_start")
+            and state_update_reaches_mux(connections[port], instance)
         ]
-        if not live_inputs or not state_inputs:
+        if not state_inputs:
             continue
+        selector = connections[select_port]
+        select_enters_path = (
+            instance in measured_mux_instances
+            and selector.get("driver_reaches_start")
+            and selector.get("port_on_measured_route")
+        )
         source_locations = SYN.TIMING_INSTANCE_SOURCE_LOCATIONS(
             instance, parser_state, base
         )
-        for live_input in live_inputs:
-            for state_input in state_inputs:
+        for state_input in state_inputs:
+            alternatives = [
+                connections[port]
+                for port in data_ports
+                if port != state_input["port"]
+                and not connections[port].get("state_sources")
+            ]
+            entering_inputs = (
+                [(live_input, "live value") for live_input in live_inputs]
+                if not select_enters_path
+                else [(alternative, "select") for alternative in alternatives]
+            )
+            for live_input, entered_by in entering_inputs:
                 if live_input["port"] == state_input["port"]:
                     continue
                 candidates.append(
                     {
                         "status": "possible_live_result_bypass",
+                        "entered_by": entered_by,
                         "mux_instance": instance,
                         "selector": {
                             "port": select_port,
-                            "driver_wire": connections[select_port]["driver_wire"],
-                            "source": connections[select_port]["source"],
+                            "driver_wire": selector["driver_wire"],
+                            "source": selector["source"],
                         },
                         "live_result": {
                             "port": live_input["port"],
@@ -2509,22 +2561,27 @@ def TIMING_GRAPH_BYPASS_CANDIDATES(graph_interval, parser_state, base=None):
                             "driver_wire": state_input["driver_wire"],
                             "source": state_input["source"],
                             "state_sources": state_input["state_sources"],
-                            "update_driver": instance,
+                            "update_driver": state_input["state_drivers"][
+                                state_input["state_sources"][0]
+                            ],
                         },
                         "source": source_locations,
                         "designer_review_required": True,
                         "interpretation": (
-                            "The measured route reaches one MUX data input; the "
-                            "other data input has a separate path from an "
-                            "identified register updated by this MUX. Check "
-                            "request timing, state updates and handshake semantics."
+                            "The measured route enters a MUX by its selector or "
+                            "live data input. The other data input comes from a "
+                            "register updated by this MUX or a downstream MUX. "
+                            "Check request timing, state updates and handshake "
+                            "semantics."
                         ),
                     }
                 )
     return candidates
 
 
-def _MEASURED_MUX_BYPASSES(root, graph, end_owner, evidence, parser_state, base):
+def _MEASURED_MUX_BYPASSES(
+    root, graph, start_owner, end_owner, evidence, parser_state, base
+):
     """Trace only a measured segment between stateful children, never through them."""
     visits = (evidence.get("contributions") or {}).get("functions") or ()
     if not visits:
@@ -2532,20 +2589,23 @@ def _MEASURED_MUX_BYPASSES(root, graph, end_owner, evidence, parser_state, base)
     marker = LOGIC.SUBMODULE_MARKER
     barriers = graph["barriers"]
 
-    def enclosing_boundary(inst):
+    def enclosing_boundary(inst, is_endpoint=False):
         while inst and inst != root:
             if inst in barriers:
-                # A stateful wrapper can launch or capture a segment. Do not
-                # infer an interval involving a clock crossing or opaque HDL.
-                return inst if barriers[inst] == ["state_registers"] else None
+                # A path starts and ends at registers inside its endpoints' blocks, so
+                # nothing passes through those and any kind will do, a RAM or opaque
+                # HDL included. Between them, trace only from a plain stateful wrapper.
+                if is_endpoint or barriers[inst] == ["state_registers"]:
+                    return inst
+                return None
             inst = inst.rpartition(marker)[0]
         return None
 
-    sink = enclosing_boundary(end_owner)
+    sink = enclosing_boundary(end_owner, is_endpoint=True)
     if sink is None:
         return []
     ports = [row for row in graph["input_connections"] if row["instance"] == sink]
-    producer = None
+    producer = enclosing_boundary(start_owner, is_endpoint=True)
     candidates = {}
     for visit in visits:
         instance = visit["instance"]
@@ -2557,17 +2617,20 @@ def _MEASURED_MUX_BYPASSES(root, graph, end_owner, evidence, parser_state, base)
             not producer
             or producer == sink
             or not (visit.get("function") or "").startswith(LOGIC.MUX_LOGIC_NAME)
-            or instance not in graph["state_drivers"].values()
         ):
             continue
         for port in ports:
             interval = TIMING_GRAPH_INTERVAL(
-                root, producer, port["node"], parser_state, graph
+                root, producer, port["node"], parser_state, graph=graph
             )
             if instance not in interval["instances"]:
                 continue
             for candidate in TIMING_GRAPH_BYPASS_CANDIDATES(
-                interval, parser_state, base
+                interval,
+                parser_state,
+                base,
+                graph=graph,
+                measured_mux_instances={instance},
             ):
                 if candidate["mux_instance"] == instance:
                     candidates[(instance, port["node"])] = {
@@ -3589,6 +3652,7 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
             bypasses = _MEASURED_MUX_BYPASSES(
                 root,
                 graph,
+                start_owner,
                 end_owner,
                 inputs,
                 parser_state,
@@ -3609,8 +3673,17 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
         measured_path_graph = graph
         measured_path_graph_interval = graph_interval
         analysis_scope = "measured_interval"
+        measured_mux_instances = {
+            visit["instance"]
+            for visit in (evidence.get("contributions") or {}).get("functions") or ()
+            if (visit.get("function") or "").startswith(LOGIC.MUX_LOGIC_NAME)
+        }
         bypass_candidates = TIMING_GRAPH_BYPASS_CANDIDATES(
-            graph_interval, parser_state, run_context.get("invocation_directory")
+            graph_interval,
+            parser_state,
+            run_context.get("invocation_directory"),
+            graph=graph,
+            measured_mux_instances=measured_mux_instances,
         )
 
         def connected_inputs_for(instance):
@@ -3654,6 +3727,8 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
                     graph_interval,
                     parser_state,
                     run_context.get("invocation_directory"),
+                    graph=graph,
+                    measured_mux_instances=measured_mux_instances,
                 )
             else:
                 advice_by_index[index] = {

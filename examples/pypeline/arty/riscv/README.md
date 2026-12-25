@@ -70,17 +70,19 @@ comparing cores and configurations. `CLK100MHZ` clocks the SoC directly
 at 100 MHz, and a two-register power-on reset holds it in reset for the first
 two cycles. The top builds `software/capacity.c` with traps, 64 KiB of IMEM and
 32 KiB of DMEM. Other values for the program, traps or sizes stop the build with
-an error. Select a multi-cycle core with `-D CORE=fsm` or `-D CORE=staged`.
+an error. `GOAL_MHZ` defaults to 100 and sets the synthesis target; it does not
+change the 100 MHz `CLK100MHZ` input or the generated clock port. To measure the
+highest clock of a configuration, use `-D GOAL_MHZ=1000`, a goal nothing meets: with a
+reachable goal, Vivado's estimate depends on the goal. Select a
+multi-cycle core with `-D CORE=fsm` or `-D CORE=staged`.
 Select its [configuration](../../../../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations)
 with `-D CORE_CONFIG=NAME`. The multi-cycle SoC registers map requests, adding one
 cycle to an MMIO access.
 
-The FSM configuration `MOST_REGISTERS_WB_REG` and the staged configuration
-`MOST_REGISTERS_WB_REG_EXE3` meet the 100 MHz pin-clock constraint after routing
-the capacity design with the Arty board pins.
-The shortest configurations found that meet the pin-clock goal in the standard
-compiler estimates are `WB_REG_MEM_IN_PC_BYPASS` for FSM and
-`WB_REG_EXE_INPUT_MEM_IN_PC_BYPASS` for staged.
+The shortest configuration found that meets the 100 MHz pin clock is
+`REGFILE_BRAM_OTHER_EXE_REG`, for both cores, after routing the capacity design with the
+Arty board pins. Synthesize it at a 1 GHz goal (`-D GOAL_MHZ=1000`) and place and route it
+at 100 MHz: the FSM core synthesized at 100 MHz missed the clock after routing.
 
 RGB LED 0 shows the run state; this top doesn't show the counts and signature on
 VGA. The console uses the same USB-UART pins as the board top. The bench Arty's

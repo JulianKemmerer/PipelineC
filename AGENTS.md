@@ -34,7 +34,9 @@ needs.
 - **Copy a current tree, and say which.** Before you copy a checkout (this repo or a
   downstream design) to work or test in, fetch and compare it with its remote; if it is
   behind, ask which state to use. Note its base commit and any uncommitted work in it: a
-  pass on an old copy says nothing about the current design.
+  pass on an old copy says nothing about the current design. Take your patch against the
+  tree you copied, that uncommitted work included, so it holds only your changes, and
+  check that it applies to the current head.
 - **Python 3.10 through the newest release are supported:** use no syntax or standard
   library newer than 3.10 unguarded.
 - **From Python 3.14, annotations are evaluated only when read:** read closures and
@@ -131,6 +133,11 @@ The test inventory's newest entries are at its bottom, under
   a first attempt failed is a bug to find, not a scope decision.
 - **Price what every run pays:** a step added to a path every run takes, or a skip
   removed from one, is measured first ([Timing a change](src/AGENTS.md#timing-a-change)).
+- **Check that each step did what it was for,** before the next one builds on it. The
+  plan names the number, path or behavior the step must change, and the step isn't done
+  until that changed: passing tests only show that nothing broke. (A register stage meant
+  to cut a path left the same path at the same delay. The tests passed, and the 30 builds
+  that followed compared designs without the cut.)
 - **Verify each thing once.** The plan names each run at the step that first needs it;
   later steps rerun only the tests of what they changed, the final check reruns nothing
   that passed since, and each run shows something no other run shows.
@@ -139,7 +146,7 @@ The test inventory's newest entries are at its bottom, under
   even as deferred work.
 - **Implement agreed designs faithfully:** no heuristic bounds, arbitrary floors or
   limits nobody asked for unless confirmed and tested. If a simplification turns out
-  unsafe, fix it and say so plainly.
+  unsafe, fix it and say so plainly. Rank results only by the measure the human defined.
 
 ## Bugs: find the general case
 
@@ -241,7 +248,8 @@ Then report, in this order (a pull request description too):
    only a vendor tool (Vivado, Quartus, ...) you can't get is one.
 5. **What you observed:** each command with its result, never before its run finishes,
    and whether a pass count is one complete run or reruns of failures. Base
-   recommendations on test results.
+   recommendations on test results. A table that compares choices measures every side
+   under the same settings, and shows a case you didn't measure as not measured.
 6. **Your failures apart from existing ones,** against a baseline from the same commit
    and cache state. Before calling a failure a known issue or a regression, check the
    issue's reproducer (and the baseline when needed): a similar symptom is not enough.

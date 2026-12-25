@@ -1475,6 +1475,9 @@ def example() -> uint32_t:
     return area + point.x
 ```
 
+A method that only reads `self` can also be called through its struct, as in
+`point_t.area(point)`, with a receiver of that struct.
+
 A method that writes `self` writes the updated struct back to its receiver. If it also
 declares a return type, that value remains the call's visible result while the updated
 receiver is written back. Updates take effect in expression evaluation order, so a later
@@ -2031,7 +2034,7 @@ factories. Struct and enum factories return the type itself; they do not need a
 | Stream AUTO_PIPELINE, MCP, AUTO_FSM, and combinational-optimization wrappers | `.in_if_t`, `.out_if_t` and all four directional halves; AUTO_PIPELINE adds `.auto_pipeline`, `.max_in_flight`; automatic MCP adds `.mcp`; AUTO_FSM adds `.fsm` |
 | Stream FIFO and skid buffers, including probed variants | `.stream_if_t`, `.fwd_t`, `.fb_t`; FIFO sizing uses `.depth`, `.capacity_beats`; skid sizing uses `.n_slots`, `.mode`, `.latency`; probed variants add `.tap_name`, `.capacity_beats` |
 | AXIS width converters | Widening: `.narrow_in_if_t`, `.wide_out_if_t`; narrowing: `.wide_in_if_t`, `.narrow_out_if_t`; each interface exposes `.fwd_t` and `.fb_t` |
-| Raw and stream RAM | Element/address/port metadata and timing; raw `.<name>.in_t`/`.<name>.out_t`, stream `.<name>.req_if_t`/`.<name>.resp_if_t` for each port name; `.return_t` is the whole multi-port result |
+| Raw and stream RAM | Element/address/port metadata, timing and `.force_block_ram`; raw `.<name>.in_t`/`.<name>.out_t`, stream `.<name>.req_if_t`/`.<name>.resp_if_t` for each port name; `.return_t` is the whole multi-port result |
 | DSP blocks | Payload, arithmetic, and timing metadata described in the DSP guide; `.out_t` is distinct from `.return_t`; FIR core additionally exposes `.accum_t` |
 | `make_fixed_t`, `make_float_t` | The numeric type, including `.as_const`; fixed-point types also expose `.int_bits`, `.frac_bits`, `.signed` |
 | `register_fixed_ops`, `register_float_ops` | One operations object with `.operand_t`, `.add`, `.subtract`, `.multiply`, plus fixed `.negate` or float `.divide`; each operation has its own `.return_t` |
@@ -4596,9 +4599,9 @@ build on [`make_ram`](#rams-make_ram--make_stream_ram)):
 ## RAMs: `make_ram` / `make_stream_ram`
 
 `make_ram` (from `ram`) builds a RAM or ROM of any element type, with any mix of
-read-write, read-only and write-only ports, a combinational or block-RAM read, and extra
+read-write, read-only and write-only ports, a combinational or registered read, and extra
 input and output registers. `make_stream_ram` (from `stream.stream_ram`) puts the same
-memory behind valid/ready streams.
+memory behind valid/ready streams. Both can ask synthesis to use block RAM explicitly.
 
 ```python
 from pypeline import uint32_t, MAIN
@@ -4624,7 +4627,8 @@ x = o.r.rd_data      # the response to the request made ram.latency clocks earli
 ### Ports
 
 `make_ram(elem_t, size, ports=("rw",), read_latency=1, in_regs=0, out_regs=0, init=None,
-byte_write_enables=False)` returns `ram`, with its complete return type at `ram.return_t`.
+byte_write_enables=False, force_block_ram=False)` returns `ram`, with its complete return type
+at `ram.return_t`.
 `ports` can be a mapping from role names to kinds, or a sequence of kinds. A mapping keeps
 each named role separate, even when two roles have the same kind. A sequence groups repeated
 kinds into arrays; `ports=("r", "r", "w")` takes `r: ram.r.in_t[2]` and `w: ram.w.in_t`,
@@ -4666,9 +4670,13 @@ result fields are `.rs1`, `.rs2`, and `.rd`.
 | Argument | Clocks added | Hardware |
 |---|---|---|
 | `read_latency=0` | 0 | combinational read (distributed / LUT RAM) |
-| `read_latency=1` | 1 | registered read (block RAM) |
+| `read_latency=1` | 1 | registered read; eligible for block RAM |
 | `in_regs=N` | N | input registers before the memory; writes are delayed too |
 | `out_regs=N` | N | output registers after the read, e.g. a block RAM's optional output register |
+
+`force_block_ram=True` requires `read_latency=1` and emits `ram_style="block"` for a
+writable memory or `rom_style="block"` for a read-only memory. By default, synthesis
+chooses.
 
 `ram.latency = in_regs + read_latency + out_regs`. It is the same for every port, and the
 function is declared [`@pipeline_latency(ram.latency)`](#fixed-user-pipelines). What that
@@ -4747,7 +4755,8 @@ def memory(w_req_if: sram.w.req_if_t.fwd_t, w_resp_if: sram.w.resp_if_t.fb_t,
     return sram(w_req_if, w_resp_if, r_req_if, r_resp_if)
 ```
 
-`make_stream_ram` takes the same arguments and has the same memory semantics as `make_ram`.
+`make_stream_ram` takes the same arguments and has the same memory semantics as `make_ram`,
+including `force_block_ram`.
 Each named role gets a request stream argument `<name>_req_if` and a response feedback
 argument `<name>_resp_if`. The returned struct has flat `<name>_resp_if` and `<name>_req_if`
 fields, while each descriptor groups the interface and payload types:
@@ -6272,6 +6281,7 @@ a feature discussion, or a reproducer.
 | Language | **Initializers on `Wire[T]` / `Input[T]` / `Output[T]`** | Not allowed | Assign inside `@MAIN` instead | — |
 | Language | **`INTRF_ASSIGN` with one part of a port, inside a hardware function** | Build error, or an undriven ready | For a port `pair_if` whose interface has a part `a_if`, `INTRF_ASSIGN(o.pair_if.a_if, x_if)` and `INTRF_ASSIGN(o.x_if, pair_if.a_if)` stop the build. When the input port is itself named `a_if`, the first builds and never drives its ready. Write `o.pair_if.a_if = a_if` and `o.a_if = pair_if.a_if`. Parts of a `Wire`, `Inst` or `Fifo` port connect correctly | [#470](issues_inventory.md#issue-470) |
 | Language | **Control flow inside an interface function** | Rejected | `if`/`match`/`for`/`while`/`with` and conditional expressions in an interface-function body raise an `InterfaceFuncError`; route conditional steering through an explicit handshake mux/demux module instead (see [`@interface`](#bidirectional-ports-interface)). Interfaces are also point-to-point: fan-out of a single interface, dangling outputs and input-to-output bypass are rejected — fan out through a module with an [array port](#array-ports-fan-out) instead. Array *input* ports are not supported. Compile-time `for`/`while` unrolling in ordinary `@hw_func`s is unaffected | — |
+| Language | **A struct method that reads `context.clock`, used on two clocks** | Build error, or the wrong clock's values | Called from the `@MAIN`s, or from a top-level hardware function even on one clock, it stops the build. Called from another method or from a function a factory made, it builds, and every clock gets the hardware made for the first one. Read `context.clock` in a free function that takes the struct as an argument | [#475](issues_inventory.md#issue-475) |
 | Source model | **Multiple clock domains** | Supported | `@MAIN`s on several clocks, named clocks from `make_clock`, clock pins, async wires and global FIFOs across clocks; see [Part IV](#part-iv--multiple-clock-domains). Every pair of different clocks is asynchronous. The rows below list what is not built yet | [#342](https://github.com/JulianKemmerer/PipelineC/discussions/342) |
 | Source model | **Related clocks** | Not supported | Clocks from one source with an integer ratio, whose paths between them would be timed. Until then every pair of different clocks is asynchronous, with untimed paths | [#342](https://github.com/JulianKemmerer/PipelineC/discussions/342) |
 | Source model | **Crossings between related clocks** | Not supported | Free-flowing integer-ratio crossings like PipelineC's `volatile` crossings. Use an async wire or a global FIFO | [#342](https://github.com/JulianKemmerer/PipelineC/discussions/342) |

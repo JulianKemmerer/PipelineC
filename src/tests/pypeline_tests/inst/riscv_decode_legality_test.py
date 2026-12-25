@@ -60,6 +60,36 @@ def test_base_decoder_legality():
             check_encoding(word ^ (1 << bit), False)
 
 
+def test_csr_access_legality():
+    # The machine CSRs the guide lists, by the privileged specification's addresses.
+    read_write = {0x300, 0x301, 0x304, 0x305, 0x310, 0x340, 0x341, 0x342, 0x343, 0x344}
+    read_only = {0xF11, 0xF12, 0xF13, 0xF14}
+    csrrs, csrrw, rs1 = 0b010 << 12, 0b001 << 12, 1 << 15
+    for address in range(4096):
+        word = address << 20 | 0x73
+        read = sim_call(decode, instr=word | csrrs).system
+        known = address in read_write | read_only
+        assert (read.csr, read.csr_write, read.csr_illegal) == (1, 0, not known), hex(
+            address
+        )
+    for address in read_write | read_only | {0x7C0, 0xC00}:
+        word = address << 20 | 0x73
+        for write in (csrrw, csrrs | rs1):
+            system = sim_call(decode, instr=word | write).system
+            assert system.csr_write & system.csr
+            assert system.csr_illegal == int(address not in read_write), hex(address)
+
+
+def test_other_system_instructions():
+    for word, name in ((0x30200073, "mret"), (0x10500073, "wfi")):
+        for bit in (None, 7, 15, 21, 31):  # both require the exact word
+            system = sim_call(
+                decode, instr=word ^ (0 if bit is None else 1 << bit)
+            ).system
+            assert getattr(system, name) == int(bit is None), (name, bit)
+            assert not (system.csr or system.csr_illegal), (name, bit)
+
+
 if __name__ == "__main__":
     from _test_main import run_module_tests
 

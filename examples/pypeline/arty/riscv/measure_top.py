@@ -26,6 +26,10 @@ import console.hardware.console_device as console
 import gpio.hardware.gpio_arty_pins as gpio_arty_pins
 import hardware.soc as soc
 
+GOAL_MHZ = param(
+    "GOAL_MHZ", 100.0, help="Synthesis clock goal; the Arty pin clock stays at 100 MHz"
+)
+
 # The capacity program, with traps, at the memory sizes every Arty measurement uses.
 MEASURED = {
     "PROGRAM": "software/capacity.c",
@@ -49,7 +53,7 @@ if mismatches:
 # Power-on reset. The pin clock has no PLL lock to release it.
 rst: Wire[uint1_t] = make_reset()
 # The unnamed 100 MHz clock bound by board.arty.clocks to CLK100MHZ.
-clk = make_clock(100.0, reset=rst)
+clk = make_clock(100.0, syn_mhz=GOAL_MHZ, reset=rst)
 
 
 # The registers start at 0, so reset holds for cycles 0 and 1.

@@ -68,8 +68,9 @@ def record_access(record, mmio):
         not fault or int(trap["cause"], 0) in (5, 7)
     ):
         return "device"
-    if fault:
-        return "no_request"
+    if fault and int(trap["cause"], 0) == 2:
+        return None  # an illegal word with a load's or store's opcode
+    # Any other fault reads the data RAM, and takes a load's cycles.
     return "ram"
 
 
@@ -78,8 +79,8 @@ def check_distances(records, cycles, table, first_fetch, mmio, extra_device_cycl
 
     Mapped devices respond independently of the data memory's output registers.
     extra_device_cycles accounts for a registered map request.
-    With the memory stage's input register, fetch faults and illegal words whose
-    opcode resembles a load or store are not covered by this check.
+    A fetch fault counts as the instruction its aliased word holds, so one on an illegal
+    word with a load's or store's opcode isn't covered by this check.
     """
     assert len(records) == len(cycles), "records without cycles"
     previous = first_fetch - table.imem_addr_from_pc_reg

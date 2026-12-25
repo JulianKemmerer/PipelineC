@@ -54,7 +54,7 @@ from pypeline import (
     make_reset,
 )
 
-from ram import make_ram
+from ram import RamConfig, make_ram, ram_vhdl_text
 
 
 @enum
@@ -263,6 +263,28 @@ def test_attributes():
     assert again is sp_ram and again.return_t is sp_ram.return_t
 
 
+def test_force_block_ram_vhdl_style_and_cache_identity():
+    plain_rom = RamConfig("make_ram", uint8_t, 8, ("r",), 1, 0, 0, [9, 13], False)
+    block_rom = RamConfig("make_ram", uint8_t, 8, ("r",), 1, 0, 0, [9, 13], False, True)
+    block_ram = RamConfig("make_ram", uint8_t, 8, ("rw",), 1, 0, 0, None, False, True)
+    assert plain_rom.key != block_rom.key
+    assert plain_rom.init_desc == block_rom.init_desc
+    rom_text = ram_vhdl_text(block_rom, handshake=False)
+    stream_rom_text = ram_vhdl_text(block_rom, handshake=True)
+    ram_text = ram_vhdl_text(block_ram, handshake=False)
+    assert 'attribute rom_style of ram_mem : signal is "block";' in rom_text
+    assert 'attribute rom_style of ram_mem : signal is "block";' in stream_rom_text
+    assert 'attribute ram_style of ram_mem : signal is "block";' in ram_text
+    assert 'attribute ram_style of ram_mem : signal is "block";' not in rom_text
+    assert 'attribute rom_style of ram_mem : signal is "block";' not in ram_text
+    assert "attribute rom_style" not in ram_vhdl_text(plain_rom, handshake=False)
+
+    forced = make_ram(uint8_t, 8, ports=("r",), read_latency=1, force_block_ram=True)
+    automatic = make_ram(uint8_t, 8, ports=("r",), read_latency=1)
+    assert forced.force_block_ram and not automatic.force_block_ram
+    assert forced is not automatic
+
+
 def test_distinct_contents_distinct_functions():
     a = make_ram(uint8_t, 4, ports=("r",), read_latency=0, init=[1, 2, 3, 4])
     b = make_ram(uint8_t, 4, ports=("r",), read_latency=0, init=[4, 3, 2, 1])
@@ -469,6 +491,7 @@ def test_role_names():
         ("read_after_write_gap", "factory metadata"),
         ("min_response_latency", "factory metadata"),
         ("fifo_depth", "factory metadata"),
+        ("force_block_ram", "factory metadata"),
         ("CLK", "RAM hardware"),
         ("return_output", "RAM hardware"),
         ("ram_mem", "RAM hardware"),
@@ -515,6 +538,9 @@ def test_factory_validation():
         ValueError, make_ram, uint8_t, 4, ports={"foo__bar": "r", "foo_bar": "r"}
     )
     expect_raises(ValueError, make_ram, uint8_t, 4, read_latency=2)
+    expect_raises(
+        ValueError, make_ram, uint8_t, 4, read_latency=0, force_block_ram=True
+    )
     expect_raises(ValueError, make_ram, uint8_t, 4, in_regs=-1)
     expect_raises(ValueError, make_ram, uint8_t, 4, out_regs=True)
     expect_raises(TypeError, make_ram, int, 4)

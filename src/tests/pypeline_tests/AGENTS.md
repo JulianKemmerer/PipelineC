@@ -126,7 +126,9 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   untouched (an unchanged field is the same object), not a value the hardware never
   holds (a `uint8_t` field holding 300), which a harmless later fix would break. Work an
   expected number out from the raw tool report or the design, never from what the code
-  under test printed: a sign error copied into its test passes.
+  under test printed: a sign error copied into its test passes. The same goes for a
+  model the tests compare against (a cycle schedule, a reference function): take it from
+  the specification, since a model adjusted to match the design has the design's bug.
 - **Test each new error:** a case that triggers it and checks that the message names
   what the user wrote. Assert the exception type and the message of the check you added:
   a case that accepts `(TypeError, RuntimeError)` and matches a word of the call passes

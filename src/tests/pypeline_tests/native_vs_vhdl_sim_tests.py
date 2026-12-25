@@ -932,10 +932,14 @@ def get_tests() -> list:
                     long_pole=program == "ld_st",
                 )
             )
-    # Compare the shortest fetch loop and both maximum-register candidates in GHDL.
+    # Compare the shortest loop, execute and memory-input boundaries, plus the
+    # maximum-register candidates in GHDL.
     for core in ("fsm", "staged"):
         for config in (
             TABLES["REGFILE_COMB"],
+            TABLES["REGFILE_COMB_OTHER_EXE_REG"],
+            TABLES["REGFILE_BRAM_OTHER_EXE_REG"],
+            TABLES["MEM_INPUT_REG"],
             TABLES["MOST_REGISTERS"],
             TABLES["MOST_REGISTERS_WB_REG"],
         ):

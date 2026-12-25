@@ -302,6 +302,19 @@ receiver directly. `_prescan_written_globals` also treats a modifying method's
 receiver path as written, so a method update of a `Wire` participates in the
 existing access ownership checks.
 
+`_elab_call` handles a class-qualified call of a method that keeps its receiver
+(`point_t.total(p)`) directly: `_class_qualified_method` finds the method by the
+callee's value, so an alias or list entry is found too, and `_has_method_call`
+gates it like any method call. `_split_class_receiver` takes the first argument,
+or `self=`, as the receiver. `_elab_class_receiver` elaborates it in Python's
+evaluation order and checks the resulting C type against the method's struct. A
+constant is bound by value, except when evaluating it would run an annotated
+hardware function, which is elaborated instead. A modifying method called that
+way raises `ElaborationError`, as native simulation raises `TypeError`.
+`_reject_wrapped_method` raises it for a method inside a `functools.partial`,
+`AUTO_PIPELINE`, `AUTO_FSM`, `AUTO_COMB_AREA_OPT` or `AUTO_COMB_DELAY_OPT`,
+nested or not, and for a bound method called under a name other than its own.
+
 `_writable_method_receiver` binds each dynamic index once so the receiver read
 and write address the same element. Replacing `self` with a constructor such as
 `self = point_t(x=self.y, y=self.x)` evaluates the entire constructor before
@@ -315,7 +328,10 @@ stream), `@interface` on its halves and wire, and `Fifo[T]` on its ends. They
 lower to the same valid/ready bit expressions as the public `hs_*` helpers,
 which accept raw 1-bit pairs only. A call of a name the receiver's struct class
 does not have raises an `ElaborationError` naming the struct and the method
-(native simulation raises `AttributeError`), and `_writable_method_receiver`
+(native simulation raises `AttributeError`). `_reject_missing_method` raises one for
+the other calls `owner.name(...)` that find no hardware function: a missing method
+called through the class (`point_t.totl(p)`), a field, or a name on an integer or a
+plain Python object. `_writable_method_receiver`
 rejects a modifying method on a module constant as on a temporary. Float and fixed-point
 `.to_bits()` calls use ordinary typed methods. For `.to_uint()`, `uint_conversion_type`
 validates the destination and the receiver type caches a converter per width.
@@ -548,8 +564,9 @@ list inside an unrolled loop, reach the final branch. If the same
 live callable, it is elaborated exactly like a bare-name call (`_elaborate_live_func`,
 labeled with the resolved callable's own `__name__` since the call-site expression has no
 useful name of its own). A non-callable bare loop binding raises an `ElaborationError`
-naming the variable and its Python type; any other non-callable expression raises
-`NotImplementedError("Unsupported call form: ...")`, naming the AST shape. This is what
+naming the variable and its Python type; a conditional or `and`/`or` callee raises
+`ElaborationError("Unsupported call form: ...")`, and any other non-callable expression
+raises `NotImplementedError("Unsupported call form: ...")`, naming the AST shape. This is what
 lets a per-iteration closure list
 built at elaboration time (`ADDERS = [make_adder(1), make_adder(2), ...]`, each call site
 indexed by an unrolled loop's ordinal) be called directly, without funneling every op
@@ -1931,7 +1948,7 @@ a call *argument*, not just as a whole assignment's right-hand side (`_elab_ann_
 elaboration ever sees it): without it, `f(port=some_if_t.fwd_t(stream=x))` would have nowhere to
 go — as a call argument, the constructor call would fall through to `_elab_call`'s
 plain-Name-call/module-qualified-call resolution, which has no struct-constructor awareness
-of its own, and raise `NotImplementedError` (`'some_if_t' is not a module in call 'some_if_t.fwd_t'`).
+of its own, and stop with an error.
 `_elab_call`'s argument-binding loop (`for port_name, arg_expr in bound_args`) instead detects
 whether `arg_expr` is an `ast.Call` whose callee resolves (via `_try_eval_const`) to something
 with `_fields` (i.e. a NamedTuple/struct type) — if so, a synthetic call-site-unique wire name
@@ -5376,7 +5393,9 @@ reports the mismatch and recommends an explicit clock.
 `FuncElaborator.context_values` supplies the declared `(mhz, name)` identity, reconciled
 part/backend names and build `is_sim` value while `BIND_CONTEXT` is active. The context
 dependency scanner follows static Python helper calls and prunes constant `if` and
-conditional-expression branches. Context-dependent functions have no context-free Step 6
+conditional-expression branches. It doesn't follow a method called on a value, and a
+struct method's key has no context digest
+([#475](issues_inventory.md#issue-475)). Context-dependent functions have no context-free Step 6
 stub. On first call, `_elaborate_live_func` keys them by a digest of the context tuple, so
 the same live `@hw_func` gets distinct logic when called from different clock domains or
 build modes. `parser_state.pypeline_context_fields_used` records those reads for build

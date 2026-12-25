@@ -222,8 +222,9 @@ def test_hardware_local_cannot_resolve_a_shadowed_operation_bundle():
                 PY_TO_LOGIC.PARSE_FILE(
                     str(Path(__file__).with_name("factory_api_shadow_design.py"))
                 )
-            except NotImplementedError as error:
-                assert "ops" in str(error) and "add" in str(error)
+            except PY_TO_LOGIC.ElaborationError as error:
+                assert "'uint8_t' has no hardware method 'add'" in str(error)
+                assert "in call 'ops.add()'" in str(error)
             else:
                 raise AssertionError("hardware input resolved to the global bundle")
 
