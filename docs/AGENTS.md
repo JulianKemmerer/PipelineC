@@ -87,6 +87,18 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   with a reproducer goes in the issues inventory ([Issues](#issues)), not also in a
   review.
 
+## Introductions
+
+- **Ask the human to introduce themselves** before you draft an issue or a pull request,
+  above all for their first one here: what they are building in Pypeline or thinking of
+  building, what led to this issue or pull request, how they heard about PypelineC and
+  who they are. A sentence is enough, and more is welcome. The maintainer wants to know
+  who uses PypelineC: always ask, though nobody has to answer.
+- **Put their answer first, in their own words.** Never write it for them or fill it in
+  from what you know about them (git config, files, memory). If they decline, leave it
+  out; if you can't ask, say in your report what they should add.
+- **Ask once,** not for every draft, and not when the human is the maintainer.
+
 ## Issues
 
 - **Issue or discussion?** An issue is something broken in a real design (wrong hardware,
@@ -95,12 +107,14 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   Discussions, after probing for a real bug inside. Close a C-only issue that Pypeline
   already solves, saying so. Open-ended discussions stay open.
 - **Check the guide first:** a form it documents as not supported is no bug, and needs no
-  new issue.
+  new issue, unless it builds wrong hardware. One that crashes instead of giving a clear
+  error belongs on [#362](issues_inventory.md#issue-362).
 - **When you find a bug to address later,** including a form your own change leaves
-  broken, draft a GitHub issue: a title, what happens with a minimal reproducing snippet,
-  the observed effect and any workaround. It names files by repo path only, never a
-  scratch or other machine-local path. File the general case, with its intended
-  behavior ([general case](../AGENTS.md#bugs-find-the-general-case)). If an issue and
+  broken, draft a GitHub issue: a title, the human's [introduction](#introductions), what
+  happens with a minimal reproducing snippet, the observed effect and any workaround. It
+  names files by repo path only, never a scratch or other machine-local path. File the
+  general case, with its intended behavior
+  ([general case](../AGENTS.md#bugs-find-the-general-case)). If an issue and
   reproducer already cover the same bug, extend them. Otherwise register a reproducer
   ([Known-issue reproducers](../src/tests/pypeline_tests/AGENTS.md#known-issue-reproducers))
   and wait for the human to confirm that the GitHub issue exists and provide its number.
@@ -138,7 +152,7 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   since GitHub closes the issue on merge. Otherwise write `Part of #N`, say what remains
   and extend the issue ([Issues](#issues)): the remaining forms keep the inventory entry
   and a reproducer, since a design-doc note that a form is "not covered" tracks nothing.
-- **The description is your report**
+- **The description is the human's [introduction](#introductions), then your report**
   ([Before you report](../AGENTS.md#before-you-report)), one command per line with its
   result, naming by test the failures you also see on unmodified master.
 

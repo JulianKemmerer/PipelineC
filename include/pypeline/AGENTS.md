@@ -14,7 +14,8 @@ here, `examples/pypeline/`, test designs and downstream designs.
 - **Synthesize what you build.** Native simulation (`sim_call`, `--sim` without
   `--cocotb`) runs the design as Python and writes no VHDL; it elaborates only the
   callers of a `@pipeline_latency` function, so it misses errors like the next two.
-  Elaborate each edit (`--comb --no_synth`) before a long build or test run.
+  Elaborate each edit (`--comb --no_synth`) before a long build or test run; that finds
+  mismatched ternary branches, but not a bad enum name.
   Register a `*_synth_top.py` synthesis test for each new reusable block, and one for the
   composed top level: per-block tests miss the cross-module paths that often set the
   clock rate.
@@ -56,8 +57,8 @@ here, `examples/pypeline/`, test designs and downstream designs.
   estimate 11% lower. A build with a board's clock as its goal answers only whether that
   clock is met. For a routed Vivado build, synthesize at 1 GHz too, and give place and
   route the real clock: a design synthesized at the board's clock can miss it once routed.
-- **Ask whether anything takes that path.** Static timing counts every path the logic
-  has, such as an address timed through a subtractor that only other operations use, or
+- **Ask whether anything takes the critical path.** Static timing counts every path the
+  logic has, such as an address timed through a subtractor that only other operations use, or
   a route from before a register stage to after it. More register stages don't cut such
   a path: give the value logic of its own, or read the register.
 - **After a register stage, read only registers.** Where everything waits a clock edge,
