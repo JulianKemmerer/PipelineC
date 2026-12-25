@@ -95,7 +95,8 @@ the same forms and give the same errors.
     with the same fields.
   - *Element type:* not only `uint8_t`. `uint8_t` and `char_t` arrays have code of their
     own (they take strings), so a test using only them can pass while every other array
-    fails: add a wider, a one-bit and a signed element, and an array of arrays.
+    fails: add a wider, a one-bit and a signed element, and an array of arrays. Give a
+    `uint8_t` or `char_t` array a string value too, then store an element.
   - *Spelling:* every one Python allows (a method called on the object or its class,
     keywords, defaults), a wrong count of arguments or targets, a misspelled name.
   - *Position:* a ternary arm, `and`/`or` operand, runtime `if`, loop, register

@@ -144,14 +144,17 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   often), bring it up to date: rebase and push with `--force-with-lease` (the cleanest
   history), or, if you may not rewrite a pushed branch, merge master into it, which is
   also fine. After you push, check that the PR shows no conflicts.
-- **It arrives tested; the maintainer runs nothing.** Before you ask for review, run every
-  test the change reaches, whole categories where
+- **It arrives tested: the review finds nothing left to run or change.** Before you ask for
+  one, run every test the change reaches on that up-to-date branch, whole categories where
   [Choose what to run](../src/tests/pypeline_tests/AGENTS.md#choose-what-to-run) says so,
   and without being asked. A pull request that lists a reachable test as not run isn't
-  ready, unless the test needs a vendor tool (Vivado, Quartus, ...): GHDL and the other
-  open-source tools [install easily](../src/tests/pypeline_tests/AGENTS.md#set-up-the-tools),
-  on another system in a Linux virtual machine. After a review round or an update from
-  master, rerun what that changed.
+  ready, unless [Set up the tools](../src/tests/pypeline_tests/AGENTS.md#set-up-the-tools)
+  allows it. After a review round or an update from master, rerun what that changed.
+- **Review it yourself first,** by [Reviewing a pull request](#reviewing-a-pull-request),
+  and fix what you find. Report what a reviewer would otherwise have to try: the master
+  commit you tested on, the new tests failing on unmodified master, and each other form
+  you tried ([general case](../AGENTS.md#bugs-find-the-general-case)) with its result in
+  native simulation and in GHDL.
 - **One issue per pull request.** Write `Fixes #N` only when the change fixes every form
   the issue's intended behavior covers ([general case](../AGENTS.md#bugs-find-the-general-case)),
   since GitHub closes the issue on merge. Otherwise write `Part of #N`, say what remains
@@ -164,17 +167,20 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
 
 ## Reviewing a pull request
 
-- **Review it merged into current master,** in a copy outside the repo. Run the tests of
-  its fix on unmodified master too, where they must fail. A reachable test it lists as not
-  run is a point for the author, but run it yourself before you give a verdict.
+- **Check the author's testing, don't redo it.** Compare the report with what
+  [Pull requests](#pull-requests) asks for. What is missing is the author's to run: ask
+  for all of it in the first round, with the commands.
+- **Read it merged into current master,** in a copy outside the repo. If master moved after
+  the author's runs, rerun only the tests of code both sides changed.
 - **Look for untested cases in the first round**
   ([general case](../AGENTS.md#bugs-find-the-general-case)): for each condition the new
-  code branches on, build a design that takes the other branch, using the forms in
+  code branches on that the report doesn't cover, build a design that takes the other
+  branch, using the forms in
   [Language features](../src/AGENTS.md#language-features), and compare native simulation
   with GHDL. Run what fails on unmodified master too: a form that passes there is a
   regression, and one that fails there is either part of the issue (so not yet
   `Fixes #N`) or a separate bug ([Issues](#issues)).
-- **Treat a later round as a full review:** read the whole diff again and try new forms.
+- **Treat a later round as a full review:** read the whole diff again for untested forms.
   Don't only check off the last round's points: one given with an example may be fixed
   for that example alone.
 - **Give every point at once,** what blocks the merge first and small cleanups apart. Each

@@ -1577,7 +1577,7 @@ These describe the machine and its tools, not the design. A design's own choices
 
 ### Nix
 
-For contributors and running the test suite, enter the self-contained dev shell from the repo root ([nix/dev-shell.nix](../nix/dev-shell.nix)):
+To run the test suite with Nix, enter the self-contained dev shell from the repo root ([nix/dev-shell.nix](../nix/dev-shell.nix)):
 ```
 nix-shell nix/dev-shell.nix
 ```

@@ -12,15 +12,18 @@ the suite belongs there.
 Install the open-source tools (GHDL, cocotb, Yosys with the GHDL plugin, `nextpnr`,
 Verilator, a RISC-V gcc) before you choose what to run: "the tool wasn't installed" is not
 a reason a relevant test didn't run. Only a vendor tool (Vivado, Quartus, ...) you can't
-get may be absent, and the report says so
+get, Google Chrome and GTKWave's `vcd2fst` may be absent, and the report says so
 ([Before you report](../../../AGENTS.md#before-you-report)). `run_all.py --list` marks
-each test that would skip for a missing tool.
+each test that would skip for a missing tool. If something else stops a test (it needs
+more memory than the machine has), the report opens with that and what you tried.
 
-- **Nix, the easiest:** `nix-shell nix/dev-shell.nix` provides all of them.
-- **Any other Linux, an Ubuntu virtual machine included: the OSS CAD Suite,** one download
-  with current GHDL, Yosys + plugin, `nextpnr` and Verilator. Put its `bin/` on `PATH`,
-  then `pip install cocotb pyrtl numpy matplotlib pytest` (in a virtual environment where
-  the system Python is externally managed) and install a RISC-V gcc.
+Install them any way that works:
+
+- **Any Linux, or an Ubuntu virtual machine on another system: the OSS CAD Suite,** one
+  download with current GHDL, Yosys + plugin, `nextpnr` and Verilator. Put its `bin/` on
+  `PATH`, then `pip install cocotb pyrtl numpy matplotlib pytest` (in a virtual environment
+  where the system Python is externally managed) and install a RISC-V gcc.
+- **If you use Nix:** `nix-shell nix/dev-shell.nix` provides all of them.
 - **Distribution packages are the last resort:** they are old, and Ubuntu 26.04 has no
   `yosys-plugin-ghdl` for Yosys to load GHDL with.
 
@@ -74,6 +77,11 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   | the command line, build records, the up-to-date check, replay, report output | `unit`, `build_report_device_models` |
   | the planner, sweep policy, timing parsing | those two and `synth_device_models` |
 
+- **A change to `loose` or `raw` native simulation** also runs the `native_sim` designs in
+  that mode, on unmodified master and with the change, since the suite runs nearly all of
+  them in `strict`: `python3 src/pypeline_sim.py DESIGN.py --run all --mode raw`, or for a
+  test that calls `sim_call` itself, `pypeline.SIM_RAW_INTS = True` before the design is
+  imported. Many fail in `raw` either way; one that passes only on master is a regression.
 - **Watch the category long poles:** `native_sim` includes `pdw_tb`
   (`timeout=NO_TIMEOUT_S`, ~9,000 s under load, which you may stop once the rest of the
   category passed), `unit` includes `auto_fsm_unit_test` (~360–500 s), and
@@ -123,7 +131,9 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   with the bug present.
 - **Assert only intended behavior:** the next contributor reads every value a test
   asserts as intended. Don't test as working a form the guide says is not supported,
-  even if it happens to run. A test that a fast path skips work checks what the path leaves
+  even if it happens to run, or a form of hardware code you only ran natively: build it
+  too (positional-only parameters run natively, and elaboration rejects them). A test
+  that a fast path skips work checks what the path leaves
   untouched (an unchanged field is the same object), not a value the hardware never
   holds (a `uint8_t` field holding 300), which a harmless later fix would break. Work an
   expected number out from the raw tool report or the design, never from what the code

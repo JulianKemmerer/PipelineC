@@ -246,7 +246,8 @@ Then report, in this order (a pull request description too):
    of passing hand-picked tests doesn't show what was left out. A missing
    open-source tool (GHDL, cocotb, Yosys, `nextpnr`, a RISC-V gcc, ...) is not a reason:
    [install it](src/tests/pypeline_tests/AGENTS.md#set-up-the-tools) and run the tests;
-   only a vendor tool (Vivado, Quartus, ...) you can't get is one.
+   only a vendor tool (Vivado, Quartus, ...) you can't get, Google Chrome or
+   `vcd2fst` is one.
 5. **What you observed:** each command with its result, never before its run finishes,
    and whether a pass count is one complete run or reruns of failures. Base
    recommendations on test results. A table that compares choices measures every side

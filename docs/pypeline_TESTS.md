@@ -2496,7 +2496,8 @@ python3 src/tests/pypeline_tests/run_all.py --timeout 60             # override 
 
 Install the open-source tools before you run a category. They are free and quick to get,
 so a relevant test that skipped or failed for want of one is a gap in the run, not a
-result; only the vendor synthesis tools (Vivado, Quartus, ...) may be absent.
+result; only the vendor synthesis tools (Vivado, Quartus, ...), Google Chrome and
+GTKWave's `vcd2fst` may be absent.
 `run_all.py --list` marks each test that would skip for a missing tool. The tests need
 more than `pypelinec` itself (Python 3.10 or newer, per `ruff.toml`):
 - `cocotb` and `pytest`, for every `--cocotb` test;
