@@ -994,6 +994,18 @@ def get_tests() -> list:
             syn_tool="open_tools",
         )
     )
+    # Issue #475. A struct method that reads context.clock, used on two clocks:
+    # the build stops, or both clocks silently share the first one's instance.
+    # One registration per form, since each fails its own way.
+    for form in ("read", "write", "helper", "func", "method", "factory"):
+        tests.append(
+            Test(
+                name=f"method_context_clock_{form}_known_issue",
+                category="known_issues",
+                cmd=[INST_DIR / "method_context_clock_test.py", form],
+                expect_fail=True,
+            )
+        )
     return tests
 
 

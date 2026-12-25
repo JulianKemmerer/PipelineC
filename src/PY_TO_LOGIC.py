@@ -5285,6 +5285,8 @@ class FuncElaborator:
             isinstance(wrapped, functools.partial)
             or getattr(wrapped, "_is_auto_pipeline_pragma", False)
             or getattr(wrapped, "_is_auto_fsm_pragma", False)
+            or getattr(wrapped, "_is_auto_comb_area_opt_pragma", False)
+            or getattr(wrapped, "_is_auto_comb_delay_opt_pragma", False)
         ):
             wrapped = wrapped.func
         if not hasattr(wrapped, "_pypeline_struct_method_owner"):
@@ -5298,6 +5300,22 @@ class FuncElaborator:
         raise ElaborationError(
             f"'{ast.unparse(expr.func)}()' wraps struct method '{name}()'; "
             f"call it as receiver.{name}(...)",
+            expr,
+        )
+
+    def _reject_missing_method(self, expr):
+        """Name the type that lacks the called method, as in point_t.totl(p).
+        Returns when the call is on a module or on something unresolved."""
+        owner = self._peek_target_ctype(expr.func.value)
+        if owner is None:
+            value = self._try_eval_const(expr.func.value)
+            if value is None or isinstance(value, _types.ModuleType):
+                return
+            owner = value if isinstance(value, type) else type(value)
+        owner = _pypeline_mod._struct_by_ctype_name.get(owner, owner)
+        raise ElaborationError(
+            f"'{getattr(owner, '__name__', owner)}' has no hardware method "
+            f"'{expr.func.attr}' in call '{ast.unparse(expr.func)}()'",
             expr,
         )
 
@@ -5924,6 +5942,7 @@ class FuncElaborator:
         elif isinstance(expr.func, ast.Attribute):
             # Module-qualified call: pypeline_tests.abs_int32(a)
             if not isinstance(expr.func.value, ast.Name):
+                self._reject_missing_method(expr)
                 raise NotImplementedError(
                     f"Unsupported call form: {ast.dump(expr.func)}"
                 )
@@ -5931,6 +5950,7 @@ class FuncElaborator:
             attr_name = expr.func.attr
             base_obj = self.module_globals.get(base_name)
             if not isinstance(base_obj, _types.ModuleType):
+                self._reject_missing_method(expr)
                 raise NotImplementedError(
                     f"'{base_name}' is not a module in call '{base_name}.{attr_name}'"
                 )

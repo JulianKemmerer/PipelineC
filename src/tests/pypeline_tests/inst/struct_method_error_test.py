@@ -6,10 +6,12 @@ simulation rejects, by exception type and message.
 - test_unselected_method_clock_enable: a method holding a Reg, called through
   an alias, a list or a constant choice under a conditional expression or
   and/or, is wired to the branch clock enable.
-- test_elab_errors: a partial, bound-method alias or AUTO_PIPELINE of a method,
-  nested or not, a class-qualified call with no receiver, two receivers or a
-  receiver of another type, a callee selected at run time, a modifying method on
-  a temporary or a module constant, a method the struct doesn't define, a
+- test_elab_errors: a partial, bound-method alias, AUTO_PIPELINE,
+  AUTO_COMB_AREA_OPT or AUTO_COMB_DELAY_OPT of a method, nested or not, a
+  class-qualified call with no receiver, two receivers or a receiver of another
+  type, a callee selected at run time, a modifying method on a temporary or a
+  module constant, a method the struct doesn't define (called on a value or
+  through the class), a field called as a method, a method called on an integer, a
   to_uint() destination that isn't an unsigned integer type or comes with a
   second argument, extra positional arguments to a method and to a plain
   function, and a keyword argument to a handshake method.
@@ -47,7 +49,8 @@ import sys
 import types
 sys.path[:0] = [{SRC_DIR!r}, {INCLUDE_DIR!r}]
 from typing import NamedTuple
-from pypeline import AUTO_PIPELINE, MAIN, Reg, hw_func, int8_t, struct, uint1_t, uint8_t
+from pypeline import AUTO_COMB_AREA_OPT, AUTO_COMB_DELAY_OPT, AUTO_PIPELINE, MAIN, Reg
+from pypeline import hw_func, int8_t, struct, uint1_t, uint8_t
 from floating_point import float32_t
 from stream import make_stream_t
 
@@ -85,7 +88,12 @@ ORIGIN_TICKS = ORIGIN.ticks
 PARTIAL_TICKS = functools.partial(point_t.ticks)
 PIPELINED_TOTAL = AUTO_PIPELINE(point_t.total)
 PARTIAL_PIPELINED_TOTAL = functools.partial(PIPELINED_TOTAL)
-NS = types.SimpleNamespace(ORIGIN_TICKS=ORIGIN.ticks, total=ORIGIN.ticks)
+AREA_TOTAL = AUTO_COMB_AREA_OPT(point_t.total)
+DELAY_TOTAL = AUTO_COMB_DELAY_OPT(point_t.total)
+PIPELINED_AREA_TOTAL = AUTO_PIPELINE(AREA_TOTAL)
+NS = types.SimpleNamespace(
+    ORIGIN_TICKS=ORIGIN.ticks, total=ORIGIN.ticks, point_t=point_t
+)
 PARTIAL_XFER = functools.partial(stream8_t.xfer)
 BOUND_XFER = stream8_t(data=1, valid=1).xfer
 """
@@ -180,6 +188,23 @@ def m(x: uint8_t) -> uint8_t:
         "missing_method",
         "'p' is a 'point_t' struct, which has no method 'nudge'",
     )
+    for callee, args, tag, owner in (
+        ("point_t.totl", "p", "class_missing_method", "point_t"),
+        ("NS.point_t.totl", "p", "namespace_class_missing_method", "point_t"),
+        ("p.x", "", "field_called", "point_t"),
+        ("x.total", "", "integer_method", "uint8_t"),
+    ):
+        method = callee.rpartition(".")[2]
+        _expect_elab_error(
+            f"""
+@MAIN
+def m(x: uint8_t) -> uint8_t:
+    p: point_t = point_t(x=x, y=0)
+    return {callee}({args})
+""",
+            tag,
+            f"'{owner}' has no hardware method '{method}' in call '{callee}()'",
+        )
     _expect_elab_error(
         """
 @MAIN
@@ -243,6 +268,9 @@ def m(x: uint8_t) -> uint8_t:
         ("ORIGIN_TICKS()", "bound_method_alias", "ticks"),
         ("PIPELINED_TOTAL(p)", "pipelined_method", "total"),
         ("PARTIAL_PIPELINED_TOTAL(p)", "nested_wrapper", "total"),
+        ("AREA_TOTAL(p)", "area_opt_method", "total"),
+        ("DELAY_TOTAL(p)", "delay_opt_method", "total"),
+        ("PIPELINED_AREA_TOTAL(p)", "nested_area_opt", "total"),
         ("NS.ORIGIN_TICKS()", "namespace_bound_method", "ticks"),
         ("NS.total()", "namespace_other_method_name", "ticks"),
         ("PARTIAL_XFER(stream8_t(data=x, valid=1), 1)", "partial_handshake", "xfer"),

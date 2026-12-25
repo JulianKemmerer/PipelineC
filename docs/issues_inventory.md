@@ -111,6 +111,7 @@ example to place the entry.
 | [#416](#issue-416) | Python | A wire that only a simulation-only `@MAIN` reads gets no port, so synthesis drops the hardware that computes it; one that only such a `@MAIN` drives stops elaboration | Yes |
 | [#456](#issue-456) | Python | Two names of one scope that become one VHDL name are accepted: locals, struct fields or global wires equal once made legal VHDL (`x`, `x_`) merge into one, and struct fields or global wires that differ only in case give invalid VHDL | Yes, GHDL |
 | [#470](#issue-470) | Python | `INTRF_ASSIGN` with one part of a port, inside a hardware function, leaves an input's ready undriven when that input has the part's name; other forms stop the build | Yes, native and GHDL |
+| [#475](#issue-475) | Python | A struct method that reads `context.clock`, used on two clocks, stops the build, or gives both clocks the first one's hardware when another method or a factory's function calls it | Yes, in the generated VHDL |
 | [#318](#issue-318) | Unknown | Vivado removes logic it treats as a timing loop | No, needs Vivado |
 | [#367](#issue-367) | C | An explicit cast that narrows a signed value gives the wrong result | Yes, GHDL |
 | [#376](#issue-376) | C | A conversion between float formats wraps out-of-range values, and no timing sees its logic | Yes, GHDL |
@@ -617,6 +618,38 @@ example to place the entry.
 - **Workaround:** assign both directions: `o.pair_if.a_if = a_if` and
   `o.a_if = pair_if.a_if`. With a computed name, `o.out_if[name] = in_if[name]` and
   `o.in_if[name] = out_if[name]`.
+
+### Issue #475
+
+**[A struct method that reads `context.clock` can't be used from two clock domains](https://github.com/JulianKemmerer/PipelineC/issues/475)**
+
+- **Front end:** Python.
+- **Intended behavior:** a hardware function that reads `context`, a struct method
+  included, is built once for each context that uses it
+  ([the guide](pypeline_guide.md#elaboration-context-clock-and-target-information)).
+- **What happens** (on `c1ad23fd`): take a method `read` that returns
+  `self.x + int(context.clock.mhz)`, used by a 25 MHz and a 100 MHz `@MAIN`. It depends
+  on what calls `p.read()`:
+  - Another method (`method`), or a function a factory made (`factory`): the build
+    succeeds, and both MAINs instantiate the same entity, which adds 25.
+  - The MAINs themselves: the build stops with `Specialization collision for
+    'point_t_..._method_read'`, though the design has no factory. So does
+    `point_t.read(p)`, a method that also writes its receiver, and one that reads the
+    clock through a hardware function it calls.
+  - A top-level hardware function (`func`): the build stops with `context.clock is unavailable
+    because no clock domain is bound`, on one clock too.
+
+  Native simulation can't show the difference: it refuses a design with two clocks.
+- **Where to look:** two causes. `FuncElaborator._elaborate_live_func`
+  (`src/PY_TO_LOGIC.py`) adds the `_ctx_<digest>` suffix only when the caller passes no
+  `key`, and `_elab_call` always passes one for a struct method.
+  `ContextAnalysis._scan` (`src/pypeline.py`) follows a call only when its callee is a
+  function it can look up by name, so it misses `p.read()`, where the type of `p` decides
+  the callee, and the caller counts as reading no context. Fixing only the first leaves
+  the last three forms (`func`, `method` and `factory` in the reproducer).
+- **Reproduce:** `run_all.py --category known_issues -k method_context_clock -j 2` (XFAIL
+  while the bug is present), one registration per form.
+- **Workaround:** use a free function that takes the struct as an argument.
 
 ### Issue #318
 

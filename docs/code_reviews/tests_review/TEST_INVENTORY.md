@@ -3598,6 +3598,7 @@ Added:
 - `local_scalar_zero_test_comb` (`native_vs_vhdl_sim`)
 - `mem_map_registered_stream_synth_top` (`synth_device_models`)
 - `mem_map_stream_synth_top` (`synth_device_models`)
+- `method_context_clock_<form>_known_issue` (`known_issues`; issue #475, forms `read`, `write`, `helper`, `func`, `method` and `factory`)
 - `module_prefix_build_test` (`build_report_device_models`)
 - `module_prefix_unit_test` (`unit`)
 - `module_value_bound_wire_test_comb` (`native_vs_vhdl_sim`)
@@ -3765,6 +3766,7 @@ Gained cases:
 - `sim_print_test` (`native_sim`): one case
 - `src_module_import_test`: two (`SYN_TOOL is None` cache helpers returning `None`, and default `--comb` fallback without `pyrtl` or synthesis tools installed)
 - `stream_ram_test`: repeated read request/response interface arrays and forced-block ROM factory/cache identity
+- `struct_method_error_test`: a missing method called through the class, a field called as a method, a method called on an integer, and a method inside `AUTO_COMB_AREA_OPT` or `AUTO_COMB_DELAY_OPT`
 - `sweep_evidence_test`: common timing evidence for complete and partial paths, measured zero, multiple clocks, older reports and optional-query failures, stable advice pairing, missing and shared clocks, isolated constraints, pin roles and Vivado delay accounting, and one printed path per missed clock
 - `syn_cache_test`: frequency-only PyRTL reports identify their fresh or reused log and matching input signature
 - `timing_attribution_unit_test`: paths entering by a MUX selector require measured function evidence; state updates through another MUX, and opaque HDL at a path's ends but not between them
