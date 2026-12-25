@@ -157,8 +157,10 @@ exit=00000001 cycles=0000003C sig=047C7E0C pc=0000008C retired=0000001D
 
 [`measure_top.py`](measure_top.py) builds each core under one set of conditions, for
 comparing cores and configurations. The RP2040 clocks the SoC directly at
-12 MHz on `ICE_35`, and a two-register power-on reset holds it in reset for the
-first two cycles. The top builds `software/capacity.c` without traps, with 4 KiB
+12 MHz on `ICE_35` by default, and a two-register power-on reset holds it in
+reset for the first two cycles. `GOAL_MHZ` defaults to 12; changing it changes
+the generated clock rate to stand for a PLL output. The top builds
+`software/capacity.c` without traps, with 4 KiB
 of IMEM and 2 KiB of DMEM. Other values for the program, traps or sizes stop the
 build with an error. Select a multi-cycle core with `-D CORE=fsm` or `-D CORE=staged`.
 Select its [configuration](../../../../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations)
@@ -168,11 +170,10 @@ needs more pins than the SG48 has ([#446](../../../../docs/issues_inventory.md#i
 `MOST_REGISTERS_COMB_EXE` keeps every other register stage of `MOST_REGISTERS`.
 The multi-cycle SoC registers map requests, adding one cycle to an MMIO access.
 
-The staged `STREAMSOC` configuration meets the 12 MHz pin-clock constraint
-with the board PCF. RAM loads and stores take six cycles.
-The shortest configurations found that meet the pin-clock goal in the standard
-compiler estimates are `STREAMSOC_COMB_EXE` for FSM and `REGFILE_BRAM_EXE_OUT`
-for staged.
+The shortest configuration found that meets the 12 MHz pin clock is
+`REGFILE_BRAM_OTHER_EXE_REG`, for both cores, placed and routed with the board PCF.
+The staged `STREAMSOC` configuration meets it too. Its RAM loads and stores take six
+cycles.
 
 The top always builds the run report. The active-low RGB LED shows the run
 state. `ICE_25` carries console TX until halt, then sends the report about once

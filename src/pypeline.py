@@ -10570,6 +10570,7 @@ def install_handshake_methods(struct_t):
             continue
         method = make_method(predicate)
         method._pypeline_struct_method_owner = struct_t
+        method._pypeline_struct_method_name = name
         method._pypeline_handshake_method = builtin
         setattr(struct_t, name, method)
         methods[name] = method

@@ -7,7 +7,7 @@ from _riscv_records import check_distances, compare_records, read_records, recor
 from _riscv_cycles import execute_reset_cycle, line_cycles, schedule
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "include/pypeline"))
-from riscv.configurations import TABLES
+from riscv.configurations import CONFIGURATIONS, TABLES, parse_configuration
 
 # Representative branch, load and trap traces in the shared format.
 BRANCH = (
@@ -74,18 +74,16 @@ def test_distances():
         read_records(BRANCH), [3], TABLES["STREAMSOC_COMB_EXE"], 1, range(0)
     )
     store = LOAD.replace("0000A103", "0010A023")
+    # MEM_INPUT_REG's lines hold two register stages, and four for loads and stores. A
+    # faulting access waits as any other does, and an illegal word with a load's opcode
+    # is on the `other` line.
+    table = TABLES["MEM_INPUT_REG"]
     misaligned = TRAP.replace("cause=11", "cause=6")
-    check_distances(
-        read_records(f"{store}\n{misaligned}"),
-        [4],
-        TABLES["MEM_INPUT_REG"],
-        1,
-        range(0),
-    )
+    check_distances(read_records(f"{store}\n{misaligned}"), [5], table, 1, range(0))
     invalid = TRAP.replace("cause=11", "cause=5")
-    check_distances(
-        read_records(f"{LOAD}\n{invalid}"), [4], TABLES["MEM_INPUT_REG"], 1, range(0)
-    )
+    check_distances(read_records(f"{LOAD}\n{invalid}"), [5], table, 1, range(0))
+    illegal = TRAP.replace("cause=11", "cause=2")
+    check_distances(read_records(f"{LOAD}\n{illegal}"), [3], table, 1, range(0))
 
 
 def test_device_response_latency():
@@ -125,6 +123,17 @@ def test_schedules():
     ]
 
 
+def test_other_execute_register_schedule():
+    other, memory = CONFIGURATIONS["REGFILE_COMB"].splitlines()
+    other = other.replace("EXE WRITE_BACK", "EXE | WRITE_BACK")
+    table = parse_configuration("OTHER", "\n".join((other, memory)))
+    assert schedule(table, [None, "ram", "device"], 1) == [
+        (1, None, 3),
+        (3, 4, 5),
+        (5, 6, 7),
+    ]
+
+
 def test_device_and_access_fault_distances():
     mmio = range(0x80000000, 0x80000100)
     store = LOAD.replace("0000A103", "0010A023")
@@ -145,9 +154,10 @@ def test_device_and_access_fault_distances():
         1,
         mmio,
     )
+    # An access that reaches no RAM or device waits as one to the RAM does.
     check_distances(
         read_records(f"{gap_store}\n{access_fault}"),
-        [9],
+        [11],
         TABLES["MOST_REGISTERS"],
         1,
         mmio,

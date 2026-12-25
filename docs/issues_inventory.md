@@ -111,6 +111,7 @@ example to place the entry.
 | [#416](#issue-416) | Python | A wire that only a simulation-only `@MAIN` reads gets no port, so synthesis drops the hardware that computes it; one that only such a `@MAIN` drives stops elaboration | Yes |
 | [#456](#issue-456) | Python | Two names of one scope that become one VHDL name are accepted: locals, struct fields or global wires equal once made legal VHDL (`x`, `x_`) merge into one, and struct fields or global wires that differ only in case give invalid VHDL | Yes, GHDL |
 | [#470](#issue-470) | Python | `INTRF_ASSIGN` with one part of a port, inside a hardware function, leaves an input's ready undriven when that input has the part's name; other forms stop the build | Yes, native and GHDL |
+| [#475](#issue-475) | Python | A struct method that reads `context.clock`, used on two clocks, stops the build, or gives both clocks the first one's hardware when another method or a factory's function calls it | Yes, in the generated VHDL |
 | [#318](#issue-318) | Unknown | Vivado removes logic it treats as a timing loop | No, needs Vivado |
 | [#367](#issue-367) | C | An explicit cast that narrows a signed value gives the wrong result | Yes, GHDL |
 | [#376](#issue-376) | C | A conversion between float formats wraps out-of-range values, and no timing sees its logic | Yes, GHDL |
@@ -142,7 +143,6 @@ example to place the entry.
 | [#458](#issue-458) | Python | A plain Python helper called inside an expression, or as an annotated local's value, elaborates as a hardware function and stops the build | Yes |
 | [#463](#issue-463) | Python | A call to a hardware function defined later in the same file or module fails to elaborate | Yes |
 | [#464](#issue-464) | Python | A struct constructor as the value of a runtime-index element write stops the build | Yes |
-| [#465](#issue-465) | Python | A struct method called through its class (`point_t.total(p)`) does not elaborate | Yes |
 | [#362](#issue-362) | Python | Unsupported constructs crash with internal errors | Yes |
 | [#414](#issue-414) | Python | An operator implementation with `Reg` state crashes elaboration, and native simulation gives all its uses one state | Yes |
 | [#445](#issue-445) | Python | `register_inferred_ops(cmp=True)` stops every build that compares integers | Yes |
@@ -617,6 +617,38 @@ example to place the entry.
 - **Workaround:** assign both directions: `o.pair_if.a_if = a_if` and
   `o.a_if = pair_if.a_if`. With a computed name, `o.out_if[name] = in_if[name]` and
   `o.in_if[name] = out_if[name]`.
+
+### Issue #475
+
+**[A struct method that reads `context.clock` can't be used from two clock domains](https://github.com/JulianKemmerer/PipelineC/issues/475)**
+
+- **Front end:** Python.
+- **Intended behavior:** a hardware function that reads `context`, a struct method
+  included, is built once for each context that uses it
+  ([the guide](pypeline_guide.md#elaboration-context-clock-and-target-information)).
+- **What happens** (on `c1ad23fd`): take a method `read` that returns
+  `self.x + int(context.clock.mhz)`, used by a 25 MHz and a 100 MHz `@MAIN`. It depends
+  on what calls `p.read()`:
+  - Another method (`method`), or a function a factory made (`factory`): the build
+    succeeds, and both MAINs instantiate the same entity, which adds 25.
+  - The MAINs themselves: the build stops with `Specialization collision for
+    'point_t_..._method_read'`, though the design has no factory. So does
+    `point_t.read(p)`, a method that also writes its receiver, and one that reads the
+    clock through a hardware function it calls.
+  - A top-level hardware function (`func`): the build stops with `context.clock is unavailable
+    because no clock domain is bound`, on one clock too.
+
+  Native simulation can't show the difference: it refuses a design with two clocks.
+- **Where to look:** two causes. `FuncElaborator._elaborate_live_func`
+  (`src/PY_TO_LOGIC.py`) adds the `_ctx_<digest>` suffix only when the caller passes no
+  `key`, and `_elab_call` always passes one for a struct method.
+  `ContextAnalysis._scan` (`src/pypeline.py`) follows a call only when its callee is a
+  function it can look up by name, so it misses `p.read()`, where the type of `p` decides
+  the callee, and the caller counts as reading no context. Fixing only the first leaves
+  the last three forms (`func`, `method` and `factory` in the reproducer).
+- **Reproduce:** `run_all.py --category known_issues -k method_context_clock -j 2` (XFAIL
+  while the bug is present), one registration per form.
+- **Workaround:** use a free function that takes the struct as an argument.
 
 ### Issue #318
 
@@ -1294,22 +1326,6 @@ example to place the entry.
 - **Reproduce:** `run_all.py --category known_issues -t ctor_var_index_write_known_issue -j 1` (XFAIL while the bug is present).
 - **Workaround:** bind the value to a typed local first.
 
-### Issue #465
-
-**[A struct method called through its class fails to elaborate][i465]**
-
-- **Front end:** Python.
-- **What happens:** native simulation returns `point_t.total(p)`, and elaboration stops with `'None' has
-  no field 'x'`. A method that writes its receiver, `point_t.move(p, 1)`, fails the same
-  way in elaboration and is rejected by native simulation.
-- **Where to look:** `FuncElaborator._elab_call` finds no receiver in the class form, so the method is
-  elaborated as a plain function whose `self` has no type. Treating the first argument as
-  the receiver is the likely fix; rejecting the class form by name in both paths is the
-  smaller one.
-- **Reproduce:** `run_all.py --category known_issues -k class_qualified_method -j 1` (XFAIL while the
-  bug is present).
-- **Workaround:** call the method on the value, `p.total()`.
-
 ### Issue #362
 
 **[unsupported Python constructs crash with internal errors][i362]**
@@ -1773,7 +1789,6 @@ example to place the entry.
 [i460]: https://github.com/JulianKemmerer/PipelineC/issues/460
 [i463]: https://github.com/JulianKemmerer/PipelineC/issues/463
 [i464]: https://github.com/JulianKemmerer/PipelineC/issues/464
-[i465]: https://github.com/JulianKemmerer/PipelineC/issues/465
 [i472]: https://github.com/JulianKemmerer/PipelineC/issues/472
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326

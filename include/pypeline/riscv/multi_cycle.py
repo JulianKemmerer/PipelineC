@@ -43,10 +43,21 @@ class ex_request_t(NamedTuple):
     read_data2: uint32_t
 
 
+@struct
+class ex_result_t(NamedTuple):
+    alu_result: uint32_t
+    mem_address: uint32_t  # a load's or store's address
+
+
 @hw_func
-def ex_unit(request: ex_request_t) -> uint32_t:
-    """Compute execute's result for one instruction."""
-    return execute_shared_units(
+def ex_unit(request: ex_request_t) -> ex_result_t:
+    """Compute execute's result, and the address if the instruction is a load or store.
+
+    The address has an adder of its own. It is also alu_result, but that comes through
+    the mux that picks among the adder, the subtractor and the shifter, and the data
+    memory's request would then be timed through all three.
+    """
+    alu_result = execute_shared_units(
         request.pc,
         request.pc_plus4,
         request.decoded,
@@ -54,6 +65,9 @@ def ex_unit(request: ex_request_t) -> uint32_t:
         request.read_data1,
         request.read_data2,
     )
+    offset: uint32_t = request.imm
+    mem_address: uint32_t = request.read_data1 + offset
+    return ex_result_t(alu_result, mem_address)
 
 
 # The register file's ports: both reads in one request and one response, and a write.
@@ -239,13 +253,15 @@ def make_data_memory(dmem, mem_request_t):
     """The data memory: the data RAM and the device port behind one valid/ready port.
 
     dmem is the data RAM, a one-port make_stream_ram. A request is a load or store that
-    route_load_store prepared: the data RAM takes it when its address is in the RAM
-    region, and the device port (a memory map) when its address is in the MMIO region.
-    The response carries the word read and, from the device port, whether a device
-    claimed the address and asked the core to halt. The data RAM claims every address
-    it takes. One access is in flight at a time, so the response comes from where its
-    request went. StreamSoC's riscv_dmem (include/risc-v/mem_decl.h) also holds the
-    memory map.
+    route_load_store prepared: the device port (a memory map) takes an aligned access in
+    the MMIO region, and the data RAM takes every other one. An access that faults only
+    reads the RAM, since route_load_store enables no write lanes for it, and the core
+    ignores the word. It needs no way around the data memory, which would put the address
+    checks in front of the request's valid. The response carries the word read and, from
+    the device port, whether a device claimed the address and asked the core to halt. The
+    data RAM claims every address it takes. One access is in flight at a time, so the
+    response comes from where its request went. StreamSoC's riscv_dmem
+    (include/risc-v/mem_decl.h) also holds the memory map.
     """
     req_if_t = make_stream_interface(mem_request_t)
 
@@ -267,7 +283,7 @@ def make_data_memory(dmem, mem_request_t):
         busy: Reg[uint1_t]
         rv: data_memory_out_t
         request = req_if.stream.data
-        to_device = request.access.in_mmio
+        to_device = request.to_device
         sending = req_if.stream.valid & ~busy
 
         # The data RAM's request: the word index, the store data in its byte lanes and
@@ -320,9 +336,10 @@ def make_core_units(imem_init, dmem_init, table, layout, with_traps):
     # Show the register stages and their hardware
     # (pypeline_riscv_guide.md#cores-and-configurations).
     print(configuration_log(table), flush=True)
-    # The IMEM and data memory read on a clock edge (read_latency=1). The register
-    # file does too in block RAM; in LUTs or flip-flops it reads with no latency.
-    # Each memory adds the table's output registers.
+    # The IMEM and data memory use registered reads and request block storage;
+    # the read-only IMEM uses ROM style. The register file follows the table:
+    # registered in block RAM or combinational in LUTs/flip-flops. Each memory
+    # adds the table's output registers.
     imem = make_stream_ram(
         uint32_t,
         layout.imem_size // 4,
@@ -330,6 +347,7 @@ def make_core_units(imem_init, dmem_init, table, layout, with_traps):
         read_latency=1,
         out_regs=table.imem_out_regs,
         init=imem_init,
+        force_block_ram=True,
     )
     dmem = make_stream_ram(
         uint32_t,
@@ -339,6 +357,7 @@ def make_core_units(imem_init, dmem_init, table, layout, with_traps):
         out_regs=table.dmem_out_regs,
         init=dmem_init,
         byte_write_enables=True,
+        force_block_ram=True,
     )
     stages = make_rv32i_stage_logic(layout, imem.addr_t, dmem.addr_t)
     return SimpleNamespace(

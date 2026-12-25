@@ -47,6 +47,10 @@ comb = make_stream_ram(uint8_t, 4, ports=("w", "r"), read_latency=0)
 # Write port + read port with an input register and a BRAM read: latency 2.
 sdp = make_stream_ram(uint8_t, 16, ports=("w", "r"), read_latency=1, in_regs=1)
 array_rom = make_stream_ram(uint8_t, 8, ports=("r", "r"), read_latency=0, init=[9, 13])
+plain_rom = make_stream_ram(uint8_t, 8, ports=("r",), read_latency=1, init=[9, 13])
+forced_rom = make_stream_ram(
+    uint8_t, 8, ports=("r",), read_latency=1, init=[9, 13], force_block_ram=True
+)
 
 
 # Synchronous reset pin (pulsed in cycle 0 by the simulators): every @MAIN
@@ -131,6 +135,17 @@ def test_attributes():
     )
     assert comb.w.resp_t._fields == ("addr", "wr_data", "wr_en")
     assert bram.return_t._fields == ("rw_resp_if", "rw_req_if")
+    assert not plain_rom.force_block_ram and forced_rom.force_block_ram
+    assert plain_rom.core is not forced_rom.core
+
+
+def test_force_block_ram_requires_registered_read():
+    try:
+        make_stream_ram(uint8_t, 4, ports=("r",), read_latency=0, force_block_ram=True)
+    except ValueError as error:
+        assert "read_latency=1" in str(error)
+    else:
+        raise AssertionError("expected force_block_ram to require a registered read")
 
 
 def test_steady_flow_one_response_per_cycle():

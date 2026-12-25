@@ -162,7 +162,7 @@ else:
     # The bound includes an MMIO response that can outlast the data RAM.
     cycles_per_instruction = max(
         table.cycles_per_instruction,
-        table.other_cycles + table.mem_input_reg + map_stream.latency,
+        table.cycles_outside_mem + map_stream.latency,
     )
     print("MMIO: one registered request cycle, then one response cycle", flush=True)
 

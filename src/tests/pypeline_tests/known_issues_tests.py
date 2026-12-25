@@ -904,12 +904,10 @@ def get_tests() -> list:
     )
     # Elaboration-only failures; native simulation runs each design. One
     # registration per form, since the first failure stops the build. Issues
-    # #463 (callee defined later), #464 (constructor at a runtime index) and
-    # #465 (method called through its class).
+    # #463 (callee defined later) and #464 (constructor at a runtime index).
     for name, design, forms in (
         ("later_callee", "later_callee", ("return", "operand", "field", "no_args")),
         ("ctor_var_index_write", "ctor_var_index_write", (None,)),
-        ("class_qualified_method", "class_qualified_method", ("read", "write")),
     ):
         for form in forms:
             tests.append(
@@ -941,6 +939,18 @@ def get_tests() -> list:
             syn_tool="open_tools",
         )
     )
+    # Issue #475. A struct method that reads context.clock, used on two clocks:
+    # the build stops, or both clocks silently share the first one's instance.
+    # One registration per form, since each fails its own way.
+    for form in ("read", "write", "helper", "func", "method", "factory"):
+        tests.append(
+            Test(
+                name=f"method_context_clock_{form}_known_issue",
+                category="known_issues",
+                cmd=[INST_DIR / "method_context_clock_test.py", form],
+                expect_fail=True,
+            )
+        )
     return tests
 
 

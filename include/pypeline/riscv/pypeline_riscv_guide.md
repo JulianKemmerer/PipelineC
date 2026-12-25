@@ -253,7 +253,7 @@ its response, 0 for the same cycle.
 |---|---|---|---|---|
 | IMEM | `make_stream_ram`, one read port | The word `check_fetch_address` selects | The instruction | 1, plus `imem_out_regs` |
 | Register file | `make_register_file` | `reg_read_req_t`: rs1 and rs2 | `reg_read_resp_t`: both values | `regfile_read_latency`, 0 or 1, plus `regfile_out_regs` |
-| Execute | `make_pipelined_unit(ex_unit, ...)` | `ex_request_t`: `execute_shared_units`'s arguments | The result | `exe_latency`, plus 1 for each enabled boundary register (`exe_input_reg` and `exe_output_reg`) |
+| Execute | `make_pipelined_unit(ex_unit, ...)` | `ex_request_t`: `execute_shared_units`'s arguments | `ex_result_t`: the result, and a load's or store's address from an adder of its own | `exe_latency`, plus 1 for each enabled boundary register (`exe_input_reg` and `exe_output_reg`) |
 | Data memory | `make_data_memory` | `mem_request_t`, from `route_load_store` | `mem_map_stream_resp_t`: the word read, whether a device claimed the address, and whether it asks the core to halt | 1, plus `dmem_out_regs`, from the data RAM; a device's own |
 
 The register file also has a write port, `reg_write_if_t`, a plain stream with no ready:
@@ -307,11 +307,15 @@ Both cores settle an instruction's effects in the single-cycle core's order:
    and on a halt the core keeps the PC it stopped at. Memory effects happen once, when
    the access is accepted.
 
-A fault found before the data memory (a misaligned address, one outside both the RAM and
-MMIO, or a fetch fault) sends it no request, and the instruction goes on to `TRAP`. A
-load to x0 still makes its access and can fault. Decode flags every SYSTEM instruction
+Every load and store sends the data memory a request, one that faults included: a
+misaligned address, one outside both the RAM and MMIO, or a fetch fault. It reaches no
+device and writes nothing. It reads some word of the data RAM, which nothing uses, and
+goes on to `TRAP` after its line's cycles. A way around the data memory for faults would
+put the address checks in front of the request, on the longest path. A load to x0 still
+makes its access and can fault. Decode flags every SYSTEM instruction
 but ECALL and EBREAK as illegal, and the trap unit accepts the CSR instructions, MRET and
-WFI, so a core acts on the flag only at `TRAP`.
+WFI, so a core acts on the flag only at `TRAP`. Decode also recognizes those, and an
+illegal CSR access, in `decoded.system`, so `TRAP` doesn't start from the instruction word.
 
 ## The FSM core
 
@@ -332,26 +336,18 @@ block and `is_start`. This is the EXE block:
 ```python
 # EXE, START: send the instruction to execute.
 executing = (state.stage == cpu_stage_t.EXE) & state.is_start
-ex_req: ex_req_if_t.stream_t
-if table.regfile_read_latency or table.regfile_out_regs:
+operands = read_data
+if REGS_WAIT:
     operands = rf.read_resp_if.stream.data
-    ex_req.data = ex_request_t(
-        saved_fetch.pc,
-        saved_fetch.pc_plus4,
-        saved_decode,
-        saved_imm,
-        operands.read_data1,
-        operands.read_data2,
-    )
-else:
-    ex_req.data = ex_request_t(
-        fetched.pc,
-        fetched.pc_plus4,
-        decoded,
-        imm,
-        read_data.read_data1,
-        read_data.read_data2,
-    )
+ex_req: ex_req_if_t.stream_t
+ex_req.data = ex_request_t(
+    inst_fetch.pc,
+    inst_fetch.pc_plus4,
+    inst_decoded,
+    inst_imm,
+    operands.read_data1,
+    operands.read_data2,
+)
 ex_req.valid = executing
 ex = execute_unit(ex_req_if_t.fwd_t(ex_req), ex_resp_if_t.fb_t(ready=1))
 # Execute accepts it: wait in END for the result.
@@ -361,7 +357,8 @@ if ex_req.xfer(ex.req_if):
 # EXE, END: execute responds with the result. Load it.
 exe_taken = (state.stage == cpu_stage_t.EXE) & ~state.is_start & ex.resp_if.stream.valid
 if exe_taken:
-    alu_result = ex.resp_if.stream.data
+    alu_result = ex.resp_if.stream.data.alu_result
+    mem_address = ex.resp_if.stream.data.mem_address
     ...  # on to MEM or WRITE_BACK
 ```
 
@@ -373,18 +370,25 @@ stages become waits in two ways:
 - **A unit's latency:** END waits for the response. With a latency of 0, as in the
   example's combinational execute, the response comes in the START cycle, and END loads
   it in that cycle.
-- **A register the core builds itself,** `PC$start | PC$end`, `EXE | MEM$start` or
-  `WRITE_BACK |`: the block sets only `next_state`, so the next block starts at the
-  next clock edge.
+- **A register the core builds itself,** `PC$start | PC$end`, `EXE | MEM$start`,
+  `EXE |` on the `other` line only, or `WRITE_BACK |`: the block sets only `next_state`,
+  so the next block starts at the next clock edge.
 
 The registers between the blocks are the textbook's: the PC register, `fetched` (the
 instruction register, with the instruction's PC, PC + 4 and whether its fetch faulted),
-`read_data` (the two register values), `alu_result` (execute's result) and `mem_resp`
-(the data memory's response, with the word read). `decoded` and `imm` hold the
-decoder's outputs. When the register file read has latency, the instruction and decode
-are already held by the time the operands arrive. Execute reads those held values and
-the register file response directly on that cycle. The FSM still saves the operands
-for memory and write-back.
+`read_data` (the two register values), `alu_result` and `mem_address` (execute's results),
+`mem_access` (what the address checks found) and `mem_resp` (the data memory's response,
+with the word read). `decoded` and `imm` hold the decoder's outputs.
+
+**After a register stage, the blocks read only registers.** Where every instruction waits
+a clock edge, for the register file, for execute, or after `EXE` with a stage on the
+`other` line, the function sets `state` back to `start_state` and `inst_fetch`,
+`inst_decoded` and `inst_read_data` to the `saved_` values. The live variables would
+give the same results, since the instruction's values don't change while it waits, and
+every simulation would pass. But they would also build a path from before the register
+stage to after it. No instruction takes that path, yet static timing counts it, so the
+clock stays where it was and another register stage doesn't help. A path in a timing
+report that crosses a `|` of the configuration's lines is a sign of such a read.
 
 [`make_rv32i_fsm_core`](fsm_core.py) takes the initial instruction and data words,
 a [`CoreTable`](configurations.py), and the same layout, trap and map options as the
@@ -443,12 +447,17 @@ a register in front of the unit, and set fetch up:
 
 - `delay_request` holds an arriving instruction for a clock edge before its request:
   fetch's held register is the PC register with `PC$start | PC$end`, and memory's is
-  the register in front of the data memory with `EXE | MEM$start`. When every instruction waits, the
-  unit's request reads only the held register. A delay that applies to only some
-  instructions keeps the bypass for the others.
+  the register in front of the data memory with `EXE | MEM$start`. When every
+  instruction waits, the unit's request reads only the held register. A delay that
+  applies to only some instructions keeps the bypass for the others.
 - `reset_held` is the instruction held at reset: fetch holds the reset vector.
-- `registered_response` and `accept_on_leave` let fetch take the next PC in the cycle the
-  IMEM's registered response passes the held instruction on.
+- `registered_response` is for a stage where every instruction waits a clock edge: what
+  leaves reads only the held register and the unit's response, as in the FSM core after a
+  register stage. Fetch always uses it; decode and execute do when their units have
+  latency, and memory with a stage after `EXE` on the `other` line, where an instruction
+  that skips the data memory leaves the cycle after it arrives.
+- `accept_on_leave` lets fetch take the next PC in the cycle the IMEM's registered
+  response passes the held instruction on.
 
 Each stage is an
 [interface function](../../../docs/pypeline_guide.md#interface-functions-write-feedforward-get-the-reverse-wired)
@@ -502,7 +511,9 @@ default map adapter. A device can respond sooner or stall longer.
 | Name | Configuration | Cycles, other instructions | Cycles, loads and stores |
 |---|---|---:|---:|
 | `REGFILE_COMB` | Register file in LUTs or flip-flops, read in decode's cycle | 1 | 2 |
+| `REGFILE_COMB_OTHER_EXE_REG` | `REGFILE_COMB` with a register after execute on the `other` line only | 2 | 2 |
 | `REGFILE_BRAM` | Register file in block RAM. The default | 2 | 3 |
+| `REGFILE_BRAM_OTHER_EXE_REG` | `REGFILE_BRAM` with a register after execute on the `other` line only | 3 | 3 |
 | `REGFILE_BRAM_EXE_OUT` | `REGFILE_BRAM` with an output register after combinational execute | 3 | 4 |
 | `EXE_LATENCY_1` | `REGFILE_BRAM` with one pipeline register inside execute | 3 | 4 |
 | `EXE_LATENCY_2` | `REGFILE_BRAM` with two pipeline registers inside execute | 4 | 5 |
@@ -536,7 +547,8 @@ by that count. The IMEM and the data memory read on a clock edge, so the fewest 
 one for other instructions and two for loads and stores, with the register file in LUTs
 or flip-flops. With the register file in block RAM it is 3. Decode and the register
 file's read request run side by side, since `rs1` and `rs2` sit at fixed bits of the
-instruction.
+instruction. A program's own rate also depends on its instructions: most are on the
+`other` line, so a stage there costs a program cycles even when it isn't the longest.
 
 ### Writing a configuration
 
@@ -549,6 +561,17 @@ the PC to the next PC, with a `|` at each register stage. These are the two line
 other:       PC FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE WRITE_BACK TRAP NEXT_PC
 load, store: PC FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC
 ```
+
+The `other` line can have one more register stage after `EXE` than the load and store
+lines, which wait for the data memory's own register there. These are
+`REGFILE_COMB_OTHER_EXE_REG`'s:
+
+```text
+other:       PC FETCH$start | FETCH$end DECODE REG_RD EXE | WRITE_BACK TRAP NEXT_PC
+load, store: PC FETCH$start | FETCH$end DECODE REG_RD EXE MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC
+```
+
+Both lines take two cycles, and write-back starts from registers for every instruction.
 
 Every instruction passes through the PC, fetch, decode, register read, execute,
 write-back, trap and next PC; only loads and stores pass through memory. A line starts
@@ -573,6 +596,7 @@ are its output registers. Each place becomes this hardware:
 | `EXE$input \|` | The execute input register captures the PC, decoded instruction, operands and request valid | Register values, decode and request control, off execute's first stage |
 | `EXE$start \| ... EXE$end` | Pipeline registers inside execute's `AUTO_PIPELINE` | The ALU and branch compare |
 | `EXE$end \|` | Execute's output register | Execute into write-back, the next PC and the data address |
+| `EXE \|` on the `other` line, one more than on the load and store lines | Instructions that skip the data memory wait a clock edge in its place (`other_exe_reg`) | Execute into write-back and the next PC, without adding a cycle to loads and stores |
 | `EXE \| MEM$start`, on the load and store lines only | The memory stage's input register holds the execute result for the request | The address add, off the data memory's and memory map's address decode |
 | `MEM$start \| MEM$end` | The data memory's registered read | Always there |
 | `MEM$end \| ...` | Data memory output registers | The data RAM's clock-to-output, into write-back |
@@ -582,10 +606,11 @@ The PC stage takes at most one cycle. The original spelling `PC |` also parses a
 `PC$start | PC$end`. Write `EXE$input |` immediately before `EXE` or `EXE$start`
 to add one execute input register. The cores build at most one register after execute
 and write-back, and none after decode, trap or next PC. Every line has the same
-register stages, except that the load and store lines may add the memory stage's
-input register. A register on only some lines, at a place every line passes, would be a
-register with a bypass around it: static timing would still time the path through the
-bypass, so the clock would not improve.
+register stages, with two exceptions after `EXE`: the load and store lines may add the
+memory stage's input register, or the `other` line one stage to match the data memory's
+own. A register on only some lines, at a place every line passes, would be a register
+with a bypass around it: static timing would still time the path through the bypass, so
+the clock would not improve.
 `parse_configuration` rejects any other line, with an error that names the
 configuration and quotes the line.
 

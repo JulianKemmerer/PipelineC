@@ -29,6 +29,7 @@ remain outside the verified advice.
   - [Handle state and bypasses](#handle-state-and-bypasses)
   - [Show existing register boundaries](#show-existing-register-boundaries)
 - [What the saved builds establish](#what-the-saved-builds-establish)
+- [What the CPU search showed](#what-the-cpu-search-showed)
 - [Share timing evidence with the compiler](#share-timing-evidence-with-the-compiler)
   - [Backend scope](#backend-scope)
   - [Proposed SYN.py contract](#proposed-synpy-contract)
@@ -360,6 +361,114 @@ is `e2826d51271e4f2d`. The automatic trial retains `5a485b9a03aa382c`.
 The pico-ice staged example uses Open Tools input manifest
 `24d3826dc71e1eb0`. That history has a null input signature, so a prototype
 needs to verify artifact identity separately.
+
+## What the CPU search showed
+
+The search for the fastest configuration of each CPU core
+([its results](cpu_planning.md#goal-2s-result)) used these reports to choose where
+registers go. They located each limit. What they lacked was the step from a path to a
+decision.
+
+**Built: the hint for a path no transfer takes.** A core can wait at a register and still
+pass on the live value beside it. Static timing then counts a path that no instruction
+takes, and a register stage added elsewhere never cuts it. The report now names the MUX
+that picks between the two:
+
+```text
+possible path no transfer takes, at include/pypeline/riscv/fsm_core.py:271
+  This picks between the register alu_result and the live value.
+  The path enters by the select.
+  If the design always waits a clock edge here, read the register instead.
+  A register stage added elsewhere will not cut this path.
+```
+
+- It finds the path that had limited the fastest FSM configuration, on one of 404 late
+  paths. Reading the registers there raised the clock.
+- It can't tell whether the design waits. In a core without the register stage, it named
+  three MUXes on 67 late paths that instructions do take.
+- It says nothing about a path made only of valid and ready logic, which has no such MUX.
+  That is most of the staged core's control.
+
+**Still missing,** most useful first:
+
+1. **Say when a change cut nothing.** This cost the most. A new register stage was wired
+   so that one kind of instruction skipped it. The next report had the same launch
+   register, the same capture register and nearly the same delay, which means the stage
+   isn't on the path. Nothing said so. The search took the stage to be useless, and
+   ran about 30 more builds on the faulty core. Comparing each report with the previous
+   one in the output directory, or with a build the user names, is enough:
+
+   ```text
+   The worst path has the same endpoints as in the previous build (17.23 ns, was 17.19).
+   No register was added or removed since then.
+   ```
+
+2. **Group late paths by register, slowest first, and say what cutting a group gains.** The
+   text report lists them bit by bit, in the order of their names. At a goal nothing
+   meets, which is the right one for finding the highest clock, every path is late: one
+   report ran to 46,000 lines, and the second path in it was a 2.4 ns counter bit instead
+   of the next limit. The search printed this summary with a script after every build, and
+   chose each next step from it. It also shows when nothing stands out and a configuration
+   is finished:
+
+   ```text
+   Late paths, by start and end register:
+      8.62 ns  x225  fetched.instr -> IMEM address
+      8.02 ns  x96   fetched.instr -> register file write enable
+      7.69 ns or less: everything else
+   Cutting both raises the estimate from 116 to at most 130 MHz.
+   ```
+
+   It is a limit, not a promise: Vivado's query returns each endpoint's slowest start
+   only, so a second register behind the same endpoint can hide.
+
+3. **Measure the highest clock with one option.** A search for the fastest configuration
+   isn't after a goal, but a build needs one, and the estimate depends on it: Vivado and
+   some other tools try less hard at a low goal. The same core came out 11% slower with a
+   goal at its own estimate than with 1 GHz, which is what the compiler uses to time a
+   function (`SYN.INF_MHZ`). An option such as `--fmax` would set that goal on every
+   clock and leave the design's rates alone, since a device may count its cycles from
+   them. It would also bring advice and late paths, which cover only paths that miss the
+   goal. Without the option, the report should warn when its estimate is close to the goal.
+4. **Point out logic that could move ahead of the launch register.** The first half of the
+   path that limited the three-cycle cores decoded the instruction word again, inside the
+   trap unit, although the word had been in its register since fetch. Decoding it before
+   that register added no cycle, and raised the clock by 11%. The report showed the trap
+   unit and LUTs named after a CSR, and the source had to be read to see what they did.
+   The compiler can tell: every input of that logic comes from one register. Vivado's
+   `all_fanin -flat -startpoints_only` on each cell of the path gives the exact point where
+   other registers join, which cell names don't, because Vivado moves the cells.
+
+   ```text
+   The first 4.5 of 8.6 ns depend only on the register fetched (fsm_core.py:130).
+   Compute decode_system(instr) before that register to take them off this path.
+   ```
+
+5. **Name the library's own cut points.** A designer chooses among the register stages a
+   configuration offers, and the report names cells and source lines. A library could
+   label its stages (`FETCH$end`, `EXE$end`) for the report to print along the path,
+   without the compiler knowing about this CPU.
+6. **Say what stopped a graph trace.** `graph_interval_unresolved` is the status of nearly
+   every path in a CPU. The JSON names the register, memory or feedback that stopped the
+   trace, and the text report doesn't.
+7. **Mark names that come from placement.** Vivado moves logic across the hierarchy, so
+   decode and ALU cells appear under the IMEM's name. Print the source's owner apart from
+   the cell's, and say when they differ.
+8. **Give nextpnr reports the same evidence.** They hold one path, and the hint never
+   applies to it. With `--report FILE --detailed-timing-report`, which the build doesn't
+   pass today, nextpnr also writes the delay to every register input, though not where
+   each path starts. For the fastest pico-ice core that shows the limit after the ALU:
+
+   ```text
+     46.69 ns  x101  core.alu_result
+     36.78 ns  x23   report.char
+     36.58 ns  x125  map.resp
+   ```
+
+   Yosys can also name a register after one of its readers: the `decoded` register
+   appeared as part of the memory check, which made a real path through the ALU look like
+   one that crosses a register stage. The netlist has the register's own name too, and
+   `DEVICE_MODELS.MAPPED_ENDPOINT_ALIASES` reads it for `AUTO_FSM`'s reports only.
 
 ## Share timing evidence with the compiler
 

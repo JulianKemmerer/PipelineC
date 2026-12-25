@@ -35,7 +35,7 @@ here, with their conditions. Delete this file when the milestones are done.
 - [M6: Multi-cycle cores at the boards' pin clocks](#m6-multi-cycle-cores-at-the-boards-pin-clocks)
   - [Goals](#goals)
   - [Goal 1's result](#goal-1s-result)
-  - [What goal 1 showed about clock rates](#what-goal-1-showed-about-clock-rates)
+  - [Goal 2's result](#goal-2s-result)
   - [Phases](#phases)
   - [Measuring and testing](#measuring-and-testing)
   - [Register stages on only some lines](#register-stages-on-only-some-lines)
@@ -109,15 +109,18 @@ The user runs the hardware checks, on two boards as they are wired for StreamSoC
   Measure a feature with firmware that uses it, and check that the register count moves.
   The measurement tops run
   [`capacity.c`](../examples/pypeline/riscv/software/capacity.c).
-- **Check what each memory infers.** Dropping the IMEM's output register from a short
-  configuration makes Vivado build part of the IMEM from logic (9 block RAM tiles instead
-  of 24.5), although its preliminary ROM table still says block RAM. Such a build is
-  outside the block RAM comparison.
+- **Check what each memory infers.** The IMEM and the data RAM ask for block RAM
+  (`force_block_ram`), because Vivado built part of the IMEM from logic in a short
+  configuration without its output register (9 block RAM tiles), although its preliminary
+  ROM table still said block RAM. The two take 23.5 tiles on Arty. The register file is a
+  24th when Vivado uses block RAM for it; without output registers it often picks LUT RAM
+  and a register instead, which is faster.
 - **Compare on one tree.** The numbers here come from several trees: rebuild a point
   before comparing against it.
 - **Use the standard compiler estimate:** `pypelinec --jobs 1` on the measurement tops,
   with the backend's default settings and `--comb`, which keeps exactly the
-  configuration's register places.
+  configuration's register places. For the highest clock, add `-D GOAL_MHZ=1000`: with a
+  goal a build can meet, Vivado's estimate depends on the goal.
 - **pico-ice numbers are noisy.** Cell counts move by several percent with changes that
   keep the logic, and the placement seed moves an estimate by a few percent.
 - **nextpnr's iCE40 estimate is pessimistic:** bench builds estimating 9.7 to 10.4 MHz
@@ -163,13 +166,15 @@ The [FSM core](../include/pypeline/riscv/pypeline_riscv_guide.md#the-fsm-core) a
 [staged core](../include/pypeline/riscv/pypeline_riscv_guide.md#the-staged-core) take the
 same named
 [configurations](../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations).
-Goal 1 is met. What remains is goal 2's search, two more forms of latency and
-qualification ([Phases](#phases)).
+Goal 1 and goal 2's search are complete. The [phases](#phases) list the remaining
+latency work and full CPU qualification.
 
 ### Goals
 
 - **Goal 1, met: the most instructions per second at each pin clock,** 100 MHz on Arty
-  and 12 MHz on pico-ice, in each core style ([result](#goal-1s-result)).
+  and 12 MHz on pico-ice, in each core style ([result](#goal-1s-result)). A goal 2 winner
+  that meets the pin clock is used there too. A pin clock keeps a configuration of its own
+  only when the winner misses it.
 - **Goal 2: the most instructions per second each FPGA can run.** It comes after goal 1
   and before M7.
   - The clock is whatever gives the most, slower or faster than the pin clock. Goal 1's
@@ -189,84 +194,97 @@ qualification ([Phases](#phases)).
 
 ### Goal 1's result
 
-The fewest cycles per instruction found to meet each pin clock:
+A goal 2 winner that meets its board's pin clock is the choice there too. Three of the four
+do. The Arty staged winner stops at 89.3 MHz, so that core has a configuration of its own
+for the 100 MHz pin clock:
 
-| Board | Core | Configuration | Cycles, other / load, store | Estimate |
-|---|---|---|---:|---:|
-| Arty, 100 MHz | FSM | `WB_REG_MEM_IN_PC_BYPASS` | 4 / 6 | 101.978 MHz |
-| Arty, 100 MHz | Staged | `WB_REG_EXE_INPUT_MEM_IN_PC_BYPASS` | 5 / 7 | 104.428 MHz |
-| pico-ice, 12 MHz | FSM | `STREAMSOC_COMB_EXE` | 3 / 4 | 12.550 MHz |
-| pico-ice, 12 MHz | Staged | `REGFILE_BRAM_EXE_OUT` | 3 / 4 | 16.600 MHz |
+| Board, pin clock | Core | Configuration | Cycles | Estimate | Routed with board pins |
+|---|---|---|---:|---:|---:|
+| Arty, 100 MHz | FSM | `REGFILE_BRAM_OTHER_EXE_REG`, goal 2's winner | 3 | 128.5 MHz | 110.2 MHz |
+| Arty, 100 MHz | Staged | `REGFILE_BRAM_OTHER_EXE_REG`, only for the pin clock | 3 | 128.4 MHz | 109.9 MHz |
+| pico-ice, 12 MHz | FSM | `REGFILE_BRAM_OTHER_EXE_REG`, goal 2's winner | 3 | 21.3 MHz | 20.3 MHz |
+| pico-ice, 12 MHz | Staged | `REGFILE_BRAM_OTHER_EXE_REG`, goal 2's winner | 3 | 18.5 MHz | 19.8 MHz |
 
-These are selected on synthesis estimates with unconstrained pins
-([Standard compiler estimates](#standard-compiler-estimates)). None of the four has been
-routed with board pins. The shortest configurations that have met their clock routed
-with board pins take more cycles:
+The Arty cores are synthesized at a 1 GHz goal, then placed and routed at 100 MHz in
+Vivado's default steps. The synthesis goal matters here too: synthesized at 100 MHz, the FSM
+core missed its clock by 0.33 ns after routing. The pico-ice cores are placed and routed by
+nextpnr at 12 MHz with the board's PCF, seed 1.
 
-- Arty: `WB_REG_RF0_DM0_EXE0` (FSM, 6 / 7, after physical optimization) and
-  `WB_REG_EXE_IO_DM0` (staged, 7 / 8);
-- pico-ice: `MOST_REGISTERS_COMB_EXE` (FSM, 7 / 9) and `STREAMSOC` (staged, 5 / 6).
+Nothing shorter meets either clock: two cycles reach 89.3 MHz on Arty and don't fit the
+pico-ice.
 
-### What goal 1 showed about clock rates
+### Goal 2's result
 
-Goal 2's search starts from this knowledge, not from goal 1's winners. Goal 1 aimed at
-the pin clocks: most cycle counts had one placement or two tried, on several trees, so a
-better placement at any count is likely.
+The most instructions per second found on each board, in each core style:
 
-**Best estimate at each count of cycles per instruction,** in MHz, with the million
-instructions per second it gives at a clock the board can make. An empty cell was not
-measured.
+| Board | Core | Configuration | Cycles | Clock | Million instructions per second |
+|---|---|---|---:|---:|---:|
+| Arty | Staged | `REGFILE_COMB_OTHER_EXE_REG` | 2 | 89.333 MHz | 44.7 |
+| Arty | FSM | `REGFILE_BRAM_OTHER_EXE_REG` | 3 | 128.378 MHz | 42.8 |
+| pico-ice | FSM | `REGFILE_BRAM_OTHER_EXE_REG` | 3 | 21.0 MHz | 7.0 |
+| pico-ice | Staged | `REGFILE_BRAM_OTHER_EXE_REG` | 3 | 18.375 MHz | 6.1 |
+
+Each clock is the highest rate the board's PLL can make at or under the
+[estimate](#standard-compiler-estimates), with unconstrained pins: from synthesis on Arty,
+placed and routed on pico-ice.
+
+- **Neither core style is much faster on Arty.** At three cycles both reach 128 MHz. At two
+  the staged core leads by 7%, since the FSM's state decoding adds a level of logic in
+  front of the data RAM. On pico-ice the FSM leads by 14%.
+- **Two and three cycles are close on Arty:** 44.7 and 42.8 million for the staged core,
+  41.9 and 42.8 for the FSM. A small change to either can change the winner.
+
+**The best clock at each count,** in MHz, with the million instructions per second:
 
 | Cycles | Arty FSM | Arty staged | pico-ice FSM | pico-ice staged |
 |---:|---|---|---|---|
-| 2 (`REGFILE_COMB`) | | | | |
-| 3 | 52.4 (17.5) | 59.5 (19.8) | 12.2 (4.0) | 12.0, misses 12 MHz |
-| 4 | | | 12.6 (3.0) | 16.6 (4.1) |
-| 5 | 92.0 (18.4) | | | |
-| 6 | 110.9 (18.5) | 91.2 (15.2) | | 16.25 (2.7) |
-| 7 | 107.4 (15.3) | 120.1 (17.2) | | |
-| 8 | | 120.1 (15.0) | | |
-| 9 | | | 15.6 (1.3) | 16.4 (1.8) |
+| 2 | 83.7 (41.9) | 89.3 (44.7) | Doesn't fit: 6,464 of 5,280 cells | Not built |
+| 3 | 128.5 (42.8) | 128.4 (42.8) | 21.3 (7.1) | 18.5 (6.2) |
+| 4 or more | Can't win: needs 171 | Can't win: needs 179 | Can't win: needs 28.0 | Can't win: needs 24.5 |
 
-Every count above 9 measured under 10 million.
+**Why more cycles can't win.** A count of N beats the best only with a clock above N times
+it.
 
-**What it takes to beat the best.** A count of N cycles beats it only with a clock above
-N times the best:
+- Arty, four or more: the SoC's memory map takes 7.3 ns to respond in every build, so no
+  configuration of either core passes 136 MHz. The FSM core with the most registers, at 13
+  cycles, reaches exactly that, and its next path would stop it at 144 MHz.
+- Arty, three, staged core: it would need 134 MHz (7.46 ns) to beat its two cycles, and
+  three cycles have one register to add. In front of execute or the data memory, it leaves
+  7.73 ns from the load's address to the next fetch. After them, it leaves the two-cycle
+  core's 11.2 ns in front.
+- pico-ice: at three cycles execute has a cycle of its own, and it can't hold a register
+  inside ([#446](issues_inventory.md#issue-446)). With a register at every other place, nine
+  cycles, the FSM core reaches 22.9 MHz. Four cycles would need 28.0 MHz on the FSM core and
+  24.5 on the staged core, which has the same execute.
 
-- Arty, 19.8 million: 79 MHz at 4 cycles, 99 at 5, 119 at 6, 139 at 7, 159 at 8.
-- pico-ice, 4.1 million: 16.5 MHz at 4 cycles and 21 at 5. At 3 cycles any PLL rate wins
-  (16 MHz gives 5.3), and at 2, meeting 12 MHz is enough (6.0).
+**What limits the winners,** for whoever raises them next:
 
-**Arty: what limited the clock**
+- Arty, two cycles: the IMEM's output, through the register file, the load and store
+  address and its range check, to the data RAM's write enable. A store could write the RAM
+  a cycle later, from registers, since no access follows it that soon. The next path is
+  behind it at 11.0 ns, so that is worth up to 8% on the FSM and 2% on the staged core.
+- Arty, three cycles: nothing stands out. Decode, the next PC, the address check and the
+  load data are all between 7.2 and 7.8 ns.
+- pico-ice: execute alone, from the saved instruction through the ALU to the result
+  register. It needs registers inside execute ([#446](issues_inventory.md#issue-446)) to
+  go faster.
 
-| Clock reached | Limiting path |
-|---|---|
-| 3 cycles, 52 to 60 MHz | IMEM block RAM output, through decode, execute and the next PC, to the IMEM address: 16 to 18 ns, 25 to 27 logic levels |
-| 83 to 88 MHz | Execute's subtract carry chain into the data RAM's enable, with no register after execute on the `other` line |
-| 91 to 92 MHz | Completion and trap selection through the PC bypass to the IMEM address, with no write-back register |
-| 107 to 120 MHz, the best reached | Fetch through the core's memory control to the data RAM's enable. Nothing has cut this path yet |
+**What made the short configurations fast.** Changes to the cores, none of which adds a
+cycle, measured on the Arty FSM core as each was made. These builds' goals were 12 to 47%
+above their estimates instead of 1 GHz, so the steps count here, not the last digits:
 
-- **Helped:** `WRITE_BACK |`; a register on execute's input or result; the PC bypass,
-  which saves a cycle for little clock; dropping the register file's and data RAM's
-  output registers, which saves cycles and still meets 100 MHz.
-- **Helped only with its path removed:** `EXE | MEM$start` raised the clock once loads
-  and stores took their request from the held result alone. While the request could still
-  take the live ALU result, the static path stayed.
-- **Execute alone takes 6.85 ns,** so above about 146 MHz it needs registers inside
-  (`EXE$start | ... EXE$end`).
-- **Paths out of the core:** core logic into the run report's and the memory map's input
-  registers took up to 9 ns in `MOST_REGISTERS` builds. Check them as the clock passes
-  about 110 MHz.
+| Change | Before | After |
+|---|---:|---:|
+| [The stage after `EXE` on the `other` line](#register-stages-on-only-some-lines), with every block after a register stage [reading registers](../include/pypeline/riscv/pypeline_riscv_guide.md#the-fsm-core): two cycles, against `REGFILE_COMB` | 57.7 MHz | 67.3 MHz |
+| An adder for the load and store address alone, off execute's result mux: two cycles | 67.3 MHz | 76.2 MHz |
+| Every load and store goes to the data memory, faulting ones too, so the address checks don't gate the request: two cycles | 76.2 MHz | 83.7 MHz |
+| Decode recognizes the CSR instructions, so the trap unit doesn't start from the instruction word: three cycles | 116.0 MHz | 128.5 MHz |
 
-**pico-ice: what limited the clock**
-
-- Routing is about 70% of the limiting path.
-- The limiting paths run from decode through execute and completion control to the next
-  PC and fetch. `PC$start | PC$end` and execute's output register are the cuts that moved
-  them.
-- No registers inside execute until [#446](issues_inventory.md#issue-446) is fixed.
-- With traps on, goal 1's two configurations still fit: 4,097 (FSM) and 4,957 (staged)
-  of 5,280 logic cells. The FSM then misses 12 MHz, at 11.26 MHz.
+**Configuration lines are enough.** Every register placement the search needed can be
+written as a line, once the `other` line takes its own stage after `EXE`. The other gains
+were logic changes, which a structure of raw flags wouldn't express either. Not tried: a
+stage after decode, in front of the data RAM's enable or after trap selection, since no
+measured path called for one at a count that could win.
 
 ### Phases
 
@@ -277,28 +295,6 @@ example's and the boards' READMEs, and
 with their conditions, and bench checks are the user's. When a phase lands, its entry
 leaves this list, with any text here that no later phase uses. Every phase below is M6.
 
-13. **Search for goal 2 on both boards.**
-    - Start at the fewest cycles the memories allow and go up: 2 (register file in LUTs
-      or flip-flops) and 3 (where it can be in block RAM), then 4, 5 and on.
-    - At each count, on each board and in both styles, find the placement with the
-      highest estimate. One count can be reached by many placements: cut the path that
-      limits, spread the stages evenly, and compare several. Execute's fixed latency is
-      one of the places
-      ([Writing a configuration](../include/pypeline/riscv/pypeline_riscv_guide.md#writing-a-configuration)
-      lists them all, and what each shortens).
-    - Don't grow the search from goal 1's winners. Use
-      [what goal 1 showed](#what-goal-1-showed-about-clock-rates) to choose the first
-      placements, and rebuild its best points on the current tree first.
-    - Keep going until the best instructions per second is known: stop on a board when
-      the clock a higher count would need is out of reach of the paths that then limit,
-      and record why.
-    - If a limiting path is one that
-      [a register stage on only some lines](#register-stages-on-only-some-lines) would
-      cut, that split is a session of its own before the search goes on.
-    - An idea for the FSM core, from StreamSoC's notes: a one-hot state register.
-    - Record each configuration measured: its cycles, estimate, instructions per second
-      and limiting path. Record each board's best, with the PLL setting that makes its
-      clock, and give each configuration kept a name in `CONFIGURATIONS`.
 14. **[A latency the build picks](#a-latency-the-build-picks).**
     - The parser takes `EXE$start * EXE$end`. A build fills in the register stages from
       its `latency_profile.json`, checked against the request-to-response cycles of a
@@ -326,8 +322,10 @@ leaves this list, with any text here that no later phase uses. Every phase below
       them, 92 pairs per configuration and style. The `riscv_isa_*` registrations take
       the core and the configuration as parameters. Each configuration also runs the
       stalled load with the test device that responds late.
-    - Route the winners with board pins, the Arty's in Vivado and the pico-ice's in
-      nextpnr. If one fails at its clock, try the next candidate.
+    - Route goal 2's winners with board pins at their PLL clocks, the Arty's in Vivado and
+      the pico-ice's in nextpnr. If one fails at its clock, try the next candidate. The pin
+      clocks' choices [are routed](#goal-1s-result) already: repeat theirs only if a later
+      phase changes them.
     - Docs: the guide's Cores and configurations covers every form of line, and the
       example's README gives `CORE` and `CORE_CONFIG`. This file then keeps only what M7
       uses.
@@ -353,7 +351,9 @@ leaves this list, with any text here that no later phase uses. Every phase below
 - **Synthesis and routing:** pypelinec's Vivado estimate is from synthesis, and a
   bitstream build checks routed timing, which can be worse. For example,
   `WB_REG_RF0_DM0_EXE0` is estimated at 107 MHz, but its routed build missed 100 MHz by
-  25 ps until physical optimization. Goal 2's numbers are estimates until a PLL clocks a
+  25 ps until physical optimization. Synthesize a routed Vivado build at a 1 GHz goal too,
+  with the real clock from place and route on: that alone took the FSM core's slack at
+  100 MHz from -0.33 to 0.92 ns. Goal 2's numbers are estimates until a PLL clocks a
   board at them ([bitstream planning's later phases](bitstream_planning.md#phases)).
 - **A program's own rate** is recorded apart from the configuration's: the clock times
   the retired instructions over the cycles, for a named ELF, from the reset's release to
@@ -370,6 +370,12 @@ register on only some lines, at a place every line passes, is a register with a 
 around it. Static timing times the path through the bypass although no instruction takes
 it (a false path), so the clock doesn't improve, and the classes with the register pay a
 cycle for nothing.
+
+The stage after `EXE` on the `other` line only is not such a register. Loads and stores
+wait for the data memory's own register at the same point, so every instruction waits for
+a clock edge between execute and write-back, and nothing bypasses it. That has to hold for
+every instruction, so a load or store whose address faults goes through the data memory
+too, as a read that nothing uses.
 
 Making one pay takes a split of the logic by class, which removes the path from the
 hardware. A register at the PC for branches and jumps only, for example, needs classes of
@@ -440,43 +446,42 @@ PC FETCH$start | FETCH$end DECODE$start | DECODE$end REG_RD$start | REG_RD$end E
 
 ### Standard compiler estimates
 
-The trials behind goal 1: each board's measurement top with `pypelinec --jobs 1`, default
-settings, `--comb` and unconstrained pins, on working trees based on `accf85be` and
-`39516dfd`.
+Goal 2's builds, which also give goal 1's result: each board's measurement top with
+`pypelinec --jobs 1`, `--comb`, default settings and unconstrained pins, on `632b9375` with
+the changes [above](#goal-2s-result).
 
-- Arty: Vivado 2019.2 (build 2708876) out-of-context synthesis for `xc7a100tcsg324-1` at
-  100 MHz. Firmware ELF SHA-256
-  `cdd0df0e594fc410d2b1369f0a7ead7942461565cfb5df30034cb69c57aeee3d`.
-- pico-ice: Yosys 0.48+51 and nextpnr-ice40 0.7-142, UP5K SG48 at 12 MHz, seed 1.
+- Arty: Vivado 2019.2 (build 2708876) out-of-context synthesis for `xc7a100tcsg324-1`, at
+  a 1 GHz goal, which measures the highest clock ([why](#measuring-the-hardware)).
   Firmware ELF SHA-256
+  `cdd0df0e594fc410d2b1369f0a7ead7942461565cfb5df30034cb69c57aeee3d`.
+  At a nearer goal the estimate changes: with 128.378 MHz as its goal, the FSM winner
+  reached only 114.3. A build for a PLL clock keeps `syn_mhz=1000`.
+- pico-ice: Yosys 0.48+51 and nextpnr-ice40 0.7-142, UP5K SG48, seed 1. The estimate
+  doesn't depend on the goal: 6, 21, 24 and 1000 MHz gave the same. Firmware ELF SHA-256
   `85423dadfb567a44ec21217883b42d21cd098f7ebb68b653e7ce4f9d1d1cb620`.
 
-A `TRY_` name is one change to the Arty configuration of its style that has the PC
-bypass: without the IMEM output register (`IMEM_OUT_0`), without the write-back register
-(`WB_0`), without execute's output register (`EXE_OUT_0`), or with that register on loads
-and stores only (`MEM_IN`).
+| Core and configuration | Cycles, other / load, store | Estimate | Size | Limiting path |
+|---|---:|---:|---|---|
+| Arty staged, `REGFILE_COMB_OTHER_EXE_REG` | 2 / 2 | 89.3 MHz | 2,139 LUTs, 1,143 registers | IMEM through the register file, the address adder and its range check to the data RAM's write enable |
+| Arty FSM, `REGFILE_COMB_OTHER_EXE_REG` | 2 / 2 | 83.7 MHz | 2,300, 1,248 | The same |
+| Arty FSM, `REGFILE_BRAM_OTHER_EXE_REG` | 3 / 3 | 128.5 MHz | 2,144, 1,314 | IMEM through decode to `decoded.illegal_instruction` |
+| Arty staged, `REGFILE_BRAM_OTHER_EXE_REG` | 3 / 3 | 128.4 MHz | 2,258, 1,365 | Decode's control through the ALU to memory's `alu_result` |
+| Arty staged, `REGFILE_COMB` | 1 / 2 | 66.2 MHz | 2,668, 1,145 | IMEM through the whole instruction to the next IMEM address |
+| Arty FSM, `REGFILE_COMB` | 1 / 2 | 63.0 MHz | 2,349, 1,249 | The same |
+| Arty FSM, `MOST_REGISTERS_WB_REG_EXE3` | 11 / 13 | 135.9 MHz | 2,249, 2,047 | The SoC's memory map, from its request registers to its response registers |
+| Arty staged, `MOST_REGISTERS_WB_REG_EXE3` | 11 / 13 | 109.8 MHz | 2,918, 2,417 | Register file's response valid through execute's first stage |
+| pico-ice FSM, `REGFILE_BRAM_OTHER_EXE_REG` | 3 / 3 | 21.3 MHz | 3,383 cells, 18 block RAMs | `decoded` through the ALU to `alu_result` |
+| pico-ice staged, `REGFILE_BRAM_OTHER_EXE_REG` | 3 / 3 | 18.5 MHz | 3,776 cells, 18 block RAMs | Decode's result through the ALU to memory's register |
+| pico-ice FSM, `MOST_REGISTERS_COMB_EXE` | 7 / 9 | 22.9 MHz | 3,520 cells, 18 block RAMs | `decoded` through the ALU to execute's output register |
 
-| Core and configuration | Cycles, other / load, store | Compiler estimate | Limiting path |
-|---|---:|---:|---|
-| Arty FSM, `WB_REG_RF0_DM0_EXE0` | 6 / 7 | 107.377 MHz | Fetch through core memory control to data RAM enable |
-| Arty staged, `WB_REG_EXE_IO_DM0` | 7 / 8 | 120.149 MHz | Fetch sent state through core memory control to data RAM enable |
-| Arty FSM, `WB_REG_RF0_DM0_EXE0_PC_BYPASS` | 5 / 6 | 110.86 MHz | Fetch through core memory control to data RAM enable |
-| Arty staged, `WB_REG_EXE_IO_DM0_PC_BYPASS` | 6 / 7 | 120.13 MHz | Fetch sent state through core memory control to data RAM enable |
-| Arty FSM, `TRY_FSM_IMEM_OUT_0` | 4 / 5 | 104.811 MHz, IMEM mapped to logic | Saved instruction through trap control to an IMEM read register |
-| Arty staged, `TRY_STAGED_IMEM_OUT_0` | 5 / 6 | 105.742 MHz, IMEM mapped to logic | Saved write-back instruction through trap control to an IMEM read register |
-| Arty FSM, `TRY_FSM_WB_0` | 4 / 5 | 91.954 MHz | FSM state through completion and trap selection to the IMEM BRAM address |
-| Arty staged, `TRY_STAGED_WB_0` | 5 / 6 | 91.241 MHz | Execute hold through stage control to the IMEM BRAM address |
-| Arty FSM, `TRY_FSM_EXE_OUT_0` | 4 / 5 | 83.278 MHz | Decoded opcode through execute's subtract carry chain to data RAM enable |
-| Arty staged, `TRY_STAGED_EXE_OUT_0` | 5 / 6 | 85.317 MHz | Execute input register through the subtract carry chain to data RAM enable |
-| Arty FSM, `TRY_FSM_MEM_IN` | 4 / 6 | 83.375 MHz | Decoded opcode through the same carry chain to data RAM enable |
-| Arty staged, `TRY_STAGED_MEM_IN` | 5 / 7 | 88.129 MHz | Execute input register through the same carry chain to data RAM enable |
-| Arty FSM, `WB_REG_MEM_IN_PC_BYPASS` | 4 / 6 | 101.978 MHz | Register-file BRAM through the subtract carry chain to the write-back register |
-| Arty staged, `WB_REG_EXE_INPUT_MEM_IN_PC_BYPASS` | 5 / 7 | 104.428 MHz | Execute input register through the subtract carry chain to the write-back fault register |
-| pico-ice FSM, `REGFILE_BRAM` | 2 / 3 | 11.900 MHz | Execute and completion control through the next-PC bypass to fetch enable |
-| pico-ice staged, `REGFILE_BRAM` | 2 / 3 | 10.560 MHz | Decode control through the register-file and memory handshake to fetch enable |
-| pico-ice FSM, `STREAMSOC_COMB_EXE` | 3 / 4 | 12.550 MHz | Saved decode through the register file and memory response control to the core's halt enable |
-| pico-ice staged, `REGFILE_BRAM_EXE_OUT` on `39516dfd` | 3 / 4 | 16.930 MHz | Decode control through the register-file handshake to the execute output register |
-| pico-ice staged, `REGFILE_BRAM_EXE_OUT` with loads and stores requesting from held values | 3 / 4 | 16.600 MHz | Power-on reset through core control to fetch enable |
+The clock settings that make the winners' rates:
+
+| Clock | Settings |
+|---|---|
+| Arty, 89.333 MHz | MMCM `CLKFBOUT_MULT_F=8.375`, `DIVCLK_DIVIDE=1`, `CLKOUT0_DIVIDE_F=9.375` |
+| Arty, 128.378 MHz | MMCM `CLKFBOUT_MULT_F=11.875`, `DIVCLK_DIVIDE=1`, `CLKOUT0_DIVIDE_F=9.25` |
+| pico-ice, 21.0 MHz | iCE40 PLL `DIVR=0`, `DIVF=55`, `DIVQ=5` |
+| pico-ice, 18.375 MHz | iCE40 PLL `DIVR=0`, `DIVF=48`, `DIVQ=5` |
 
 ## M7: One-command board bitstreams
 

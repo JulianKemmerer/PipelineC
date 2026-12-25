@@ -29,6 +29,8 @@ Adds to the [root AGENTS.md](../AGENTS.md) for changes under `src/`.
   every native run needs can't live there.
 - **A library feature is not a reason to change `src/`:** library features stay pure
   Pypeline ([include/pypeline/AGENTS.md](../include/pypeline/AGENTS.md#writing-pypeline-designs-and-libraries)).
+  Nor does the compiler recognize a library block by its name: decide by what its `Logic`
+  holds (registers, a memory, raw VHDL).
 
 ## Compiler code
 

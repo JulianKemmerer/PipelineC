@@ -21,6 +21,8 @@ import console.hardware.console_device as console
 import gpio.hardware.gpio_device as gpio
 import hardware.soc as soc
 
+GOAL_MHZ = param("GOAL_MHZ", 12.0, help="Clock goal; another rate stands for a PLL")
+
 # iCE40 UltraPlus 5K, on both the pico-ice and pico2-ice.
 PART("ICE40UP5K-SG48")
 
@@ -61,8 +63,8 @@ report_tx = make_report_uart(
 
 # Power-on reset. The pin clock has no PLL lock to release it.
 rst: Wire[uint1_t] = make_reset()
-# The RP2040's 12 MHz clock on ICE_35, with rst as its primary reset.
-clk = make_clock(12.0, reset=rst)
+# ICE_35 carries the RP2040's 12 MHz clock; another goal rate stands for a PLL.
+clk = make_clock(GOAL_MHZ, reset=rst)
 ICE_35: Input[uint1_t] = clk
 
 

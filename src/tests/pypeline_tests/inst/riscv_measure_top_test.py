@@ -5,7 +5,8 @@ riscv_measure_pico_ice_fsm_sim and riscv_measure_pico_ice_staged_sim check the
 passing exit, retirement count and trace at the memory boundaries.
 riscv_measure_top_params_test checks errors for a different IMEM size, a
 multi-cycle configuration selected with the single-cycle core, and a pico-ice
-configuration with registers inside execute (#446).
+configuration with registers inside execute (#446). It also elaborates both tops
+with a non-default clock goal.
 The cycle bound rounds up to about four times the longer run measured with
 the single-cycle core and --run all, including reset. The multi-cycle bound scales
 that by the longest instruction, including the registered MMIO request. A hang
@@ -66,19 +67,21 @@ BOARDS = {
 }
 
 
-def run_top(board, cycles, out_dir, defines):
+def run_top(board, cycles, out_dir, defines, *, no_synth=False):
     flags = [
         flag for name, value in defines.items() for flag in ("-D", f"{name}={value}")
     ]
+    mode = (
+        ["--no_synth", "--comb"]
+        if no_synth
+        else ["--sim", "--comb", "--run", str(cycles)]
+    )
     run = subprocess.run(
         [
             sys.executable,
             ROOT / "src/pypelinec",
             ROOT / board.top,
-            "--sim",
-            "--comb",
-            "--run",
-            str(cycles),
+            *mode,
             *flags,
             "--out_dir",
             out_dir,
@@ -95,10 +98,11 @@ def check_capacity(board_name, core, out_dir):
     board = BOARDS[board_name]
     table = TABLES["REGFILE_BRAM"]
     longest_line = (
-        1 if core == "single_cycle"
+        1
+        if core == "single_cycle"
         else max(
             table.cycles_per_instruction,
-            table.other_cycles + table.mem_input_reg + REGISTERED_MEM_MAP_RESPONSE_CYCLES,
+            table.cycles_outside_mem + REGISTERED_MEM_MAP_RESPONSE_CYCLES,
         )
     )
     run = run_top(
@@ -153,6 +157,16 @@ def check_capacity(board_name, core, out_dir):
 
 
 def check_params_error(out_dir):
+    for name, goal_mhz in (("arty", 137.0), ("pico_ice", 19.0)):
+        board = BOARDS[name]
+        run = run_top(
+            board,
+            1,
+            out_dir / name / "clock_goal",
+            {**board.defines, "GOAL_MHZ": goal_mhz},
+            no_synth=True,
+        )
+        assert run.returncode == 0, f"{name} rejected GOAL_MHZ={goal_mhz}"
     board = BOARDS["arty"]
     run = run_top(
         board, 1, out_dir / "params_error", {**board.defines, "IMEM_SIZE": 32768}

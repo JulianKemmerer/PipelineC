@@ -27,7 +27,7 @@ the same per-port stage structure:
     stage 0            the port's request (addr, wr_data, wr_en, valid) as a bundle
     stages 1..in_regs  input registers
     stage R=in_regs    the RAM stage: writes happen here, and the read address is taken here
-    read_latency=1     the registered (BRAM) read
+    read_latency=1     the registered read (block RAM when requested)
     out_regs           output registers, carrying read data plus the whole bundle
 
 Semantics shared by both:
@@ -40,9 +40,11 @@ Semantics shared by both:
     simulation only; an out-of-range address is undefined in hardware.
 
 Manual memory is a signal-based array of std_logic_vector written from one
-clocked process. Automatic RAM uses shared-variable storage and separate
-clocked port processes for two writers (Vivado's BRAM inference template);
-ROMs and single-writer automatic RAM retain signals. GHDL needs -frelaxed for
+clocked process. `force_block_ram=True` adds `ram_style="block"` to a writable
+array or `rom_style="block"` to a read-only array, and requires a registered
+read. Automatic RAM uses shared-variable storage and separate clocked port
+processes for two writers (Vivado's BRAM inference template); ROMs and
+single-writer automatic RAM retain signals. GHDL needs -frelaxed for
 two-writer automatic RAM; the compiler's GHDL flows supply it. Elements are packed with the same leaf walk `type_to_bytes` uses,
 so `init=` becomes a plain bit-string aggregate generated here from Python
 values, and the model starts from the very same normalized values.
@@ -262,6 +264,7 @@ class RamConfig:
         out_regs,
         init,
         byte_write_enables,
+        force_block_ram=False,
     ):
         _check_elem_t(func_name, elem_t)
         if isinstance(size, bool) or not isinstance(size, int) or size < 1:
@@ -339,6 +342,7 @@ class RamConfig:
             "out_regs",
             "latency",
             "byte_write_enables",
+            "force_block_ram",
             "we_t",
             "in_ts",
             "out_ts",
@@ -378,6 +382,8 @@ class RamConfig:
                 "ram_mem_t",
                 "auto_pipeline_ram_mem_t",
                 "ram_style",
+                "rom_style",
+                "force_block_ram",
                 "no_rw_check",
                 "history_t",
                 "unsigned",
@@ -420,6 +426,12 @@ class RamConfig:
             raise TypeError(
                 f"{func_name}: byte_write_enables must be a bool, got {byte_write_enables!r}"
             )
+        if not isinstance(force_block_ram, bool):
+            raise TypeError(
+                f"{func_name}: force_block_ram must be a bool, got {force_block_ram!r}"
+            )
+        if force_block_ram and read_latency != 1:
+            raise ValueError(f"{func_name}: force_block_ram=True needs read_latency=1")
 
         self.elem_t = elem_t
         self.size = size
@@ -442,6 +454,7 @@ class RamConfig:
         self.compound = not _is_scalar(elem_t)
 
         self.byte_write_enables = byte_write_enables
+        self.force_block_ram = force_block_ram
         if byte_write_enables:
             if not _is_scalar(elem_t) or _is_enum(elem_t) or self.width % 8 != 0:
                 raise ValueError(
@@ -460,6 +473,7 @@ class RamConfig:
             self.we_t = uint1_t
 
         self.init_template, self.init_bits = self._normalize_init(func_name, init)
+        init_key = tuple(sorted(self.init_bits.items()))
         key = (
             _type_label(elem_t),
             self.width,
@@ -472,8 +486,10 @@ class RamConfig:
             in_regs,
             out_regs,
             byte_write_enables,
-            tuple(sorted(self.init_bits.items())),
+            init_key,
         )
+        if force_block_ram:
+            key += (("force_block_ram", True),)
         self.key = repr(key)
         self.digest = hashlib.sha256(self.key.encode()).hexdigest()[:12]
         physical_key = (
@@ -485,13 +501,15 @@ class RamConfig:
             in_regs,
             out_regs,
             byte_write_enables,
-            tuple(sorted(self.init_bits.items())),
+            init_key,
         )
+        if force_block_ram:
+            physical_key += (("force_block_ram", True),)
         self.physical_key = repr(physical_key)
         # What a generated function's name description shows for `init`: the
         # contents' digest, never the contents (see make_ram).
         self.init_desc = (
-            "h" + hashlib.sha256(repr(key[-1]).encode()).hexdigest()[:12]
+            "h" + hashlib.sha256(repr(init_key).encode()).hexdigest()[:12]
             if self.init_bits
             else None
         )
@@ -503,6 +521,7 @@ class RamConfig:
             f"{_mangle_type(_type_label(elem_t))}_{size}_{port_fragment}"
             f"_rl{read_latency}_in{in_regs}_out{out_regs}"
             + ("_bwe" if byte_write_enables else "")
+            + ("_force_block" if force_block_ram else "")
         )
 
     def _normalize_init(self, func_name, init):
@@ -556,6 +575,7 @@ class RamConfig:
             f"read_latency={self.read_latency}, in_regs={self.in_regs}, "
             f"out_regs={self.out_regs}, latency={self.latency}"
             + (", byte_write_enables" if self.byte_write_enables else "")
+            + (", force_block_ram" if self.force_block_ram else "")
         )
 
 
@@ -674,6 +694,10 @@ def ram_vhdl_text(cfg, handshake):
         f"type ram_mem_t is array(0 to RAM_SIZE-1) of std_logic_vector({cfg.width - 1} downto 0);"
     )
     d(f"signal ram_mem : ram_mem_t := {_vhdl_init_aggregate(cfg)};")
+    if cfg.force_block_ram:
+        style = "rom_style" if all(kind == "r" for kind in cfg.ports) else "ram_style"
+        d(f"attribute {style} : string;")
+        d(f'attribute {style} of ram_mem : signal is "block";')
     for p in layouts:
         for stage in range(L + 1):
             d(
@@ -1075,6 +1099,7 @@ def make_ram(
     out_regs: int = 0,
     init=None,
     byte_write_enables: bool = False,
+    force_block_ram: bool = False,
 ):
     """A RAM of `size` elements of `elem_t`, with one port per logical group.
 
@@ -1097,7 +1122,7 @@ def make_ram(
     input piped through, aligned with that request's rd_data.
 
     Latency (the function is @pipeline_latency(ram.latency)):
-        read_latency  0 = combinational (LUTRAM-style) read, 1 = registered (BRAM) read
+        read_latency  0 = combinational read, 1 = registered read
         in_regs       input register stages before the memory (writes are delayed too)
         out_regs      output register stages after the read
         latency       in_regs + read_latency + out_regs, the same for every port
@@ -1109,9 +1134,12 @@ def make_ram(
     `byte_write_enables=True` makes wr_en a uint1_t[N // 8] for a uintN_t/intN_t
     elem_t. A RAM with only "r" ports and an init is a ROM.
 
+    `force_block_ram=True` asks synthesis to map a registered read to block RAM
+    (`rom_style` for a read-only memory). The default leaves mapping automatic.
+
     attrs: .elem_t .size .addr_t .ports .port_names .port_kinds .port_counts
            .logical_ports .physical_ports .read_latency .in_regs .out_regs
-           .latency .byte_write_enables .we_t .in_ts .out_ts .out_t
+           .latency .byte_write_enables .force_block_ram .we_t .in_ts .out_ts .out_t
            .<port_name>.in_t .<port_name>.out_t .<port_name>.kind .<port_name>.count
     """
     cfg = RamConfig(
@@ -1124,6 +1152,7 @@ def make_ram(
         out_regs,
         init,
         byte_write_enables,
+        force_block_ram,
     )
     cached = _RAM_CACHE.get(cfg.key)
     if cached is not None:
@@ -1200,6 +1229,7 @@ def make_ram(
     ram.out_regs = cfg.out_regs
     ram.latency = cfg.latency
     ram.byte_write_enables = cfg.byte_write_enables
+    ram.force_block_ram = cfg.force_block_ram
     ram.we_t = cfg.we_t
     ram.in_ts = tuple(in_ts)
     ram.out_ts = tuple(out_ts)

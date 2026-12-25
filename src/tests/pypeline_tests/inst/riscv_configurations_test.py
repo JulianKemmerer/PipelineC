@@ -19,7 +19,9 @@ from riscv.cores import CORES, make_rv32i_core
 def test_tables():
     expected = {
         "REGFILE_COMB": (1, 2),
+        "REGFILE_COMB_OTHER_EXE_REG": (2, 2),
         "REGFILE_BRAM": (2, 3),
+        "REGFILE_BRAM_OTHER_EXE_REG": (3, 3),
         "REGFILE_BRAM_EXE_OUT": (3, 4),
         "EXE_LATENCY_1": (3, 4),
         "EXE_LATENCY_2": (4, 5),
@@ -139,6 +141,29 @@ def test_execute_input_stage():
     )
 
 
+def test_other_execute_register():
+    other, memory = CONFIGURATIONS["REGFILE_COMB"].splitlines()
+    other_only = other.replace("EXE WRITE_BACK", "EXE | WRITE_BACK")
+    table = parse_configuration("OTHER", "\n".join((other_only, memory)))
+    assert table.other_exe_reg
+    assert not table.exe_output_reg
+    assert not table.mem_input_reg
+    assert (table.other_cycles, table.memory_cycles) == (2, 2)
+    assert configuration_lines(table) == (other_only, memory)
+    assert "register other instructions only (other_exe_reg)" in configuration_log(
+        table
+    )
+
+    other_plus_output = other.replace("EXE WRITE_BACK", "EXE | | WRITE_BACK")
+    memory_plus_output = memory.replace("EXE MEM$start", "EXE | MEM$start")
+    table = parse_configuration(
+        "OTHER_AND_OUTPUT", "\n".join((other_plus_output, memory_plus_output))
+    )
+    assert table.exe_output_reg and table.other_exe_reg
+    assert (table.other_cycles, table.memory_cycles) == (3, 3)
+    assert configuration_lines(table) == (other_plus_output, memory_plus_output)
+
+
 def test_layouts():
     other, memory = CONFIGURATIONS["REGFILE_BRAM"].splitlines()
     separate = (
@@ -211,7 +236,7 @@ def test_checks():
         ("DECODE REG_RD$start", "DECODE | REG_RD$start", "no register"),
         ("EXE WRITE_BACK", "EXE$input EXE WRITE_BACK", "needs a register stage"),
         ("EXE WRITE_BACK", "EXE$input | | EXE WRITE_BACK", "at most 1"),
-        ("EXE WRITE_BACK", "EXE | | WRITE_BACK", "at most 1"),
+        ("EXE WRITE_BACK", "EXE | | | WRITE_BACK", "at most 2"),
         ("WRITE_BACK TRAP", "WRITE_BACK | | TRAP", "at most 1"),
         ("PC FETCH$start", "PC | | FETCH$start", "no register there"),
         ("PC FETCH$start", "PC$start | | PC$end FETCH$start", "at most one"),
@@ -234,8 +259,8 @@ def test_checks():
     case((other, bad), "register stages after", (other, bad))
     bad = memory.replace(" EXE ", " EXE$input | EXE ")
     case((other, bad), "register stages after EXE$input differ", (other, bad))
-    bad = other.replace("EXE WRITE_BACK", "EXE | WRITE_BACK")
-    case((bad, memory), "output register", (bad, memory))
+    bad = other.replace("EXE WRITE_BACK", "EXE | | WRITE_BACK")
+    case((bad, memory), "register stages after EXE", (bad, memory))
     bad = load.replace("EXE MEM$start", "EXE | MEM$start")
     case((other, bad, store), "load and store register stages differ", (bad, store))
     for text, message, quoted in cases:
