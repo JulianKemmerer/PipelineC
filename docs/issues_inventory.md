@@ -97,6 +97,7 @@ example to place the entry.
 | [#202](#issue-202) | Both | Signed `%` gives the wrong sign when the divisor is negative | Yes, GHDL |
 | [#60](#issue-60) | Both | `a = b = x`: C crashes; Python drives only `a` | Yes |
 | [#122](#issue-122) | Both | Clock enables and FEEDBACK ready signals are pipelined like data | No |
+| [#146](#issue-146) | Both | C: a `static` declared inside an `if` never updates. Python: native simulation misses a declaration, or a local's type, inside a compile-time `if` or an unrolled loop | Yes, GHDL for C, native and GHDL for Python |
 | [#192](#issue-192) | Both | A feedback variable with no default assignment becomes an undriven net | Yes, GHDL for Python |
 | [#410](#issue-410) | Both | A `sim_print` or `sim_assert` inside a called function is dropped from the VHDL when the call's result is unused, and printed once for two calls with the same inputs | Python yes, GHDL; C from the code |
 | [#370](#issue-370) | Python | Factory calls that differ only inside a numpy array of over 1000 elements elaborate as one function | Yes |
@@ -110,11 +111,11 @@ example to place the entry.
 | [#416](#issue-416) | Python | A wire that only a simulation-only `@MAIN` reads gets no port, so synthesis drops the hardware that computes it; one that only such a `@MAIN` drives stops elaboration | Yes |
 | [#456](#issue-456) | Python | Two names of one scope that become one VHDL name are accepted: locals, struct fields or global wires equal once made legal VHDL (`x`, `x_`) merge into one, and struct fields or global wires that differ only in case give invalid VHDL | Yes, GHDL |
 | [#470](#issue-470) | Python | `INTRF_ASSIGN` with one part of a port, inside a hardware function, leaves an input's ready undriven when that input has the part's name; other forms stop the build | Yes, native and GHDL |
+| [#475](#issue-475) | Python | A struct method that reads `context.clock`, used on two clocks, stops the build, or gives both clocks the first one's hardware when another method or a factory's function calls it | Yes, in the generated VHDL |
 | [#318](#issue-318) | Unknown | Vivado removes logic it treats as a timing loop | No, needs Vivado |
 | [#367](#issue-367) | C | An explicit cast that narrows a signed value gives the wrong result | Yes, GHDL |
 | [#376](#issue-376) | C | A conversion between float formats wraps out-of-range values, and no timing sees its logic | Yes, GHDL |
 | [#82](#issue-82) | C | Reusing `--out_dir` silently builds the old code | Yes |
-| [#146](#issue-146) | C | A `static` declared inside an `if` never updates | Yes, GHDL |
 | [#353](#issue-353) | Python | Two calls to one stateful function on one line share state in native simulation | Yes, GHDL |
 | [#355](#issue-355) | Python | `@sim_input` ignores its arguments and call site within a cycle | Yes |
 | [#379](#issue-379) | Python | Native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module | Yes, in process |
@@ -143,7 +144,6 @@ example to place the entry.
 | [#458](#issue-458) | Python | A plain Python helper called inside an expression, or as an annotated local's value, elaborates as a hardware function and stops the build | Yes |
 | [#463](#issue-463) | Python | A call to a hardware function defined later in the same file or module fails to elaborate | Yes |
 | [#464](#issue-464) | Python | A struct constructor as the value of a runtime-index element write stops the build | Yes |
-| [#465](#issue-465) | Python | A struct method called through its class (`point_t.total(p)`) does not elaborate | Yes |
 | [#362](#issue-362) | Python | Unsupported constructs crash with internal errors | Yes |
 | [#414](#issue-414) | Python | An operator implementation with `Reg` state crashes elaboration, and native simulation gives all its uses one state | Yes |
 | [#445](#issue-445) | Python | `register_inferred_ops(cmp=True)` stops every build that compares integers | Yes |
@@ -596,8 +596,12 @@ example to place the entry.
   - `INTRF_ASSIGN(o.x_if, pair_if.a_if)`, a part of an input port as the source, is
     refused: `src forward half must be an input port argument (e.g. in_if), not an
     instance output field`.
+  - `INTRF_ASSIGN(o.out_if[name], in_if[name])`, a part whose name is computed, as in a
+    library's loop over the parts of any interface, is refused the same way. Native
+    simulation also refuses it on a global `Wire`, `Inst` or `Fifo` port (`got None and
+    None`), where elaboration connects it.
 
-  One part of a global `Wire`, `Inst` or `Fifo` port connects correctly.
+  One named part of a global `Wire`, `Inst` or `Fifo` port connects correctly.
 - **Where to look:** a port's two halves have one name, in the arguments and in the
   returned struct, and both lowerings look for the second half by the last attribute:
   `_port_ref` in `FuncElaborator._elab_INTRF_ASSIGN` (`src/PY_TO_LOGIC.py`), and
@@ -605,11 +609,46 @@ example to place the entry.
   that is the port `a_if` of `o.pair_if` instead of the part `a_if` of the port
   `pair_if`. Taking the port from the attribute next to the returned struct or the
   argument, and repeating the rest of the path on the other half, is the likely fix. Both
-  also accept only a bare name as the source.
-- **Reproduce:** `run_all.py --category known_issues -k intrf_assign_port_part -j 3` (XFAIL
+  also accept only a bare name as the source. For a computed name, native simulation
+  has to find the part's type when the statement runs, since `_declared_type` reads
+  the source only.
+- **Reproduce:** `run_all.py --category known_issues -k intrf_assign_port_part -j 4` (XFAIL
   while the bug is present), one registration per form.
 - **Workaround:** assign both directions: `o.pair_if.a_if = a_if` and
-  `o.a_if = pair_if.a_if`.
+  `o.a_if = pair_if.a_if`. With a computed name, `o.out_if[name] = in_if[name]` and
+  `o.in_if[name] = out_if[name]`.
+
+### Issue #475
+
+**[A struct method that reads `context.clock` can't be used from two clock domains](https://github.com/JulianKemmerer/PipelineC/issues/475)**
+
+- **Front end:** Python.
+- **Intended behavior:** a hardware function that reads `context`, a struct method
+  included, is built once for each context that uses it
+  ([the guide](pypeline_guide.md#elaboration-context-clock-and-target-information)).
+- **What happens** (on `c1ad23fd`): take a method `read` that returns
+  `self.x + int(context.clock.mhz)`, used by a 25 MHz and a 100 MHz `@MAIN`. It depends
+  on what calls `p.read()`:
+  - Another method (`method`), or a function a factory made (`factory`): the build
+    succeeds, and both MAINs instantiate the same entity, which adds 25.
+  - The MAINs themselves: the build stops with `Specialization collision for
+    'point_t_..._method_read'`, though the design has no factory. So does
+    `point_t.read(p)`, a method that also writes its receiver, and one that reads the
+    clock through a hardware function it calls.
+  - A top-level hardware function (`func`): the build stops with `context.clock is unavailable
+    because no clock domain is bound`, on one clock too.
+
+  Native simulation can't show the difference: it refuses a design with two clocks.
+- **Where to look:** two causes. `FuncElaborator._elaborate_live_func`
+  (`src/PY_TO_LOGIC.py`) adds the `_ctx_<digest>` suffix only when the caller passes no
+  `key`, and `_elab_call` always passes one for a struct method.
+  `ContextAnalysis._scan` (`src/pypeline.py`) follows a call only when its callee is a
+  function it can look up by name, so it misses `p.read()`, where the type of `p` decides
+  the callee, and the caller counts as reading no context. Fixing only the first leaves
+  the last three forms (`func`, `method` and `factory` in the reproducer).
+- **Reproduce:** `run_all.py --category known_issues -k method_context_clock -j 2` (XFAIL
+  while the bug is present), one registration per form.
+- **Workaround:** use a free function that takes the struct as an argument.
 
 ### Issue #318
 
@@ -711,6 +750,16 @@ example to place the entry.
   for that form. `_build_reg_sim_func` collects declarations from the
   function's outer statement list. Declare the register or feedback there,
   with the use still conditional.
+- **A local's type is missed the same way** when the type's name is bound inside a
+  compile-time `if` (`t = make_uint_t(W)`) or by an unrolled loop (`for t in TYPES:`). In
+  native simulation `word: t = x` then silently keeps the bits that `t` drops (a `uint4_t`
+  holds 30, where GHDL reads 14), and a struct or array `word: t` raises
+  `UnboundLocalError`. `_sim_annotation_locals` looks up such names only in the outer
+  statement list, and `_TypedAnnAssignRewriter.visit_AnnAssign` leaves the statement as it
+  is when the lookup fails. Bind the type's name in the outer statement list or at module
+  level. A loop whose types differ gives one local two types, which is
+  [#425](#issue-425). Run `run_all.py --category known_issues -k nested_declaration -j 2`
+  for these forms and the register's.
 - **What happens:** the design used to be rejected; now it builds, but the register never takes the updated value. In the generated VHDL the incremented value only feeds the output, and `REG_VAR_count` keeps the old one.
 - **Where to look:** `C_AST_STATIC_NON_CONST_DECL_TO_LOGIC` (`src/C_TO_LOGIC.py:3384`), reached from the static-declaration check in `C_AST_DECL_TO_LOGIC` (`:3583`).
 - **Reproduce:**
@@ -1306,22 +1355,6 @@ example to place the entry.
 - **Reproduce:** `run_all.py --category known_issues -t ctor_var_index_write_known_issue -j 1` (XFAIL while the bug is present).
 - **Workaround:** bind the value to a typed local first.
 
-### Issue #465
-
-**[A struct method called through its class fails to elaborate][i465]**
-
-- **Front end:** Python.
-- **What happens:** native simulation returns `point_t.total(p)`, and elaboration stops with `'None' has
-  no field 'x'`. A method that writes its receiver, `point_t.move(p, 1)`, fails the same
-  way in elaboration and is rejected by native simulation.
-- **Where to look:** `FuncElaborator._elab_call` finds no receiver in the class form, so the method is
-  elaborated as a plain function whose `self` has no type. Treating the first argument as
-  the receiver is the likely fix; rejecting the class form by name in both paths is the
-  smaller one.
-- **Reproduce:** `run_all.py --category known_issues -k class_qualified_method -j 1` (XFAIL while the
-  bug is present).
-- **Workaround:** call the method on the value, `p.total()`.
-
 ### Issue #362
 
 **[unsupported Python constructs crash with internal errors][i362]**
@@ -1768,7 +1801,6 @@ example to place the entry.
 [i460]: https://github.com/JulianKemmerer/PipelineC/issues/460
 [i463]: https://github.com/JulianKemmerer/PipelineC/issues/463
 [i464]: https://github.com/JulianKemmerer/PipelineC/issues/464
-[i465]: https://github.com/JulianKemmerer/PipelineC/issues/465
 [i472]: https://github.com/JulianKemmerer/PipelineC/issues/472
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326

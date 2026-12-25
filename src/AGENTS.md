@@ -29,6 +29,8 @@ Adds to the [root AGENTS.md](../AGENTS.md) for changes under `src/`.
   every native run needs can't live there.
 - **A library feature is not a reason to change `src/`:** library features stay pure
   Pypeline ([include/pypeline/AGENTS.md](../include/pypeline/AGENTS.md#writing-pypeline-designs-and-libraries)).
+  Nor does the compiler recognize a library block by its name: decide by what its `Logic`
+  holds (registers, a memory, raw VHDL).
 
 ## Compiler code
 
@@ -86,9 +88,13 @@ the same forms and give the same errors.
   form both ways (`--sim`, and `--no_synth` or GHDL): same result, or same error naming
   what the user wrote. A form that also fails without your feature is a separate bug:
   draft it.
-  - *Operand:* a parameter, declared local, register, wire, module constant, call or
+  - *Operand:* a parameter, declared local (set by its declaration, and by a later
+    assignment of the whole value), register, wire, module constant, call or
     instance result, unrolled loop element, factory-made type, and a hand-written type
     with the same fields.
+  - *Element type:* not only `uint8_t`. `uint8_t` and `char_t` arrays have code of their
+    own (they take strings), so a test using only them can pass while every other array
+    fails: add a wider, a one-bit and a signed element, and an array of arrays.
   - *Spelling:* every one Python allows (a method called on the object or its class,
     keywords, defaults), a wrong count of arguments or targets, a misspelled name.
   - *Position:* a ternary arm, `and`/`or` operand, runtime `if`, loop, register

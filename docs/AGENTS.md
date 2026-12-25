@@ -14,6 +14,10 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   function name, grep all of `docs/` and `README.md`, tables included. Rewrite only what
   the change makes false or incomplete: a command that still works keeps its one
   spelling.
+- **Contributor docs include the GitHub templates:** a change to what an issue or pull
+  request should say updates [`CONTRIBUTING.md`](../CONTRIBUTING.md), this file and both
+  templates in `.github/` (`ISSUE_TEMPLATE/issue.md`, `PULL_REQUEST_TEMPLATE.md`)
+  together. `rg` skips that hidden directory unless you pass `--hidden`.
 - **Audience separation:** the user guides (`README.md`, `docs/README.md`,
   `docs/pypeline_guide.md`) are for people who use `pypelinec`, not for compiler
   contributors, and cover workflows, CLI usage and behavior in plain terms.
@@ -87,6 +91,18 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   with a reproducer goes in the issues inventory ([Issues](#issues)), not also in a
   review.
 
+## Introductions
+
+- **Ask the human to introduce themselves** before you draft an issue or a pull request,
+  above all for their first one here: what they are building in Pypeline or thinking of
+  building, what led to this issue or pull request, how they heard about PypelineC and
+  who they are. A sentence is enough, and more is welcome. The maintainer wants to know
+  who uses PypelineC: always ask, though nobody has to answer.
+- **Put their answer first, in their own words.** Never write it for them or fill it in
+  from what you know about them (git config, files, memory). If they decline, leave it
+  and its heading out; if you can't ask, say in your report what they should add.
+- **Ask once,** not for every draft, and not when the human is the maintainer.
+
 ## Issues
 
 - **Issue or discussion?** An issue is something broken in a real design (wrong hardware,
@@ -94,11 +110,16 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   that practically blocks designs. Ideas, cosmetics and generated-HDL style go to
   Discussions, after probing for a real bug inside. Close a C-only issue that Pypeline
   already solves, saying so. Open-ended discussions stay open.
+- **Check the guide first:** a form it documents as not supported is no bug, and needs no
+  new issue, unless it builds wrong hardware. One that crashes instead of giving a clear
+  error belongs on [#362](issues_inventory.md#issue-362).
 - **When you find a bug to address later,** including a form your own change leaves
-  broken, draft a GitHub issue: a title, what happens with a minimal reproducing snippet,
-  the observed effect and any workaround. It names files by repo path only, never a
-  scratch or other machine-local path. File the general case, with its intended
-  behavior ([general case](../AGENTS.md#bugs-find-the-general-case)). If an issue and
+  broken, draft a GitHub issue under the headings of the
+  [issue template](../.github/ISSUE_TEMPLATE/issue.md): a title, the human's
+  [introduction](#introductions), what happens with a minimal reproducing snippet, the
+  observed effect and any workaround. It names files by repo path only, never a scratch or
+  other machine-local path. File the general case, with its intended behavior
+  ([general case](../AGENTS.md#bugs-find-the-general-case)). If an issue and
   reproducer already cover the same bug, extend them. Otherwise register a reproducer
   ([Known-issue reproducers](../src/tests/pypeline_tests/AGENTS.md#known-issue-reproducers))
   and wait for the human to confirm that the GitHub issue exists and provide its number.
@@ -136,9 +157,31 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   since GitHub closes the issue on merge. Otherwise write `Part of #N`, say what remains
   and extend the issue ([Issues](#issues)): the remaining forms keep the inventory entry
   and a reproducer, since a design-doc note that a form is "not covered" tracks nothing.
-- **The description is your report**
-  ([Before you report](../AGENTS.md#before-you-report)), one command per line with its
-  result, naming by test the failures you also see on unmodified master.
+- **The description is the human's [introduction](#introductions), then your report**
+  ([Before you report](../AGENTS.md#before-you-report)), under the headings of the
+  [pull request template](../.github/PULL_REQUEST_TEMPLATE.md): one command per line with
+  its result, naming by test the failures you also see on unmodified master.
+
+## Reviewing a pull request
+
+- **Review it merged into current master,** in a copy outside the repo. Run the tests of
+  its fix on unmodified master too, where they must fail. A reachable test it lists as not
+  run is a point for the author, but run it yourself before you give a verdict.
+- **Look for untested cases in the first round**
+  ([general case](../AGENTS.md#bugs-find-the-general-case)): for each condition the new
+  code branches on, build a design that takes the other branch, using the forms in
+  [Language features](../src/AGENTS.md#language-features), and compare native simulation
+  with GHDL. Run what fails on unmodified master too: a form that passes there is a
+  regression, and one that fails there is either part of the issue (so not yet
+  `Fixes #N`) or a separate bug ([Issues](#issues)).
+- **Treat a later round as a full review:** read the whole diff again and try new forms.
+  Don't only check off the last round's points: one given with an example may be fixed
+  for that example alone.
+- **Give every point at once,** what blocks the merge first and small cleanups apart. Each
+  blocking point has a minimal design, what it does and should do, and the cause. Try a
+  fix before you suggest it.
+- **If it has no [introduction](#introductions),** end with a friendly request for one,
+  never as a condition for merging.
 
 ## Handing work over
 

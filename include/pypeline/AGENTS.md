@@ -14,6 +14,8 @@ here, `examples/pypeline/`, test designs and downstream designs.
 - **Synthesize what you build.** Native simulation (`sim_call`, `--sim` without
   `--cocotb`) runs the design as Python and writes no VHDL; it elaborates only the
   callers of a `@pipeline_latency` function, so it misses errors like the next two.
+  Elaborate each edit (`--comb --no_synth`) before a long build or test run; that finds
+  mismatched ternary branches, but not a bad enum name.
   Register a `*_synth_top.py` synthesis test for each new reusable block, and one for the
   composed top level: per-block tests miss the cross-module paths that often set the
   clock rate.
@@ -48,6 +50,22 @@ here, `examples/pypeline/`, test designs and downstream designs.
   give new pipelined blocks one.
 - **Read the critical path, don't guess:** read the failing path in the synthesis log in
   the output directory before changing a design for timing.
+- **Measure a circuit's highest clock with a 1 GHz goal,** which no design meets, as the
+  compiler does when it times a function (`SYN.INF_MHZ`), and compare designs only at
+  that goal. Many tools try less hard at a low goal, so the estimate depends on it,
+  whether or not the build meets it: with Vivado, a goal 15% lower gave one design an
+  estimate 11% lower. A build with a board's clock as its goal answers only whether that
+  clock is met. For a routed Vivado build, synthesize at 1 GHz too, and give place and
+  route the real clock: a design synthesized at the board's clock can miss it once routed.
+- **Ask whether anything takes the critical path.** Static timing counts every path the
+  logic has, such as an address timed through a subtractor that only other operations use, or
+  a route from before a register stage to after it. More register stages don't cut such
+  a path: give the value logic of its own, or read the register.
+- **After a register stage, read only registers.** Where everything waits a clock edge,
+  later logic reads the saved state and data, never this cycle's live values, even when
+  they are equal. Check every case, faults and skips included: one that goes on in the
+  same cycle is a bypass, and the stage cuts nothing. Every simulation passes either way,
+  so compare the timing report before and after.
 - **Measure the design, not its testbench.** Simulation helpers built as hardware (a
   `sim_print` line buffer, a synthesizable testbench) are real logic that synthesis
   counts. Synthesize the design without them instead of hiding them; console-only output

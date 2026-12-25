@@ -48,8 +48,9 @@ If you're unsure where to start, or have a larger change in mind, open a [discus
 
 # When making changes
 
-Please read this short section before making changes. Each point links to the AGENTS.md section with its details.
+Please read this short section before making changes or opening an issue. Each point after the first links to the AGENTS.md section with its details.
 
+* **Tell me who you are and what you're building.** Please put a sentence (or more!) about yourself in your PR or issue, especially your first one. What kind of project in Pypeline HDL are you working on, or thinking of working on? What led to this PR or issue? How did you hear about PypelineC? Who are you? I won't make anyone do this, but it's as close to a requirement as anything on this page. I want to get to know contributors, and even more so the people using the HDL: as maintainer it's easy to get lost in bugs and forget about the cool things people are doing with the tool.
 * **[Check what's already known](AGENTS.md#check-known-issues-and-code-reviews)** about the area you're changing, in the issues inventory and the code reviews above.
 * **[Read the design doc](src/AGENTS.md#where-a-change-belongs) of each module you change.** New features go into Pypeline, the Python front end.
 * **[Keep changes small](AGENTS.md#scope-the-design)**, and [clean up](AGENTS.md#code-hygiene) what they replace. Format only the lines you change with Ruff ([ruff.toml](ruff.toml)).

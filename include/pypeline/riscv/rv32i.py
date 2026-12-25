@@ -44,6 +44,9 @@ from riscv.encoding import (
 # The two SYSTEM instructions a core without CSRs recognizes, as whole words.
 INST_ECALL = 0x00000073
 INST_EBREAK = 0x00100073
+# The other two SYSTEM instructions distinguished by their full encoding.
+INST_MRET = 0x30200073
+INST_WFI = 0x10500073
 
 # Which bytes of a 32-bit memory word a load or store uses, one bit per byte
 # with bit 0 the lowest address. The memory stage shifts the mask left by the
@@ -63,6 +66,18 @@ class result_src_t(IntEnum):
     ALU = 0  # execute's result: arithmetic, LUI and AUIPC
     MEMORY = 1  # the loaded value from data memory
     PC_PLUS_4 = 2  # the return address of JAL and JALR
+
+
+@struct
+class system_decoded_t(NamedTuple):
+    """The SYSTEM instructions that only a core with traps runs."""
+
+    csr: uint1_t  # CSRRW, CSRRS, CSRRC or an immediate variant
+    csr_addr: uint12_t
+    csr_write: uint1_t  # it also writes the CSR
+    csr_illegal: uint1_t  # an unknown CSR, or a write to a read-only one
+    mret: uint1_t
+    wfi: uint1_t
 
 
 @struct
@@ -86,6 +101,7 @@ class decoded_t(NamedTuple):
     is_ecall: uint1_t
     is_ebreak: uint1_t
     illegal_instruction: uint1_t
+    system: system_decoded_t  # for the trap unit, which accepts these encodings
 
 
 @struct
@@ -95,6 +111,56 @@ class reg_write_t(NamedTuple):
     rd: uint5_t
     write_data: uint32_t
     reg_write: uint1_t
+
+
+@hw_func
+def decode_system(instr: uint32_t) -> system_decoded_t:
+    """Recognize the SYSTEM instructions outside the base decoder.
+
+    What depends on the instruction alone is decided here, with the rest of decode, so
+    that the trap unit starts from a register in a core with one after DECODE.
+    """
+    rv: system_decoded_t
+    rv.mret = instr == INST_MRET
+    rv.wfi = instr == INST_WFI
+    rv.csr_addr = instr[31:20]
+    funct3 = instr[14:12]
+    if instr[6:0] == opcode_t.SYSTEM:
+        match funct3:
+            case enc.FUNCT3_CSRRW | enc.FUNCT3_CSRRWI:
+                rv.csr = 1
+                rv.csr_write = 1
+            case (
+                enc.FUNCT3_CSRRS
+                | enc.FUNCT3_CSRRC
+                | enc.FUNCT3_CSRRSI
+                | enc.FUNCT3_CSRRCI
+            ):
+                rv.csr = 1
+                # RS and RC read without writing when rs1/uimm is zero.
+                rv.csr_write = instr[19:15] != 0
+    csr_known: uint1_t = 0
+    match rv.csr_addr:
+        case (
+            enc.CSR_MSTATUS
+            | enc.CSR_MISA
+            | enc.CSR_MTVEC
+            | enc.CSR_MSCRATCH
+            | enc.CSR_MEPC
+            | enc.CSR_MCAUSE
+            | enc.CSR_MIE
+            | enc.CSR_MSTATUSH
+            | enc.CSR_MTVAL
+            | enc.CSR_MIP
+            | enc.CSR_MVENDORID
+            | enc.CSR_MARCHID
+            | enc.CSR_MIMPID
+            | enc.CSR_MHARTID
+        ):
+            csr_known = 1
+    csr_read_only = rv.csr_addr[11:10] == 3
+    rv.csr_illegal = rv.csr & (~csr_known | (rv.csr_write & csr_read_only))
+    return rv
 
 
 @hw_func
@@ -189,6 +255,7 @@ def decode(instr: uint32_t) -> decoded_t:
             rv.illegal_instruction = ~(rv.is_ecall | rv.is_ebreak)
         case _:
             rv.illegal_instruction = 1
+    rv.system = decode_system(instr)
     return rv
 
 

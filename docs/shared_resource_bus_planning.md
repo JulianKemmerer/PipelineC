@@ -9,10 +9,9 @@ of the StreamSoC port). When a phase lands, its entry leaves [Phases](#phases), 
 text here that no later phase uses.
 
 New names in the code below are proposals. Statements about current behavior come from
-the source or from the [spikes](#spikes), small designs kept outside the repository and
-run on commit `3a3d411e`. The spikes ran in simulation, and one was synthesized with Yosys
-for its area. The DDR3's rates are from a simulation of the MIG's own Verilog. Nothing was
-placed or ran on a board.
+the source or from the [spikes](#spikes), small designs kept outside the repository. The
+spikes ran in simulation, and three were synthesized with Yosys for their area. The DDR3's
+rates are from a simulation of the MIG's own Verilog. Nothing was placed or ran on a board.
 
 ## Table of Contents
 
@@ -28,38 +27,54 @@ placed or ran on a board.
 - [Interfaces](#interfaces)
   - [Which name goes where](#which-name-goes-where)
   - [Wires, instance ports and FIFO ends](#wires-instance-ports-and-fifo-ends)
-  - [Interface functions that take ports apart](#interface-functions-that-take-ports-apart)
 - [The bus on one clock](#the-bus-on-one-clock)
   - [Bus types](#bus-types)
   - [The host table](#the-host-table)
   - [The arbiter](#the-arbiter)
   - [Slow hosts](#slow-hosts)
   - [Full rate](#full-rate)
-  - [Ids](#ids)
+  - [Whose response it is](#whose-response-it-is)
   - [Assembling a bus by hand](#assembling-a-bus-by-hand)
 - [Several clocks](#several-clocks)
   - [With no change to the design](#with-no-change-to-the-design)
-  - [By hand](#by-hand)
   - [Throughput or area](#throughput-or-area)
+  - [By hand](#by-hand)
   - [Testing several clocks](#testing-several-clocks)
 - [Devices](#devices)
+  - [Inside or outside](#inside-or-outside)
   - [A shared RAM](#a-shared-ram)
   - [The MIG's AXI pins](#the-migs-axi-pins)
+  - [The memory test](#the-memory-test)
   - [The DDR3's rate](#the-ddr3s-rate)
   - [A pipeline shared as a resource](#a-pipeline-shared-as-a-resource)
 - [Hosts](#hosts)
   - [The CPU window](#the-cpu-window)
   - [Sending requests and moving data](#sending-requests-and-moving-data)
 - [Room for later](#room-for-later)
+- [Fix first](#fix-first)
 - [Compiler features](#compiler-features)
 - [Spikes](#spikes)
-- [Known issues on the path](#known-issues-on-the-path)
 - [Phases](#phases)
 - [Deferred](#deferred)
 
 ## What a design looks like
 
-Imports are left out:
+Imports are left out. A device can be inside the bus, which then has only its hosts'
+ports:
+
+```python
+sqrt_bus = shared_bus.make_bus_types("sqrt", {"calc": channel({"req": float_t}, {"resp": float_t})})
+
+# Two hosts share one pipelined square root
+sqrt: Inst[shared_bus.make_bus(
+    sqrt_bus,
+    {"power": sqrt_bus.calc_if_t, "gpu": sqrt_bus.calc_if_t},
+    device=make_stream_auto_pipeline(float_sqrt),
+)]
+```
+
+Or the design joins the device to the bus, as with StreamSoC's DDR3, whose controller is
+an IP core outside the generated VHDL:
 
 ```python
 # ddr_types.py
@@ -78,8 +93,7 @@ DDR_HOSTS = {
     # Reads, ahead of the others. Its FIFO has room for all it asks for
     "vga": host(ddr_bus.read_if_t, priority=1, always_ready=True),
 }
-# The whole bus. The MIG's ids have 16 bits
-ddr: Inst[shared_bus.make_bus(ddr_bus, DDR_HOSTS, id_t=uint16_t, optimize="area")]
+ddr: Inst[shared_bus.make_bus(ddr_bus, DDR_HOSTS, optimize="area")]
 
 @MAIN(cpu_clk)
 def connect_hosts():
@@ -94,14 +108,13 @@ def vga_reader():                                # a host can also use its port 
         ...
 
 @MAIN(ui_clk)
-def ddr_pins():                                  # the device: the MIG's AXI pins
-    ddr_s_axi_awaddr = ddr.dev_if.write_if.req_if.stream.data.user.awaddr
-    ...
+def connect_device():
+    INTRF_ASSIGN(mig.mem_if, ddr.dev_if)         # the MIG's AXI pins, in a module of their own
 ```
 
-`ddr` is one global instance with a port per host and a port for the device. The
-arbiters, response buffers, clock crossings and ids are inside it, and none of them shows
-at a port.
+`ddr` is one global instance with a port per host and, for a device outside, `dev_if`. The
+arbiters, response buffers and clock crossings are inside it, and none of them shows at a
+port.
 
 The same source builds on one clock or on several:
 
@@ -117,8 +130,8 @@ the hosts. With `optimize="area"`, as here, the bus has fewer FIFOs, and the hos
 clock share one transfer per cycle. That is enough for StreamSoC until its writers use bursts
 ([Throughput or area](#throughput-or-area)). The ports are the same.
 
-The last row needs a compiler feature ([CF4](#compiler-features)). Until it lands, the
-design declares those FIFOs itself ([By hand](#by-hand)).
+The last row is a compiler feature, [CF4](#compiler-features). It lands before the first
+design that puts the bus on two clocks.
 
 ## Goal and scope
 
@@ -131,35 +144,48 @@ The users, counted:
 - **StreamSoC's DDR3:** six hosts in three clock domains and one device port, the Xilinx
   MIG's AXI port ([StreamSoC's DDR3 bus](#streamsocs-ddr3-bus)). No other design needs
   the bus yet.
-- **The RISC-V example** gets a shared RAM that its CPU tests, as the step before the
-  DDR3.
-- **A pipeline shared by several hosts** (`examples/shared_resource_bus/` in C) is the
-  last part of the plan. No Pypeline design needs it yet.
+- **A memory test** in hardware, C's
+  [`axi_ddr_host_fsm_style.c`](../examples/shared_resource_bus/axi_ddr/axi_ddr_host_fsm_style.c),
+  is the first user of the bus, on a block RAM and then on the DDR3. The RISC-V example's
+  firmware tests the same memories after it.
+- **A pipeline or RAM shared by several hosts** (`examples/shared_resource_bus/` in C).
+  `device=` covers it, and an example of a shared pipeline is the last part of the plan. No
+  Pypeline design needs it yet.
 - **StreamSoC's buttons** sit behind a small register device in C. The memory map's
   register banks replace it, so they need no bus.
 
-The plan covers the generic bus, its use on one clock and on several, the AXI payloads
-and MIG pins, the CPU's window onto the bus, StreamSoC's hosts, and shared pipelines.
+The plan covers the language work that the bus and StreamSoC's port need first, the
+generic bus with its device inside or outside, its use on one clock and on several, the
+AXI payloads and MIG pins, the CPU's window onto the bus, and StreamSoC's hosts.
 
 Three things get a place in the API and no hardware: more than one device, channels with
 more than one response, and bursts ([Room for later](#room-for-later)).
 
 ## Principles
 
+- **No workarounds in the source.** A fix or a compiler feature that would change how the
+  library, a host or a device is written lands before that code ([Fix first](#fix-first)),
+  so that StreamSoC's port isn't revisited later.
 - **One thing to drop in, made of parts.** A bus is one `@hw_func`, declared as one
-  `Inst`. The arbiter, response buffer and devices inside it are library functions that a
-  design can also instantiate and join itself.
+  `Inst`. The arbiters and devices inside it are library functions that a design can also
+  instantiate and join itself.
+- **All devices of a bus serve one port.** So a device can be inside the bus or outside, and
+  a RAM can stand in for the DDR3. It is a host's port with ids or, for a device that
+  answers in order, the very port a host uses
+  ([Whose response it is](#whose-response-it-is)).
 - **The device never waits for the bus.** Whenever some host has a transfer, the device is
   offered one ([Full rate](#full-rate)). Only an option that a design sets gives this up.
 - **Wires, instance ports and FIFO ends are interchangeable.** All three hold a whole
   interface, have the same members and connect with the same `INTRF_ASSIGN`. Code that
   uses a stream doesn't show whether a wire or a FIFO is behind it
   ([the table](#wires-instance-ports-and-fifo-ends)).
+- **Any interface, not only streams.** The language features here work for every
+  `@interface`: credits, plain fields and flags too. Only a clock crossing needs valid/ready
+  streams, since it is made of FIFOs.
 - **Clocks are not part of the design's shape.** Moving a host to another clock changes
   the clock its `@MAIN` names and nothing else.
-- **Library first.** The bus is Pypeline library code, and it reaches the DDR3 on the board
-  with no compiler change ([Phases](#phases)). [Compiler features](#compiler-features)
-  lists what each later change removes.
+- **The bus is library code.** The compiler knows nothing about buses
+  ([Compiler features](#compiler-features)).
 - **Only what is used is built.** A bus has the channels its design declares, a host's
   port has the streams that host uses, and no field is there to be tied off.
 - **Do as StreamSoC does unless this plan says otherwise**
@@ -280,7 +306,8 @@ id; in-flight limits and response buffers; and the write data mover.
 | Macros that declare wires, FIFOs and `@MAIN`s | One `Inst` | One line per bus |
 | A second arbiter for VGA | `priority=` in the one arbiter | One set of ids, and nothing to chain |
 | An offered request can be replaced; a write starts with its request, and the device waits for a late data word | The arbiter takes complete transfers, whose requests come in any order, and an offered one stays ([The arbiter](#the-arbiter)) | AXI's rule, no wait that never ends, and no cycle lost |
-| Ids in every host's port, overwritten by the arbiter | Ids only on the device's port ([Ids](#ids)) | Nothing for a host to misuse |
+| Ids in every host's port, overwritten by the arbiter | Ids only on the device's port, and none with `in_order=True` ([Whose response it is](#whose-response-it-is)) | Nothing for a host to misuse, or for a simple device to carry along |
+| The device's code is joined to the arbiter in a device-side `@MAIN` | `device=` puts it inside the bus, or the design joins it to `dev_if` ([Inside or outside](#inside-or-outside)) | A shared RAM or pipeline needs no wiring |
 | Crossing FIFOs on all five channels of each port, on one clock too | FIFOs only for streams that exist and cross ([Throughput or area](#throughput-or-area)) | 8 FIFOs in StreamSoC instead of 25 |
 | Response buffers always | On by default, off for a host that always takes its responses ([Slow hosts](#slow-hosts)) | Saves the buffer where it does nothing |
 | Structs as top-level ports, converted in `board.vhd` | Flat pins ([The MIG's AXI pins](#the-migs-axi-pins)) | One conversion, in Pypeline |
@@ -313,61 +340,45 @@ class ddr_port_if_t(NamedTuple):
 
 `axi_write_req_if_t` is `make_stream_interface(axi_write_req_t)`, and so on, so each of
 the five has `.stream.data`, `.stream.valid`, `.ready` and `.xfer()`. `Feedback[...]`
-around a whole interface is [CF1](#compiler-features). Until it lands, the library writes
-each response stream out as `{stream: Feedback[...], ready: uint1_t}` and gives it
-`.xfer()` with `pypeline.install_handshake_methods`. Host code is the same either way.
+around a whole interface is [CF1](#compiler-features), which lands before the library.
 
 ### Which name goes where
 
 | Name | What it is | Where a design writes it |
 |---|---|---|
-| `X_if_t` | A whole port, both directions | `Wire[X_if_t]`, a field of another interface, the host table, `Fifo[X_if_t]` ([CF3](#compiler-features)), an interface function's parameters and result |
+| `X_if_t` | A whole port, both directions | `Wire[X_if_t]`, a field of another interface, the host table, `Fifo[X_if_t]` ([CF3](#compiler-features)) |
 | `x_if` | Something that holds a whole port: a wire, an instance's port, a nested field | `ddr.cpu_if.write_if.req_if.stream` |
 | `X_if_t.fwd_t`, `X_if_t.fb_t` | One direction of a port: what goes forward, what comes back | Only in the signature of a `@hw_func`, which takes one half as an argument and returns the other under the same name, or built inline where that function is used |
 | `X_if_t.stream_t` | A stream's `{data, valid}`, without its ready | Registers and locals |
 
-So host and SoC code names `_if_t` types only. The two halves appear in the signatures of
-the library's own functions. `Wire[X_if_t]` is one wire holding both directions: the host
-drives some of its leaves and the bus the others.
+So SoC code names `_if_t` types only. The two halves appear in the signatures of modules
+with a bus port: the library's, a device's and a host's. `Wire[X_if_t]` is one wire holding
+both directions: the host drives some of its leaves and the bus the others.
 
-Connections are written, in order of preference, as:
-
-1. an [interface function](pypeline_guide.md#interface-functions-write-feedforward-get-the-reverse-wired),
-   for a module that only joins streams;
-2. `INTRF_ASSIGN(dst, src)`, for two things of one interface type, nested ones included;
-3. one tuple assignment, `a.stream, b.ready = b.stream, a.ready`, where the types differ.
+A bus port has no forward direction: requests run from host to device, and responses the
+other way. So buses are joined with `INTRF_ASSIGN(dst, src)`, which takes any two things of
+one interface type, or one part of each. `dst` is the side that serves the port.
+[Interface functions](pypeline_guide.md#interface-functions-write-feedforward-get-the-reverse-wired)
+are for pipelines of streams, where everything runs one way and only the forward `.stream`
+needs thought. The bus doesn't use them.
 
 A transfer is `x_if.xfer()`, and `hs_xfer(valid, ready)` for bare bits such as pins.
 
 ### Wires, instance ports and FIFO ends
 
-| Connection | Works today | With the compiler feature |
-|---|---|---|
-| A host's `Wire[X_if_t]` to a bus port | `INTRF_ASSIGN` | |
-| A request stream to a `Fifo[T]` end | `INTRF_ASSIGN` | |
-| A response stream to a `Fifo[T]` end | the tuple form: `INTRF_ASSIGN` refuses it, since a reversed stream written out is another type | `INTRF_ASSIGN` (CF1) |
-| A whole host port to a FIFO | a `Fifo[T]` and a line for each stream | `Fifo[X_if_t]` and one `INTRF_ASSIGN` (CF3) |
-| A bus port used on another clock | an error: an instance's users share one clock | the same code, with FIFOs implied (CF4) |
+All of these are one `INTRF_ASSIGN`, on one clock or across two:
+
+| Connection | Needs |
+|---|---|
+| A host's `Wire[X_if_t]`, or another instance's port, to a bus port | works today |
+| One part of a port to one part of another, on global wires | works today |
+| The same inside a `@hw_func`, or with a part's name computed in a loop | [#470](issues_inventory.md#issue-470) |
+| A response stream to a `Fifo[T]` end | CF1: a reversed stream written out by hand is another type |
+| A numbered host port, `ddr.tile_if[2]` | CF2 |
+| A whole host port to a FIFO | CF3, `Fifo[X_if_t]` |
+| A bus port used on another clock | CF4: the same code, with FIFOs implied |
 
 An instance's port is itself a global wire, so a bus needs no layer of wires in front of it.
-
-### Interface functions that take ports apart
-
-Most of the bus is wiring, and an interface function writes only the forward half of that.
-The bus's ports are made of ports. Today's interface functions can pass such a port on, but
-not take it apart. Phase 1 adds these forms to
-[`interface_func.py`](../include/pypeline/interface_func.py), with no compiler change:
-
-- a part of a port: `cpu_if.write_if`;
-- a port made of parts: `ddr_dev_if_t(write_if=w.dev_if, read_if=r.dev_if)`, as an argument
-  or in the result;
-- a list of ports for a callee's array port: `arbiter([cpu.link_if, gpu.link_if])`;
-- an input passed straight to an output.
-
-The whole bus is then an interface function with one line per channel
-([Assembling a bus by hand](#assembling-a-bus-by-hand)). Without them, the library would
-generate about 100 lines of `stream` and `ready` assignments, and a design that joins the
-parts itself would need a hand-written module for each port it splits.
 
 ## The bus on one clock
 
@@ -384,29 +395,22 @@ named requests, host to device, and a mapping of named responses, device to host
   in any order and in different cycles.
 - **Channels aren't ordered with each other,** as in AXI. A host that reads back what it
   wrote waits for the write's response first.
-- `ddr_bus.port_if_t` has every channel: `write_if` and `read_if`.
+- `ddr_bus.port_if_t` has every channel: `write_if` and `read_if`. It is a host's port.
+- `ddr_bus.dev_if_t` is the device's port: the same, with [ids](#whose-response-it-is).
 - `ddr_bus.write_if_t` and `ddr_bus.read_if_t` are one channel each, for a host that only
   writes or only reads.
 - `ddr_bus.posted_write_if_t` is the write channel without its response, for a host that
   drops its responses. PCIe calls such a write posted.
-- `ddr_bus.write` and `ddr_bus.read` are the channels themselves, for the library parts that
-  take one channel, such as `make_arbiter`.
-- `ddr_bus.make_dev_if_t(id_t)` is the device's port: every channel, with [ids](#ids).
-
-Other buses declare other channels:
-
-```python
-rom_bus = make_bus_types("rom", {"read": channel({"req": rom_addr_t}, {"data": uint32_t})})
-sqrt_bus = make_bus_types("sqrt", {"calc": channel({"req": float_t}, {"resp": float_t})})
-```
+- `ddr_bus.write` and `ddr_bus.read` are the channels themselves, for `make_arbiter`, which
+  takes one.
 
 ### The host table
 
 `make_bus(bus, hosts)` returns a `@hw_func` with a port per host and the device's port,
-`dev_if`. It writes an
-[interface function](#interface-functions-that-take-ports-apart) from the table with
-`pypeline._exec_generated_func`, as `make_ram` does for its ports. The table's order is
-the order of arbitration.
+`dev_if`. Each channel's arbiter is an ordinary `@hw_func` that loops over its hosts.
+Around the arbiters, `make_bus` writes a function with the named ports, with
+`pypeline._exec_generated_func`, as `make_ram` does for its ports. It is one call per
+channel and one assignment per port. The table's order is the order of arbitration.
 
 Hosts are named or numbered, like the ports of
 [`make_ram`](pypeline_guide.md#rams-make_ram--make_stream_ram):
@@ -433,7 +437,7 @@ wire between writers by field and constant index.
 
 `make_arbiter(channel, hosts)` is C's `_dev_arb_pipelined` for one channel and one device
 port. A bus has one per channel, so reads and writes are independent. Each arbiter has only
-the hosts that use its channel, and with one host it has no mux and no id.
+the hosts that use its channel.
 
 - **Complete transfers only.** A host asks once every request of its next transfer is there,
   such as a write's address and data word. They leave the arbiter together. So the device
@@ -457,6 +461,10 @@ the hosts that use its channel, and with one host it has no mux and no id.
 
 The choice is combinational, from the hosts' valids to the output register. Phase 2's
 synthesis test compares its delay with the 12 ns of the MIG's clock.
+
+An unrolled loop over streams or hosts whose types differ keeps each result in a field of a
+struct, `queues[name] = fifos[name](...)`, as the memory map does: a local has one type
+([#425](issues_inventory.md#issue-425)).
 
 ### Slow hosts
 
@@ -512,60 +520,69 @@ per 1,000 device cycles, measured in [spikes](#spikes):
   clock, and the MIG's port takes a single word at most every other cycle
   ([The DDR3's rate](#the-ddr3s-rate)).
 
-### Ids
+### Whose response it is
 
-Ids belong to the bus, and a host never sees one. Each channel numbers its hosts, and the
-arbiter sends a host's number with the channel's first request. The device returns it with
-the response. A host's requests all carry one id, so by AXI's rule its responses come back
-in order.
+A host never sees an id. The device's port has them: the arbiter sends the host's number with
+the first request of each transfer, and the device returns it with the response, as in C.
+Those two streams carry C's pair, `.stream.data.user`, the payload, and `.stream.data.id`. A
+write's data word follows its address in order and needs no id, as in AXI4.
 
-Only `dev_if` has them. There, the first request and the responses carry C's pair:
-`.stream.data.user`, the payload, and `.stream.data.id`. Other requests, such as a write's
-data word, follow the first in order and need no id, as in AXI4.
+- **A device may answer different hosts in any order.** A host's requests all carry one id,
+  so by AXI's rule its own responses come back in order ([S27](#spikes)).
+- **Ids are `uint16_t`, as in C,** which is also the width of the MIG's.
+  `make_bus_types(..., id_t=)` sets another type, and a bus with more hosts than ids is an
+  error.
+- **`make_bus(..., in_order=True)` is for a simpler device,** one that answers each channel in
+  the order of its requests, as RAMs, pipelines and state machines do. Its port has no ids:
+  it is `bus.port_if_t`, the port a host uses. The arbiter puts the number of each request's
+  host in a FIFO, and the next response belongs to the host at its end.
+- **A device inside the bus says it by its port.** One without ids can only answer in order, so
+  a pipeline goes in as it is, with no option to set.
 
-An id has just enough bits for the channel's hosts, so a channel with one host has no `id`
-field. A device with ids of its own width sets it with `id_t=`, such as `uint16_t` for the
-MIG. Its code then stays the same for any number of hosts.
+`in_order=True` has a cost and a limit:
+
+- **The FIFO holds 64 numbers,** which is how many transfers of a channel can be at the device
+  at once. At one per cycle that covers a device that answers within 64 cycles. With one that
+  answers after 30, two hosts that always ask got a transfer in every cycle.
+- **A device that answers within a cycle or two** waits that long for its first number. The
+  rate stays one per cycle.
+- **It is larger,** by 38 LUTs and 34 flip-flops on a bus with four hosts that read and write:
+  529 LUTs against 491 with ids ([S25](#spikes)).
+
+StreamSoC's DDR3 uses ids, as in C. The 7-series MIG doesn't need them to go faster: its
+controller does reorder reads, but its user interface puts their data back in the order of
+the requests before the AXI port, which only stores each id and returns it. The ids cost
+less than the FIFO, let the display read in bursts with no change to the bus
+([The DDR3's rate](#the-ddr3s-rate)), and suit a controller that does answer out of order.
 
 ### Assembling a bus by hand
 
-`make_bus` is only the parts, joined. A design can join them itself, in an interface function
-with the same ports:
+`make_bus` is only the parts, joined. A design can join them itself, with an `Inst` for each
+and `INTRF_ASSIGN` between their ports:
 
 ```python
-writes = shared_bus.make_arbiter(ddr_bus.write, {
+writes: Inst[shared_bus.make_arbiter(ddr_bus.write, {
     "cpu": ddr_bus.write_if_t,
     "gpu": ddr_bus.posted_write_if_t,
-}, id_t=uint16_t)
-reads = shared_bus.make_arbiter(ddr_bus.read, {
+})]
+reads: Inst[shared_bus.make_arbiter(ddr_bus.read, {
     "cpu": ddr_bus.read_if_t,
     "vga": host(ddr_bus.read_if_t, priority=1, always_ready=True),
-}, id_t=uint16_t)
+})]
 
-ddr_dev_if_t = ddr_bus.make_dev_if_t(uint16_t)
-
-@interface
-class ddr_ports_t(NamedTuple):
-    dev_if: ddr_dev_if_t
-
-def my_ddr(
-    cpu_if: ddr_bus.port_if_t, gpu_if: ddr_bus.posted_write_if_t, vga_if: ddr_bus.read_if_t
-) -> ddr_ports_t:
-    w = writes(cpu_if.write_if, gpu_if)
-    r = reads(cpu_if.read_if, vga_if)
-    return ddr_ports_t(dev_if=ddr_dev_if_t(write_if=w.dev_if, read_if=r.dev_if))
-
-my_ddr_bus = make_hw_func_from_interface_func(my_ddr)
-ddr: Inst[my_ddr_bus]
+@MAIN(ui_clk)
+def join():
+    INTRF_ASSIGN(writes.cpu_if, cpu.ddr_if.write_if)
+    INTRF_ASSIGN(writes.gpu_if, gpu.ddr_if)
+    INTRF_ASSIGN(reads.cpu_if, cpu.ddr_if.read_if)
+    INTRF_ASSIGN(reads.vga_if, vga.ddr_if)
+    INTRF_ASSIGN(mig.mem_if.write_if, writes.dev_if)
+    INTRF_ASSIGN(mig.mem_if.read_if, reads.dev_if)
 ```
 
-`make_arbiter` is made of parts too, and each is a library function with whole ports: the
-registers for a host's requests, `make_host_buffer`, the arbiter's core, and the device's
-FIFOs. Parts that belong in different modules of a design are an `Inst` each, joined with
-`INTRF_ASSIGN` in a `@MAIN`.
-
-Phase 2 builds this form first and `make_bus` from it. The two are the same hardware, so
-one test runs both and compares them.
+Its outputs are the same as `make_bus`'s in every cycle ([S24](#spikes)), and one test runs
+both and compares them. It is documented in the library's own guide, not in the language
+guide ([Phases](#phases)).
 
 ## Several clocks
 
@@ -574,7 +591,9 @@ one test runs both and compares them.
 With [CF4](#compiler-features), a host port may be used on another clock than the
 device's:
 
-- The bus runs on the clock of the `@MAIN` that uses `dev_if`.
+- The bus runs on the clock of the `@MAIN` that uses `dev_if`. With the device inside, there
+  is no such `@MAIN`, and `make_bus(..., clock=)` names the clock. It is needed only when the
+  hosts are on several.
 - The bus is then built in parts: one for the device's clock, and one or more for each other
   clock. Each part has a `@MAIN` on its clock. Every stream between two parts crosses
   through its own async FIFO, built like a
@@ -584,8 +603,8 @@ device's:
 - The [crossing report](pypeline_guide.md#the-crossing-report) lists every stream that
   crosses, such as `ddr.cpu_if.write_if.req_if: cpu_clk -> ui_clk`.
 
-Shares, weights, priorities and ids don't depend on the clocks. A request carries its host's
-number from part to part, and every arbiter goes by that number.
+Shares, weights and priorities don't depend on the clocks. Between the parts of a bus, a
+request carries its host's number, and every arbiter goes by that number.
 
 ### Throughput or area
 
@@ -619,8 +638,8 @@ default depths. The difference is 0.7% of the part.
 
 ### By hand
 
-The user declares the FIFOs and writes a `@MAIN` for each clock, with one crossing per host
-port as in the throughput version. With `Fifo[X_if_t]`
+A design can also declare the FIFOs itself, with a `@MAIN` for each clock and one crossing
+per host port, as in the throughput version. With `Fifo[X_if_t]`
 ([CF3](#compiler-features)) that is one FIFO and one line per host port:
 
 ```python
@@ -635,49 +654,79 @@ def cpu_side():
     INTRF_ASSIGN(cpu_ddr.wr, cpu.ddr_if)             # or use cpu_ddr.wr as the port itself
 ```
 
-`.wr` is the host's end and `.rd` the bus's; response streams run from `.rd` to `.wr`.
-With no compiler change it is a `Fifo[T]` and a line per stream:
-
-```python
-cpu_read_req: Fifo[axi_read_req_t] = global_fifo(16)
-cpu_read_data: Fifo[axi_read_data_t] = global_fifo(16)
-...
-    INTRF_ASSIGN(ddr.cpu_if.read_if.req_if, cpu_read_req.rd)
-    cpu_read_data.wr.stream, ddr.cpu_if.read_if.data_if.ready = (
-        ddr.cpu_if.read_if.data_if.stream, cpu_read_data.wr.ready)
-```
+`.wr` is the host's end and `.rd` the bus's; response streams run from `.rd` to `.wr`. This
+too belongs in the library's guide.
 
 ### Testing several clocks
 
-- **On one clock:** a `param()` in the SoC's clock module puts every `@MAIN` on one clock.
+- **On one clock:** a `param()` in the design's clock module puts every `@MAIN` on one clock.
   Native simulation and GHDL then run the whole design. Test devices and hosts stall at
   random, since this build has no crossing FIFOs to add latency.
-- **On its real clocks:** elaboration and its crossing report, and a hand-written VHDL
-  testbench that drives `top` with unrelated clocks in GHDL, as `multi_clock_ghdl_test`
-  does. Native simulation and the generated testbenches
-  [run one clock](pypeline_guide.md#simulation-across-clocks), and the plan doesn't need
-  that to change.
+- **On its real clocks:** elaboration and its crossing report, and then the board.
+- **No simulation of several clocks is planned.** The async FIFOs are the ones that `Fifo[T]`
+  makes today, with their own tests. If a design works on one clock and fails on the board
+  with several, a hand-written VHDL testbench that drives `top` with unrelated clocks, as
+  `multi_clock_ghdl_test` does, is the way to look inside.
 
 ## Devices
 
-A device is whatever uses `dev_if`. All of them see the same interface, so a test can put
-a RAM where the DDR3 goes.
+A device serves `bus.dev_if_t` or, if it answers in order and has no ids, `bus.port_if_t`
+([Whose response it is](#whose-response-it-is)). So a RAM can stand in for the DDR3.
+
+### Inside or outside
+
+`make_bus(..., device=)` builds the device into the bus, which then has no `dev_if`. The
+design instantiates and connects nothing but the bus and its hosts:
+
+| The device | How it is given |
+|---|---|
+| A module with one port of either type, such as `make_bus_ram` or a design's own state machine | `device=module` |
+| A module with one stream in and one out, on a bus with one channel, one request and one response | `device=make_stream_auto_pipeline(f)` |
+| A module with other stream ports, or other payloads | `device=module, connect={...}` |
+| Pins, an IP core in the wrapper project, or hardware that the design also uses otherwise | no `device=`: the design joins `dev_if` |
+
+`connect` names the device's port for each of the bus's streams, with a function if the
+payload needs converting. Here hosts share a block RAM table, and address it in bytes:
+
+```python
+rom_bus = shared_bus.make_bus_types("rom", {"read": channel({"req": lookup_t}, {"data": uint16_t})})
+table = make_stream_ram(uint16_t, 1024, ports=("r",), init=TABLE)
+
+@hw_func
+def to_word(req: lookup_t) -> table.r.req_t:
+    return table.r.req_t(addr=req.byte_addr >> 1)
+
+@hw_func
+def to_data(resp: table.r.resp_t) -> uint16_t:
+    return resp.rd_data
+
+rom: Inst[shared_bus.make_bus(rom_bus, HOSTS, device=table, connect={
+    "read.req": ("r_req_if", to_word),           # bus stream: device port, converter
+    "read.data": ("r_resp_if", to_data),
+})]
+```
+
+A stream that `connect` leaves out, a port the device doesn't have, and payload types that
+don't match are errors that name both sides. A device that needs more than this, such as a
+write's address and data word in one stream, gets a small module of its own that serves one
+of the two port types.
 
 ### A shared RAM
 
-`make_bus_ram(bus, words)` is a RAM behind the bus's write and read channels, made of
-[`make_stream_ram`](pypeline_guide.md#stream-ram-make_stream_ram) and a register that
-keeps each request's id. It takes a write's address and data in either order. It is both
-the first real device and the stand-in for the DDR3 in simulation, where an option delays
-its responses at random.
+`make_bus_ram(bus, words)` is a RAM that serves a bus with the write and read channels of
+[Bus types](#bus-types). It is made of
+[`make_stream_ram`](pypeline_guide.md#stream-ram-make_stream_ram) and takes a write once its
+address and data word are both there. It returns ids, or serves the port without them with
+`in_order=True`. Another option delays its responses at random, for tests.
 
 ### The MIG's AXI pins
 
 The MIG stays in the wrapper project, outside the generated VHDL. One module declares its
-AXI signals as flat pins, with the MIG's names and widths, and one `@MAIN` joins them to
-the bus:
+AXI signals as flat pins, with the MIG's names and widths, and serves a port with them:
 
 ```python
+# mig.py
+mem_if: Wire[ddr_bus.dev_if_t]                   # what the bus is joined to
 ddr_ui_clk: Input[uint1_t] = ui_clk
 ddr_s_axi_awid: Output[uint16_t]
 ddr_s_axi_awaddr: Output[uint28_t]
@@ -687,13 +736,17 @@ ddr_s_axi_wdata: Output[uint32_t]
 ...
 
 @MAIN(ui_clk)
-def ddr_pins():
-    ddr_s_axi_awid = ddr.dev_if.write_if.req_if.stream.data.id
-    ddr_s_axi_awaddr = ddr.dev_if.write_if.req_if.stream.data.user.awaddr
-    ddr_s_axi_awvalid, ddr.dev_if.write_if.req_if.ready = (
-        ddr.dev_if.write_if.req_if.stream.valid, ddr_s_axi_awready)
-    ddr_s_axi_wdata = array_to_uint_le(ddr.dev_if.write_if.data_if.stream.data.wdata)
+def write_pins():
+    ddr_s_axi_awid = mem_if.write_if.req_if.stream.data.id
+    ddr_s_axi_awaddr = mem_if.write_if.req_if.stream.data.user.awaddr
+    ddr_s_axi_awvalid = mem_if.write_if.req_if.stream.valid
+    mem_if.write_if.req_if.ready = ddr_s_axi_awready
+    ddr_s_axi_wdata = array_to_uint_le(mem_if.write_if.data_if.stream.data.wdata)
     ddr_s_axi_wlast = 1                          # one word per request
+    ...
+
+@MAIN(ui_clk)
+def read_pins():
     ddr_s_axi_arqos = 1                          # the MIG takes waiting reads before writes
     ...
 ```
@@ -711,6 +764,36 @@ def ddr_pins():
   hosts read. The port leaves it out.
 - The pins are used in the module that declares them, or as `module.pin`.
   `from module import *` doesn't bring them in.
+
+### The memory test
+
+The first design on the bus tests a memory: hosts write a pattern to all of it, read it
+back, compare, and repeat with another pattern. Which memory is one parameter:
+
+```python
+if param("DEVICE", "ram") == "ram":
+    import block_ram as device                   # a RAM that serves its mem_if
+else:
+    import mig as device                         # the MIG's pins, which serve its mem_if
+
+mem: Inst[shared_bus.make_bus(mem_bus, {"low": mem_bus.port_if_t, "high": mem_bus.port_if_t})]
+
+@MAIN(mem_clk)
+def connect():
+    INTRF_ASSIGN(mem.low_if, low.mem_if)         # each host tests half of the memory
+    INTRF_ASSIGN(mem.high_if, high.mem_if)
+    INTRF_ASSIGN(device.mem_if, mem.dev_if)
+```
+
+- **The Arty's LEDs** show writing, reading, passes and a failure, which stays lit. The pass
+  LED is one bit of a count of passes, chosen for the memory's size.
+- **On the RAM** it runs in both simulators and then on the board.
+- **On the DDR3** it runs only on the board, all on the MIG's clock. A pass over the 256 MB
+  takes about 3.3 s at the rates below, so the pass LED also checks the rate by eye.
+- **If only the DDR3 fails,** the RAM's result has already cleared the bus and the hosts, and
+  what is left is the pins module, the wrapper and the MIG's settings. A bus with one host,
+  and then a logic analyzer on the pins, come next. The MIG's Verilog is simulated only if
+  those don't find it.
 
 ### The DDR3's rate
 
@@ -740,37 +823,35 @@ turns, and a host's `weight` is how many transfers it makes in its turn:
   puts neighboring 2 KB rows in different banks, and they get 473 with turns of 1.
 - **Read bursts need nothing from the bus.** The request's payload has the length (`arlen`),
   each word of the answer is routed by its id, and the display, being `always_ready`, has no
-  count to keep. Only its request logic changes. Write bursts, and reads by hosts with a
-  response buffer, need the [burst types](#room-for-later). StreamSoC starts with single
-  words, as in C, and all bursts are [deferred](#deferred).
+  count to keep ([S18](#spikes)). Only its request logic changes. Write bursts, and reads by
+  hosts with a response buffer, need the [burst types](#room-for-later). StreamSoC starts
+  with single words, as in C, and all bursts are [deferred](#deferred).
 
 These are results of a simulation ([S19](#spikes)): the MIG's own Verilog, with traffic as
 this plan's bus offers it, not as the C design does. Rows 1, 3, 4 and 5 were repeated with
 the generated bus itself and all six hosts, and agree within 7% ([S20](#spikes)). The MIG is
 set up as in the Arty's
 [`mig_a.prj`](../examples/arty/arty.srcs/sources_1/ip/ddr3_0/mig_a.prj), whose address order
-is `BANK_ROW_COLUMN`. StreamSoC's own MIG project isn't in this repository. Phase 4 measures
+is `BANK_ROW_COLUMN`. StreamSoC's own MIG project isn't in this repository. Phase 5 measures
 the rates on the board.
 
 ### A pipeline shared as a resource
 
-A pipeline is a device with one channel and any number of hosts. It replaces
+A pipeline is a device with one channel, inside the bus. It replaces
 `shared_resource_bus_pipeline.h`:
 
 ```python
-sqrt_hw = shared_bus.make_bus(sqrt_bus, {"user": sqrt_bus.calc_if_t[4]})
-sqrt: Inst[sqrt_hw]
-sqrt_pipe: Inst[shared_bus.make_pipeline_device(float_sqrt, sqrt_hw)]
-
-@MAIN(pipe_clk)                                  # the hosts may run on other clocks
-def connect_sqrt():
-    INTRF_ASSIGN(sqrt_pipe.dev_if, sqrt.dev_if)
+sqrt: Inst[shared_bus.make_bus(
+    sqrt_bus,
+    {"user": sqrt_bus.calc_if_t[4]},             # four numbered hosts
+    device=make_stream_auto_pipeline(float_sqrt),
+    clock=pipe_clk,                              # only if the hosts are on several clocks
+)]
 ```
 
-`make_pipeline_device` is
 [`make_stream_auto_pipeline`](pypeline_guide.md#pipelined-stream-wrappers-make_stream_auto_pipeline)
-of a function that computes `f(user)` and passes `id` along. It takes the types of its port,
-`dev_if`, from the bus's module, so the number of hosts is written once.
+is used as it is. It has no ids, so the bus keeps the order. `float_sqrt` stays a plain
+function that knows nothing about sharing.
 
 ## Hosts
 
@@ -806,22 +887,25 @@ cycles.
   is taken. It can send a transfer every cycle, as C's does. The GPU and the frame-buffer
   writer then only produce one stream. C's `_finish_logic` functions become the response
   stream's `.xfer()`.
-- **`make_stream_to_writes()`** is `u32_stream_to_axi_writes`: a stream of descriptors and
+- **`make_stream_to_writes(bus)`** is `u32_stream_to_axi_writes`: a stream of descriptors and
   a stream of words in, a write port and a stream of finished descriptors out. Power and
   audio use it. `axi_descriptor_t` joins the generated `mem_map.h`.
-- **Host pipelines are interface functions** where a module only joins streams, such as
-  the power spectrum's path from samples to memory:
+- **Streams up to the bus are interface functions,** such as the power spectrum's path from
+  samples to words. The data mover, which has a bus port, is an `Inst` joined with
+  `INTRF_ASSIGN`:
 
   ```python
-  def power_to_ddr(samples_if: power_if_t, descs_if: desc_if_t) -> power_ports_if_t:
-      words = samples_to_u32(samples_if)
-      writes = stream_to_writes(words.out_if, descs_if)
-      return power_ports_if_t(ddr_if=writes.ddr_if, done_if=writes.done_if)
-  ```
+  words: Inst[power_to_words]                    # an interface function: streams only
+  mover: Inst[shared_bus.make_stream_to_writes(ddr_bus)]
 
-  A bus port passes through an interface function whole, responses included, or
-  [in parts](#interface-functions-that-take-ports-apart). FSMs stay ordinary `@hw_func`s
-  with stream ports.
+  @MAIN(cpu_clk)
+  def power_to_ddr():
+      INTRF_ASSIGN(words.samples_if, power.samples_if)
+      INTRF_ASSIGN(mover.words_if, words.out_if)
+      INTRF_ASSIGN(mover.descs_if, power_descs_if)
+      INTRF_ASSIGN(power_done_if, mover.done_if)
+      INTRF_ASSIGN(ddr.power_if, mover.ddr_if)
+  ```
 
 ## Room for later
 
@@ -832,16 +916,17 @@ change when they come.
 - **Several devices:** `make_bus(bus, hosts, devices=2)`. The device ports are then
   numbered, `dev_if[0]` and `dev_if[1]`, and any free one takes the next request, as with
   C's `NUM_DEV_PORTS`. A mapping of names to address ranges can follow for devices that
-  differ. It adds a selection and output registers per device port, and an arbiter per host
-  for responses, since two devices can answer one host in one cycle.
+  differ. It adds a selection and output registers per device port, and for each host a FIFO
+  of which device answers it next.
 - **Several responses:** `channel({...}, {"data": ..., "status": ...})`. Each response
   stream is routed by the same id and has its own buffer. A transfer counts as finished
   when all of its responses have been delivered.
 - **Bursts:** `shared_bus.burst(axi_write_data_t)` as a request or response type. That
   stream alone gets a `last` field. The arbiter's turn ends on the `last` of each burst
   request, crossings pass bursts word by word, and in-flight limits count words, from a
-  function of the request (`arlen + 1`). For the full rate, a host asks once its FIFO holds
-  the whole burst. This comes first if StreamSoC's writers need more of the DDR3
+  function of the request (`arlen + 1`). With `in_order=True`, a host's number leaves the FIFO
+  on the `last` of its response. For the full rate, a host asks once its FIFO holds the whole
+  burst. This comes first if StreamSoC's writers need more of the DDR3
   ([The DDR3's rate](#the-ddr3s-rate)), together with `optimize="throughput"` for its bus.
 
 A 128-bit MIG port needs nothing new from the bus or its hosts: the pins' module puts each
@@ -849,10 +934,52 @@ word in its lane, and picks it out again on a read. It gives less than bursts do
 alone gets 881 single words per 1,000 cycles, but two of them beside the display 330, where
 the 32-bit port gives 259.
 
+## Fix first
+
+Each of these would otherwise shape the source of the library, a device or a host, and leave
+it to be revisited. So they land before the code that needs them, each with its own tests and
+guide text. #469, #470 and CF1 to CF4 were tried together in a scratch copy of the compiler,
+and #146 wasn't. None is in the repository.
+
+| What | Without it | Size | Before |
+|---|---|---|---|
+| [#469](issues_inventory.md#issue-469): `x: Inst[make_x(...)]` runs `make_x` again and again from Python 3.14 | Every factory needs a name first, `my_x = make_x(...)`. One line with a bus ran `make_bus` 153 times | about 35 lines | the bus |
+| [#470](issues_inventory.md#issue-470): one part of a port in `INTRF_ASSIGN` inside a `@hw_func`, or a part named in a loop | A tuple assignment per stream, in the library and in each host that joins parts | about 50 lines | the bus |
+| [#146](issues_inventory.md#issue-146), its Pypeline half: native simulation misses a declaration inside a compile-time `if` or an unrolled loop | The arbiter declares the registers and `Feedback`s of every option at its top, used or not, as the prototype does for `in_order` | S | the bus |
+| [CF1](#compiler-features): a reversed interface as a part of another | The library writes each response stream out by hand, with a type that joins no other | S | the bus |
+| [CF2](#compiler-features): arrays of ports on an `Inst` | Numbered hosts need an extra level, `sqrt.users_if.user[2]` | S | the bus |
+| [CF3 and CF4](#compiler-features): crossings | A FIFO per stream and a `@MAIN` per clock in the design | M | the first design on two clocks |
+| [#405](issues_inventory.md#issue-405) and [#443](issues_inventory.md#issue-443): reversed bit slices, and shift amounts of any width | The FFT's `rev()` and `1 << s` are written another way | XS each | the FFT |
+
+No StreamSoC host is numbered, so CF2 is the one that can move back without touching its
+source.
+
+These known issues are not in the way. Code in the usual style doesn't meet them, and fixing
+them wouldn't change it:
+
+- [#425](issues_inventory.md#issue-425), [#411](issues_inventory.md#issue-411),
+  [#353](issues_inventory.md#issue-353) and [#460](issues_inventory.md#issue-460): one type
+  per local, locals declared before an `if`, and one line for each use of a stateful
+  function, outside `if`s and ternaries.
+- [#410](issues_inventory.md#issue-410): the VHDL leaves out a function whose result is
+  unused, with its `sim_assert`s. The library uses the result of its `always_ready` check.
+- [#455](issues_inventory.md#issue-455) and [#454](issues_inventory.md#issue-454): interface
+  functions with two objects for one stream type, or a plain value fed back. The stream
+  library's blocks join as they are.
+- [#358](issues_inventory.md#issue-358): `@enum` members that match a VHDL reserved word or a
+  port. None of StreamSoC's state names does.
+- [#457](issues_inventory.md#issue-457): Vivado can keep registers that only simulation checks
+  use. Area is measured without them.
+
+Native simulation runs a design in which a wire's writer function has two instances, and
+elaboration rejects it with a clear error. So new wiring is elaborated before a native run is
+trusted.
+
 ## Compiler features
 
-The first four [phases](#phases) need none of these. All four were prototyped together in a
-scratch copy of the compiler, in about 300 added lines, and none is in the repository.
+None of these knows about buses. CF1 and CF2 work for any `@interface`, with or without
+valid/ready ([S21](#spikes)). CF3 and CF4 make FIFOs, so every part of the port must be a
+stream; any other part is an error that names it.
 
 | # | Feature | What it removes | Where | Size |
 |---|---|---|---|---|
@@ -863,8 +990,8 @@ scratch copy of the compiler, in about 300 added lines, and none is in the repos
 
 - **CF1 comes first.** CF3 and CF4 tell by it which of a port's streams run from the device
   to the host.
-- **CF4 is opt-in, and the compiler knows nothing about buses.** `make_bus` gives its module
-  two attributes: `clock_port`, the port whose clock the bus takes, and `split`. Once clocks
+- **CF4 is opt-in.** `make_bus` gives its module two attributes: `clock_port`, the port whose
+  clock the bus takes (or `clock`, with the device inside), and `split`. Once clocks
   are assigned, the compiler passes `split` the ports used on each other clock and gets back
   one module per part, and how many words each crossing must hold. `optimize=` only changes
   what `split` returns: a host's own streams, or an arbiter for several. Any other `Inst`
@@ -877,6 +1004,8 @@ scratch copy of the compiler, in about 300 added lines, and none is in the repos
     error that names both users.
   - A bare host `@MAIN` should take the bus's clock, as through any `Inst`. Only a host
     with a clock of its own crosses.
+  - A bus with its device inside, hosts on several clocks and no `clock=` is an error that
+    asks for it.
   - An async FIFO isn't reset, so a reset of the bus's clock must not lose or repeat what
     is in the crossings.
 - CF3 and CF4 also need rows in the crossing report, the design diagram and the sweep's
@@ -885,12 +1014,12 @@ scratch copy of the compiler, in about 300 added lines, and none is in the repos
 
 ## Spikes
 
-Each ran on commit `3a3d411e` with Python 3.14.4 and GHDL 5.0.1, as `--comb` builds. "Both
-simulators" means native simulation and the generated cocotb testbench in GHDL. "Four
-clocks" and "three clocks" are the same source with unrelated clocks, built with
-`--no_synth` and run in GHDL from a hand-written testbench. *Prototype* marks a run on the
-scratch compiler. S1 to S9 used an earlier arbiter, which held a host until its transfer was
-done. The others used the one described here.
+Each ran with Python 3.14.4 and GHDL 5.0.1, as `--comb` builds: S1 to S20 on commit
+`3a3d411e`, the others on `5becb04e`. "Both simulators" means native simulation and the
+generated cocotb testbench in GHDL. "Four clocks" and "three clocks" are the same source
+with unrelated clocks, built with `--no_synth` and run in GHDL from a hand-written
+testbench. *Prototype* marks a run on the scratch compiler. S1 to S8 used an earlier arbiter,
+which held a host until its transfer was done.
 
 | Spike | What it tries | Result |
 |---|---|---|
@@ -902,115 +1031,85 @@ done. The others used the one described here.
 | S6 | The FSM core and a second host share a RAM through the bus. C firmware writes and reads words, stores a byte, and waits for a word from the other host | Passes in both simulators. The staged core passes natively |
 | S7 | The bus's device port joined to the MIG's 28 AXI signals that the design uses, as flat pins | Elaborates. The top entity has plain vectors and no records |
 | S8 | One transfer in flight per host | One count per channel hangs a writing host. A count per request stream works in both simulators |
-| S9 | The device sets the id type, `id_t=uint16_t` | Same output as S1, and the same device code works with one host. Without `id_t` a one-host bus has no ids, and that code doesn't elaborate |
 | S10 | One arbiter with four hosts that always ask, natively | The first two rows of [Full rate](#full-rate). Device FIFOs 2, 4 and 8 deep give 687, 722 and 744. A priority host never waits while the device is ready. Every address arrives with its own data word |
-| S11 | The bus written by hand as an interface function, with the four additions to `interface_func.py` | The same output as `make_bus` in every cycle, in both simulators, on today's compiler. The FIR interpolator and the staged RISC-V core, which use interface functions already, keep the same hardware |
 | S12 | *Prototype CF4:* StreamSoC's six hosts on one clock and, with only the clock module changed, on three (83.33, 62.5 and 25 MHz) | No crossing on one clock. On three clocks 15, or 8 for area, with every word right in both, and the two rates of [Throughput or area](#throughput-or-area) |
 | S13 | *Prototype CF3:* both versions on one clock, with one-clock FIFOs as the crossings | Five busy hosts share equally: 79 or 80 transfers each in 400 cycles, and 79 to 82 for area. A weight of 2 doubles a host's share in both |
 | S14 | StreamSoC's hosts and widths, every stream on pins, in Yosys | The LUTs and flip-flops of [Throughput or area](#throughput-or-area) |
 | S15 | A reader that asks every cycle from a device that answers after 30, and single accesses on an idle bus, natively | The rates in [Slow hosts](#slow-hosts) and the cycles in [Full rate](#full-rate) |
 | S16 | *Prototype CF4:* three clocks, with the counts on each host's clock and the crossing's response FIFO as the only buffer. Two hosts stop taking responses for 600 cycles | Every word is right with limits of 16, 32 and 64, and for area. The device never waits. The 62.5 MHz writer's rates are in [Slow hosts](#slow-hosts) |
-| S17 | Four hosts share a pipeline of eight adders, fixed at 5 stages, through `make_pipeline_device`. *Prototype CF4:* three of them on another clock | Every result is right in both simulators and on two clocks, also for a slow host and for one with a single call in flight |
+| S17 | Four hosts share a pipeline of eight adders, fixed at 5 stages, with a device module that passes the ids along. *Prototype CF4:* three of them on another clock | Every result is right in both simulators and on two clocks, also for a slow host and for one with a single call in flight |
 | S18 | A display reads in bursts of 16 through the bus as it is, beside a slow host that reads single words | Both get every word in order, in both simulators, and the display's FIFO never runs empty |
 | S19 | The MIG's own Verilog (version 4.2: AXI port, user interface and controller), with a model of the PHY and the DRAM that answers each read with its address, in Icarus Verilog. Runs of 5,000 to 16,000 cycles | The rates of [The DDR3's rate](#the-ddr3s-rate), and the 249 and 475 of [Full rate](#full-rate). All read data is right |
 | S20 | *Prototype CF4:* the generated bus in front of S19's MIG, as a netlist from Yosys: StreamSoC's six hosts on three clocks, in both versions. The GPU and the frame-buffer writer never pause, the display reads for 25 MHz pixels, and the CPU makes one access at a time. Runs of 8,000 cycles | The MIG rows of [Throughput or area](#throughput-or-area). Each address arrives with its own word, all read data is right, and the MIG is never ready for a write without one offered |
+| S21 | *Prototype CF1, CF2 and #470:* an interface with credits and plain fields and no valid/ready, with a reversed part, arrays of ports, and parts joined one by one | Both simulators print the same values in every cycle. The compiler without them refuses the reversed part |
+| S22 | *Prototype:* [the memory test](#the-memory-test) with the RAM inside the bus and in order, with the RAM in a module of its own and ids, and with the MIG's pins and ids | The two with a RAM pass, with the same output in every cycle, in both simulators. The one with pins elaborates and its VHDL is written. It wasn't simulated |
+| S23 | *Prototype:* `device=make_stream_auto_pipeline(f)`, and a block RAM table through `connect=` with converters | All results are right: the pipeline's natively, with a fast host and a slow one, and the table's in both simulators |
+| S24 | *Prototype:* the memory test's bus joined by hand from one `Inst` per channel | The same output as `make_bus` for 90 cycles, natively |
+| S25 | *Prototype:* `in_order=True`: two hosts that always ask, with a device that answers after 30 cycles, natively. Then a bus with four hosts that read and write, `max_in_flight=16`, in Yosys for the xc7a100t, both ways | 500 transfers in 500 cycles, none lost. 529 LUTs, LUT RAM included, and 941 flip-flops, against 491 and 907 with ids |
+| S26 | `mem: Inst[make_bus(...)]` on Python 3.14, without and with the fix of #469 | `make_bus` runs 153 times and elaboration takes 92 s before it stops at another missing feature. With the fix it runs 3 times, and the whole build takes 15 s |
+| S27 | *Prototype:* a device that answers one host after 4 cycles and the other after 20, so out of order, by id | In both simulators, 100 of the first 208 answers come after the answer to a later request, each host gets its own words in order, and the device answers in every cycle |
 
 S12's builds are the evidence that one source serves one clock and several. No spike measured
 a clock rate, so phase 2's synthesis tests are the first to.
 
-## Known issues on the path
-
-None blocks the plan. Each has a workaround:
-
-- [#470](issues_inventory.md#issue-470): inside a `@hw_func`, `INTRF_ASSIGN` with one part
-  of a port is refused or, when an input port has the part's name, silently leaves that
-  input's ready undriven. Join the ports in an interface function, or assign both
-  directions: `o.port_if.a_if = a_if` and `o.a_if = port_if.a_if`.
-- [#469](issues_inventory.md#issue-469): from Python 3.14,
-  `x: Inst[make_x(...)]` runs `make_x` each time something reads the module's annotations,
-  and never returns if that module also defines `make_x`. `make_bus` returns the same module
-  for equal arguments. A design's own factory gets a name first: `my_x = make_x(...)`, then
-  `x: Inst[my_x]`.
-- [#425](issues_inventory.md#issue-425): a local that takes values of two struct types, as in
-  a loop over a channel's streams, fails late and with an unclear message. Use a name per
-  stream.
-- [#410](issues_inventory.md#issue-410): the VHDL leaves out a function whose result is
-  unused, with its `sim_assert`s. The `always_ready` check and the test hosts must have
-  their results used.
-- [#411](issues_inventory.md#issue-411): a local first assigned inside a runtime `if` is
-  unknown after it. Declare it first.
-- [#353](issues_inventory.md#issue-353): two uses of one stateful function on one line
-  share state in native simulation. `make_bus` writes one line per buffer.
-- [#460](issues_inventory.md#issue-460): a stateful function in a ternary arm runs every
-  cycle in hardware. Use it outside the ternary.
-- [#455](issues_inventory.md#issue-455): interface functions match stream interfaces by
-  object, so the library builds each stream interface once and shares it.
-- [#454](issues_inventory.md#issue-454): an interface function doesn't feed back a plain
-  value. Make it a port.
-- [#358](issues_inventory.md#issue-358): `@enum` member names reach the VHDL unchanged. A
-  member must not match a reserved word or, ignoring case, a port.
-- [#457](issues_inventory.md#issue-457): Vivado can keep registers that only simulation
-  checks use. Measure area without them.
-- Native simulation runs a design in which a wire's writer function has two instances;
-  elaboration rejects it with a clear error. Elaborate new wiring before trusting a native
-  run.
-
 ## Phases
 
-Each phase passes its own tests and updates its own docs. The first four need no compiler
-change.
+Each phase passes its own tests and updates its own docs. No phase leaves a workaround for a
+later one to remove.
 
-1. **Interface functions that take ports apart:** the four forms
-   [listed above](#interface-functions-that-take-ports-apart), their tests and the guide's
-   text. `interface_func_test` and `interface_mixing_rules_test` each assert that one of the
-   forms is refused, and those two assertions change. The FIR interpolator and the staged
-   RISC-V core must keep their hardware.
-2. **The bus on one clock, with a RAM.**
+1. **The language first,** the part of [Fix first](#fix-first) that the bus needs, in this
+   order: #469, #470, #146, CF1, CF2. The known-issue tests become ordinary
+   ones. CF1 and CF2 are tested with an interface that isn't a stream, too.
+2. **The bus on one clock, and the memory test on a block RAM.**
    - `include/pypeline/shared_bus/`: the types, `make_arbiter`, `make_host_buffer`,
-     `make_start_logic` and `make_bus_ram`, joined by hand first, then `make_bus` with
-     named hosts.
-   - `examples/pypeline/shared_bus/`: a writer, a reader and a slow host, each in its own
-     module, sharing a RAM.
+     `make_bus` with `device=` and `connect=`, `make_bus_ram` and `make_start_logic`.
+   - `examples/pypeline/shared_bus/`: [the memory test](#the-memory-test), in both simulators
+     and on the Arty.
    - Tests, in both simulators: each response reaches its host with the right data; equal
      shares, weights and priority; requests in any order; an offered request stays; a
      stopped host doesn't stall the others; `always_ready` and posted hosts;
-     `max_in_flight=1`; a read-only bus; a single host. Errors: two devices, two responses
-     and bursts name themselves.
+     `max_in_flight=1`; a read-only bus; a single host; each way to give a device; one that
+     answers out of order, by id, and one with `in_order=True`; by hand against `make_bus`.
+     Errors: a wrong `connect`, more hosts than ids, and two devices, two responses and
+     bursts name themselves.
    - Full-rate tests: hosts that always have a transfer keep an always-ready device busy in
      every cycle, also when one host's data word is late, and reach the rates of
      [Full rate](#full-rate) with a random device and one with a long latency.
    - Synthesis tests of the arbiter and of the example's top. They measure the arbiter's
      delay and what the default response buffers cost.
-   - A user guide for the library.
-3. **The CPU tests the shared RAM.**
+   - The library's guide, `pypeline_shared_bus_guide.md` beside its code, as the RISC-V
+     library has: hosts, devices, a bus by hand, and later several clocks. The language guide
+     shows only the simplest use, a few hosts and a device inside, and links to it.
+3. **The memory test on the DDR3, on one clock, in hardware only.**
+   - The AXI payload types, the module with the MIG's pins, and the MIG in the Arty's
+     [`board.vhd`](../examples/arty/board.vhd). An instance is there, commented out, with
+     `arqos` tied to 0. Its IP core, `ddr_axi_32b`, isn't in the repository and has to be added
+     or generated.
+   - The hosts, the bus and the MIG's port all run on the MIG's 83.33 MHz clock. Only the
+     device changes from phase 2.
+   - The build and its timing are checked before the board. There is no simulation of the MIG
+     unless [the steps for a failure](#the-memory-test) come to it.
+4. **Several clocks with no change to the design:** CF3, then CF4 with both `optimize`
+   versions and `clock=`. The memory test's hosts move to a clock of their own by changing
+   the clock in their `@MAIN`s, and it runs on the board again.
+   [How it is tested](#testing-several-clocks).
+5. **The CPU tests both memories.**
    - `make_cpu_window`, `MemoryMap.add_window` and `make_mapped_core`'s `window=`.
-   - The RISC-V example gets the shared RAM and firmware that writes, reads back and
-     checks it while another host writes, on both multi-cycle cores and in both simulators.
-4. **The CPU tests the DDR3 on the Arty.**
-   - The AXI payload types and the module with the MIG's pins.
-   - The CPU's port crosses to the MIG's clock through five hand-declared `Fifo[T]`s.
-   - The phase 3 firmware runs over the DDR3, in simulation with `make_bus_ram` in the
-     MIG's place, then on the board.
+   - Firmware writes a memory, reads it back and checks it while another host writes: the
+     shared RAM on both multi-cycle cores and in both simulators, then the DDR3 on the board.
    - On the board, more hosts, on the MIG's clock, write and read without pause, alone and
      together. The CPU prints the transfers the MIG takes per 1,000 cycles, the cycles in
      which it was ready and the bus offered nothing (there should be none), and how long a
      read takes. That checks [The DDR3's rate](#the-ddr3s-rate) and the default
      `max_in_flight`, and picks the MIG's address order and the hosts' `weight`.
-5. **Several clocks with no change to the design.** The compiler features land in order,
-   each with its own tests:
-   - CF1: the bus types use it, and a response stream joins a FIFO with `INTRF_ASSIGN`.
-   - CF2: the host table takes numbered hosts, and the example gets a group of them.
-   - CF3, then CF4 with both `optimize` versions: phase 4's hand-declared FIFOs are deleted,
-     and the example builds on one clock and on several from one source. Its full-rate test
-     runs on three clocks.
 6. **StreamSoC's hosts,** one at a time as each
    [gap 5](pypeline_stream_soc_gaps.md#5-dataflow-device-libraries) device lands: the VGA
    reader with its priority, the GPU, the frame-buffer writer, then
-   `make_stream_to_writes` with power and audio. All use single words, as in C, and the bus
-   has `optimize="area"`. Phase 4's counters show that the MIG never waits for the bus with
-   all of them running, and that the display's FIFO never runs empty.
-7. **Pipelines shared as resources:** `make_pipeline_device`, and an example with several
-   hosts sharing one pipeline, on one clock and on two.
+   `make_stream_to_writes` with power and audio. #405 and #443 are fixed before the FFT. All
+   use single words, as in C, and the bus has `optimize="area"`. Phase 5's counters show that
+   the MIG never waits for the bus with all of them running, and that the display's FIFO never
+   runs empty. If it does, `arqos`, the address order and `weight` are the settings to try.
+7. **An example of a shared pipeline,** with several numbered hosts, on one clock and on two.
 
 ## Deferred
 
@@ -1021,4 +1120,4 @@ change.
 - **`axi_reads_to_u32_stream`:** no StreamSoC device uses it.
 - **Blocking reads and writes.** A helper FSM can do them: it holds its input stream's
   `ready` at 0 until the response comes, as the CPU window does. No other StreamSoC host
-  works that way.
+  works that way. 

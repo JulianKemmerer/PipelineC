@@ -12,12 +12,8 @@ from typing import NamedTuple
 from pypeline import *
 
 from riscv import encoding as enc
-from riscv.encoding import opcode_t
 from riscv.rv32i import decoded_t, reg_write_t
 
-# SYSTEM instructions distinguished by their full encoding.
-INST_MRET = 0x30200073
-INST_WFI = 0x10500073
 # The M-mode interrupt-enable stack and the fixed previous privilege.
 MSTATUS_MIE = 0x00000008
 MSTATUS_MPIE = 0x00000080
@@ -35,15 +31,6 @@ CAUSE_MACHINE_ECALL = 11
 
 
 @struct
-class system_decoded_t(NamedTuple):
-    csr: uint1_t
-    csr_addr: uint12_t
-    csr_write: uint1_t
-    mret: uint1_t
-    wfi: uint1_t
-
-
-@struct
 class trap_out_t(NamedTuple):
     next_pc: uint32_t
     rd_write: reg_write_t
@@ -56,38 +43,12 @@ class trap_out_t(NamedTuple):
     csr_write_data: uint32_t
 
 
-@hw_func
-def decode_system(instr: uint32_t) -> system_decoded_t:
-    """Recognize the SYSTEM instructions outside the base decoder."""
-    rv: system_decoded_t
-    rv.mret = instr == INST_MRET
-    rv.wfi = instr == INST_WFI
-    rv.csr_addr = instr[31:20]
-    funct3 = instr[14:12]
-    if instr[6:0] == opcode_t.SYSTEM:
-        match funct3:
-            case enc.FUNCT3_CSRRW | enc.FUNCT3_CSRRWI:
-                rv.csr = 1
-                rv.csr_write = 1
-            case (
-                enc.FUNCT3_CSRRS
-                | enc.FUNCT3_CSRRC
-                | enc.FUNCT3_CSRRSI
-                | enc.FUNCT3_CSRRCI
-            ):
-                rv.csr = 1
-                # RS and RC read without writing when rs1/uimm is zero.
-                rv.csr_write = instr[19:15] != 0
-    return rv
-
-
 def make_trap_unit(reset_vector):
     """Build the machine CSRs and the core's final PC and write-back muxes."""
 
     @hw_func
     def trap_unit(
         pc: uint32_t,
-        instr: uint32_t,
         fetch_fault: uint1_t,
         decoded: decoded_t,
         read_data1: uint32_t,
@@ -103,10 +64,9 @@ def make_trap_unit(reset_vector):
         mcause: Reg[uint32_t]
         mscratch: Reg[uint32_t]
 
-        system = decode_system(instr)
+        system = decoded.system
         csr_addr = system.csr_addr
         csr_read_data: uint32_t = 0
-        csr_known: uint1_t = 1
         match csr_addr:
             case enc.CSR_MSTATUS:
                 csr_read_data = mstatus
@@ -120,22 +80,7 @@ def make_trap_unit(reset_vector):
                 csr_read_data = mepc
             case enc.CSR_MCAUSE:
                 csr_read_data = mcause
-            case (
-                enc.CSR_MIE
-                | enc.CSR_MSTATUSH
-                | enc.CSR_MTVAL
-                | enc.CSR_MIP
-                | enc.CSR_MVENDORID
-                | enc.CSR_MARCHID
-                | enc.CSR_MIMPID
-                | enc.CSR_MHARTID
-            ):
-                csr_read_data = 0
-            case _:
-                csr_known = 0
-        csr_illegal = system.csr & (
-            ~csr_known | (system.csr_write & (csr_addr[11:10] == 3))
-        )
+            # The other CSRs that decode_system knows read as 0.
         csr_source: uint32_t = read_data1
         if decoded.funct3[2]:
             csr_source = decoded.rs1
@@ -156,7 +101,7 @@ def make_trap_unit(reset_vector):
             & ~fetch_fault
             & (
                 (decoded.illegal_instruction & ~(system.csr | system.mret | system.wfi))
-                | csr_illegal
+                | system.csr_illegal
             )
         )
         if running:

@@ -359,15 +359,29 @@ def _TIMING_ADVICE_TEXT(advice):
             )
         lines.extend(_TIMING_SOURCE_TEXT({"matches": [placement]}))
     for mux in advice.get("bypass_candidates", ()):
-        lines.append(f"possible live-result bypass at {mux['mux_instance']}")
+        # The call site is this MUX's own line. Every MUX of one type shares a
+        # definition, whose location is only the first line that used the type.
+        call_sites = (mux.get("source") or {}).get("call_sites") or ()
+        at = "".join(f", at {c['path']}:{c['line']}" for c in call_sites[:1])
+        lines.append(f"possible path no transfer takes{at}")
         if mux.get("capture_input"):
             lines.append(f"  represented segment ends at {mux['capture_input']}")
-        saved = ", ".join(mux["state_derived_value"]["state_sources"])
-        lines.append(
-            f"  check {mux['selector']['driver_wire']} and the saved value {saved}"
+        saved = ", ".join(
+            "register " + state.rsplit("@state:", 1)[1]
+            if "@state:" in state
+            else "state " + state.rsplit(":", 1)[-1]
+            for state in mux["state_derived_value"]["state_sources"]
         )
-        lines.append("  Review request timing, state updates and handshake alignment.")
-        lines.extend(_TIMING_SOURCE_TEXT({"matches": [mux]}))
+        lines.append(
+            f"  This picks between the {saved or 'held value'} and the live value."
+        )
+        entered_by = mux.get("entered_by")
+        if entered_by:
+            lines.append(f"  The path enters by the {entered_by}.")
+        lines.append(
+            "  If the design always waits a clock edge here, read the register instead."
+        )
+        lines.append("  A register stage added elsewhere will not cut this path.")
     bottleneck = advice.get("bottleneck")
     if bottleneck:
         lines.append(

@@ -348,7 +348,6 @@ def make_rv32i_single_cycle_core(
         if with_traps:
             trap_out = trap_unit(
                 fetch_out.pc,
-                fetch_out.instr,
                 fetch_out.fetch_fault,
                 decode_out.decoded,
                 decode_out.read_data1,

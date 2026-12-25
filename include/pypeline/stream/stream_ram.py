@@ -18,7 +18,7 @@ only when its response is accepted or its last stage is empty,
     advance = resp_ready or not last_stage_valid     (resp_ready when latency is 0)
     req_ready = advance
 
-so a stalled port holds every stage, including the block RAM's own output
+so a stalled port holds every stage, including the memory's own read output
 register, and a request's write executes exactly once -- when its RAM stage
 advances. A bubble in the last stage is filled on the next edge, so a port
 whose consumer keeps ready high runs at one request per cycle. Ports stall
@@ -77,6 +77,7 @@ def make_stream_ram(
     out_regs: int = 0,
     init=None,
     byte_write_enables: bool = False,
+    force_block_ram: bool = False,
 ):
     """A valid/ready stream RAM. Same arguments and memory semantics as
     `make_ram` (read-first, highest port index wins a write collision, `init`
@@ -99,8 +100,11 @@ def make_stream_ram(
     the memory: another port's write to that address while the response is
     stalled is visible. Any registered configuration holds rd_data stable.
 
+    `force_block_ram=True` asks synthesis to map the registered memory to block
+    RAM (`rom_style` for a read-only memory); the default leaves mapping automatic.
+
     attrs: .elem_t .size .addr_t .ports .read_latency .in_regs .out_regs
-           .latency .byte_write_enables .we_t .core .out_t
+           .latency .byte_write_enables .force_block_ram .we_t .core .out_t
            .req_if_ts .resp_if_ts .req_ts .resp_ts
            .<port_name>.req_if_t .<port_name>.resp_if_t
            .<port_name>.req_t .<port_name>.resp_t
@@ -115,6 +119,7 @@ def make_stream_ram(
         out_regs,
         init,
         byte_write_enables,
+        force_block_ram,
     )
     cached = _STREAM_RAM_CACHE.get(cfg.key)
     if cached is not None:
@@ -297,6 +302,7 @@ def make_stream_ram(
     stream_ram.out_regs = cfg.out_regs
     stream_ram.latency = cfg.latency
     stream_ram.byte_write_enables = cfg.byte_write_enables
+    stream_ram.force_block_ram = cfg.force_block_ram
     stream_ram.we_t = cfg.we_t
     stream_ram.core = core
     stream_ram.out_t = stream_ram_t

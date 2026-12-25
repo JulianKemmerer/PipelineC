@@ -11,6 +11,9 @@ It takes the port's name from the last attribute of its argument, so with the pa
 - join_same_name: when an input port has the part's name, both engines accept the
   statement and only the forward half is connected. The input's ready is never driven,
   so no word moves.
+- by_name: a part whose name is computed, `o.out_if[name]` in a loop over the parts, as
+  a library that takes any interface writes it. Both engines refuse it, and native
+  simulation can't tell the part's type before it runs.
 
 Each form passes one stream per part through a wiring-only instance. The design asserts
 that a word moves in every cycle, which INTRF_ASSIGN of both halves gives.
@@ -22,7 +25,7 @@ from interface import interface
 from pypeline import *
 from stream import make_stream_interface
 
-FORM = param("FORM", "split", choices=("split", "join", "join_same_name"))
+FORM = param("FORM", "split", choices=("split", "join", "join_same_name", "by_name"))
 
 word_if_t = make_stream_interface(uint8_t)
 
@@ -67,6 +70,20 @@ elif FORM == "join":
         INTRF_ASSIGN(o.pair_if.b_if, y_if)
         return o
 
+elif FORM == "by_name":
+
+    @struct
+    class ports_t(NamedTuple):
+        in_if: pair_if_t.fb_t
+        out_if: pair_if_t.fwd_t
+
+    @hw_func
+    def wiring(in_if: pair_if_t.fwd_t, out_if: pair_if_t.fb_t) -> ports_t:
+        o: ports_t
+        for name in ("a_if", "b_if"):
+            INTRF_ASSIGN(o.out_if[name], in_if[name])
+        return o
+
 else:
 
     @struct
@@ -104,6 +121,11 @@ def connect():
         INTRF_ASSIGN(ports.y_if, src[1])
         INTRF_ASSIGN(dst[0], ports.pair_if.a_if)
         INTRF_ASSIGN(dst[1], ports.pair_if.b_if)
+    elif FORM == "by_name":
+        INTRF_ASSIGN(ports.in_if.a_if, src[0])
+        INTRF_ASSIGN(ports.in_if.b_if, src[1])
+        INTRF_ASSIGN(dst[0], ports.out_if.a_if)
+        INTRF_ASSIGN(dst[1], ports.out_if.b_if)
     else:
         INTRF_ASSIGN(ports.a_if, src[0])
         INTRF_ASSIGN(ports.b_if, src[1])

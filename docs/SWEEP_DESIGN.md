@@ -1344,18 +1344,24 @@ represented route costs are available, a separate measured-interval estimate
 prices the candidate placements over the full interval. Internal split
 candidates may be shown beside a cut node but are not part of the graph cut
 proof. The graph does not model bit-level dependencies inside operations or
-grouped candidates. A possible live-result MUX
-bypass is reported only when selector and both data drivers are established,
-with the live data on the measured route and the other data traced to a
-register updated by this MUX. The graph records state drivers separately so
-a next-state input never creates an edge through a register. If stateful
-children block the full interval, measured functions can still identify a
-producer followed by a MUX. A graph route must reach a specific input of the
-capture wrapper via that MUX. This narrower hint cannot justify a cut.
-That is a graph observation, not proof of state or protocol semantics; memory
-requests, state updates, feedback and handshake changes still require designer
-review. Missing routes produce no cut candidate. None of this analysis changes
-the live timing table or sweep choices.
+grouped candidates. A possible path that no transfer takes is reported at a MUX that
+picks between a register and a live value, when its selector and both data drivers
+are established. The measured route enters by the live data input or, only when the
+ordered measured functions name that MUX, by its selector (`entered_by` in the JSON:
+`live value` or `select`); without that condition every clock-enabled register on a
+possible route would match. The register's next value comes from this MUX, directly
+or through later logic, found by searching backward from its state driver. The
+graph records state drivers separately so a next-state input never creates an edge
+through a register. If stateful children block the full interval, measured functions
+can still identify a producer followed by a MUX. The path starts and ends at registers
+inside its launch and capture blocks, so those may be of any kind, a RAM or opaque
+HDL included; between them only a plain stateful wrapper becomes the producer. A
+graph route must reach a specific input of the capture block via that MUX. This
+narrower hint cannot justify a cut. That is a graph observation, not proof of state
+or protocol semantics: a MUX that loads a register the design reads in the same cycle
+has the same shape, so memory requests, state updates, feedback and handshake changes
+still require designer review. Missing routes produce no cut candidate. None of this
+analysis changes the live timing table or sweep choices.
 
 The [auto-pipelined RAM search](AUTO_PIPELINE_DESIGN.md#ram-compiler-sweep-and-simulation) runs the loop from outside instead: it invokes
 this sweep for each register/bank-tree candidate and restores the winning graph.
@@ -1660,9 +1666,11 @@ Items 2-6 are collected with the other timing-model gaps in [#352](https://githu
    worst stage. Related input ports stay visible for alignment review.
    One-boundary internal splits remain unverified because the graph cannot
    express bit-level operation dependencies. Grouped output candidates are not
-   part of the fallback graph search. A possible state-derived MUX bypass is
+   part of the fallback graph search. A possible path that no transfer takes is
    only a designer-review hint; memory requests, state updates and protocol
-   alignment are not inferred.
+   alignment are not inferred. It finds only a register whose other choice is a
+   live value: a state register chosen between constants gets no hint, and neither
+   does a path made only of valid and ready logic.
 6. **Whether raw HDL leaves should support genuinely uneven bit-split
    boundaries** (rather than always equal-width, [`AUTO_PIPELINE_DESIGN.md` §2](AUTO_PIPELINE_DESIGN.md#2-how-pipelines-physically-form)) is open. Measured
    evidence so far favors equal-width — real per-width delay is monotonic

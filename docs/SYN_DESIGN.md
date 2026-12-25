@@ -919,9 +919,12 @@ unpriced leaf, known arrivals remain available but the complete interval cost
 is unavailable. The planner's output set and graph cutsets are priced under
 their stated scopes. The advice includes connected input ports and drivers so
 related data and control signals can be reviewed for alignment. A possible
-state-derived MUX bypass requires the MUX to drive the saved register.
-The designer still checks its use. Memory requests, state
-updates and protocol alignment are not inferred. See
+path that no transfer takes goes through a MUX that picks between a register and a
+live value, where the MUX drives the register directly or through later logic. The
+text names the MUX's source line, the register and how the path enters
+(`entered_by`: `select` or `live value`), and suggests reading the register. The
+designer still checks its use. Memory requests, state updates and protocol alignment
+are not inferred. See
 [SWEEP limitations](SWEEP_DESIGN.md#8-limitations-and-future-work).
 
 ### Build output: `name_index.log`

@@ -848,9 +848,10 @@ def get_tests() -> list:
     # of an output port as the destination stops on a name the function doesn't
     # use (join), and with the input port named like the part, both engines accept
     # it and never drive the input's ready (join_same_name; the design's
-    # sim_assert catches it). One registration per form, since the first stops the
+    # sim_assert catches it). A part with a computed name, `o.out_if[name]`, is
+    # refused (by_name). One registration per form, since the first stops the
     # run.
-    for form in ("split", "join", "join_same_name"):
+    for form in ("split", "join", "join_same_name", "by_name"):
         tests.append(
             Test(
                 name=f"intrf_assign_port_part_{form}_known_issue",
@@ -858,6 +859,28 @@ def get_tests() -> list:
                 cmd=[
                     PYPELINEC,
                     INST_DIR / "intrf_assign_port_part_design.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+            )
+        )
+    # Issue #146's other Pypeline forms: native sim misses a register declared
+    # inside a compile-time `if`, and the type of a local whose type name is
+    # bound there or by an unrolled loop. The hardware is right.
+    for form in ("reg", "if_type", "loop_type", "loop_struct"):
+        tests.append(
+            Test(
+                name=f"nested_declaration_{form}_known_issue",
+                category="known_issues",
+                cmd=[
+                    PYPELINEC,
+                    INST_DIR / "nested_declaration_design.py",
                     "--sim",
                     "--comb",
                     "--run",
@@ -924,12 +947,10 @@ def get_tests() -> list:
     )
     # Elaboration-only failures; native simulation runs each design. One
     # registration per form, since the first failure stops the build. Issues
-    # #463 (callee defined later), #464 (constructor at a runtime index) and
-    # #465 (method called through its class).
+    # #463 (callee defined later) and #464 (constructor at a runtime index).
     for name, design, forms in (
         ("later_callee", "later_callee", ("return", "operand", "field", "no_args")),
         ("ctor_var_index_write", "ctor_var_index_write", (None,)),
-        ("class_qualified_method", "class_qualified_method", ("read", "write")),
     ):
         for form in forms:
             tests.append(
@@ -961,6 +982,18 @@ def get_tests() -> list:
             syn_tool="open_tools",
         )
     )
+    # Issue #475. A struct method that reads context.clock, used on two clocks:
+    # the build stops, or both clocks silently share the first one's instance.
+    # One registration per form, since each fails its own way.
+    for form in ("read", "write", "helper", "func", "method", "factory"):
+        tests.append(
+            Test(
+                name=f"method_context_clock_{form}_known_issue",
+                category="known_issues",
+                cmd=[INST_DIR / "method_context_clock_test.py", form],
+                expect_fail=True,
+            )
+        )
     return tests
 
 

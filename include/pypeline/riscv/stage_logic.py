@@ -69,6 +69,7 @@ def make_rv32i_stage_logic(layout, imem_addr_t, dmem_addr_t):
         ram_index: dmem_addr_t
         ram_write: uint4_t  # the byte lanes the RAM writes
         lane_data: uint32_t  # the shifted store data
+        to_device: uint1_t  # an access for the device port, not the data RAM
         mem_map_req: mem_map_req_t
         access: mem_access_t
 
@@ -124,9 +125,10 @@ def make_rv32i_stage_logic(layout, imem_addr_t, dmem_addr_t):
 
         # The device request. Only an aligned MMIO access while the core runs
         # enables any byte lane.
+        to_device = running & aligned & in_mmio
         device_write: uint4_t = 0
         device_read: uint4_t = 0
-        if running & aligned & in_mmio:
+        if to_device:
             if decoded.mem_write:
                 device_write = lanes
             if decoded.mem_read:
@@ -135,6 +137,7 @@ def make_rv32i_stage_logic(layout, imem_addr_t, dmem_addr_t):
         rv.ram_index = index
         rv.ram_write = ram_write
         rv.lane_data = lane_data
+        rv.to_device = to_device
         rv.mem_map_req = mem_map_req_t(
             addr=concat(address[31:2], uint2_t(0)),
             wr_data=lane_data,

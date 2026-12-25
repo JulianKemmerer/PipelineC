@@ -12,9 +12,10 @@ make_stage builds each stage's control: the register that holds its instruction,
 its valid/ready handshakes with the previous stage, its unit and the next stage. A stage
 sends its unit a request (START) and passes the instruction on when the response comes
 (END). The configuration's register stages become the units' latencies, and two waits
-in a stage's own register: with `PC$start | PC$end`, fetch holds the next PC for a clock edge before
-it sends it to the IMEM, and with `EXE | MEM$start`, memory holds a load or store for a
-clock edge before it sends it to the data memory.
+in a stage's own register: with `PC$start | PC$end`, fetch holds the next PC for a clock
+edge before it sends it to the IMEM, and with `EXE | MEM$start`, memory holds a load or
+store for a clock edge before it sends it to the data memory. With `EXE |` on the `other`
+line only, memory holds an instruction that skips the data memory for a clock edge too.
 
 See pypeline_riscv_guide.md#the-staged-core.
 """
@@ -62,7 +63,8 @@ class execute_to_memory_t(NamedTuple):
     fetched: fetch_out_t
     decoded: decoded_t
     read_data: reg_read_resp_t
-    alu_result: uint32_t  # execute's result: for a load or store, the address
+    alu_result: uint32_t
+    mem_address: uint32_t  # a load's or store's address
 
 
 @struct
@@ -71,6 +73,7 @@ class memory_to_write_back_t(NamedTuple):
     decoded: decoded_t
     read_data: reg_read_resp_t
     alu_result: uint32_t
+    mem_address: uint32_t
     access: mem_access_t
     mem_resp: mem_map_stream_resp_t  # halt is 0 when the data memory didn't respond
 
@@ -181,9 +184,10 @@ def make_stage(
       hook(instruction in) -> uint1_t that picks them.
     - reset_held: the instruction held at reset (fetch holds the reset vector), or None
       to start empty.
-    - registered_response: every instruction uses the unit, and every response comes
-      after the cycle the unit accepts the request, so response_logic reads the held
-      register, with no combinational path from in_if.
+    - registered_response: every instruction waits a clock edge in the stage, so what
+      leaves reads only the held register and the response, with no combinational path
+      from in_if. The unit's response must come after the cycle it accepts the request.
+      An instruction that skips the unit leaves the cycle after it arrives.
     - accept_on_leave: take a new instruction in the cycle the held one leaves. Use it
       only with registered_response, whose response valid comes from a register, so
       in_if's ready doesn't depend on the request it enables.
@@ -267,10 +271,11 @@ def make_stage(
         # resp_if, END: the stage is always ready for its unit's response.
         rv.resp_if.ready = 1
         if registered_response:
-            # Every instruction uses the unit, and the response comes in a later
-            # cycle, for the held instruction.
+            # The held instruction leaves with its response, which comes in a later
+            # cycle than its request, or at once if it skips the unit.
             responded = holding & sent & response.valid
-            finishing = responded
+            held_request = request_logic(held)
+            finishing = responded | (holding & ~held_request.valid)
             staying = arriving | (holding & ~finishing)
             result = response_logic(held, response)
         else:
@@ -296,8 +301,6 @@ def make_stage(
             holding = 1
             sent = still_sent | accepted
 
-        if registered_response:
-            sim_assert(~active | request.valid, "registered stage must use its unit")
         sim_assert(~response.valid | responded, "unexpected stage unit response")
         sim_assert(
             ~rv.out_if.stall(out_if),
@@ -405,6 +408,7 @@ def make_rv32i_staged_core(
         decode_request_logic,
         decode_response_logic,
         arrival_logic=decode_arrival_logic,
+        registered_response=bool(table.regfile_read_latency or table.regfile_out_regs),
     )
 
     def decode_stage(
@@ -435,9 +439,13 @@ def make_rv32i_staged_core(
     def execute_response_logic(
         inst: decode_to_execute_t, response: ex_resp_if_t.stream_t
     ) -> execute_to_memory_t:
-        """The instruction, with execute's result."""
+        """The instruction, with execute's results."""
         return execute_to_memory_t(
-            inst.fetched, inst.decoded, inst.read_data, response.data
+            inst.fetched,
+            inst.decoded,
+            inst.read_data,
+            response.data.alu_result,
+            response.data.mem_address,
         )
 
     execute_control = make_stage(
@@ -447,6 +455,9 @@ def make_rv32i_staged_core(
         ex_resp_if_t,
         execute_request_logic,
         execute_response_logic,
+        registered_response=bool(
+            table.exe_input_reg or table.exe_latency or table.exe_output_reg
+        ),
     )
 
     def execute_stage(in_if: decode_to_execute_if_t) -> execute_stage_out_if_t:
@@ -463,25 +474,19 @@ def make_rv32i_staged_core(
 
     @hw_func
     def memory_request_logic(inst: execute_to_memory_t) -> dmem_req_if_t.stream_t:
-        """The data memory's request: an aligned load or store to the RAM or a device.
+        """The data memory's request: every load and store.
 
-        An instruction whose fetch faulted reaches no memory: its word is an aliased
-        IMEM word.
+        One that faults (a misaligned address, one outside the data RAM and the devices,
+        or an instruction whose fetch faulted, so its word is an aliased IMEM word) only
+        reads the RAM.
         """
         decoded = inst.decoded
         running = ~inst.fetched.fetch_fault
-        route = stages.route_load_store(
-            inst.alu_result, inst.read_data.read_data2, decoded, running
-        )
-        access = route.access
         req: dmem_req_if_t.stream_t
-        req.data = route
-        req.valid = (
-            (decoded.mem_read | decoded.mem_write)
-            & running
-            & access.aligned
-            & (access.in_ram | access.in_mmio)
+        req.data = stages.route_load_store(
+            inst.mem_address, inst.read_data.read_data2, decoded, running
         )
+        req.valid = decoded.mem_read | decoded.mem_write
         return req
 
     @hw_func
@@ -492,7 +497,7 @@ def make_rv32i_staged_core(
         # The request's routing, computed again from the same instruction: write-back
         # checks the access.
         route = stages.route_load_store(
-            inst.alu_result,
+            inst.mem_address,
             inst.read_data.read_data2,
             inst.decoded,
             ~inst.fetched.fetch_fault,
@@ -502,6 +507,7 @@ def make_rv32i_staged_core(
         rv.decoded = inst.decoded
         rv.read_data = inst.read_data
         rv.alu_result = inst.alu_result
+        rv.mem_address = inst.mem_address
         rv.access = route.access
         rv.mem_resp = response.data
         # Only a response from the data memory can ask the core to halt.
@@ -517,6 +523,9 @@ def make_rv32i_staged_core(
         memory_response_logic,
         delay_request=memory_delay_request if table.mem_input_reg else None,
         request_from_register=table.mem_input_reg,
+        # `EXE |` on the `other` line only: the instructions that skip the data memory
+        # wait a clock edge here too, so write-back starts from registers for them all.
+        registered_response=table.other_exe_reg,
     )
 
     def memory_stage(
@@ -564,7 +573,7 @@ def make_rv32i_staged_core(
         # WRITE_BACK: the register write and the next PC, before any trap. A load writes
         # the byte, halfword or word it read, extended to 32 bits.
         load_data = stages.extend_load(
-            inst.alu_result, decoded, inst.mem_resp.rsp.rd_data
+            inst.mem_address, decoded, inst.mem_resp.rsp.rd_data
         )
         rd_write = reg_write_t(
             decoded.rd,
@@ -595,7 +604,6 @@ def make_rv32i_staged_core(
         if with_traps:
             trap_out = trap_unit(
                 fetched.pc,
-                fetched.instr,
                 fetched.fetch_fault,
                 decoded,
                 inst.read_data.read_data1,
@@ -648,7 +656,7 @@ def make_rv32i_staged_core(
             )
             sim_assert(
                 ~(completing & pretrap.faults.mem_out_of_range),
-                f"bad data address={hex(inst.alu_result)} pc={hex(fetched.pc)}",
+                f"bad data address={hex(inst.mem_address)} pc={hex(fetched.pc)}",
             )
         # With -D RISCV_TRACE=1, print a record of each completed instruction: its
         # register write and store, as every core does, which the tests compare with
