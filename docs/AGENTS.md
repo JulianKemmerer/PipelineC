@@ -94,6 +94,8 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   that practically blocks designs. Ideas, cosmetics and generated-HDL style go to
   Discussions, after probing for a real bug inside. Close a C-only issue that Pypeline
   already solves, saying so. Open-ended discussions stay open.
+- **Check the guide first:** a form it documents as not supported is no bug, and needs no
+  new issue.
 - **When you find a bug to address later,** including a form your own change leaves
   broken, draft a GitHub issue: a title, what happens with a minimal reproducing snippet,
   the observed effect and any workaround. It names files by repo path only, never a
