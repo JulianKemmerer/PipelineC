@@ -23,9 +23,20 @@ CONFIGURATIONS = {
         "other:       PC FETCH$start | FETCH$end DECODE REG_RD EXE WRITE_BACK TRAP NEXT_PC\n"
         "load, store: PC FETCH$start | FETCH$end DECODE REG_RD EXE MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC"
     ),
+    # REGFILE_COMB with a register after execute on the `other` line only, where loads and
+    # stores wait for the data memory's own.
+    "REGFILE_COMB_OTHER_EXE_REG": (
+        "other:       PC FETCH$start | FETCH$end DECODE REG_RD EXE | WRITE_BACK TRAP NEXT_PC\n"
+        "load, store: PC FETCH$start | FETCH$end DECODE REG_RD EXE MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC"
+    ),
     # The register file in block RAM, which reads on a clock edge. The default.
     "REGFILE_BRAM": (
         "other:       PC FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE WRITE_BACK TRAP NEXT_PC\n"
+        "load, store: PC FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC"
+    ),
+    # REGFILE_BRAM with a register after execute on the `other` line only.
+    "REGFILE_BRAM_OTHER_EXE_REG": (
+        "other:       PC FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE | WRITE_BACK TRAP NEXT_PC\n"
         "load, store: PC FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC"
     ),
     # REGFILE_BRAM with an output register after combinational execute.
@@ -159,6 +170,7 @@ class CoreTable:
     dmem_out_regs: int  # MEM$end | ...: registers after the data memory's read.
     write_back_reg: bool = False  # WRITE_BACK |: save the result before trap selection.
     exe_input_reg: bool = False  # EXE$input |: save the entire execute request.
+    other_exe_reg: bool = False  # EXE$end | on the other line only.
 
     @property
     def other_cycles(self):
@@ -172,13 +184,22 @@ class CoreTable:
             + self.exe_input_reg
             + self.exe_latency
             + self.exe_output_reg
+            + self.other_exe_reg
             + self.write_back_reg
         )
 
     @property
+    def cycles_outside_mem(self):
+        """Register stages on the load and store lines before MEM$start and after MEM.
+
+        A load or store takes these and its data memory's or device's latency.
+        """
+        return self.other_cycles - self.other_exe_reg + self.mem_input_reg
+
+    @property
     def memory_cycles(self):
         """Register stages on the load and store line, the map at the DMEM's latency."""
-        return self.other_cycles + self.mem_input_reg + 1 + self.dmem_out_regs
+        return self.cycles_outside_mem + 1 + self.dmem_out_regs
 
     @property
     def cycles_per_instruction(self):
@@ -223,7 +244,8 @@ _UNIT_NAMES = {
     "EXE": "execute",
     "MEM": "the data memory",
 }
-# The register stages the cores can build after each block, at most; None for any number.
+# The register stages the cores can build after each block, at most; the other line can
+# add a second stage after EXE for non-memory instructions.
 AFTER_LIMITS = {
     "PC": 0,
     "FETCH": None,  # IMEM output registers
@@ -301,7 +323,7 @@ def parse_configuration(name, text):
                     f"{name}: {_UNIT_NAMES[unit]} reads on at most {most} clock edge; put its output registers after {unit}$end: {line!r}"
                 )
         for block, count in after.items():
-            most = AFTER_LIMITS[block]
+            most = 2 if block == "EXE" and "other" in kinds else AFTER_LIMITS[block]
             if most is None or count <= most:
                 continue
             if block == "NEXT_PC":
@@ -319,8 +341,8 @@ def parse_configuration(name, text):
 
     # Check the lines against each other: one line per class, each unit's latency the
     # same on every line, and the register stages after each block the same on every
-    # line except after EXE, where the memory lines may add the memory stage's input
-    # register.
+    # line except after EXE, where the other line may add a non-memory stage and the
+    # memory lines may instead add the memory stage's input register.
     by_class = {}
     for kinds, inside, after, line in parsed:
         for kind in kinds:
@@ -347,9 +369,15 @@ def parse_configuration(name, text):
                 raise ValueError(
                     f"{name}: register stages after {block} differ ({LINES_HELP}): {other_line!r}; {line!r}"
                 )
-        if other["EXE"] and not after["EXE"]:
+        if (other["EXE"], after["EXE"]) not in {
+            (0, 0),
+            (0, 1),
+            (1, 0),
+            (1, 1),
+            (2, 1),
+        }:
             raise ValueError(
-                f"{name}: execute's output register must be on every line ({LINES_HELP}): {other_line!r}; {line!r}"
+                f"{name}: register stages after EXE must be shared, memory-only or one extra on the other line ({LINES_HELP}): {other_line!r}; {line!r}"
             )
     load_inside, load, load_line = by_class["load"]
     store_inside, store, store_line = by_class["store"]
@@ -359,7 +387,8 @@ def parse_configuration(name, text):
         )
 
     other_inside = by_class["other"][0]
-    exe_output = bool(other["EXE"])
+    exe_output = bool(other["EXE"] and load["EXE"])
+    other_exe = other["EXE"] > load["EXE"]
     return CoreTable(
         name=name,
         imem_addr_from_pc_reg=bool(other_inside["PC"]),
@@ -368,10 +397,11 @@ def parse_configuration(name, text):
         regfile_out_regs=other["REG_RD"],
         exe_latency=other_inside["EXE"],
         exe_output_reg=exe_output,
-        mem_input_reg=bool(load["EXE"]) and not exe_output,
+        mem_input_reg=bool(load["EXE"]) and not other["EXE"],
         dmem_out_regs=load["MEM"],
         write_back_reg=bool(other["WRITE_BACK"]),
         exe_input_reg=bool(other["EXE$input"]),
+        other_exe_reg=other_exe,
     )
 
 
@@ -437,7 +467,7 @@ def configuration_lines(table):
             words += ["EXE$input", "|"]
         words += unit("EXE", table.exe_latency)
         if kind == "other":
-            words += ["|"] * table.exe_output_reg
+            words += ["|"] * (table.exe_output_reg + table.other_exe_reg)
         else:
             words += ["|"] * (table.exe_output_reg or table.mem_input_reg)
             words += [*unit("MEM", 1), *["|"] * table.dmem_out_regs]
@@ -501,6 +531,10 @@ def configuration_log(table):
         table.exe_output_reg,
         "execute's output register, on every line (exe_output_reg)",
     )
+    if table.other_exe_reg:
+        after_exe = table.exe_output_reg + 1
+        place = " ".join([exe_end, *["|"] * after_exe])
+        rows.append(f"  {place}: register other instructions only (other_exe_reg)")
     add(
         f"{exe_end} | MEM$start",
         table.mem_input_reg,

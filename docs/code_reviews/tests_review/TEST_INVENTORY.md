@@ -3636,7 +3636,10 @@ Added:
 - `riscv_measure_pico_ice_staged` (`synth_open_tools`; places and routes on the UP5K at `REGFILE_BRAM`)
 - `riscv_measure_pico_ice_staged_sim` (`native_sim`)
 - `riscv_measure_top_params_test` (`native_sim`)
+- `riscv_<core>_cycles_mem_input_reg` (`native_vs_vhdl_sim`)
 - `riscv_<core>_cycles_most_registers_wb_reg` (`native_vs_vhdl_sim`)
+- `riscv_<core>_cycles_regfile_bram_other_exe_reg` (`native_vs_vhdl_sim`)
+- `riscv_<core>_cycles_regfile_comb_other_exe_reg` (`native_vs_vhdl_sim`)
 - `riscv_mem_map_stream_test` (`native_vs_vhdl_sim`)
 - `riscv_pipelined_unit_test` (`native_vs_vhdl_sim`)
 - `riscv_records_test` (`unit`)
@@ -3743,15 +3746,16 @@ Gained cases:
 - `module_compound_const_known_issue`: its design gained a fifth form (a struct taken from a module-level table by a loop)
 - `name_index_test`: elaborated wrapper IO registers and forward latency from a source path with spaces
 - `openxc7_unit_test`: `PATH` vs `OSS_CAD_SUITE` resolution precedence and `PYPELINEC_YOSYS_GHDL_PLUGIN` fallback to `-m ghdl`; `GHDL_PREFIX` for OSS CAD Suite's and Debian's GHDL library layouts, endpoint cells and pins, cross-domain reports, final publication and cache provenance
-- `ram_test`: named RAM role mappings, repeated-kind arrays, interleaved physical port ordering, model keyword binding and hardware (signal, loop parameter and predefined VHDL) and metadata name conflicts; init contents kept out of the name descriptions of all four RAM factories
+- `ram_test`: named RAM role mappings, repeated-kind arrays, interleaved physical port ordering, model keyword binding and hardware (signal, loop parameter and predefined VHDL) and metadata name conflicts; init contents kept out of the name descriptions of all four RAM factories; forced block RAM/ROM VHDL styles and latency validation
 - `raw_mode_compound_local_known_issue`: unpacking onto struct fields and the port form of `INTRF_ASSIGN` (#415)
 - `reset_sim_timeline_test`: the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset
 - `reset_sweep_path_test`: one case
-- `riscv_configurations_test`: write-back register cycle count, round trip and stage limit, PC register and bypass notation, and execute input notation and limits
+- `riscv_configurations_test`: write-back and `other`-only execute registers: cycle counts, round trips and stage limits, PC register and bypass notation, and execute input notation and limits
 - `riscv_mem_map_stream_test`: both adapter modes preserve handshake-cycle status reads, live custom-device events, autonomous progress, held responses and the two-cycle finish delay
 - `riscv_mem_map_test`: registered-adapter custom input modes and diagnostics; a handshake device's fields named like ports, and a field name matching another device's
 - `riscv_pipelined_unit_test`: input-register cases with combinational and pipelined functions under response backpressure
-- `riscv_records_test`: the extra device cycle in the SoC's registered map
+- `riscv_decode_legality_test`: legality of every CSR address, and exact MRET and WFI words
+- `riscv_records_test`: the extra device cycle in the SoC's registered map, the other-only execute register's schedules, and faulting accesses and illegal words with a load's opcode
 - `riscv_report_uart_test`: the report's held values appear two cycles after halt
 - `scoped_operator_registration_known_issue`: a third design, `scoped_operator_memo_design.py` (a scoped comparator flavor shadowed by an earlier unscoped lookup of the same types; #385)
 - `self_check_auto_pipeline_ram_target_test`: a reserved VHDL word as a read role
@@ -3760,9 +3764,10 @@ Gained cases:
 - `self_check_ram_test`: VHDL spelling of raw and stream roles
 - `sim_print_test` (`native_sim`): one case
 - `src_module_import_test`: two (`SYN_TOOL is None` cache helpers returning `None`, and default `--comb` fallback without `pyrtl` or synthesis tools installed)
-- `stream_ram_test`: repeated read request/response interface arrays
+- `stream_ram_test`: repeated read request/response interface arrays and forced-block ROM factory/cache identity
 - `sweep_evidence_test`: common timing evidence for complete and partial paths, measured zero, multiple clocks, older reports and optional-query failures, stable advice pairing, missing and shared clocks, isolated constraints, pin roles and Vivado delay accounting, and one printed path per missed clock
 - `syn_cache_test`: frequency-only PyRTL reports identify their fresh or reused log and matching input signature
+- `timing_attribution_unit_test`: paths entering by a MUX selector require measured function evidence; state updates through another MUX, and opaque HDL at a path's ends but not between them
 - `valid_join_test`: homogeneous branch arrays, equivalent factory types and reserved or colliding branch-name validation
 - `waves_native_vcd`, `waves_native_fst`: the `hs_wave` signals of a wire of a stream interface and of a 1-bit valid and ready
 

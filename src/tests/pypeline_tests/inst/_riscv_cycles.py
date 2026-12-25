@@ -16,7 +16,7 @@ class InstructionSchedule(NamedTuple):
 
 
 def line_cycles(table, access):
-    if access not in (None, "ram", "device", "no_request"):
+    if access not in (None, "ram", "device"):
         raise ValueError(f"unknown access {access!r}")
     if table is None:
         return 1
@@ -25,9 +25,7 @@ def line_cycles(table, access):
     if access == "ram":
         return table.memory_cycles
     if access == "device":
-        return table.other_cycles + table.mem_input_reg + MAP_RESPONSE_CYCLES
-    if access == "no_request":
-        return table.other_cycles + table.mem_input_reg
+        return table.cycles_outside_mem + MAP_RESPONSE_CYCLES
 
 
 def schedule(table, accesses, first_fetch):
@@ -37,18 +35,17 @@ def schedule(table, accesses, first_fetch):
     for access in accesses:
         duration = line_cycles(table, access)
         if table is None:
-            request = fetch if access not in (None, "no_request") else None
+            request = fetch if access is not None else None
             completion = fetch
             next_fetch = fetch + 1
         else:
             request = None
-            if access not in (None, "no_request"):
+            if access is not None:
                 request = (
                     fetch
-                    + table.other_cycles
+                    + table.cycles_outside_mem
                     - table.imem_addr_from_pc_reg
                     - table.write_back_reg
-                    + table.mem_input_reg
                 )
             completion = fetch + duration - table.imem_addr_from_pc_reg
             next_fetch = completion + table.imem_addr_from_pc_reg
