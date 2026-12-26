@@ -133,6 +133,24 @@ def get_tests() -> list:
                 needs_out_dir=True,
             )
         )
+    # #463: a typed local holding a call to a function defined later
+    # elaborates. Its native simulation is a known issue, so this form of
+    # inst/later_callee_test.py is not in native_vs_vhdl_sim_tests.py.
+    tests.append(
+        Test(
+            name="later_callee_typed_local",
+            category="elab",
+            cmd=[
+                PYPELINEC,
+                INST_DIR / "later_callee_test.py",
+                "--comb",
+                "--no_synth",
+                "-D",
+                "FORM=typed_local",
+            ],
+            needs_out_dir=True,
+        )
+    )
     return tests
 
 

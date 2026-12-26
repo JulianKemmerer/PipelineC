@@ -142,7 +142,6 @@ example to place the entry.
 | [#402](#issue-402) | Python | A module-level struct or array constant used directly in a hardware function does not elaborate | Yes |
 | [#469](#issue-469) | Python | From Python 3.14, `x: Inst[make_x(...)]` in the module that defines `make_x` recurses without end | Yes, Python 3.14 |
 | [#458](#issue-458) | Python | A plain Python helper called inside an expression, or as an annotated local's value, elaborates as a hardware function and stops the build | Yes |
-| [#463](#issue-463) | Python | A call to a hardware function defined later in the same file or module fails to elaborate | Yes |
 | [#464](#issue-464) | Python | A struct constructor as the value of a runtime-index element write stops the build | Yes |
 | [#362](#issue-362) | Python | Unsupported constructs crash with internal errors | Yes |
 | [#414](#issue-414) | Python | An operator implementation with `Reg` state crashes elaboration, and native simulation gives all its uses one state | Yes |
@@ -1017,7 +1016,9 @@ example to place the entry.
       return r
   ```
 
-  The C version with `uint8_t r = get_point(v).x;` fails the same way.
+  The C version with `uint8_t r = get_point(v).x;` fails the same way. A registered Python
+  reproducer: `run_all.py --category known_issues -t later_callee_field_known_issue -j 1`
+  (XFAIL while the bug is present).
 - **Workaround:** assign the result to a local first (`p: point_t = get_point(v)`, then `p.x`). Verified in Python.
 
 ### Issue #304
@@ -1319,24 +1320,6 @@ example to place the entry.
   `inst/helper_in_expression_design.py`). A fix that rejects these calls with a new
   message changes the registrations to assert that message.
 - **Workaround:** assign the result to an untyped local first (`v = one()`), then use `v`.
-
-### Issue #463
-
-**[A call to a hardware function defined later in the same file fails to elaborate][i463]**
-
-- **Front end:** Python.
-- **What happens:** every call form fails, in one file or inside an imported module, while native
-  simulation runs it. The message depends on the form and none names the cause:
-  `call to 'second' got too many positional arguments (1)` for a return or an operand,
-  `Cannot parse ref toks` for `make_pair(x).y`, and `expected string or bytes-like
-  object, got 'NoneType'` for a callee without arguments.
-- **Where to look:** `PARSE_FILE` Step 6 registers a stub `Logic` with no ports for every top-level hardware
-  def, and Step 7 elaborates the defs in source order, so the bare-name lookup in
-  `FuncElaborator._elab_call` uses the stub. Elaborating a stub's def on demand (with a
-  recursion guard) and letting Step 7 reuse the result is the likely fix.
-- **Reproduce:** `run_all.py --category known_issues -k later_callee -j 1` (XFAIL while the bug is
-  present), one registration per call form.
-- **Workaround:** define each hardware function above its callers.
 
 ### Issue #464
 
@@ -1794,7 +1777,6 @@ example to place the entry.
 [i458]: https://github.com/JulianKemmerer/PipelineC/issues/458
 [i459]: https://github.com/JulianKemmerer/PipelineC/issues/459
 [i460]: https://github.com/JulianKemmerer/PipelineC/issues/460
-[i463]: https://github.com/JulianKemmerer/PipelineC/issues/463
 [i464]: https://github.com/JulianKemmerer/PipelineC/issues/464
 [i472]: https://github.com/JulianKemmerer/PipelineC/issues/472
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323

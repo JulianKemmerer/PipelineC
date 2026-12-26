@@ -3559,6 +3559,13 @@ class ParserState:
         # Pypeline design files: absolute .py path -> module prefix of its
         # names (None for the top file), set once its imports are discovered
         self.file_to_module_prefix = {}
+        # Pypeline top-level defs PARSE_FILE Step 7 has yet to elaborate: hw name
+        # -> (def, file, module globals, module prefix, is a @MAIN); a call
+        # elaborates its callee from here first (PY_TO_LOGIC._elaborate_top_level_def)
+        self.pypeline_unelaborated_defs = {}
+        # Hw names of the defs _elaborate_top_level_def is elaborating, outermost
+        # first; a call to one of them is recursion (_check_not_recursive)
+        self.pypeline_elaborating_defs = []
         # Pypeline import edges (importing file, imported file), absolute .py
         # paths, both files queued for elaboration or not (DIAGRAM's file tree)
         self.pypeline_file_imports = set()
