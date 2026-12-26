@@ -3591,7 +3591,10 @@ Added:
 - `invert_enum_struct_array_comparison_known_issue` (`known_issues`; issue #444)
 - `keyword_call_error_test` (`elab_introspect`)
 - `keyword_call_test_comb` (`native_vs_vhdl_sim`)
-- `later_callee_<form>_known_issue` (`known_issues`; #463, forms `return`, `operand`, `field` and `no_args`)
+- `later_callee_elab_test` (`elab_introspect`; #463)
+- `later_callee_field_known_issue` (`known_issues`; #71, the `make_pair(x).y` form of #463's reproducer, which fails wherever the callee is defined)
+- `later_callee_typed_local` (`elab`; #463)
+- `later_callee_typed_local_native_known_issue` (`known_issues`)
 - `library_factory_array_elem_test_comb` (`native_vs_vhdl_sim`)
 - `local_one_type_<form>_known_issue` (`known_issues`; forms `fresh_struct` and `wider_value`)
 - `local_one_type_errors_known_issue` (`known_issues`)
@@ -3702,6 +3705,7 @@ Fixed and promoted out of `known_issues`:
 - `interface_array_wire_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `native_vs_vhdl_sim:interface_array_wire_test_comb` (its design was renamed to `inst/interface_array_wire_test.py`)
 - `invert_comparison_known_issue` (added after the snapshot; #444), now `native_vs_vhdl_sim:invert_comparison_test_comb` (its design was renamed to `inst/invert_comparison_test.py`)
 - `keyword_renamed_param_<form>_known_issue` (two registrations, added after the snapshot; #423, forms `reserved` and `underscore`), now covered by `native_vs_vhdl_sim:keyword_call_test_comb` and `elab_introspect:keyword_call_error_test`
+- `later_callee_<form>_known_issue` (three registrations, added after the snapshot; #463, forms `return`, `operand` and `no_args`), now `native_vs_vhdl_sim:later_callee_<form>_comb`, plus the forms `argument`, `statement`, `local`, `keyword`, `struct_local`, `module` and `module_attr`, and `elab:later_callee_typed_local` (their design was renamed to `inst/later_callee_test.py`); the `field` form stays a known issue, of #71
 - `library_factory_array_elem_known_issue` (its row says where; its design was renamed to `inst/library_factory_array_elem_test.py`)
 - `local_one_type_first_read_scalar_known_issue` (added after the snapshot), now `native_vs_vhdl_sim:local_scalar_zero_test_comb`, which runs this form and `fresh_scalar` in one build
 - `local_one_type_fresh_scalar_known_issue` (added after the snapshot), now `native_vs_vhdl_sim:local_scalar_zero_test_comb`

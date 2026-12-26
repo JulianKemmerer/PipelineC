@@ -58,6 +58,7 @@ category per synthesis tool -- one pair for every backend `pypelinec` can select
 - [RAM coverage](#ram-coverage)
 - [Keyword call coverage](#keyword-call-coverage)
 - [Indented function source coverage](#indented-function-source-coverage)
+- [Callee defined later coverage](#callee-defined-later-coverage)
 - [Interface function coverage](#interface-function-coverage)
 - [Generated-name regression coverage](#generated-name-regression-coverage)
 - [Module prefix coverage](#module-prefix-coverage)
@@ -2073,6 +2074,14 @@ VHDL generator and one simulation model. Coverage:
 | `indented_func_string_<form>` | `elab` | A called function defined under a module-level `if` (`if_block`) or in a factory (`factory`) with raw `vhdl()` text at column 0, and one whose docstring continues at column 0 (`docstring`), elaborates ([#421](https://github.com/JulianKemmerer/PipelineC/issues/421)) |
 | `indented_func_string_stateful_native` | `native_sim` | The `docstring` form with `Reg` state: native simulation's `Reg` rewrite parses it, and the register works |
 | `func_source_test` | `unit` | `parse_func_source` keeps a string's text and each node's line and column, with spaces, tabs and decorators, and accepts comments and continuation lines at column 0 |
+
+## Callee defined later coverage
+
+| Test | Category | What it covers |
+|---|---|---|
+| `later_callee_<form>_comb` | `native_vs_vhdl_sim` | A call to a hardware function defined later in its file elaborates, and both simulators check its result, for each form of `inst/later_callee_test.py`: a return, an operand, a nested argument, a statement (the callee drives a wire), an untyped local, a keyword argument, a callee without arguments, and a callee returning a struct; `module` calls by bare name inside an imported module, and `module_attr` through a module that imports the caller's module back ([#463](https://github.com/JulianKemmerer/PipelineC/issues/463)) |
+| `later_callee_typed_local` | `elab` | The same for a typed local holding the call, whose native simulation is a known issue (`known_issues:later_callee_typed_local_native_known_issue`) |
+| `later_callee_elab_test` | `elab_introspect` | A def elaborated first for a call is elaborated as in its own turn: through an alias or a list, with its own module's globals and prefix and only once; by a module-qualified call to a context-dependent `@MAIN`, specialized for the caller's clock; without the caller's scoped operator registrations. Direct or mutual recursion is an `ElaborationError` naming the cycle |
 
 ## Interface function coverage
 
