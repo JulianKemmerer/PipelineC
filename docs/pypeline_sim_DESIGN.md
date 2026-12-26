@@ -1076,8 +1076,10 @@ def accum_func(data_in: uint32_t) -> uint32_t:
 
 Decorator nodes are stripped before `compile`/`exec` to prevent re-wrapping. The compiled
 function's `__globals__` is a copy of `fn.__globals__` augmented with the sim helpers and
-per-register defaults. Closure variables are merged in via `_closure_values` of the
-unwrapped function.
+per-register defaults. The copy is made at decoration, so a name the module binds later
+is missing from it, and one it binds again keeps the old value
+([#477](issues_inventory.md#issue-477)). Closure variables are merged in via
+`_closure_values` of the unwrapped function.
 
 ### Closure Variable Caveat
 

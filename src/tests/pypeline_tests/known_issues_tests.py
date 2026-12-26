@@ -148,16 +148,47 @@ def get_tests() -> list:
             expect_fail=True,
         ),
     ]
-    # Issue #411's constant form: a local assigned a constant in each arm of a
-    # runtime if (if/else or ternary) holds the else arm's constant in hardware;
-    # native simulation runs the arm taken. pypeline_sim_debug reports MISMATCH.
-    for form in ("if", "ternary"):
+    # Issue #411's silent forms: a local assigned a constant in each arm of a
+    # runtime if (if/else or ternary), or bound to a constant before an if that
+    # assigns it (rebound_*), holds one constant in hardware; native simulation
+    # runs the arm taken. pypeline_sim_debug reports MISMATCH.
+    for form in (
+        "if",
+        "ternary",
+        "rebound_const",
+        "rebound_one_arm",
+        "rebound_both_arms",
+    ):
         tests.append(
             Test(
                 name=f"if_branch_const_{form}_known_issue",
                 category="known_issues",
                 cmd=[PYPELINE_SIM_DEBUG, INST_DIR / "if_branch_const_design.py",
                      "--sim", "--comb", "--run", "all", "-D", f"FORM={form}"],
+                needs_out_dir=True,
+                expect_fail=True,
+                requires=["ghdl"],
+            )
+        )
+    # Issue #441's silent forms: the design's names replace an imported module's
+    # own in a factory's function (a constant, a callee), a function that reads
+    # `context`, a struct method and a factory-made @MAIN. The design's `plain`
+    # form is the control.
+    for form in ("constant", "callee", "context", "method", "main"):
+        tests.append(
+            Test(
+                name=f"top_global_shadows_module_{form}_known_issue",
+                category="known_issues",
+                cmd=[
+                    PYPELINE_SIM_DEBUG,
+                    INST_DIR / "top_global_shadows_module_design.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"FORM={form}",
+                ],
                 needs_out_dir=True,
                 expect_fail=True,
                 requires=["ghdl"],
@@ -965,7 +996,7 @@ def get_tests() -> list:
             expect_fail=True,
         )
     )
-    # Native simulation of a function with a typed local stops with a
+    # Issue #477. Native simulation of a function with a typed local stops with a
     # NameError when the function calls one defined after it: the rewritten
     # function runs with a copy of its module's globals, taken before the
     # later function is defined. Elaboration builds the same design
@@ -988,6 +1019,37 @@ def get_tests() -> list:
             expect_fail=True,
         )
     )
+    # Issue #477's other forms: each kind of function native simulation rewrites,
+    # using a name bound below it. `rebound` runs with the name's old value and
+    # fails its sim_assert; the others stop with a NameError, so each form has its
+    # own registration. GHDL runs every form.
+    for form in (
+        "main",
+        "loop",
+        "element",
+        "method",
+        "wire",
+        "constant",
+        "rebound",
+    ):
+        tests.append(
+            Test(
+                name=f"native_later_name_{form}_known_issue",
+                category="known_issues",
+                cmd=[
+                    PYPELINEC,
+                    INST_DIR / "native_later_name_design.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+            )
+        )
     # Elaboration-only failures; native simulation runs each design. One
     # registration per form, since the first failure stops the build. Issues
     # #464 (constructor at a runtime index).

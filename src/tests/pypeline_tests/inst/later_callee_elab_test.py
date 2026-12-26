@@ -9,7 +9,8 @@ check what the resulting hardware is made of:
   _elaborate_live_func: the def gets its own module's globals and prefix, and
   Step 7 does not elaborate it again;
 - a module-qualified call to a context-dependent @MAIN is specialized for the
-  caller's clock, as a bare-name call is;
+  caller's clock, as a bare-name call is, whether Step 7 has yet to reach the
+  MAIN or has already elaborated it on its own clock;
 - the caller's scoped operator registrations (register_operator(...,
   scope=f)) do not reach the callee;
 - direct or mutual recursion is an ElaborationError naming the cycle.
@@ -164,6 +165,35 @@ def test_module_call_specializes_context_dependent_main():
     )
 
 
+def test_module_call_specializes_an_elaborated_context_dependent_main():
+    # An imported module's defs come first, so m2 already has its own 100 MHz
+    # hardware when top calls it.
+    _write(
+        "lce_done",
+        """
+        @MAIN(100.0)
+        def m2(x: uint8_t) -> uint8_t:
+            return x + uint8_t(int(context.clock.mhz))
+        """,
+    )
+    top = _write(
+        "lce_done_top",
+        """
+        import lce_done
+
+        @MAIN(50.0)
+        def top(x: uint8_t) -> uint8_t:
+            return lce_done.m2(x)
+        """,
+    )
+    state, _ = _parse(top)
+    (callee,) = _callees(state, "top")
+    assert callee.startswith("lce_done_m2_ctx_"), callee
+    identity = state.pypeline_context_specializations[callee]
+    assert identity[0] == (50.0, None), identity
+    assert state.main_mhz["lce_done_m2"] == 100.0, state.main_mhz
+
+
 def test_caller_scope_does_not_reach_later_def():
     # w's scoped `+` is alt_add; second, defined after its first caller,
     # gets the built-in `+`, as when it comes first, and w keeps its scope.
@@ -249,6 +279,7 @@ if __name__ == "__main__":
     test_alias_and_list_use_the_defs_module()
     test_same_file_alias_elaborates_the_def_once()
     test_module_call_specializes_context_dependent_main()
+    test_module_call_specializes_an_elaborated_context_dependent_main()
     test_caller_scope_does_not_reach_later_def()
     test_recursion_is_an_error()
     print("All later callee elaboration tests passed.")

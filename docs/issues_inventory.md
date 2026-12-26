@@ -107,7 +107,8 @@ example to place the entry.
 | [#436](#issue-436) | Python | A `scope=` operator registration outlives its scope function and attaches to an unrelated function that reuses its address | Yes, in process |
 | [#460](#issue-460) | Python | A stateful function in a ternary arm or `and`/`or` operand that Python skips advances every cycle in hardware | Yes, GHDL |
 | [#425](#issue-425) | Python | A local declared again does not start fresh, and a binding of another type is not rejected | Yes, native and GHDL |
-| [#411](#issue-411) | Python | A local first assigned inside a runtime `if` (or by a ternary) is unknown after the `if`; when the arms assign constants, the hardware holds the last arm's | Yes, GHDL for constants |
+| [#411](#issue-411) | Python | A local first assigned inside a runtime `if` (or by a ternary) is unknown after the `if`; one bound to a constant, before the `if` or in its arms, holds one constant in hardware whatever the condition | Yes, GHDL for constants |
+| [#441](#issue-441) | Python | A design's top-level name replaces an imported module's own in that module's factory-made functions and `@MAIN`s, struct methods and functions that read `context`: wrong hardware, or a failed build | Yes, native and GHDL |
 | [#416](#issue-416) | Python | A wire that only a simulation-only `@MAIN` reads gets no port, so synthesis drops the hardware that computes it; one that only such a `@MAIN` drives stops elaboration | Yes |
 | [#456](#issue-456) | Python | Two names of one scope that become one VHDL name are accepted: locals, struct fields or global wires equal once made legal VHDL (`x`, `x_`) merge into one, and struct fields or global wires that differ only in case give invalid VHDL | Yes, GHDL |
 | [#470](#issue-470) | Python | `INTRF_ASSIGN` with one part of a port, inside a hardware function, leaves an input's ready undriven when that input has the part's name; other forms stop the build | Yes, native and GHDL |
@@ -121,6 +122,7 @@ example to place the entry.
 | [#379](#issue-379) | Python | Native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module | Yes, in process |
 | [#438](#issue-438) | Python | A store through a struct or array local bound without an annotation changes the original array, or crashes, in native simulation | Yes, native and GHDL |
 | [#444](#issue-444) | Python | `~` on a comparison of an `@enum` member, two structs or two arrays is Python's integer NOT in native simulation (-1 or -2, true in an `if`) | Yes, native and GHDL |
+| [#477](#issue-477) | Python | Native simulation runs a function with a register, typed local or loop with its module's names as they were at its definition: a name bound below it is a `NameError`, and one bound again below it keeps its old value | Yes, native and GHDL |
 | [#476](#issue-476) | Python | `--mode raw` native simulation passes a string to or from a hardware function unconverted, so comparing one of its characters is silently false | Yes, native and GHDL |
 | [#356](#issue-356) | Both | String literals containing `_` produce invalid VHDL | Yes, GHDL |
 | [#357](#issue-357) | Both | A `char` register with an integer initial value: invalid VHDL in C, rejected in Python | Yes, GHDL |
@@ -135,7 +137,6 @@ example to place the entry.
 | [#472](#issue-472) | Both | A build passes when a clock with a frequency goal was never timed | Python yes, nextpnr-ecp5 and Quartus; C from the code |
 | [#406](#issue-406) | Both | `--verilator --run all` crashes, and the Verilator model ignores `sim_finish()` | Yes, Python design |
 | [#442](#issue-442) | Python | Look-alike plain factory arguments (`"1"` and `1`, a list and a tuple, strings equal after sanitizing) give a factory's struct one canonical name with two identities | Yes |
-| [#441](#issue-441) | Python | A top-level global replaces a name a library-generated function uses during elaboration | Yes |
 | [#358](#issue-358) | Python | `@enum` members named like a VHDL reserved word, or like a port of a function that uses them, produce invalid VHDL | Yes, GHDL |
 | [#359](#issue-359) | Python | An array of a different length, or a plain integer, written to an array or struct target is accepted and produces invalid VHDL | Yes, GHDL |
 | [#443](#issue-443) | Python | A shift by a variable amount gives invalid VHDL unless the amount has ceil(log2(width)) bits, and native simulation truncates a wider amount | Yes, GHDL |
@@ -471,17 +472,27 @@ example to place the entry.
     else 4`), elaboration does not stop: after the `if` the name holds the else
     arm's constant every cycle in hardware, while native simulation takes the arm the
     condition picks (GHDL prints `k=4` where native simulation prints `k=3`). From the
-    code, the same holds for a name that was a constant before the `if`, and for
-    every later use of the name, such as an index (`MODULES[k].port`).
+    code, the same holds for every later use of the name, such as an index
+    (`MODULES[k].port`).
+  - A name bound to a constant before the `if` (`k = 0` or `k = uint8_t(0)`) also holds
+    one constant every cycle, and nothing is printed (on `75ab7c7c`). When an arm assigns
+    another constant, it is that one. When the arms assign runtime values, even both of
+    them, it is the constant from before the `if`: after `k = 0`, `if c: k = x` leaves
+    the hardware at 0. `elif`, `match`, a ternary (`k = x if c else k`) and an `if` in an
+    unrolled loop do the same. An augmented assignment of a runtime value in an arm
+    (`k += x`) stops elaboration instead.
 - **Where to look:** `FuncElaborator._elab_if`. Its `_collect_new` skips every
   variable that is not in the pre-`if` environment (`env_snap`), so no mux is
   emitted for it, and the restored environment does not contain it.
   `FuncElaborator._elab_assign` lowers a runtime ternary into that `if`. For
   constants, `_elab_assign` binds the right-hand side into `const_env` whenever the
   name is not a hardware local, and `_elab_if` neither snapshots nor merges
-  `const_env`, so each arm's bindings land in turn. A fix
+  `const_env`, so each arm's bindings land in turn. A name that was a constant is not in
+  `env_snap` either, so a runtime value an arm assigns gets no mux, and later reads find
+  the `const_env` binding. A fix
   can mux a name that both arms assign and give it the arms' common type, and
-  reject a name assigned in only one arm with a message that names it. It must
+  reject a name assigned in only one arm with a message that names it, unless it was
+  bound to a constant before the `if`: that constant is then the other arm's value. It must
   keep the width checks on the two arms. Constants the arms disagree on must become
   hardware (or an error), while a constant both arms agree on, and any binding under a
   constant condition, stays an elaboration-time value. A module can't be muxed:
@@ -491,14 +502,58 @@ example to place the entry.
   `known_issues:if_branch_local_known_issue` (XFAIL while the bug is present). The
   constant form's [design](../src/tests/pypeline_tests/inst/if_branch_const_design.py)
   is registered as `known_issues:if_branch_const_if_known_issue` and
-  `if_branch_const_ternary_known_issue`, native simulation against GHDL (XFAIL while
-  they differ). After a fix, check both selector values in native simulation and
-  GHDL, then promote the reproducers to normal coverage.
+  `if_branch_const_ternary_known_issue`, and with a constant bound before the `if` as
+  `if_branch_const_rebound_{const,one_arm,both_arms}_known_issue`, native simulation
+  against GHDL (XFAIL while they differ). After a fix, check both selector values in
+  native simulation and GHDL, then promote the reproducers to normal coverage.
 - **Workaround:** declare the local before the `if` (`value: uint8_t`). For a
   ternary, annotate the assignment (`value: uint8_t = a if sel else b`). For constant
   arms, declare the local first (`k: uint8_t`), for a ternary too: annotating a
   constant ternary (`k: uint8_t = 3 if c else 4`) fails because its arms have
-  different widths.
+  different widths. For a constant bound before the `if`, declare its type there
+  (`k: uint8_t = 0`).
+
+### Issue #441
+
+**[A top-level name in the design replaces a name a library-generated function uses][i441]**
+
+- **Front end:** Python.
+- **Intended behavior:** a function uses its own module's names, whatever the top design
+  binds, as in Python. The design's names apply to the design's own functions.
+- **What happens** (on `75ab7c7c`): some functions of an imported module take a name from
+  the design when the design's top file binds it too. With `OFFSET = 3` in the module and
+  `OFFSET = 100` in the design, the hardware adds 100 where native simulation adds 3.
+  With a `step()` in both, the module's function calls the design's. Nothing is printed.
+  It happens in:
+  - a function or `@MAIN` that a factory made;
+  - a struct method;
+  - a function that reads `context`;
+  - a function a library generates with `_exec_generated_func`. A top-level `CORE = 0`
+    (or `CORE = param("CORE", 0)`) replaces the generated stream RAM module's `CORE`
+    callable, and the build stops with `Call to unknown function 'CORE'`. The other
+    generated namespaces (`make_ram`'s `RAM_OUT_T` and `VHDL_TEXT`, the stream interface
+    casts' `plain_t` and `half_t`) are exposed the same way, from the code.
+
+  A design value that hardware can't use, such as a string, stops the build with
+  `Module global 'OFFSET' (str) is not a hardware-usable value`. A module's
+  `second = AUTO_PIPELINE(second)`, called from a function above it, stops the same way.
+  Other module-level functions use their own module's names, also when called through a
+  list, an `Inst[f]` or a design's `AUTO_PIPELINE(f)`.
+- **Where to look:** `FuncElaborator._elaborate_live_func` in `src/PY_TO_LOGIC.py` merges
+  the callee's module globals, then the top design's globals, then closure values, so
+  every function it elaborates itself is affected. It hands a plain module-level function
+  to `_elaborate_top_level_def`, which uses that function's own globals. Check
+  the other consumers of that merged namespace before changing the precedence.
+- **Reproduce:** `run_all.py --category known_issues -k top_global_shadows -j 2` (XFAIL
+  while the bug is present; the `module` forms need GHDL).
+  [`top_global_shadows_module_design.py`](../src/tests/pypeline_tests/inst/top_global_shadows_module_design.py)
+  compares native simulation with GHDL, one registration per form, and agrees with
+  `-D FORM=plain`. The
+  [`top_global_shadows_library_design.py`](../src/tests/pypeline_tests/inst/top_global_shadows_library_design.py)
+  control with `-D SHADOW_CORE=0` elaborates.
+- **Workaround:** give the design's name another spelling. The CPU fixtures bind
+  `CORE_STYLE = param("CORE", ...)`, retaining the
+  public `-D CORE=...` spelling without shadowing the generated callable.
 
 ### Issue #416
 
@@ -892,6 +947,36 @@ example to place the entry.
 - **Workaround:** annotate the local (`same: uint1_t = p == q`), put the enum member
   on the right (`state == state_t.IDLE`), or compare with `!=` instead of inverting.
 
+### Issue #477
+
+**[Native simulation: a function with a register, typed local or loop can't use a name defined below it][i477]**
+
+- **Front ends:** Python, native simulation only. The generated hardware is right.
+- **Intended behavior:** as in Python, a function uses its module's names as they are when
+  it runs.
+- **What happens** (on `75ab7c7c`): a function that native simulation rewrites runs with
+  the names its module had when the function was decorated:
+  - a function or constant bound below it stops the simulation with
+    `NameError: name 'second' is not defined`;
+  - a function or constant bound above it and again below it keeps its first value, and
+    nothing is printed. With `SCALE = 1` above and `SCALE = 3` below,
+    `y: uint8_t = x + SCALE` adds 1 where the hardware adds 3.
+
+  It rewrites a function with a `Reg` (so most `@MAIN`s), a `Feedback`, a typed local, a
+  `for` loop, an element or bit store, a global wire, or a struct method that stores into
+  `self`. A function with none of these runs as written and is not affected.
+- **Where to look:** `_build_reg_sim_func` (`src/pypeline.py`) copies the module's globals
+  (`_eval_ns = dict(fn.__globals__)`, then `new_globals = _eval_ns.copy()`), adds closure
+  values and the helpers its rewritten code calls, and `exec`s the function in that copy.
+  A fix makes the rewritten function read the module's current globals without writing the
+  helpers into them; time it, since every simulated call reads these names.
+- **Reproduce:** `run_all.py --category known_issues -k native_later_name -k later_callee_typed_local -j 2`
+  (XFAIL while the bug is present), one registration per kind of function, all of which
+  GHDL runs
+  ([design](../src/tests/pypeline_tests/inst/native_later_name_design.py)).
+- **Workaround:** define functions and constants above the functions that use them, and
+  bind each module-level name once.
+
 ### Issue #476
 
 **[`--mode raw` native simulation passes a string argument to a `char_t` array parameter unconverted](https://github.com/JulianKemmerer/PipelineC/issues/476)**
@@ -1168,30 +1253,6 @@ example to place the entry.
   design elaborates.
 - **Workaround:** pass each argument with one type throughout the design: all lists or
   all tuples, all integers or all strings, and strings that are already identifiers.
-
-### Issue #441
-
-**[A top-level name in the design replaces a name a library-generated function uses][i441]**
-
-- **Front end:** Python.
-- **Intended behavior:** a generated function resolves its own module's callable, even
-  when the top design binds the same Python name.
-- **What happens:** a top-level `CORE = 0` replaces the generated stream RAM module's
-  `CORE` callable during elaboration, which fails with `Call to unknown function 'CORE'`;
-  `CORE = param("CORE", 0)` fails the same way. Only functions a library generates
-  with `_exec_generated_func` are affected: a function imported from an ordinary library
-  module keeps its module's constant when the design binds the same name. The other
-  generated namespaces (`make_ram`'s `RAM_OUT_T` and `VHDL_TEXT`, the stream interface
-  casts' `plain_t` and `half_t`) are exposed the same way, from the code.
-- **Where to look:** `FuncElaborator._elaborate_live_func` in `src/PY_TO_LOGIC.py` merges
-  the callee's module globals, then the top design's globals, then closure values. Check
-  the other consumers of that merged namespace before changing the precedence.
-- **Reproduce:** `run_all.py --category known_issues -t top_global_shadows_library_known_issue -j 1`
-  (XFAIL while the bug is present). The
-  [`top_global_shadows_library_design.py`](../src/tests/pypeline_tests/inst/top_global_shadows_library_design.py)
-  control with `-D SHADOW_CORE=0` elaborates.
-- **Workaround:** the CPU fixtures bind `CORE_STYLE = param("CORE", ...)`, retaining the
-  public `-D CORE=...` spelling without shadowing the generated callable.
 
 ### Issue #358
 
@@ -1810,6 +1871,7 @@ example to place the entry.
 [i460]: https://github.com/JulianKemmerer/PipelineC/issues/460
 [i464]: https://github.com/JulianKemmerer/PipelineC/issues/464
 [i472]: https://github.com/JulianKemmerer/PipelineC/issues/472
+[i477]: https://github.com/JulianKemmerer/PipelineC/issues/477
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

@@ -5965,15 +5965,14 @@ class FuncElaborator:
             # Check if already pre-elaborated (top-level def from sub-file),
             # or elaborate it now if Step 7 has yet to reach it. A
             # context-dependent callee is specialized for this caller's
-            # context below instead, as _bound_entry does for a bare name.
+            # context below instead, as _bound_entry does for a bare name: an
+            # entry for one is a @MAIN's own hardware, on that MAIN's clock.
             if not self.context_analysis.fields(live_func):
                 _check_not_recursive(self.parser_state, callee_name, expr)
                 if _queued_top_level_def(self.parser_state, callee_name, live_func):
                     _elaborate_top_level_def(self.parser_state, callee_name)
             callee_def = self.parser_state.FuncLogicLookupTable.get(callee_name)
-            if callee_def is None or (
-                callee_def.ast_meta is None and self.context_analysis.fields(live_func)
-            ):
+            if callee_def is None or self.context_analysis.fields(live_func):
                 callee_def = self._elaborate_live_func(callee_name, live_func)
         elif isinstance(expr.func, ast.Name) and expr.func.id not in self.const_env:
             # Simple name call: abs_int32(a)
