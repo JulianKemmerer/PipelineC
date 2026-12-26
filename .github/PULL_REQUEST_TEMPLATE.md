@@ -18,5 +18,7 @@ otherwise "Part of #N" and what remains. -->
 
 ## What you tested
 
-<!-- First any relevant test you couldn't run, and why (only tests that need a vendor tool,
-such as Vivado, may be left out). Then each command you ran, with its result. -->
+<!-- First any relevant test you couldn't run, and why (only tests that need a vendor tool
+like Vivado, Google Chrome or vcd2fst may be left out). Then the master commit your branch is
+up to date with, each command you ran on it with its result, and the other forms of the bug
+or feature you tried. -->

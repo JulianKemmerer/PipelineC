@@ -945,7 +945,7 @@ python3 src/pypeline_sim.py DESIGN.py --run 1000 --mode strict
 |---|---|
 | `strict` (default) | Typed values with masking/sign behavior at every operation and assignment |
 | `loose` | Typed `SimVal` values and bit indexing, without arithmetic-width masking |
-| `raw` | Plain Python integers for maximum speed; no casting and no reliable bit indexing on arithmetic results. A struct or array local stops the run, `make_stream_fifo`'s included ([#415](issues_inventory.md#issue-415)) |
+| `raw` | Plain Python integers for maximum speed; no casting and no reliable bit indexing on arithmetic results. A string passed to or returned from a hardware function stays a Python string ([#476](issues_inventory.md#issue-476)) |
 
 `--run` takes a cycle count, or `all` to run until `sim_finish()` (with a safety cap).
 Native simulation completes the final pass of every `@MAIN` on the finishing cycle.
@@ -1577,7 +1577,7 @@ These describe the machine and its tools, not the design. A design's own choices
 
 ### Nix
 
-For contributors and running the test suite, enter the self-contained dev shell from the repo root ([nix/dev-shell.nix](../nix/dev-shell.nix)):
+To run the test suite with Nix, enter the self-contained dev shell from the repo root ([nix/dev-shell.nix](../nix/dev-shell.nix)):
 ```
 nix-shell nix/dev-shell.nix
 ```

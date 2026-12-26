@@ -74,9 +74,8 @@ the same forms and give the same errors.
   `_prescan_written_globals` when global wires can be read or driven.
 - **A native rewriter sees only the AST:** a form decided by an operand's type (an
   instance's result has no declared type) is resolved at run time by a helper the
-  rewritten code calls. Raw mode (`SIM_RAW_INTS`) skips `_TypedAnnAssignRewriter`
-  ([#415](../docs/issues_inventory.md#issue-415)): a form lowered there fails in raw mode,
-  so add it to the issue's reproducer.
+  rewritten code calls. Raw mode (`SIM_RAW_INTS`) runs `_TypedAnnAssignRewriter` without
+  its casts: a lowering added there must also work on uncast values.
 - **Know the ways in.** MAINs come from `@MAIN` on a def, factories, `Inst[f]` and global
   FIFOs (whose late MAINs and crossing functions are made after clock assignment). Bodies
   are elaborated by `PARSE_FILE`, as callees, and by `ELABORATE_LIVE_ROOTS` (native
@@ -89,9 +88,14 @@ the same forms and give the same errors.
   form both ways (`--sim`, and `--no_synth` or GHDL): same result, or same error naming
   what the user wrote. A form that also fails without your feature is a separate bug:
   draft it.
-  - *Operand:* a parameter, declared local, register, wire, module constant, call or
+  - *Operand:* a parameter, declared local (set by its declaration, and by a later
+    assignment of the whole value), register, wire, module constant, call or
     instance result, unrolled loop element, factory-made type, and a hand-written type
     with the same fields.
+  - *Element type:* not only `uint8_t`. `uint8_t` and `char_t` arrays have code of their
+    own (they take strings), so a test using only them can pass while every other array
+    fails: add a wider, a one-bit and a signed element, and an array of arrays. Give a
+    `uint8_t` or `char_t` array a string value too, then store an element.
   - *Spelling:* every one Python allows (a method called on the object or its class,
     keywords, defaults), a wrong count of arguments or targets, a misspelled name.
   - *Position:* a ternary arm, `and`/`or` operand, runtime `if`, loop, register

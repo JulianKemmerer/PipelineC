@@ -1,21 +1,14 @@
 # pyright: reportInvalidTypeForm=none
-"""Known issue: raw-mode native simulation (--mode raw, SIM_RAW_INTS) crashes
-on struct and array locals that strict and loose modes run.
+"""Raw-mode native simulation (--mode raw, SIM_RAW_INTS) runs struct, array and
+bare locals with the hardware's answer, as strict and loose modes do.
 
-Raw mode skips _TypedAnnAssignRewriter, which zero-initializes a declaration
-without a value and turns a field or element write into a whole-value update.
-Without it a bare `o: pair_t`, `arr: uint8_t[4]` or `unset: uint8_t` binds no
-name (UnboundLocalError), and a field write to a NamedTuple struct raises
-AttributeError. Library code uses the first form: make_stream_fifo's
-stream_fifo declares `o: stream_fifo_t`, so raw mode can't run a design that
-calls it. The rewriter also lowers unpacking onto fields (`o.lo, o.hi = ...`)
-and the port form of INTRF_ASSIGN, which raw mode leaves to Python too; their
-tests start from a valued local, so each fails on its own form.
+Raw mode skips the width casts only: _TypedAnnAssignRewriter still
+zero-initializes a declaration without a value, turns a field or element write
+into a whole-value update and lowers unpacking onto fields and the port form of
+INTRF_ASSIGN. make_stream_fifo's stream_fifo declares `o: stream_fifo_t`.
 
 SIM_RAW_INTS is read at @hw_func decoration time, so this module sets it
-before defining its functions. Each test asserts the hardware's answer for
-one form. Registered in known_issues_tests.py with expect_fail=True: the
-module exits nonzero while the bug is present (XFAIL).
+before defining its functions.
 """
 
 import os
@@ -45,6 +38,7 @@ pypeline.SIM_RAW_INTS = True
 from pypeline import (  # noqa: E402
     INTRF_ASSIGN,
     NamedTuple,
+    char_t,
     hw_func,
     sim_call,
     struct,
@@ -123,6 +117,35 @@ def intrf_assign_port(in_if: u8_if_t.fwd_t, out_if: u8_if_t.fb_t) -> relay_t:
     return o
 
 
+@hw_func
+def dynamic_field_store(x: uint8_t) -> pair_t:
+    o: pair_t
+    for k in ("lo", "hi"):
+        o[k] = x
+    return o
+
+
+@hw_func
+def string_array_store(x: uint8_t) -> char_t[4]:
+    s: char_t[4] = "ab"
+    s[1] = x
+    return s
+
+
+@hw_func
+def string_assigned_later(x: uint8_t) -> uint8_t:
+    s: uint8_t[4]
+    s = "ab"
+    s[1] = x
+    return s[0] + s[1] + s[3]
+
+
+@hw_func
+def scalar_no_cast(x: uint8_t) -> uint8_t:
+    y: uint8_t = x
+    return y
+
+
 def _fwd(data, valid):
     return u8_if_t.fwd_t(stream=u8_if_t.stream_t(data=data, valid=valid))
 
@@ -159,6 +182,63 @@ def test_bare_array_local_is_zero_initialized():
 
 def test_bare_scalar_local_is_zero_initialized():
     assert int(sim_call(bare_scalar_read, 3)) == 3
+
+
+def test_method_receiver_write_happens_once():
+    real, writes = pypeline._sim_lens_set, []
+
+    def spy(obj, path, value):
+        writes.append(list(path))
+        pypeline._sim_lens_set = real  # don't record its own recursion
+        try:
+            return real(obj, path, value)
+        finally:
+            pypeline._sim_lens_set = spy
+
+    pypeline._sim_lens_set = spy
+    try:
+        # A method's sim body binds _sim_lens_set when it is decorated.
+        @struct
+        class spied_t(NamedTuple):
+            x: uint8_t
+            y: uint8_t
+
+            def move(self, dx: uint8_t):
+                self.x += dx
+
+            def swap_fields(self):
+                self.x, self.y = self.y, self.x
+
+        @hw_func
+        def spied_write(x: uint8_t) -> spied_t:
+            p: spied_t = spied_t(x=1, y=2)
+            p.move(x)
+            p.swap_fields()
+            return p
+
+        writes.clear()
+        r = sim_call(spied_write, 3)
+    finally:
+        pypeline._sim_lens_set = real
+    # A second wrap of an already lowered write would add a [] path.
+    assert writes == [["x"], ["x"], ["y"]], writes
+    assert (int(r.x), int(r.y)) == (2, 4), r
+
+
+def test_dynamic_field_store_is_not_truncated():
+    r = sim_call(dynamic_field_store, 300)
+    assert (r.lo, r.hi) == (300, 300), r
+
+
+def test_string_value_becomes_the_arrays_elements():
+    r = sim_call(string_array_store, 65)
+    assert [int(c) for c in r] == [97, 65, 0, 0], r
+    assert sim_call(string_assigned_later, 1) == 98
+
+
+def test_scalar_local_is_not_cast():
+    r = sim_call(scalar_no_cast, 300)
+    assert (type(r), r) == (int, 300), r
 
 
 if __name__ == "__main__":

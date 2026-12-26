@@ -3612,7 +3612,8 @@ Added:
 - `postponed_struct_fields` (`elab`; #462)
 - `quartus_timing_unit_test` (`unit`) — one clock-group command per line, raw and normalized nodes, worst same-clock setup checks, separate crossings and malformed rows with arc order explicitly unavailable
 - `quoted_type_error_test` (`elab_introspect`; #461)
-- `raw_mode_compound_local_known_issue` (`known_issues`)
+- `raw_mode_compound_local_test` (`native_sim`; #415)
+- `raw_mode_string_arg_known_issue` (`known_issues`; issue #476)
 - `reversed_bit_slice_known_issue` (`known_issues`)
 - `riscv_board_arty` (`synth_vivado`)
 - `riscv_board_arty_sim` (`native_sim`)
@@ -3667,6 +3668,7 @@ Added:
 - `stateful_operator_known_issue` (`known_issues`)
 - `stateful_unselected_operand_known_issue` (`known_issues`; #460)
 - `stateless_caller_sim_state_loose_test` (`native_sim`)
+- `stateless_caller_sim_state_raw_test` (`native_sim`)
 - `stateless_caller_sim_state_test_comb` (`native_vs_vhdl_sim`)
 - `struct_method_error_test` (`elab_introspect`)
 - `struct_method_test` (`native_sim`)
@@ -3714,6 +3716,7 @@ Fixed and promoted out of `known_issues`:
 - `postponed_struct_fields_known_issue` (added after the snapshot; #462), now `elab:postponed_struct_fields`; `native_sim:struct_postponed_annotations_test` covers the other forms
 - `quartus_three_clock_groups_known_issue` (added after the snapshot; #422), now `multi_clock:quartus_three_clock_groups_test`, whose wrapper requires a PASS line for each clock
 - `quoted_struct_annotation_known_issue` (added after the snapshot; #461), now `elab_introspect:quoted_type_error_test`: a quoted type is an error, so the test asserts the message for each place a type goes (its design, `inst/quoted_struct_annotation_design.py`, is removed)
+- `raw_mode_compound_local_known_issue` (added after the snapshot; #415), now `native_sim:raw_mode_compound_local_test`; `native_sim:stateless_caller_sim_state_raw_test` runs `make_stream_fifo` in raw mode
 - `reserved_module_name_<form>_known_issue` (two registrations, added after the snapshot, shared-bus spike reproducers), now `native_vs_vhdl_sim:reserved_module_name_<form>_comb` (their design was renamed to `inst/reserved_module_name_test.py`)
 - `sim_control_hyphen_known_issue` (added after the snapshot; #440), now `native_vs_vhdl_sim:_sim-control_test_comb` (its design was renamed to `inst/_sim-control_test.py`)
 - `sim_finish_debug_print_race_test` (its row says where)
@@ -3751,7 +3754,7 @@ Gained cases:
 - `name_index_test`: elaborated wrapper IO registers and forward latency from a source path with spaces
 - `openxc7_unit_test`: `PATH` vs `OSS_CAD_SUITE` resolution precedence and `PYPELINEC_YOSYS_GHDL_PLUGIN` fallback to `-m ghdl`; `GHDL_PREFIX` for OSS CAD Suite's and Debian's GHDL library layouts, endpoint cells and pins, cross-domain reports, final publication and cache provenance
 - `ram_test`: named RAM role mappings, repeated-kind arrays, interleaved physical port ordering, model keyword binding and hardware (signal, loop parameter and predefined VHDL) and metadata name conflicts; init contents kept out of the name descriptions of all four RAM factories; forced block RAM/ROM VHDL styles and latency validation
-- `raw_mode_compound_local_known_issue`: unpacking onto struct fields and the port form of `INTRF_ASSIGN` (#415)
+- `raw_mode_compound_local_test`: unpacking onto struct fields and the port form of `INTRF_ASSIGN` (#415); a method receiver written once per store; a string value of a character or byte array; a runtime-named field store and a typed scalar left uncast
 - `reset_sim_timeline_test`: the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset
 - `reset_sweep_path_test`: one case
 - `riscv_configurations_test`: write-back and `other`-only execute registers: cycle counts, round trips and stage limits, PC register and bypass notation, and execute input notation and limits

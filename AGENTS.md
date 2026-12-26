@@ -10,7 +10,7 @@ of work; a code change usually needs the test and docs files too.
 | change `src/`: the compiler, simulators or tool backends | [`src/AGENTS.md`](src/AGENTS.md) |
 | write Pypeline code: libraries, examples, test designs | [`include/pypeline/AGENTS.md`](include/pypeline/AGENTS.md) |
 | choose, run or write tests | [`src/tests/pypeline_tests/AGENTS.md`](src/tests/pypeline_tests/AGENTS.md) |
-| edit docs or reviews, draft an issue, prepare a pull request or hand work over | [`docs/AGENTS.md`](docs/AGENTS.md) |
+| edit docs or reviews, draft an issue, prepare or review a pull request, or hand work over | [`docs/AGENTS.md`](docs/AGENTS.md) |
 
 A new rule goes in the file for its kind of work; this one keeps only what every task
 needs.
@@ -191,8 +191,9 @@ before you code it.
   library or a test imports gets a public name; rename a private one when it gains such
   a user.
 - **Retire what you replace:** delete code that can no longer run. Grep `src/`,
-  `include/`, `examples/` and `docs/` for each name you retire and each function whose
-  behavior you change, fix every comment and doc citing them, and re-read the comments
+  `include/`, `examples/` and `docs/` for each name you retire, each function whose
+  behavior you change and each issue you fix (`#N`, `issue-N`: its workaround comments
+  are now false), fix every comment and doc citing them, and re-read the comments
   next to the changed code. When you change when a module global is set or reset, re-read
   its declaration comment and every comment naming it. Re-copy any design-doc listing of
   code you edited. Code that says it mirrors what you changed (a test fixture copying an
@@ -245,7 +246,8 @@ Then report, in this order (a pull request description too):
    of passing hand-picked tests doesn't show what was left out. A missing
    open-source tool (GHDL, cocotb, Yosys, `nextpnr`, a RISC-V gcc, ...) is not a reason:
    [install it](src/tests/pypeline_tests/AGENTS.md#set-up-the-tools) and run the tests;
-   only a vendor tool (Vivado, Quartus, ...) you can't get is one.
+   only a vendor tool (Vivado, Quartus, ...) you can't get, Google Chrome or
+   `vcd2fst` is one.
 5. **What you observed:** each command with its result, never before its run finishes,
    and whether a pass count is one complete run or reruns of failures. Base
    recommendations on test results. A table that compares choices measures every side

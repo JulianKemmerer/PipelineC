@@ -120,6 +120,7 @@ example to place the entry.
 | [#355](#issue-355) | Python | `@sim_input` ignores its arguments and call site within a cycle | Yes |
 | [#379](#issue-379) | Python | Native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module | Yes, in process |
 | [#444](#issue-444) | Python | `~` on a comparison of an `@enum` member, two structs or two arrays is Python's integer NOT in native simulation (-1 or -2, true in an `if`) | Yes, native and GHDL |
+| [#476](#issue-476) | Python | `--mode raw` native simulation passes a string to or from a hardware function unconverted, so comparing one of its characters is silently false | Yes, native and GHDL |
 | [#356](#issue-356) | Both | String literals containing `_` produce invalid VHDL | Yes, GHDL |
 | [#357](#issue-357) | Both | A `char` register with an integer initial value: invalid VHDL in C, rejected in Python | Yes, GHDL |
 | [#371](#issue-371) | Both | `@pipeline_latency`/`FUNC_LATENCY` on a wire-only body produces invalid VHDL | Yes, GHDL |
@@ -152,7 +153,6 @@ example to place the entry.
 | [#366](#issue-366) | Python | AUTO_FSM deeply opened schedules may fail to elaborate | No, needs a long AUTO_FSM search |
 | [#175](#issue-175) | C | IO registers on functions that touch global wires break the build (Python fixed) | No |
 | [#388](#issue-388) | C | Any C float `+` or `*` stops the build at `GET_RAW_HDL_WIRES_DECL_TEXT` | Yes |
-| [#415](#issue-415) | Python | `--mode raw` native simulation crashes on struct and array locals | Yes |
 | [#398](#issue-398) | Python | No formal equivalence check of generated HDL against the source or another build (feature request) | No, from the issue |
 | [#168](#issue-168) | Both | Enum literals shared by two enum types can produce invalid VHDL | No |
 | [#365](#issue-365) | Both | `--coarse --sweep` may crash on narrow leaves | Not reproduced |
@@ -863,6 +863,30 @@ example to place the entry.
 - **Workaround:** annotate the local (`same: uint1_t = p == q`), put the enum member
   on the right (`state == state_t.IDLE`), or compare with `!=` instead of inverting.
 
+### Issue #476
+
+**[`--mode raw` native simulation passes a string argument to a `char_t` array parameter unconverted](https://github.com/JulianKemmerer/PipelineC/issues/476)**
+
+- **Front ends:** Python, native simulation only, and only `--mode raw`.
+- **Intended behavior:** the string becomes the array's elements, padded with zeros, as in
+  strict and loose modes and in hardware.
+- **What happens** (on `c5f5eadf`): a string passed to a `char_t[N]` or `uint8_t[N]`
+  parameter, by position, by keyword or to a struct method, stays a Python string in the
+  callee, and so does one a function returns (`return "ab"`) in its caller. `s[0]` is
+  then `'a'`, so `s[0] == 97` is silently false. Reading an element past the string's
+  end raises `IndexError`, and storing into the parameter raises `ValueError` or
+  `TypeError`.
+- **Where to look:** the raw branch of `_sim_type_wrap` (`src/pypeline.py`) converts no
+  arguments or results; the other branch converts strings through `_sim_cast_call_arg`
+  and `_sim_cast_deep`. Choosing the parameters and result that need it once, at
+  decoration (`_is_char_like_array`), and converting only `str` values would keep raw
+  mode's other calls as fast as they are.
+- **Reproduce:** `run_all.py --category known_issues -t raw_mode_string_arg_known_issue -j 1`
+  (XFAIL while the bug is present). `inst/raw_mode_string_arg_test.py` has one test per
+  form.
+- **Workaround:** assign the string to a declared local first (`s: char_t[4] = "ab"`, or
+  `s: char_t[4] = f(x)` for a result), or use `--mode loose`.
+
 ## Invalid HDL, crashes and misleading errors
 
 ### Issue #356
@@ -1341,6 +1365,7 @@ example to place the entry.
   | `@struct` on a class that does not subclass `NamedTuple` | `AttributeError: type object … has no attribute '_fields'` | `struct` (`src/pypeline.py:1305`) |
   | A string literal inside a struct constructor or a list of rows, in an annotated initializer, a whole assignment or a `return`: `rec = record_t(name="AB")` for a `char_t[4]` field, `grid: char_t[2][4] = ["AB", "CD"]` or `grid = ["AB", "CD"]`. The same constructor passed as a call argument elaborates, as does a row store `grid[1] = "CD"`. Native simulation runs every form | `NotImplementedError: Unsupported constant value: 'AB'` | `_elab_compound_init`, which `_elab_ann_assign`, `_elab_assign` and `_elab_return` call, sends the leaf expression to `_elab_expr` without its target type, so it reaches the untyped constant branch of `_elab_expr` instead of the typed `_elab_str_literal` path |
   | A bit store into a struct field or an array element, `s.f[3:0] = v` or `a[1][0] = v` | `ValueError: substring not found` | `FuncElaborator._try_elab_bit_slice_assign` handles a bare-name base only, so the store reaches `_emit_var_ref_assign`, which takes the bit index for an array index (newer than the baseline). Native simulation fails too: `_sim_lens_set` raises a `TypeError` naming the form for a single bit; for a slice, `_TypedAnnAssignRewriter` Rule 4 puts the slice node in its lens path, the rewritten body does not compile, and the function runs unrewritten |
+  | Positional-only parameters, `def add(a: uint8_t, b: uint8_t, /)`, which native simulation runs | `ElaborationError: Unknown name 'a' in func 'add'`; for a struct method, `struct method 'move' must take 'self' first` | `FuncElaborator._setup_inputs` and the method check read `func_def.args.args` only, which leaves out `args.posonlyargs` |
   | A function annotated `-> None` with no `return`, which native simulation runs | `ElaborationError: Function '…' has return type 'None' but its return value was never wired to a driver … a 'return' statement's expression failed to elaborate`, though there is no `return` | the undriven-return check at the end of `FuncElaborator`'s body elaboration (`self._return_type is not None`) takes the `None` annotation for a return type (newer than the baseline) |
 
   Supporting a hardware bit index is a feature request of its own, [Discussion #323][d323].
@@ -1503,23 +1528,6 @@ example to place the entry.
 - **Where to look:** the final `else` of `RAW_VHDL.GET_RAW_HDL_WIRES_DECL_TEXT` (`src/RAW_VHDL.py:259`), which none of its branches reaches for this function. `LOGIC.IS_BIT_MANIP_NAME`'s float patterns (`float_[0-9]+_[0-9]+`) do not match the name.
 - **Reproduce:** the minimal `float_add.c` in the issue, built with `src/pipelinec float_add.c --comb --no_synth --out_dir out`. It has no reproducer in `known_issues_tests.py`.
 - **Workaround:** none known.
-
-### Issue #415
-
-**[`--mode raw` native simulation crashes on struct and array locals][i415]**
-
-- **Front ends:** Python, native simulation only, and only `--mode raw`.
-- **What happens:** raw mode (`SIM_RAW_INTS`) skips `_TypedAnnAssignRewriter`, which zero-initializes a declaration without a value and turns a field or element write into an update of the whole value. Without it:
-  - `o: pair_t`, `arr: uint8_t[4]` or `unset: uint8_t` binds no name, so the first `o.lo = x`, `arr[1] = x`, `return o` or read of `unset` raises `UnboundLocalError`. A scalar declared again, in a later iteration of a loop, keeps its earlier value;
-  - `o: pair_t = pair_t(lo=1, hi=2)` then `o.lo = x` raises `AttributeError: can't set attribute`, because a `NamedTuple` field can't be assigned. A string-subscript store such as
-    `o['lo'] = x` raises `TypeError` for the same immutable record.
-
-  - the rewriter also lowers unpacking onto fields (`o.lo, o.hi = x, y`) and the port form of `INTRF_ASSIGN(o.out_if, in_if)`. Raw mode leaves them to Python: the unpacking raises `AttributeError`, and `INTRF_ASSIGN` raises its `RuntimeError` for a call it was never lowered for.
-
-  Strict and loose modes run all seven. Library code uses the first form, so raw mode can't run a design that calls `make_stream_fifo` (`stream_fifo` declares `o: stream_fifo_t`).
-- **Where to look:** `_build_reg_sim_func` in `src/pypeline.py` (`if not SIM_RAW_INTS:` around `_TypedAnnAssignRewriter`) and [Raw Mode Detail](pypeline_sim_DESIGN.md#raw-mode-detail). Keeping the rewriter's zero-initialization and whole-value field and element writes in raw mode, and skipping only its casts, is the likely fix.
-- **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t raw_mode_compound_local_known_issue -j 1` (XFAIL while the bug is present). `inst/raw_mode_compound_local_test.py` has one test per form. Once it passes, also add `"raw"` to the `stateless_caller_sim_state` modes in `native_sim_tests.py`.
-- **Workaround:** `--mode loose`, which keeps the rewriter and skips only the width masking.
 
 ## Missing features that block designs
 
@@ -1767,7 +1775,6 @@ example to place the entry.
 [i410]: https://github.com/JulianKemmerer/PipelineC/issues/410
 [i411]: https://github.com/JulianKemmerer/PipelineC/issues/411
 [i414]: https://github.com/JulianKemmerer/PipelineC/issues/414
-[i415]: https://github.com/JulianKemmerer/PipelineC/issues/415
 [i416]: https://github.com/JulianKemmerer/PipelineC/issues/416
 [i425]: https://github.com/JulianKemmerer/PipelineC/issues/425
 [i436]: https://github.com/JulianKemmerer/PipelineC/issues/436

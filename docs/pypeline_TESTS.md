@@ -1667,7 +1667,7 @@ covered:
 | `factory_main_sim_test` | `native_sim` | under `pypeline_sim.py`: counter lanes from one factory keep their own registers, stateless lanes their own wire elements, two stateless MAINs their own `make_stream_fifo` model state; duplicate names stop the run; the multi-rate refusal names made MAINs; `MAIN()` in an `@initial(sim)` hook is an error |
 | `factory_main_pipeline_latency_test` | `native_sim` | two lanes reaching one `@pipeline_latency` helper from one source line, with build timing that differs per lane, each dispatch to their own stage graph |
 | `self_check_factory_main_test` | `native_vs_vhdl_sim` (`--comb`), `synth_device_models` (`--comb`) | counter lanes on one wire's elements, two FIFO lanes from one `make_stream_fifo`, and a factory closure writing a wire: native sim and GHDL match cycle by cycle, and sky130 synthesizes it |
-| `stateless_caller_sim_state_test_comb`, `stateless_caller_sim_state_loose_test` | `native_vs_vhdl_sim` (`--comb`), `native_sim` | the case root frames do not cover: inside one `@MAIN`, a stateless wrapper called twice, two `make_stream_fifo` FIFOs and one AUTO_PIPELINE behind a stateless wrapper called twice each keep their own native-sim state, cycle by cycle against GHDL and by the checker's asserts in loose mode (`stateless_caller_sim_state_test.py`, [#382](https://github.com/JulianKemmerer/PipelineC/issues/382)) |
+| `stateless_caller_sim_state_test_comb`, `stateless_caller_sim_state_loose_test`, `stateless_caller_sim_state_raw_test` | `native_vs_vhdl_sim` (`--comb`), `native_sim` | the case root frames do not cover: inside one `@MAIN`, a stateless wrapper called twice, two `make_stream_fifo` FIFOs and one AUTO_PIPELINE behind a stateless wrapper called twice each keep their own native-sim state, cycle by cycle against GHDL and by the checker's asserts in loose and raw modes (`stateless_caller_sim_state_test.py`, [#382](https://github.com/JulianKemmerer/PipelineC/issues/382)) |
 | `factory_module_closure_test` | `unit` | a `@hw_func` made by a factory that holds a module object (a closure variable, inside an object, a default value) builds within a 20 s deadline per form; two modules give two identities, one module one; a module's description and parameter encoding are its import name, with no digest of its `repr` (which holds its file's path) |
 | `double_parse_file_test` | `elab_introspect` | two parses of `module_value_wire_ref_test.py`'s closure form (a factory's `@hw_func` holding the module whose wire it writes) give the same names, and the writer's name holds the module's import name |
 | `live_root_submodule_labels_known_issue` | `known_issues` | native sim after a build: a sub-module MAIN's call to a same-module function is labeled without the build's module prefix, so its pipeline placement is not found (`live_root_submodule_labels_test.py`, [#379](https://github.com/JulianKemmerer/PipelineC/issues/379)) |
@@ -2497,7 +2497,8 @@ python3 src/tests/pypeline_tests/run_all.py --timeout 60             # override 
 
 Install the open-source tools before you run a category. They are free and quick to get,
 so a relevant test that skipped or failed for want of one is a gap in the run, not a
-result; only the vendor synthesis tools (Vivado, Quartus, ...) may be absent.
+result; only the vendor synthesis tools (Vivado, Quartus, ...), Google Chrome and
+GTKWave's `vcd2fst` may be absent.
 `run_all.py --list` marks each test that would skip for a missing tool. The tests need
 more than `pypelinec` itself (Python 3.10 or newer, per `ruff.toml`):
 - `cocotb` and `pytest`, for every `--cocotb` test;
