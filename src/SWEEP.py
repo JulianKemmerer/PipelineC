@@ -2579,6 +2579,31 @@ def TIMING_GRAPH_BYPASS_CANDIDATES(
     return candidates
 
 
+def _TRACE_STOPS(root, graph, start_owner, end_owner, evidence, names):
+    """The calls below root on a measured path that the dependency graph doesn't
+    enter, in path order: [{instance, reasons, call}]. `call` is the instance a
+    source file wrote: a RAM's own HDL is inside a generated function."""
+    visits = (evidence.get("contributions") or {}).get("functions") or ()
+    stops = {}
+    for instance in (start_owner, *(visit["instance"] for visit in visits), end_owner):
+        outermost = None
+        while instance and instance != root:
+            # A register of root itself is a barrier too, but not a call.
+            if instance in graph["barriers"] and "@" not in instance:
+                outermost = instance
+            instance = instance.rpartition(LOGIC.SUBMODULE_MARKER)[0]
+        if outermost is not None:
+            stops[outermost] = graph["barriers"][outermost]
+    return [
+        {
+            "instance": instance,
+            "reasons": reasons,
+            "call": names.written_instance(instance) if names else instance,
+        }
+        for instance, reasons in stops.items()
+    ]
+
+
 def _MEASURED_MUX_BYPASSES(
     root, graph, start_owner, end_owner, evidence, parser_state, base
 ):
@@ -2640,6 +2665,285 @@ def _MEASURED_MUX_BYPASSES(
                         "scope": "measured_segment",
                     }
     return list(candidates.values())
+
+
+def REGISTER_BYPASSES(registers, run_context):
+    """MUXes that pick between one of these registers and the value going into
+    it, in the function that declares it: paths through them skip the register.
+
+    Returns rows {register, source}, one per source location.
+    """
+    parser_state = run_context.get("_parser_state")
+    lookup = run_context.get("_timing_lookup")
+    marker = LOGIC.SUBMODULE_MARKER
+    rows, seen_functions = {}, set()
+    for scope, logic in sorted(parser_state.LogicInstLookupTable.items()):
+        declared = sorted(registers & set(getattr(logic, "state_regs", None) or ()))
+        if not declared or logic.func_name in seen_functions:
+            continue
+        seen_functions.add(logic.func_name)
+        graph = TIMING_DEPENDENCY_GRAPH(scope, parser_state, lookup)
+        targets, ports = {}, {}
+        for source, target in graph["edges"]:
+            targets.setdefault(source, []).append(target)
+        for row in graph["input_connections"]:
+            ports.setdefault(row["instance"], {})[row["port"]] = row["node"]
+
+        def reached_from(node):
+            found, todo = {node}, [node]
+            while todo:
+                for target in targets.get(todo.pop(), ()):
+                    if target not in found:
+                        found.add(target)
+                        todo.append(target)
+            return found
+
+        for register in declared:
+            state = scope + marker + "@state:" + register
+            driver = graph["state_drivers"].get(state)
+            if driver is None:
+                continue
+            stored, live = reached_from(state), reached_from(driver)
+            for local, func_name in logic.submodule_instances.items():
+                mux = scope + marker + local
+                # Input order: the select, then the two values
+                inputs = [
+                    ports.get(mux, {}).get(port)
+                    for port in parser_state.LogicInstLookupTable[mux].inputs
+                ]
+                if not func_name.startswith(LOGIC.MUX_LOGIC_NAME) or len(inputs) != 3:
+                    continue
+                sides = sorted((node in stored) - (node in live) for node in inputs[1:])
+                if sides != [-1, 1]:
+                    continue
+                locations = SYN.TIMING_INSTANCE_SOURCE_LOCATIONS(
+                    mux, parser_state, run_context.get("invocation_directory")
+                )
+                for source in locations["call_sites"][:1]:
+                    key = register, source["path"], source["line"]
+                    rows[key] = {"register": register, "source": source}
+    return [rows[key] for key in sorted(rows)]
+
+
+def _GRAPH_INTO_STATEFUL_CALLS(root_inst, parser_state, timing_lookup):
+    """TIMING_DEPENDENCY_GRAPH with the logic inside stateful calls too, where it
+    otherwise stops. Their ports are the same nodes in both graphs."""
+    graph = {"edges": [], "barriers": {}, "input_connections": [], "state_drivers": {}}
+    todo = [root_inst]
+    while todo:
+        scope = todo.pop()
+        part = TIMING_DEPENDENCY_GRAPH(scope, parser_state, timing_lookup)
+        # Only the outermost scope's ports are inputs nothing here drives.
+        graph["edges"] += [
+            edge
+            for edge in part["edges"]
+            if scope == root_inst
+            or edge[0] != scope + LOGIC.SUBMODULE_MARKER + "@input"
+        ]
+        graph["input_connections"] += part["input_connections"]
+        graph["state_drivers"].update(part["state_drivers"])
+        for node, reasons in part["barriers"].items():
+            if node in parser_state.LogicInstLookupTable and not (
+                set(reasons) - {"state_registers", "feedback"}
+            ):
+                todo.append(node)
+                graph["edges"] += [
+                    (scope_output, node)
+                    for scope_output in (
+                        node + LOGIC.SUBMODULE_MARKER + "@output:" + port
+                        for port in parser_state.LogicInstLookupTable[node].outputs
+                    )
+                ]
+            else:
+                graph["barriers"][node] = reasons
+    return graph
+
+
+def EARLY_LOGIC(launch, capture, contributions, run_context):
+    """Calls and operators between two registers that need nothing but the first
+    one's value, so they could run a cycle earlier and be stored beside it.
+
+    launch and capture are SYN.TimingNames records. Returns the field of the
+    launch register they read, or None when there are none.
+    """
+    parser_state = run_context.get("_parser_state")
+    table = parser_state.LogicInstLookupTable
+    marker = LOGIC.SUBMODULE_MARKER
+    root = launch["instance"]
+    if launch["state"] is None or root not in table:
+        return None
+    graph = _GRAPH_INTO_STATEFUL_CALLS(
+        root, parser_state, run_context.get("_timing_lookup")
+    )
+    start = root + marker + "@state:" + launch["state"]
+    incoming, outgoing, unknown = {}, {}, set()
+    for source, target in graph["edges"]:
+        incoming.setdefault(target, []).append(source)
+        outgoing.setdefault(source, []).append(target)
+    for row in graph["input_connections"]:
+        if row["source"] is None:
+            # A constant has no node. It can pass through variables first.
+            drivers = table[row["instance"].rpartition(marker)[0]].wire_driven_by
+            wire = row["driver_wire"]
+            while wire in drivers:
+                wire = drivers[wire]
+            if not wire or not LOGIC.WIRE_IS_CONSTANT(wire):
+                unknown.add(row["node"])
+
+    def reached(nodes, edges):
+        found, todo = set(nodes), list(nodes)
+        while todo:
+            for node in edges.get(todo.pop(), ()):
+                if node not in found:
+                    found.add(node)
+                    todo.append(node)
+        return found
+
+    if capture["state"] is None:
+        ends = [
+            row["node"]
+            for row in graph["input_connections"]
+            if row["instance"] == capture["instance"]
+        ]
+    else:
+        ends = [
+            graph["state_drivers"].get(
+                f"{capture['instance']}{marker}@state:{capture['state']}"
+            )
+        ]
+    between = reached([start], outgoing) & reached(
+        [end for end in ends if end is not None], incoming
+    )
+    if not between:
+        return None
+
+    # What each node depends on: a field path of the launch register, None for
+    # constants only, or MIXED for anything else.
+    MIXED = "mixed"
+    values = {start: ()}
+
+    def combine(rows):
+        result = None
+        for value in rows:
+            if value == MIXED:
+                return MIXED
+            if value is None or result is None:
+                result = value if result is None else result
+                continue
+            same = 0
+            while same < min(len(value), len(result)) and value[same] == result[same]:
+                same += 1
+            result = value[:same]
+        return result
+
+    def field_read(node):
+        """The field a constant reference reads out of its one input."""
+        parent, _marker, local = node.rpartition(marker)
+        tokens = getattr(
+            table.get(parent), "ref_submodule_instance_to_ref_toks", {}
+        ).get(local, ())
+        # Bits of one element are one register to the reader.
+        return tuple(token for token in tokens[1:] if isinstance(token, str))
+
+    for wanted in between:
+        todo = [wanted]
+        while todo:
+            node = todo[-1]
+            if node in values and values[node] != "open":
+                todo.pop()
+                continue
+            sources = incoming.get(node, ())
+            if (
+                node in graph["barriers"]
+                or node in unknown
+                or not (sources or node in table or "@input:" in node)
+            ):
+                values[node] = MIXED
+            elif node not in values:
+                values[node] = "open"
+                todo += [source for source in sources if source not in values]
+                continue
+            else:
+                # A source still open is a loop through a block's one output.
+                value = combine(
+                    MIXED if values[source] == "open" else values[source]
+                    for source in sources
+                )
+                if (
+                    isinstance(value, tuple)
+                    and len(sources) == 1
+                    and node in table
+                    and table[node].func_name.startswith(
+                        LOGIC.CONST_REF_RD_FUNC_NAME_PREFIX
+                    )
+                ):
+                    value += field_read(node)
+                values[node] = value
+            todo.pop()
+
+    visits = [visit["instance"] for visit in contributions.get("functions") or ()]
+    field = tuple(filter(None, launch["field"].split(".")))
+    if not field:
+        # Some tools name the whole register. The path's first logic says more.
+        field = next(
+            (values[visit] for visit in visits if isinstance(values.get(visit), tuple)),
+            (),
+        )
+    early = {
+        node
+        for node in between
+        if node in table
+        and isinstance(values[node], tuple)
+        and values[node][: len(field)] == field
+        and not SYN.LOGIC_IS_ZERO_DELAY(table[node], parser_state, True)
+    }
+
+    def inside(instance, instances):
+        while instance:
+            if instance in instances:
+                return True
+            instance = instance.rpartition(marker)[0]
+        return False
+
+    outermost = {
+        node for node in early if not inside(node.rpartition(marker)[0], early)
+    }
+    on_path = {
+        node
+        for node in outermost
+        if any(visit == node or visit.startswith(node + marker) for visit in visits)
+    }
+    rows = []
+    for node in sorted(on_path or outermost):
+        logic = table[node]
+        sites = SYN.TIMING_INSTANCE_SOURCE_LOCATIONS(
+            node, parser_state, run_context.get("invocation_directory")
+        )["call_sites"]
+        rows.append(
+            {
+                "instance": node,
+                "is_operator": bool(logic.is_c_built_in),
+                "source": next(iter(sites), None),
+                "output_bits": sum(
+                    VHDL.C_TYPE_STR_TO_VHDL_SLV_LEN_NUM(
+                        logic.wire_to_c_type[port], parser_state
+                    )
+                    for port in logic.outputs
+                ),
+            }
+        )
+    if not rows:
+        return None
+    # How many of the path's first steps are in that logic
+    first_other = next(
+        (index for index, visit in enumerate(visits) if not inside(visit, early)),
+        len(visits),
+    )
+    return {
+        "register": {**launch, "field": ".".join(field)},
+        "logic": rows,
+        "measured_visits": first_other,
+    }
 
 
 def TIMING_GRAPH_CUTS_INTERVAL(graph_interval, placements, parser_state, graph=None):
@@ -3661,6 +3965,14 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
             advice_by_index[index] = {
                 "status": "graph_interval_unresolved",
                 "root_instance": root,
+                "stopped_by": _TRACE_STOPS(
+                    root,
+                    graph,
+                    start_owner,
+                    end_owner,
+                    inputs,
+                    run_context.get("_timing_names"),
+                ),
                 "target_period_ns": target_period_ns,
                 "graph_interval": graph_interval,
                 "bypass_analysis": "graph_supported_candidate"
@@ -11229,7 +11541,7 @@ def DO_THROUGHPUT_SWEEP(
         for reported_clock_group, path_report in timing_report.path_reports.items():
             passfail = ""
             mhz = 1000.0 / path_report.path_delay_ns
-            if reported_clock_group in clk_to_mhz:
+            if reported_clock_group in clk_to_mhz and not SYN.MEASURE_FMAX:
                 target_mhz = clk_to_mhz[reported_clock_group]
                 if target_mhz is not None:
                     if mhz >= target_mhz:

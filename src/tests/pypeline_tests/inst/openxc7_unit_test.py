@@ -271,6 +271,120 @@ Info: Max frequency for clock 'clk_b': 81.00 MHz (PASS at 80.00 MHz)
     assert len(evidence["non_timing_paths"]) == 1
 
 
+def test_nextpnr_log_gains_the_designs_register_names_and_every_arrival():
+    # iCE40: a LUT is packed with the register it feeds, under the LUT's name.
+    log = """\
+Info: constraining clock net 'clk' to 100.00 MHz
+Info: Critical path report for clock 'clk' (posedge -> posedge):
+Info:   clk-to-q  1.00  1.00 Source call.wire_SB_DFF_Q_DFFLC.O
+Info:    routing  2.00  3.00 Net call.wire (0,0) -> (1,0)
+Info:                          Sink sum_SB_LUT4_O_LC.I0
+Info:      setup  0.50  3.50 Source sum_SB_LUT4_O_LC.I0
+Info: 1.50 ns logic, 2.00 ns routing
+Info: Max frequency for clock 'clk': 50.00 MHz (FAIL at 100.00 MHz)
+"""
+
+    def cell(kind, **pins):
+        return {"type": kind, "connections": {pin: [net] for pin, net in pins.items()}}
+
+    netlist = {
+        "attributes": {"top": "00000000000000000000000000000001"},
+        "netnames": {
+            "call.wire": {"bits": [2, 3]},
+            "held": {"bits": [2, 3]},
+            "total": {"bits": [5, 7]},
+            "$auto$1": {"bits": [5], "hide_name": 1},
+        },
+        "cells": {
+            "call.wire_SB_DFF_Q": cell("SB_DFFE", D=9, Q=2, E=8),
+            "call.wire_SB_DFF_Q_1": cell("SB_DFFE", D=10, Q=3, E=8),
+            "sum_SB_LUT4_O": cell("SB_LUT4", I0=2, O=4),
+            "total_SB_DFF_Q": cell("SB_DFF", D=4, Q=5),
+        },
+    }
+
+    def net(name, port, *ends, event="posedge clk"):
+        return {
+            "net": name,
+            "event": "posedge clk",
+            "endpoints": [
+                {"cell": cell, "port": port, "event": event, "delay": [0.1, delay]}
+                for cell, delay in ends
+            ],
+        }
+
+    timings = [
+        net("a", "I0", ("sum_SB_LUT4_O_LC", 3.0)),
+        net("b", "I1", ("sum_SB_LUT4_O_LC", 2.0)),  # another input of that LUT
+        net(
+            "c",
+            "D",
+            ("call.wire_SB_DFF_Q_DFFLC", 1.0),
+            ("call.wire_SB_DFF_Q_1_DFFLC", 1.5),
+        ),
+        net("d", "CEN", ("call.wire_SB_DFF_Q_DFFLC", 4.0)),
+        net("e", "D", ("total_SB_DFF_Q_DFFLC", 9.0), event="<async>"),
+    ]
+
+    class Names:
+        """The design declares held and total; call.wire is a wire."""
+
+        def register_name(self, names):
+            return next((name for name in names if name in ("held", "total")), None)
+
+    def report(with_arrivals):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [os.path.join(directory, name) for name in ("log", "net", "report")]
+            Path(paths[0]).write_text(log)
+            Path(paths[1]).write_text(json.dumps({"modules": {"top": netlist}}))
+            if with_arrivals:
+                Path(paths[2]).write_text(json.dumps({"detailed_net_timings": timings}))
+            OPEN_TOOLS._APPEND_REGISTER_TIMING(*paths, Names())
+            return OPEN_TOOLS.ParsedTimingReport(Path(paths[0]).read_text())
+
+    parsed = report(with_arrivals=True)
+    path = parsed.path_reports["clk"]
+    assert path.start_cell_name == "call.wire_SB_DFF_Q_DFFLC"  # still nextpnr's
+    assert (path.start_aliases, path.end_aliases) == (["held"], ["total"])
+    rows = {(row["name"], row["pin"]): row for row in parsed.register_inputs}
+    assert {key: (row["delay_ns"], row["count"]) for key, row in rows.items()} == {
+        ("held", "CEN"): (4.0, 1),
+        ("held", "D"): (1.5, 2),  # one line for the bits of a register
+        ("total", "I0"): (3.0, 1),  # one bit, whichever input is slowest
+    }
+    # Evidence for reports only: the sweep still sees the one critical path.
+    assert len(SYN.TIMING_REPORT_PATHS(parsed)) == 1
+
+    # nextpnr-xilinx can't write that report. The names still come.
+    parsed = report(with_arrivals=False)
+    assert parsed.register_inputs == []
+    assert parsed.path_reports["clk"].start_aliases == ["held"]
+    # A log without either, as older compilers left it.
+    parsed = OPEN_TOOLS.ParsedTimingReport(log)
+    assert parsed.register_inputs == []
+    assert (
+        SYN._TIMING_PATH_ENDPOINT(parsed.path_reports["clk"], "start", "OPEN_TOOLS")[
+            "aliases"
+        ]
+        == []
+    )
+
+
+def test_nextpnr_is_asked_only_for_reports_it_can_write():
+    for listed, expected in (
+        ("--report arg\n  --detailed-timing-report\n", True),
+        ("--report arg\n", False),  # nextpnr-xilinx
+    ):
+        with tempfile.TemporaryDirectory() as directory:
+            tool = Path(directory, "nextpnr")
+            tool.write_text(f"#!/bin/sh\ncat <<E\n{listed}E\n")
+            tool.chmod(0o755)
+            args = OPEN_TOOLS._NEXTPNR_REPORT_ARGS(str(tool), "top_report.json")
+            assert ("--detailed-timing-report" in args) == expected, args
+            assert ("--report top_report.json" in args) == expected, args
+    assert OPEN_TOOLS._NEXTPNR_REPORT_ARGS("/missing/nextpnr", "r.json") == ""
+
+
 def test_openxc7_bitstream_conversion_is_an_explicit_backend_operation():
     old_tool = SYN.SYN_TOOL
     try:

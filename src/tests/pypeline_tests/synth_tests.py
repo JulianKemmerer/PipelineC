@@ -506,6 +506,16 @@ def get_tests() -> list:
             OPEN_TOOLS,
         )
     )
+    # Three small iCE40 --comb builds: the feedback on an edit that doesn't cut
+    # the worst path, and --fmax with --timing_compare.
+    tests.append(
+        Test(
+            name="timing_feedback_build_test",
+            category="synth_open_tools",
+            cmd=[INST_DIR / "timing_feedback_build_test.py"],
+            needs_out_dir=True,
+        )
+    )
     # --pins on OpenXC7: a full and a --comb build of blink.py, each checked
     # for a top.bit with the part's IDCODE and the XDC's pins placed.
     tests.append(

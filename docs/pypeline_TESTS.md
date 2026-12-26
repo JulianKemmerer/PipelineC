@@ -411,10 +411,12 @@ Two reads worth taking from the plot:
 
 | Test | Category | What it covers |
 |---|---|---|
-| `openxc7_unit_test` | `unit` | Open Tools endpoint cells, pins, ordered steps, clock aliases, crossings, final report publication and provenance |
+| `openxc7_unit_test` | `unit` | Open Tools endpoint cells, pins, ordered steps, clock aliases, crossings, final report publication and provenance, and the register names and arrivals added to nextpnr's log |
 | `quartus_timing_unit_test` | `unit` | Raw and normalized nodes, malformed records, worst same-clock selection in either order, separate crossing diagnostics, and one clock-group command per line in `clocks.sdc` |
 | `sweep_evidence_test` | `unit` | Concrete lock replay, cache identity, warnings, endpoint deduplication, MCP seeding, incomplete logs, complete, partial, legacy and failed-optional-query timing records, and the `--timing_console misses` text |
 | `timing_attribution_unit_test` | `unit` | Source and hierarchy aliases, state/output endpoints, concrete AUTO_PIPELINE boundaries, recursive interval graphs, barriers, reconvergent arrivals, verified cut surfaces, paths entering by a measured MUX's select, a register update through another MUX, opaque HDL at a path's ends but not between them, held-only and unrelated-state MUX rejection, unconnected-wrapper rejection, unpriced routes and scoped region advice |
+| `timing_feedback_test` | `elab_introspect` | What a report tells the designer, from made-up tool reports of one small design: every tool's name for a register gives the declared one, late paths grouped by register, what changed since the last build, multiplexers around a new register, logic that could run earlier, what stopped the cut advice, LUTs that Vivado moved, and `--fmax` changing only the tool's goal |
+| `timing_feedback_build_test` | `synth_open_tools` | The same feedback from three real iCE40 `--comb` builds: an edit whose new register doesn't cut the worst path, then `--fmax` with `--timing_compare` on the same VHDL; and the errors of both options |
 
 `sweep_evidence_test.py` exercises concrete lock replay across model refresh,
 input-content cache identity, capacity warnings, endpoint-bank deduplication,

@@ -35,7 +35,9 @@ import AUTO_PIPELINE
 import SWEEP
 import DIAGRAM
 
-SYN.SET_TIMING_PATH_ANALYZER(SWEEP.ANALYZE_TIMING_EVIDENCE)
+SYN.SET_TIMING_PATH_ANALYZER(
+    SWEEP.ANALYZE_TIMING_EVIDENCE, SWEEP.REGISTER_BYPASSES, SWEEP.EARLY_LOGIC
+)
 
 # Imported up here (elsewhere it is imported lazily, inside the functions that
 # schedule) so --auto_fsm_ctl's choices can come from AUTO_FSM itself rather than
@@ -76,6 +78,21 @@ parser.add_argument(
     help="Print the worst path of each clock that misses its goal, all timing "
     "paths, or no added timing feedback (reports are saved in the output "
     "directory).",
+)
+parser.add_argument(
+    "--timing_compare",
+    type=str,
+    default=None,
+    metavar="DIR",
+    help="Say what changed on each clock's worst path since the build in DIR "
+    "(its output directory). Default: since the previous build in --out_dir.",
+)
+parser.add_argument(
+    "--fmax",
+    action="store_true",
+    help="With --comb: measure the highest clock of the design as written. "
+    f"Synthesizes with a {SYN.INF_MHZ} MHz goal for every clock, since tools stop "
+    "improving a design near its goal; the hardware stays the same.",
 )
 parser.add_argument(
     "--rebuild",
@@ -507,6 +524,15 @@ if args.full_hier_syn and args.no_hier_syn:
 if args.sweep and args.no_sweep:
     sys.exit("--sweep and --no_sweep are contradictory: --sweep asks the coarse sweep to measure every cut count one at a time, --no_sweep asks for zero sweep synthesis iterations -- pick one.")
 
+if args.fmax and (
+    not args.comb or args.no_synth or args.pins or args.sim or args.yosys_json
+):
+    sys.exit(
+        "--fmax measures the clock of a --comb build: use it with --comb, and without --no_synth, --pins, --sim or --yosys_json."
+    )
+if args.timing_compare is not None:
+    SYN.SET_TIMING_COMPARE_DIR(args.timing_compare)
+
 # A prefix that is not a legal VHDL identifier start fails here, not after the build
 if args.module_prefix is not None and VHDL.MODULE_PREFIX_ERROR(args.module_prefix):
     sys.exit(f"--module_prefix: {VHDL.MODULE_PREFIX_ERROR(args.module_prefix)}")
@@ -562,6 +588,7 @@ SYN.MODULE_PREFIX = args.module_prefix
 SYN.HIER_SYN_MODE = (
     "full" if args.full_hier_syn else ("prim" if args.no_hier_syn else "leaf")
 )
+SYN.MEASURE_FMAX = args.fmax
 SYN.USE_STORED_MEASUREMENTS = not args.no_stored_measurements
 SYN.USE_PRIMITIVE_DELAY_MODEL = not args.no_primitive_delay_model
 # Post-met pipeline stage reduction effort

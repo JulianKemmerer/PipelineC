@@ -209,6 +209,7 @@ def test_operational_settings_are_not_inputs():
             dict(syn_cache_prune=30.0),
             dict(timing_console="all"),
             dict(timing_console="off"),
+            dict(timing_compare="another_out"),
             dict(run=99, cocotb=True, ghdl=True),
             dict(wave="run.vcd", wave_signals=["*"]),
             dict(define=["B", "A=1", "A=1"]),

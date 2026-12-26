@@ -84,7 +84,7 @@ The 31 substantive nonlegacy modules contain **79,445 physical lines**, **56,426
 
 The highest LOGIC score belongs to C-only `MERGE_COMB_LOGIC`; the Pypeline priority is its shared graph mutation and trim/collapse machinery. Conversely, short code can be consequential: the CC_TOOLS parser defect below sits in a low-CCN function. Template-heavy RAW_VHDL also understates its maintenance burden in branch metrics.
 
-**Growth from manual timing feedback** (working tree based on `32eb1082`). The figures above predate it. Timing reports, path attribution and cut advice added about 4,300 net lines to the compiler, of which `SYN.py` took 1,828 and `SWEEP.py` 2,018. Overlap between these diagnostics and the AUTO features is expected; combining and reorganizing that code is future work ([SWEEP review](SWEEP_COMPLEXITY_REVIEW.md#duplication-and-simplification)).
+**Growth from manual timing feedback** (working tree based on `32eb1082`). The figures above predate it. Timing reports, path attribution and cut advice added about 4,300 net lines to the compiler, of which `SYN.py` took 1,828 and `SWEEP.py` 2,018. Comparing builds, grouping late paths, `--fmax`, early logic and nextpnr's register names added about 1,600 more (working tree based on `e9ab5311`), 1,100 of them in `SYN.py`. Overlap between these diagnostics and the AUTO features is expected; combining and reorganizing that code is future work ([SWEEP review](SWEEP_COMPLEXITY_REVIEW.md#duplication-and-simplification)).
 
 ## Reproduced findings
 

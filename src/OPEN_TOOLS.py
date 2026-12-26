@@ -3,6 +3,8 @@ Xilinx 7-series), the --yosys_json export, the yosys/GHDL helpers other backends
 simulators share, and the ECP5 DSP primitive text. See docs/SYN_DESIGN.md, "Choosing a tool" and "The backend contract".
 """
 
+import functools
+import json
 import os
 import re
 import shlex
@@ -640,6 +642,148 @@ class ParsedTimingReport:
             print("Bad synthesis log?:", syn_output)
             sys.exit(-1)
 
+        # Evidence for reports only, from _APPEND_REGISTER_TIMING
+        self.register_inputs = []
+        registers = {}
+        for line in syn_output.splitlines():
+            kind, *cols = line.split("\t")
+            if kind == "PYPELINEC_REGISTER_NAME" and len(cols) == 3:
+                registers[cols[0]] = cols[1:]
+            elif kind == "PYPELINEC_REGISTER_INPUT" and len(cols) == 7:
+                clock, delay, count, cell, cell_type, pin, name = cols
+                self.register_inputs.append(
+                    {
+                        "clock": clock_aliases.get(clock, clock),
+                        "delay_ns": float(delay),
+                        "count": int(count),
+                        "cell": cell,
+                        "cell_type": cell_type,
+                        "pin": pin,
+                        "name": name,
+                    }
+                )
+        for path_report in self.path_reports.values():
+            for end in ("start", "end"):
+                cell = getattr(path_report, end + "_cell_name")
+                if cell in registers:
+                    cell_type, name = registers[cell]
+                    # Not start_cell_type: AUTO_MULTI_CYCLE acts on that one.
+                    setattr(path_report, end + "_report_cell_type", cell_type or None)
+                    setattr(path_report, end + "_aliases", [name] if name else [])
+
+
+@functools.lru_cache(maxsize=None)
+def _NEXTPNR_REPORT_ARGS(nextpnr_exe, report_file):
+    """Options for a JSON report with the delay to every register input. Empty
+    where nextpnr can't write one: nextpnr-xilinx, and releases before 0.2."""
+    try:
+        listed = subprocess.run(
+            [nextpnr_exe, "--help"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=30,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if b"--detailed-timing-report" not in listed:
+        return ""
+    return f" --report {shlex.quote(report_file)} --detailed-timing-report"
+
+
+def _APPEND_REGISTER_TIMING(log_path, netlist_path, report_path, names):
+    """Add to a whole design's log what its text leaves out: the design's name
+    for the registers at the ends of each reported path, and the slowest arrival
+    at every register input. In the log, so that a reused one has them too.
+
+    A net has a name in every function it passes through, and nextpnr's log uses
+    whichever Yosys gave the cell. Evidence for reports only (PathReport's
+    start/end aliases and ParsedTimingReport.register_inputs).
+    """
+    with open(log_path) as f:
+        log_text = f.read()
+    with open(netlist_path) as f:
+        modules = json.load(f)["modules"]
+    top = next(
+        module
+        for module in modules.values()
+        if int(str(module.get("attributes", {}).get("top", "0")), 2)
+    )
+    net_names = {}  # net -> every name the design has for it
+    for name, row in top["netnames"].items():
+        if not row.get("hide_name"):
+            for bit in row["bits"]:
+                net_names.setdefault(bit, []).append(name)
+    stored_in = {}  # net -> the registers' output nets it is the data input of
+    for cell in top["cells"].values():
+        pins = cell["connections"]
+        if "D" in pins and "Q" in pins:
+            stored_in.setdefault(pins["D"][0], []).append(pins["Q"][0])
+
+    @functools.lru_cache(maxsize=None)
+    def details(cell):
+        """(primitive, design register) of a cell of the routed design."""
+        row = top["cells"].get(cell)
+        if row is None:
+            # nextpnr-ice40 packs a LUT and the register it feeds as LUT_LC, a
+            # register alone as REGISTER_DFFLC, a memory as NAME_RAM.
+            row = top["cells"].get(re.sub(r"_(DFFLC|LC|RAM)$", "", cell))
+        if row is None:
+            return "", ""
+        pins = row["connections"]
+        if "Q" in pins:
+            nets = [pins["Q"][0]]
+        else:
+            nets = stored_in.get(next(iter(pins.get("O") or ()), None), [])
+        found = names.register_name(
+            [name for net in nets for name in net_names.get(net, ())]
+        )
+        return row["type"], found or ""
+
+    lines = []
+    ends = set()
+    for path in ParsedTimingReport(log_text).path_reports.values():
+        ends.update((path.start_cell_name, path.end_cell_name))
+    for cell in sorted(filter(None, ends)):
+        lines.append("\t".join(["PYPELINEC_REGISTER_NAME", cell, *details(cell)]))
+    if os.path.exists(report_path):
+        with open(report_path) as f:
+            report = json.load(f)
+        os.remove(report_path)  # tens of MB for a large design
+        slowest = {}
+        for net in report.get("detailed_net_timings", ()):
+            for end in net["endpoints"]:
+                # Setup paths of one clock, as in the log's critical paths
+                if net["event"] != end["event"] or "posedge " not in end["event"]:
+                    continue
+                kind, name = details(end["cell"])
+                clock = end["event"].removeprefix("posedge ")
+                # One line for all bits of a register's data, enable or reset,
+                # and for each input of a cell the design has no name for.
+                control = end["port"] in ("CE", "CEN", "LSR", "SR") or not name
+                key = clock, name or end["cell"], end["port"] if control else ""
+                rows = slowest.setdefault(key, {})
+                # An iCE40 cell has a delay for every input of its LUT.
+                rows[end["cell"]] = max(
+                    rows.get(end["cell"], (0.0,)),
+                    (max(end["delay"]), end["cell"], kind, end["port"], name),
+                )
+        for (clock, *_key), rows in sorted(slowest.items()):
+            delay, *rest = max(rows.values())
+            lines.append(
+                "\t".join(
+                    [
+                        "PYPELINEC_REGISTER_INPUT",
+                        clock,
+                        f"{delay:.3f}",
+                        str(len(rows)),
+                        *rest,
+                    ]
+                )
+            )
+    with open(log_path, "a") as f:
+        f.write("\n" + "\n".join(lines) + "\n")
+
 
 def _OPEN_TOOLS_PARSE_ENDPOINT(text):
     name = text.strip().split()[0] if text.strip() else ""
@@ -1071,6 +1215,12 @@ export GHDL_PREFIX="""
                     exe_ext = "ecp5"
                     nowidelut = "-nowidelut"
                     dsp = ""
+                report_args = ""
+                if inst_name is None:
+                    report_args = _NEXTPNR_REPORT_ARGS(
+                        f"{NEXTPNR_BIN_PATH}/nextpnr-{exe_ext}",
+                        top_entity_name + "_report.json",
+                    )
                 yosys_script_arg = WRITE_YOSYS_SCRIPT(
                     [
                         f"ghdl --std=08 -frelaxed {vhdl_files_texts} -e {top_entity_name}",
@@ -1102,6 +1252,7 @@ export GHDL_PREFIX="""
                     + " --timing-allow-fail "
                     + f" --seed {nextpnr_seed} "
                     + optional_router2
+                    + report_args
                     + " &>> "
                     + log_file_name
                     + """
@@ -1136,6 +1287,18 @@ export GHDL_PREFIX="""
         syn_imp_bash_cmd = "bash " + sh_file
         print("Running:", log_path, flush=True)
         GET_SHELL_CMD_OUTPUT(syn_imp_bash_cmd, cwd=output_directory)
+        if inst_name is None and not YOSYS_JSON_ONLY:
+            try:
+                _APPEND_REGISTER_TIMING(
+                    log_path,
+                    f"{output_directory}/{top_entity_name}.json",
+                    f"{output_directory}/{top_entity_name}_report.json",
+                    SYN.TimingNames(
+                        parser_state, multimain_timing_params.TimingParamsLookupTable
+                    ),
+                )
+            except Exception as error:
+                print(f"WARNING: could not name registers in {log_path}: {error}")
         f = open(log_path, "r")
         log_text = f.read()
         f.close()

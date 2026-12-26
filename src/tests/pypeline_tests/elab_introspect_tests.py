@@ -28,6 +28,16 @@ def get_tests() -> list:
             requires=["ghdl"],
         )
     )
+    # What a timing report tells the designer: registers by source name, late paths
+    # by register, what changed since the last build, logic that could run earlier
+    # and what stopped the cut advice (made-up tool reports, no synthesis).
+    tests.append(
+        Test(
+            name="timing_feedback_test",
+            category="elab_introspect",
+            cmd=[INST_DIR / "timing_feedback_test.py"],
+        )
+    )
     # Match and if twins have the same instances; invalid patterns identify the case.
     tests.append(
         Test(

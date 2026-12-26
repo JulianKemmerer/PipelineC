@@ -132,7 +132,7 @@ def _TIMING_RUN_CONTEXT(inst_name, parser_state, timing_params, purpose):
         getattr(parser_state, "main_mhz", {}) if inst_name is None else ()
     ):
         try:
-            target_mhz = GET_TARGET_MHZ(main_inst, parser_state)
+            design_mhz = GET_TARGET_MHZ(main_inst, parser_state)
             # The port name uses the design clock, even with a different synthesis goal.
             clock_name = "clk_" + VHDL.CLK_EXT_STR(main_inst, parser_state)
         except (KeyError, TypeError, ValueError):
@@ -141,12 +141,14 @@ def _TIMING_RUN_CONTEXT(inst_name, parser_state, timing_params, purpose):
             {
                 "main": main_inst,
                 "constrained_name": clock_name,
-                "target_mhz": target_mhz,
+                "target_mhz": INF_MHZ if MEASURE_FMAX else design_mhz,
+                "design_mhz": design_mhz,
             }
         )
     return {
         "tool": getattr(SYN_TOOL, "__name__", None),
         "part": getattr(parser_state, "part", None),
+        "fmax_measurement": MEASURE_FMAX,
         "measured_instance": inst_name,
         "purpose": purpose,
         "timing_variant": variant,
@@ -172,6 +174,7 @@ def _TIMING_CLOCK_DOMAINS(targets):
                 "mains": set(),
                 "aliases": set(),
                 "rates": set(),
+                "design_rates": set(),
             },
         )
         if target.get("main"):
@@ -180,9 +183,12 @@ def _TIMING_CLOCK_DOMAINS(targets):
             domain["aliases"].add(target["tool_name"])
         if target.get("target_mhz") is not None:
             domain["rates"].add(target["target_mhz"])
+        if target.get("design_mhz") is not None:
+            domain["design_rates"].add(target["design_mhz"])
     for domain in domains.values():
-        rates = domain.pop("rates")
-        domain["target_mhz"] = next(iter(rates)) if len(rates) == 1 else None
+        for key, name in (("rates", "target_mhz"), ("design_rates", "design_mhz")):
+            rates = domain.pop(key)
+            domain[name] = next(iter(rates)) if len(rates) == 1 else None
     return domains
 
 
@@ -316,11 +322,74 @@ def _TIMING_ENDPOINT_TEXT(endpoint):
     return f"{name} ({details})" if details else name
 
 
+# Why a trace doesn't enter a call (SWEEP.TIMING_DEPENDENCY_GRAPH's barriers)
+_TRACE_STOP_REASONS = {
+    "state_registers": "has registers of its own",
+    "feedback": "has feedback",
+    "memory": "is a memory",
+    "fixed_latency": "has a fixed latency",
+    "automatic_latency_boundary": "is pipelined by the compiler",
+    "pipeline_registers": "is pipelined by the compiler",
+    "automatic_fsm_boundary": "is an AUTO_FSM",
+    "clock_crossing": "is a clock crossing",
+    "opaque_hdl_boundary": "is raw HDL",
+    "state_register": "is a register",
+}
+
+
+def _NO_CUT_ADVICE_TEXT(advice):
+    """What stopped the analysis of a path, for a status without any advice."""
+    status = advice.get("status")
+    root = advice.get("path_root_instance") or advice.get("root_instance")
+    if status == "graph_interval_unresolved" and "stopped_by" in advice:
+        stops = advice["stopped_by"]
+        if not stops:
+            return (
+                f"no cut advice: this path is between registers of "
+                f"{_INSTANCE_CALLS(root)[-1]} itself, and the compiler only follows "
+                "paths between calls"
+            )
+        labels = _INSTANCE_LABELS({row["call"] for row in stops})
+        calls = []
+        for row in stops:
+            reasons = row["reasons"]
+            for whole in ("memory", "opaque_hdl_boundary"):
+                if whole in reasons:  # says enough: it has registers too
+                    reasons = [whole]
+            texts = {
+                _TRACE_STOP_REASONS.get(reason, reason): None for reason in reasons
+            }
+            calls.append(f"{labels[row['call']]} ({' and '.join(texts)})")
+        return (
+            "no cut advice: this path is partly inside calls the compiler doesn't look "
+            f"into: {', '.join(calls)}"
+        )
+    if status == "no_legal_slice_landscape":
+        return (
+            f"no cut advice: the compiler can't add registers to {_INSTANCE_CALLS(root)[-1]} "
+            "by itself, and this path crosses no AUTO_PIPELINE call that it could pipeline"
+        )
+    if status == "multiple_auto_pipeline_regions":
+        regions = advice.get("candidate_region_instances") or ()
+        labels = _INSTANCE_LABELS(regions)
+        return (
+            "no cut advice: this path crosses more than one AUTO_PIPELINE call: "
+            + ", ".join(labels[region] for region in regions)
+        )
+    if status == "planner_unavailable":
+        return (
+            f"no cut advice: the pipeline planner has no plan for {_INSTANCE_CALLS(root)[-1]} "
+            f"({advice.get('reason')})"
+        )
+    return None
+
+
 def _TIMING_ADVICE_TEXT(advice):
     if not advice:
         return []
     lines = [
-        f"cut advice: {advice.get('status', 'unavailable')} at {advice.get('root_instance') or 'unresolved root'}"
+        _NO_CUT_ADVICE_TEXT(advice)
+        or f"cut advice: {advice.get('status', 'unavailable')} at {advice.get('root_instance') or 'unresolved root'}"
     ]
     placements = advice.get("placements") or advice.get("minimum_graph_cutset") or ()
     if placements:
@@ -400,6 +469,76 @@ def _TIMING_WRAPPER_TEXT(wrapper):
     )
 
 
+def _LATE_PATH_GROUPS(evidence, clock_name):
+    """A clock's late path groups, slowest first, and the group after each: the
+    limit left once it and those before it are cut (None when it isn't known)."""
+    rows = [
+        row for row in evidence.get("path_groups", ()) if row["clock"] == clock_name
+    ]
+    # Slowest arrivals per register input say more than the one critical path.
+    if any(row["launch"] is None for row in rows):
+        rows = [row for row in rows if row["launch"] is None]
+    following = rows[1:] + [None]
+    return [
+        (row, after) for row, after in zip(rows, following) if row["result"] == "miss"
+    ]
+
+
+def _TIMING_GROUP_TEXT(evidence, clock_name, limit=None, reference=None):
+    """The late paths of one clock by register, slowest first, and what cutting
+    them can gain. Nothing when that is just the critical path."""
+    rows = _LATE_PATH_GROUPS(evidence, clock_name)
+    n_paths = sum(row["path_count"] for row, _after in rows)
+    if n_paths < 2:
+        return []
+    inputs = rows[0][0]["launch"] is None
+    labels = _INSTANCE_LABELS(
+        {
+            end["instance"]
+            for row, _after in rows
+            for end in (row["launch"], row["capture"])
+            if end and end["instance"]
+        }
+    )
+    failing = (evidence.get("coverage") or {}).get("failing") or {}
+    shown = rows[:limit]
+    texts = [
+        (f"into {_REGISTER_TEXT(row['capture'], labels)}")
+        if inputs
+        else f"{_REGISTER_TEXT(row['launch'], labels)} -> "
+        f"{_REGISTER_TEXT(row['capture'], labels)}"
+        for row, _after in shown
+    ]
+    width = min(max(map(len, texts)), 64)
+    more = f"; all in {reference}" if reference else ""
+    lines = [
+        f"late paths of {clock_name} by register, slowest first "
+        f"({len(rows)} group{'s' if len(rows) != 1 else ''}, {n_paths} "
+        f"{'register inputs' if inputs else 'paths'}{more}):"
+    ]
+    for number, ((row, after), text) in enumerate(zip(shown, texts), 1):
+        without = "without it" if number == 1 else f"without these {number}"
+        if after and after["result"] == "miss":
+            gain = f"{without}: at most {1000.0 / after['delay_ns']:.1f} MHz"
+        elif after or failing.get("complete"):
+            gain = f"{without}: meets the goal"
+        else:
+            gain = ""
+        lines.append(
+            f"  {row['delay_ns']:7.3f} ns  x{row['path_count']:<4} {text:<{width}}  {gain}".rstrip()
+        )
+    if len(rows) > len(shown):
+        lines.append(
+            f"  {len(rows) - len(shown)} more at "
+            f"{rows[len(shown)][0]['delay_ns']:.3f} ns or less"
+        )
+    if failing.get("truncated"):
+        lines.append(
+            f"  The tool stopped at {failing['limit']} paths, so faster late paths are missing."
+        )
+    return lines
+
+
 def _TIMING_REPORT_TEXT(evidence, json_reference, text_reference):
     lines = [
         "PypelineC timing evidence",
@@ -424,7 +563,32 @@ def _TIMING_REPORT_TEXT(evidence, json_reference, text_reference):
             lines.append(f"[missing] {name}, {_TIMING_TARGET_TEXT(clock)}")
     if not evidence["paths"]:
         lines.append("No timing paths were returned.")
-    for path in evidence["paths"]:
+    summary = _TIMING_COMPARISON_TEXT(evidence.get("comparison"))
+    for name in clocks:
+        summary += _TIMING_GROUP_TEXT(evidence, name)
+    if summary:
+        lines += [*summary, ""]
+    # A late bus has a path per bit: the slowest of each group stands for it.
+    groups = {row["id"]: row for row in evidence.get("path_groups", ())}
+    paths = [
+        path
+        for path in sorted(evidence["paths"], key=_TIMING_PATH_RANK)
+        if "group" not in path or groups[path["group"]]["worst_path"] == path["id"]
+    ]
+    if len(paths) < len(evidence["paths"]):
+        lines.append(
+            f"The slowest path of each group, {len(paths)} of {len(evidence['paths'])}. "
+            "The JSON has every path."
+        )
+    labels = _INSTANCE_LABELS(
+        {
+            end["instance"]
+            for row in groups.values()
+            for end in (row["launch"], row["capture"])
+            if end and end["instance"]
+        }
+    )
+    for path in paths:
         clock = clocks.get(path["clock"], {})
         status = _TIMING_REPORT_STATUS(path, clock)
         timing = path["timing"]
@@ -439,6 +603,12 @@ def _TIMING_REPORT_TEXT(evidence, json_reference, text_reference):
                 f"  components: {_TIMING_COMPONENTS_TEXT(path['components'])}",
             ]
         )
+        if "group" in path:
+            for side in ("launch", "capture"):
+                lines.append(
+                    f"  register {side}: "
+                    + _REGISTER_SOURCE_TEXT(groups[path["group"]][side], labels)
+                )
         attribution = path.get("attribution") or {}
         for endpoint_name in ("launch", "capture"):
             endpoint = attribution.get("endpoints", {}).get(endpoint_name, {})
@@ -493,6 +663,12 @@ def _TIMING_REPORT_TEXT(evidence, json_reference, text_reference):
                     {"matches": [{"source": function.get("source", {})}]}
                 ):
                     lines.append(f"      source: {location}")
+                for hint in function.get("named_after", ()):
+                    lines.append(
+                        f"      {hint['steps']} LUT(s) here, {hint['delay_ns']:.3f} ns, "
+                        f"are named after the register {hint['register']} "
+                        f"({hint['file']}): probably logic in front of it that Vivado moved"
+                    )
             if contributions.get("other_delay_ns") is not None:
                 lines.append(
                     f"    Other delay {contributions['other_delay_ns']:.6g} ns"
@@ -510,6 +686,7 @@ def _TIMING_REPORT_TEXT(evidence, json_reference, text_reference):
             for number, step in enumerate(path["steps"]):
                 lines.append(f"  step {number + 1}: {json.dumps(step, sort_keys=True)}")
         lines.extend("  " + line for line in _TIMING_ADVICE_TEXT(path.get("advice")))
+        lines.extend("  " + line for line in _EARLY_LOGIC_TEXT(path.get("early_logic")))
     return "\n".join(lines) + "\n"
 
 
@@ -520,16 +697,22 @@ def _WRITE_TEXT_ATOMIC(path, text):
     os.replace(temporary, path)
 
 
+def _TIMING_PATH_RANK(path):
+    """Slowest first, preferring the row with ordered steps among equals."""
+    slack = path["timing"].get("slack_ns")
+    if slack is None:
+        slack = -float(path["timing"].get("delay_ns") or 0.0)
+    return slack, path["steps"] is None
+
+
 def _WORST_TIMING_PATH(paths):
-    """The slowest path, preferring the row with ordered steps among equals."""
+    return min(paths, key=_TIMING_PATH_RANK, default=None)
 
-    def rank(path):
-        slack = path["timing"].get("slack_ns")
-        if slack is None:
-            slack = -float(path["timing"].get("delay_ns") or 0.0)
-        return slack, path["steps"] is None
 
-    return min(paths, key=rank, default=None)
+def _REGISTER_SOURCE_TEXT(register, labels):
+    text = _REGISTER_TEXT(register, labels)
+    source = (register or {}).get("source")
+    return f"{text} ({source['path']}:{source['line']})" if source else text
 
 
 def _PRINT_TIMING_EVIDENCE(evidence, artifacts):
@@ -569,38 +752,99 @@ def _PRINT_TIMING_EVIDENCE(evidence, artifacts):
         measured_text = (
             _TIMING_MEASUREMENT_TEXT(measured["timing"]) if measured else "no path"
         )
+        if evidence["run"].get("fmax_measurement") and measured:
+            asked = clock.get("design_mhz")
+            print(
+                f"[timing] clock {clock.get('design_clock_name') or clock_name}: "
+                f"highest clock {measured['timing']['frequency_mhz']:.3f} MHz "
+                f"({measured['timing']['delay_ns']:.3f} ns), measured with a "
+                f"{clock['target_mhz']:g} MHz goal"
+                + (f"; the design asks for {asked:g} MHz" if asked else ""),
+                flush=True,
+            )
+            continue
         print(
             f"[timing] clock {clock.get('design_clock_name') or clock_name}: {status}; {_TIMING_TARGET_TEXT(clock)}; {measured_text}",
             flush=True,
         )
+    if (
+        evidence["run"]["tool"] == "VIVADO"
+        and evidence["run"]["purpose"] == "comb_characterization"
+        and not evidence["run"].get("fmax_measurement")
+        and any(
+            (clock.get("target_mhz") or INF_MHZ) < INF_MHZ for clock in clocks.values()
+        )
+    ):
+        # Seen for real: a RISC-V core missed a goal equal to the frequency that
+        # it reaches with a 1 GHz goal.
+        print(
+            "[timing] Vivado stops improving near its goal, so these aren't the "
+            "highest clocks. --fmax measures those.",
+            flush=True,
+        )
+    for line in _TIMING_COMPARISON_TEXT(evidence.get("comparison")):
+        print(f"[timing] {line}", flush=True)
     # One late endpoint can stand for hundreds of bits of the same bus, so the
     # default prints each clock's critical path and leaves the rest to the files.
+    groups = {row["id"]: row for row in evidence.get("path_groups", ())}
     if TIMING_CONSOLE == "all":
         shown = evidence["paths"]
     else:
         shown = [_WORST_TIMING_PATH(paths) for paths in misses_by_clock.values()]
     for path in shown:
         clock = clocks.get(path["clock"], {})
-        print(
-            f"[timing] {path['clock']} {path['scope']}: "
-            f"{_TIMING_REPORT_STATUS(path, clock)}; "
-            f"{_TIMING_ENDPOINT_TEXT(path['endpoints']['launch'])} -> "
-            f"{_TIMING_ENDPOINT_TEXT(path['endpoints']['capture'])}; "
-            f"{_TIMING_MEASUREMENT_TEXT(path['timing'])}",
-            flush=True,
-        )
-        endpoints = (path.get("attribution") or {}).get("endpoints", {})
-        for role, endpoint in endpoints.items():
-            for location in _TIMING_SOURCE_TEXT(endpoint):
+        group = groups.get(path.get("group"))
+        ends = {
+            side: _TIMING_ENDPOINT_TEXT(path["endpoints"][side])
+            for side in ("launch", "capture")
+        }
+        sources = {
+            side: _TIMING_SOURCE_TEXT(endpoint)
+            for side, endpoint in (path.get("attribution") or {})
+            .get("endpoints", {})
+            .items()
+        }
+        if group is not None:
+            labels = _INSTANCE_LABELS(
+                {group[side]["instance"] for side in ends if group[side]["instance"]}
+            )
+            for side in ends:
+                # The files keep the tool's names, with the bit and the pin.
+                if TIMING_CONSOLE != "all":
+                    ends[side] = _REGISTER_TEXT(group[side], labels)
+                source = group[side]["source"]
+                if source:
+                    sources[side] = [f"{source['path']}:{source['line']}"]
+        route = f"{ends['launch']} -> {ends['capture']}"
+        if evidence["run"].get("fmax_measurement") and TIMING_CONSOLE != "all":
+            # Every path misses this goal, and the clock's line has the delay.
+            print(f"[timing] {path['clock']} slowest path: {route}", flush=True)
+        else:
+            print(
+                f"[timing] {' '.join(filter(None, (path['clock'], path['scope'])))}: "
+                f"{_TIMING_REPORT_STATUS(path, clock)}; {route}; "
+                f"{_TIMING_MEASUREMENT_TEXT(path['timing'])}",
+                flush=True,
+            )
+        for role in ("launch", "capture"):
+            for location in sources.get(role, ()):
                 print(f"[timing] {role}: {location}", flush=True)
-        for line in _TIMING_ADVICE_TEXT(path.get("advice")):
+        for line in _TIMING_ADVICE_TEXT(path.get("advice")) + _EARLY_LOGIC_TEXT(
+            path.get("early_logic")
+        ):
             print(f"[timing] {line}", flush=True)
+        if TIMING_CONSOLE == "all":
+            continue
         others = len(misses_by_clock.get(path["clock"], ())) - 1
-        if TIMING_CONSOLE != "all" and others > 0:
+        if group is None and others > 0:
             print(
                 f"[timing] {others} more late path(s) of {path['clock']} in {artifacts['text']}",
                 flush=True,
             )
+        for line in _TIMING_GROUP_TEXT(
+            evidence, path["clock"], _CONSOLE_PATH_GROUPS, artifacts["text"]
+        ):
+            print(f"[timing] {line}", flush=True)
 
 
 def _TIMING_JSON_INTERVAL(interval):
@@ -731,6 +975,278 @@ def TIMING_JSON_RECORD(evidence):
     }
 
 
+def _TIMING_SUMMARY(evidence, run_context):
+    """What a later build needs of this report to say what changed.
+
+    Names leave out source positions, which any edit above them moves.
+    """
+    parser_state = run_context.get("_parser_state")
+    if (
+        evidence["run"]["purpose"] not in _COMPARED_PURPOSES
+        or parser_state is None
+        or not evidence["path_groups"]
+    ):
+        return None
+
+    def key(register):
+        if register is None:
+            return None
+        instance = register["instance"]
+        return [
+            ".".join(_INSTANCE_CALLS(instance)) if instance else None,
+            register["register"],
+            register["field"],
+            register["role"],
+        ]
+
+    groups = {row["id"]: row for row in evidence["path_groups"]}
+    failing = (evidence.get("coverage") or {}).get("failing") or {}
+    clocks = {}
+    for clock in evidence["clocks"]:
+        name = clock["constrained_name"] or "unreported"
+        worst = _WORST_TIMING_PATH(
+            [path for path in evidence["paths"] if path["clock"] == name]
+        )
+        if worst is None or "group" not in worst:
+            continue
+        ends = groups[worst["group"]]
+        labels = _INSTANCE_LABELS(
+            {
+                ends[side]["instance"]
+                for side in ("launch", "capture")
+                if ends[side]["instance"]
+            }
+        )
+        clocks[clock["design_clock_name"] or name] = {
+            # A clock's own name has its goal in it.
+            "mains": sorted(
+                target["main"]
+                for target in run_context.get("clock_targets") or ()
+                if target["constrained_name"] == name
+            ),
+            "target_mhz": clock["target_mhz"],
+            "delay_ns": worst["timing"]["delay_ns"],
+            "ends": [key(ends["launch"]), key(ends["capture"])],
+            "text": [
+                _REGISTER_TEXT(ends[side], labels) for side in ("launch", "capture")
+            ],
+            "groups": [
+                [key(row["launch"]), key(row["capture"]), row["delay_ns"]]
+                for row in evidence["path_groups"]
+                if row["clock"] == name
+            ],
+            "lists_every_late_path": bool(failing.get("complete")),
+        }
+    descriptions = getattr(parser_state, "pypeline_name_descriptions", {})
+    registers, latencies = set(), {}
+    fixed_latency = getattr(parser_state, "func_fixed_latency", {})
+    lookup = run_context.get("_timing_lookup")
+    for instance, logic in parser_state.LogicInstLookupTable.items():
+        symbol = min(
+            (
+                str(info.symbol)
+                for info in descriptions.get(logic.func_name, ())
+                if getattr(info, "kind", None) == "function"
+            ),
+            default=logic.func_name,
+        )
+        for register in getattr(logic, "state_regs", None) or ():
+            source = getattr(getattr(logic, "ast_meta", None), "src_file", None)
+            registers.add((os.path.basename(source or ""), symbol, register))
+        if logic.func_name in fixed_latency:
+            latencies[symbol] = fixed_latency[logic.func_name]
+        for local in getattr(logic, "sub_inst_to_auto_pipeline_latency", ()):
+            child = instance + LOGIC.SUBMODULE_MARKER + local
+            params = lookup.get(child) if lookup is not None else None
+            if params is not None:
+                latencies[".".join(_INSTANCE_CALLS(child))] = params.GET_TOTAL_LATENCY(
+                    parser_state, lookup
+                )
+    return {
+        "version": _TIMING_SUMMARY_VERSION,
+        "identity": evidence["run"]["identity"],
+        "tool": evidence["run"]["tool"],
+        "part": evidence["run"]["part"],
+        "clocks": clocks,
+        "registers": sorted(map(list, registers)),
+        "latencies": latencies,
+    }
+
+
+def _EARLIER_TIMING_SUMMARY(purpose):
+    """The summary to compare this build's report with, or None."""
+    directory = TIMING_COMPARE_DIR or SYN_OUTPUT_DIRECTORY
+    path = os.path.join(directory, TIMING_SUMMARY_FILE)
+    # Read once: this build's own report replaces the file's record.
+    if path not in _EARLIER_TIMING_SUMMARIES:
+        records = _read_json_or_none(path)
+        _EARLIER_TIMING_SUMMARIES[path] = records if isinstance(records, dict) else {}
+    record = _EARLIER_TIMING_SUMMARIES[path].get(purpose)
+    if not isinstance(record, dict) or record.get("version") != _TIMING_SUMMARY_VERSION:
+        return None
+    return record
+
+
+def _WRITE_TIMING_SUMMARY(purpose, summary):
+    path = os.path.join(SYN_OUTPUT_DIRECTORY, TIMING_SUMMARY_FILE)
+    records = _read_json_or_none(path)
+    records = records if isinstance(records, dict) else {}
+    _write_json_atomic(path, {**records, purpose: summary})
+
+
+def SET_TIMING_COMPARE_DIR(directory):
+    """--timing_compare DIR: an error when DIR has no summary to compare with."""
+    global TIMING_COMPARE_DIR
+    if not os.path.isfile(os.path.join(directory, TIMING_SUMMARY_FILE)):
+        sys.exit(
+            f"--timing_compare {directory}: no {TIMING_SUMMARY_FILE} there. It must be "
+            "the output directory of a finished --comb or --pins build."
+        )
+    TIMING_COMPARE_DIR = os.path.abspath(directory)
+
+
+def _COMPARE_TIMING(before, now, run_context):
+    """What changed on each clock's worst path since an earlier build. None when
+    nothing did or there is no such build, unless --timing_compare asked."""
+    clocks = {}
+    for name, new in now["clocks"].items() if before is not None else ():
+        for old in before["clocks"].values():
+            if set(old["mains"]) & set(new["mains"]):
+                clocks.setdefault(name, old)
+    if not clocks:  # the first build, or another design's before it
+        return (
+            {"with": TIMING_COMPARE_DIR, "clocks": []} if TIMING_COMPARE_DIR else None
+        )
+    if before["identity"] == now["identity"] and TIMING_COMPARE_DIR is None:
+        return None
+    result = {
+        "with": TIMING_COMPARE_DIR,
+        "same_inputs": before["identity"] == now["identity"],
+        "other_target": [before["tool"], before["part"]] != [now["tool"], now["part"]],
+        "clocks": [],
+        "registers_added": [
+            r for r in now["registers"] if r not in before["registers"]
+        ],
+        "registers_removed": [
+            r for r in before["registers"] if r not in now["registers"]
+        ],
+        "latencies_changed": {
+            name: [before["latencies"].get(name, 0), now["latencies"].get(name, 0)]
+            for name in sorted({*before["latencies"], *now["latencies"]})
+            if before["latencies"].get(name, 0) != now["latencies"].get(name, 0)
+        },
+        "bypasses": [],
+    }
+    for name, old in clocks.items():
+        new = now["clocks"][name]
+        launch, capture = old["ends"]
+        old_path_now = max(
+            (
+                delay
+                for start, end, delay in new["groups"]
+                if start == launch and end == capture
+            ),
+            default=None,
+        )
+        result["clocks"].append(
+            {
+                "clock": name,
+                "same_path": old["ends"] == new["ends"],
+                "before": {k: old[k] for k in ("text", "delay_ns", "target_mhz")},
+                "now": {k: new[k] for k in ("text", "delay_ns", "target_mhz")},
+                "old_path_now_ns": old_path_now,
+                "old_path_is_gone": old_path_now is None
+                and new["lists_every_late_path"],
+            }
+        )
+    if (
+        REGISTER_BYPASS_FINDER is not None
+        and result["registers_added"]
+        and any(row["same_path"] for row in result["clocks"])
+    ):
+        added = {tuple(row) for row in result["registers_added"]}
+        result["bypasses"] = REGISTER_BYPASS_FINDER(
+            {register for _file, _symbol, register in added}, run_context
+        )
+    return result
+
+
+def _TIMING_COMPARISON_TEXT(comparison):
+    if not comparison:
+        return []
+    if not comparison["clocks"]:
+        return [
+            f"nothing to compare: {comparison['with']} has no timing of these MAINs "
+            "from the same kind of build (with or without --comb)"
+        ]
+    lines = [
+        "compared with "
+        + (comparison["with"] or "the previous build in this output directory")
+        + ":"
+    ]
+    if comparison["same_inputs"]:
+        return [*lines, "  The same synthesis inputs: nothing changed."]
+    if comparison["other_target"]:
+        return [*lines, "  Another tool or part: the delays don't compare."]
+    for row in comparison["clocks"]:
+        before, now = row["before"], row["now"]
+        clock = f"{row['clock']}: " if len(comparison["clocks"]) > 1 else ""
+        change = (
+            f"({now['delay_ns']:.3f} ns, was {before['delay_ns']:.3f}; "
+            f"{1000.0 / now['delay_ns']:.1f} MHz, was {1000.0 / before['delay_ns']:.1f})"
+        )
+        if row["same_path"]:
+            lines.append(
+                f"  {clock}The worst path still goes from {now['text'][0]} to "
+                f"{now['text'][1]} {change}."
+            )
+        else:
+            lines += [
+                f"  {clock}The worst path moved {change}:",
+                f"    was {' -> '.join(before['text'])}",
+                f"    now {' -> '.join(now['text'])}",
+            ]
+            if row["old_path_now_ns"] is not None:
+                lines.append(
+                    f"    The old one now takes {row['old_path_now_ns']:.3f} ns."
+                )
+            elif row["old_path_is_gone"]:
+                lines.append("    The old one is no longer late.")
+        if before["target_mhz"] != now["target_mhz"]:
+            lines.append(
+                f"    The goal changed from {before['target_mhz']:g} to "
+                f"{now['target_mhz']:g} MHz, which can move the delays by itself."
+            )
+    for word in ("added", "removed"):
+        rows = comparison[f"registers_{word}"]
+        if rows:
+            shown = ", ".join(f"{name} ({symbol})" for _file, symbol, name in rows[:6])
+            more = f" and {len(rows) - 6} more" if len(rows) > 6 else ""
+            lines.append(f"  Registers {word}: {shown}{more}.")
+    for name, (old, new) in comparison["latencies_changed"].items():
+        lines.append(f"  Pipeline latency of {name}: {new} clocks, was {old}.")
+    if not any(
+        comparison[key]
+        for key in ("registers_added", "registers_removed", "latencies_changed")
+    ):
+        lines.append("  No register was added or removed.")
+    elif comparison["registers_added"] and any(
+        row["same_path"]
+        and row["now"]["delay_ns"] > _UNCHANGED_DELAY * row["before"]["delay_ns"]
+        for row in comparison["clocks"]
+    ):
+        lines.append("  The added registers don't cut it.")
+        for bypass in comparison["bypasses"]:
+            at = bypass["source"]
+            lines.append(
+                f"  {at['path']}:{at['line']} picks between {bypass['register']} and "
+                "the value going into it, so paths get past that register."
+            )
+        if not comparison["bypasses"]:
+            lines.append("  Look for logic that uses a value before its new register.")
+    return lines
+
+
 def PUBLISH_TIMING_REPORT(report, run_context=None):
     """Write one normalized JSON and text report for a returned timing result."""
     if report is None or not hasattr(report, "path_reports"):
@@ -750,6 +1266,15 @@ def PUBLISH_TIMING_REPORT(report, run_context=None):
             except ValueError:
                 context["artifact"] = raw_log
         evidence = SERIALIZE_TIMING_EVIDENCE(report, context)
+        try:
+            summary = _TIMING_SUMMARY(evidence, context)
+            if summary is not None:
+                evidence["comparison"] = _COMPARE_TIMING(
+                    _EARLIER_TIMING_SUMMARY(context["purpose"]), summary, context
+                )
+                _WRITE_TIMING_SUMMARY(context["purpose"], summary)
+        except Exception as error:
+            print(f"WARNING: could not compare timing builds: {error}", flush=True)
         digest = evidence["run"].get("identity") or JSON_DIGEST(
             {
                 "tool": context.get("tool"),
@@ -849,7 +1374,9 @@ def RUN_MULTIMAIN_SYN(
     parser_state, multimain_timing_params, run_purpose="whole_design"
 ):
     """Run whole-design synthesis, publish its report and print run duration."""
+    global WHOLE_DESIGN_RUN_PURPOSE
     started = timer()
+    WHOLE_DESIGN_RUN_PURPOSE = run_purpose
     report = SYN_TOOL.SYN_AND_REPORT_TIMING_MULTIMAIN(
         parser_state, multimain_timing_params
     )
@@ -896,13 +1423,33 @@ def ELAPSED_SUMMARY_STR():
 OUTPUT_DIR_NAME = "pipelinec_output"
 SYN_OUTPUT_DIRECTORY = None  # Auto created with pid and filename or from user
 TIMING_CONSOLE = "misses"  # How much structured timing evidence the build prints
+_CONSOLE_PATH_GROUPS = 4  # Late path groups the console prints per clock
+_EARLY_LOGIC_ROWS = 4  # Calls named as logic that could run earlier
 TIMING_PATH_ANALYZER = None  # Optional driver callback for planner-based path advice
+REGISTER_BYPASS_FINDER = None  # Driver callback: ways around registers just added
+EARLY_LOGIC_FINDER = None  # Driver callback: logic needing only a path's first register
 
 
-def SET_TIMING_PATH_ANALYZER(analyzer):
+def SET_TIMING_PATH_ANALYZER(
+    analyzer, register_bypass_finder=None, early_logic_finder=None
+):
     """Configure optional timing advice without making SYN import SWEEP."""
-    global TIMING_PATH_ANALYZER
+    global TIMING_PATH_ANALYZER, REGISTER_BYPASS_FINDER, EARLY_LOGIC_FINDER
     TIMING_PATH_ANALYZER = analyzer
+    REGISTER_BYPASS_FINDER = register_bypass_finder
+    EARLY_LOGIC_FINDER = early_logic_finder
+
+
+# What the next build of the design compares its whole-design timing with, one
+# record per purpose, in the output directory. Rewritten by every build.
+TIMING_SUMMARY_FILE = "timing_summary.json"
+_TIMING_SUMMARY_VERSION = 1
+# Reports of the whole design that a build makes once. A sweep's iterations
+# have their own rules for progress.
+_COMPARED_PURPOSES = ("comb_characterization", "final_implementation")
+TIMING_COMPARE_DIR = None  # --timing_compare: compare with this build instead
+_EARLIER_TIMING_SUMMARIES = {}  # summary file -> its records before this build
+_UNCHANGED_DELAY = 0.95  # A path at more than this share of its old delay wasn't cut
 
 
 # Keeps each report's console lines together
@@ -936,6 +1483,8 @@ PIN_CONSTRAINTS_FILE = None  # Pin constraints file to use
 
 DELAY_UNIT_MULT = 10.0  # Timing is reported in nanoseconds. Multiplier to convert that time into integer units (nanosecs, tenths, hundreds of nanosecs)
 INF_MHZ = 1000  # Impossible timing goal
+WHOLE_DESIGN_RUN_PURPOSE = None  # RUN_MULTIMAIN_SYN's run_purpose, for tool scripts
+MEASURE_FMAX = False  # --fmax: every clock's goal is INF_MHZ in whole-design synthesis
 # Pre-pipelining path delay collection mode:
 #  "leaf" = measure primitives and combinational pipeline frontiers; estimate
 #           surrounding hierarchy from its primitive dependencies.
@@ -1460,7 +2009,8 @@ def GET_CLK_TO_MHZ_AND_CONSTRAINTS_PATH(
             clock_mhz = GET_TARGET_MHZ(main_func, parser_state, allow_no_syn_tool)
             clk_ext_str = VHDL.CLK_EXT_STR(main_func, parser_state)
             clk_name = "clk_" + clk_ext_str
-            clock_name_to_mhz[clk_name] = clock_mhz
+            # Only the tool's goal: GET_TARGET_MHZ also decides hardware.
+            clock_name_to_mhz[clk_name] = INF_MHZ if MEASURE_FMAX else clock_mhz
 
     return clock_name_to_mhz, out_filepath
 
@@ -2034,15 +2584,39 @@ def _TIMING_PIN_ROLE(tool, primitive, cell, pin):
                 "ADDRBWRADDR": "RAM address (port B)",
                 "WEA": "RAM write enable (port A)",
                 "WEBWE": "RAM write enable (port B)",
+                "DIADI": "RAM write data (port A)",
+                "DIPADIP": "RAM write data (port A)",
+                "DIBDI": "RAM write data (port B)",
+                "DIPBDIP": "RAM write data (port B)",
             }.get(pin.split("[", 1)[0])
-    if tool == "OPEN_TOOLS" and (
-        primitive == "ICESTORM_LC" or (cell or "").endswith("_LC")
-    ):
-        return {
-            "CEN": "register enable",
-            "SR": "register set/reset",
-            "CLK": "register clock",
-        }.get(pin)
+        if re.match(r"RAM(D|S|\d+[XM])", primitive or ""):  # a RAM made of LUTs
+            if re.fullmatch(r"W?ADR\d+|A\d*|DPRA\d+", pin):
+                return "RAM address"
+            return {"WE": "RAM write enable", "I": "RAM write data"}.get(pin)
+    if tool == "OPEN_TOOLS":
+        if primitive == "TRELLIS_FF" or "TRELLIS_FF" in (cell or ""):
+            return {
+                "CE": "register enable",
+                "LSR": "register set/reset",
+                "CLK": "register clock",
+            }.get(pin)
+        if primitive in ("SB_RAM40_4K", "DP16KD"):
+            # iCE40 has one port each to read and write, ECP5 has ports A and B.
+            for pattern, role in (
+                (r"(R|W)ADDR.*|AD[AB]\d+", "RAM address"),
+                (r"WE|WCLKE|WE[AB]", "RAM write enable"),
+                (r"RE|RCLKE|O?CE[AB]", "RAM enable"),
+                (r"WDATA.*|DI[AB]\d+", "RAM write data"),
+            ):
+                if re.fullmatch(pattern, pin):
+                    return role
+            return None
+        if primitive == "ICESTORM_LC" or re.search(r"_(DFF)?LC$", cell or ""):
+            return {
+                "CEN": "register enable",
+                "SR": "register set/reset",
+                "CLK": "register clock",
+            }.get(pin)
     return None
 
 
@@ -2052,7 +2626,9 @@ def _TIMING_PATH_ENDPOINT(path, prefix, tool):
     if cell is None:
         cell = getattr(path, prefix + "_reg_name", None)
     pin = getattr(path, prefix + "_pin_name", None)
-    cell_type = getattr(path, prefix + "_cell_type", None)
+    cell_type = getattr(path, prefix + "_cell_type", None) or getattr(
+        path, prefix + "_report_cell_type", None
+    )
     net = getattr(path, prefix + "_net_name", None)
     if (
         net is None
@@ -2078,6 +2654,394 @@ def _TIMING_PATH_ENDPOINT(path, prefix, tool):
         "primitive_type": cell_type,
         "aliases": _TIMING_EVIDENCE_VALUE(getattr(path, prefix + "_aliases", ()) or ()),
     }
+
+
+# Primitives that hold a memory, in the names Vivado and Yosys use.
+_RAM_PRIMITIVE = re.compile(r"RAM|URAM|SB_RAM|SB_SPRAM|DP16KD|PDPW16KD|TRELLIS_DPR")
+# What follows a register's name in the name of one of its cells or nets: a copy
+# the tool made, a split RAM's bit range, indices, Yosys's cell type and pin.
+_REGISTER_NAME_REST = re.compile(
+    r"(_rep\w*?|_replica\w*?|_lopt\w*?|_inv)?(_\d+)*(\s*\[[^\]]*\])*"
+    r"(_(rep|replica|lopt|srl)\w*)?"
+)
+_YOSYS_CELL_REST = re.compile(r"(\s*\[[^\]]*\])*(_(SB_|TRELLIS_|FD)\w+)?")
+
+
+class TimingNames:
+    """Finds the design's register or memory behind a timing report's names.
+
+    Built once per report. A tool names a cell per bit, copies registers and
+    splits a memory over primitives; `register` gives all of those one record.
+    """
+
+    def __init__(self, parser_state, timing_lookup):
+        self.parser_state = parser_state
+        self.table = getattr(parser_state, "LogicInstLookupTable", {})
+        self.mains = {}  # a MAIN's entity name, lower case -> its instance
+        for main_inst in getattr(parser_state, "main_mhz", {}):
+            entity = VHDL.GET_ENTITY_NAME(
+                main_inst, self.table[main_inst], timing_lookup, parser_state
+            )
+            self.mains[entity.lower()] = main_inst
+        self._registers = {}  # instance -> {VHDL name, lower case: state register}
+        self._written = {}  # instance -> written_instance
+        self._declared = None  # functions_with_register's table, on first use
+
+    def state_registers(self, instance):
+        if instance not in self._registers:
+            logic = self.table[instance]
+            self._registers[instance] = {
+                VHDL.WIRE_TO_VHDL_NAME(wire, logic).lower(): wire
+                for wire in getattr(logic, "state_regs", None) or {}
+            }
+        return self._registers[instance]
+
+    def functions_with_register(self, name):
+        """[{register, source file}] of the functions that declare a register of
+        this VHDL name."""
+        if self._declared is None:
+            self._declared = {}
+            for func_name, logic in getattr(
+                self.parser_state, "FuncLogicLookupTable", {}
+            ).items():
+                for wire in getattr(logic, "state_regs", None) or ():
+                    meta = getattr(logic, "ast_meta", None)
+                    self._declared.setdefault(
+                        VHDL.WIRE_TO_VHDL_NAME(wire, logic).lower(), {}
+                    )[func_name] = {
+                        "register": wire,
+                        "file": os.path.basename(getattr(meta, "src_file", None) or ""),
+                    }
+        rows = self._declared.get(name, {}).values()
+        # Variants of one function have the same register in the same file.
+        return [dict(row) for row in sorted({tuple(row.items()) for row in rows})]
+
+    def locate(self, name):
+        """(deepest instance, the hierarchy levels below it) of a cell or net
+        name; the instance is None for a name outside every MAIN."""
+        name = name.removeprefix("$flatten").lstrip("\\")
+        if "/" in name:
+            levels = name.split("/")
+        else:
+            levels = [level.lstrip("\\") for level in name.split(".")]
+        main_inst = self.mains.get(levels[0].lower())
+        if main_inst is None:
+            # Yosys names a MAIN's own cells ENTITY_register...
+            for entity, inst in self.mains.items():
+                if levels[0].lower().startswith(entity + "_"):
+                    return inst, [levels[0][len(entity) + 1 :], *levels[1:]]
+            return None, levels
+        node = _VHDL_INSTANCE_TRIE(self.parser_state).get(main_inst, {})
+        instance, depth = main_inst, 1
+        for level in levels[1:]:
+            node = node.get(level.lower())
+            if node is None:
+                break
+            depth += 1
+            instance = node.get(_PATH_TRIE_INST, instance)
+        return instance, levels[depth:]
+
+    def state_register(self, instance, levels):
+        """(state register, field) that the levels below `instance` name, or None."""
+        if instance is None or not levels:
+            return None
+        registers = self.state_registers(instance)
+        leaf = levels[0]
+        # Vivado's cell of x is x_reg, so x_reg[3] is x even where x_reg exists.
+        for suffix, rest_pattern in (
+            ("_reg", _REGISTER_NAME_REST),
+            ("", _YOSYS_CELL_REST),
+        ):
+            for name in sorted(registers, key=len, reverse=True):
+                if not leaf.lower().startswith(name + suffix):
+                    continue
+                rest = leaf[len(name + suffix) :]
+                if rest_pattern.fullmatch(rest):
+                    # Yosys flattens a record to register.field[3].
+                    dotted = [rest, *levels[1:]] if not suffix else [rest]
+                    return registers[name], _FIELD_NAME(".".join(dotted))
+        return None
+
+    def written_instance(self, instance):
+        """`instance`, or the closest one around it that a source file
+        instantiates, not a generated function: a RAM's CORE gives the RAM."""
+        if instance not in self._written:
+            found = instance
+            while True:
+                parent, _marker, local = found.rpartition(LOGIC.SUBMODULE_MARKER)
+                origins = getattr(
+                    self.table.get(parent), "submodule_instance_to_source_origins", {}
+                ).get(local)
+                if not origins or any(os.path.exists(row[0]) for row in origins):
+                    break
+                found = parent
+            self._written[instance] = found
+        return self._written[instance]
+
+    @staticmethod
+    def nearest_top(registers):
+        """Of the (instance, ...) rows for one net, the register it is shown as:
+        registers that always hold the same value are merged."""
+        return min(
+            registers, key=lambda row: (row[0].count(LOGIC.SUBMODULE_MARKER), row)
+        )
+
+    def register_name(self, names):
+        """The one of a net's names that is a declared register's, or None. In
+        every other function that sees the net its name is a wire's."""
+        found = {}
+        for name in names:
+            instance, levels = self.locate(name)
+            match = self.state_register(instance, levels)
+            if match:
+                found[(instance, *match)] = name
+        return found[self.nearest_top(found)] if found else None
+
+    def register(self, endpoint, is_launch):
+        """The register or memory at one end of a path.
+
+        `state` is the declared register (Logic.state_regs) when the cell's name,
+        or another name the netlist has for it, shows one. Otherwise `register`
+        is the tool's name for it, without bits and copies.
+        """
+        names = [endpoint.get("name"), *(endpoint.get("aliases") or ())]
+        located = [self.locate(name) for name in names if name]
+        found = [
+            (instance, *match)
+            for instance, levels in located
+            if (match := self.state_register(instance, levels))
+        ]
+        role = "" if is_launch else _TIMING_ROLE_WORD(endpoint.get("pin_role"))
+        if found:
+            # The tool's own name, if it has no others or one agrees: Yosys names
+            # a LUT after a net it only reads.
+            own = located[0][0] and self.state_register(*located[0])
+            if own and (
+                len(found) == 1 or found[0][:2] in [row[:2] for row in found[1:]]
+            ):
+                chosen = found[0]
+            else:
+                chosen = self.nearest_top(found[1:] if own else found)
+            instance, state, field = chosen
+            return {
+                "instance": instance,
+                "state": state,
+                "register": state,
+                "field": field,
+                "role": role,
+            }
+        instance, levels = located[0] if located else (None, [])
+        register = _TOOL_REGISTER_NAME(levels[-1]) if levels else ""
+        if _RAM_PRIMITIVE.match(endpoint.get("primitive_type") or ""):
+            # Its cells are bit ranges of one memory, their names say no more.
+            register = "" if instance else _TOOL_REGISTER_NAME(levels[0])
+        elif instance and levels:
+            register = _TOOL_REGISTER_NAME(levels[0 if "/" in names[0] else -1])
+        return {
+            "instance": self.written_instance(instance) if instance else None,
+            "state": None,
+            "register": register,
+            "field": "",
+            "role": role,
+        }
+
+
+def _FIELD_NAME(text):
+    """`[instr][22]`, or `.instr[22]` -> instr"""
+    parts = re.findall(
+        r"[A-Za-z_]\w*",
+        re.sub(r"_(SB_|TRELLIS_|FD|rep|replica|lopt|srl)\w*$", "", text),
+    )
+    return ".".join(parts)
+
+
+def _TOOL_REGISTER_NAME(cell):
+    """A cell's name without bits, copies and Vivado's _reg."""
+    # A pipeline stage's number follows this name in brackets. It isn't a bit.
+    name = re.sub(r"(raw_hdl_pipeline\w*)\[(\d+)\]", r"\1[stage\2]", cell)
+    name = re.sub(r"\[-?\d+(?::-?\d+)?\]", "", name)
+    name = re.sub(r"_(rep|replica|lopt)\w*$", "", name)
+    base, bracket, fields = name.partition("[")
+    base = re.sub(r"_reg(_\d+)*$", "", base)
+    return ".".join([base, *re.findall(r"[^\[\]]+", fields)]) if bracket else base
+
+
+def _TIMING_ROLE_WORD(role):
+    """What to add to a register's name for one of its pins: "" for its data."""
+    word = re.sub(r" \(port \w\)$", "", role or "")
+    word = re.sub(r"^(register|RAM|synchronous|asynchronous) ", "", word)
+    return {
+        "clock": "",
+        "output": "",
+        "data": "",
+        "set/reset": "reset",
+        "clear": "reset",
+        "preset": "set",
+    }.get(word, word)
+
+
+def _INSTANCE_CALLS(instance):
+    """An instance's calls from its MAIN down, without their source positions."""
+    return [part.split("[")[0] for part in instance.split(LOGIC.SUBMODULE_MARKER)]
+
+
+def _INSTANCE_LABELS(instances):
+    """{instance: the shortest name that tells it from the others}: its own call,
+    with the calls around it only where two would read the same."""
+    labels = {}
+    pending = set(instances)
+    depth = 1
+    while pending:
+        rows = {}
+        for instance in pending:
+            rows.setdefault(".".join(_INSTANCE_CALLS(instance)[-depth:]), []).append(
+                instance
+            )
+        for label, same in rows.items():
+            if len(same) == 1:
+                labels[same[0]] = label
+                pending.discard(same[0])
+            elif depth >= max(len(_INSTANCE_CALLS(instance)) for instance in same):
+                # Two calls of one function: only their source positions differ.
+                for instance in same:
+                    position = instance.rpartition("[")[2].rstrip("]")
+                    labels[instance] = f"{label}[{position}]"
+                    pending.discard(instance)
+        depth += 1
+    return labels
+
+
+def _REGISTER_TEXT(register, labels):
+    if register is None:
+        return "any register"
+    instance = register["instance"]
+    parts = [labels.get(instance, "") if instance else ""]
+    parts += [register["register"], register["field"]]
+    return " ".join(filter(None, (".".join(filter(None, parts)), register["role"])))
+
+
+def _TIMING_REGISTER_SOURCE(register, parser_state, base):
+    """Where a register is declared, or a memory instantiated."""
+    instance = register["instance"]
+    if not instance:
+        return None
+    if register["state"] is not None:
+        info = parser_state.LogicInstLookupTable[instance].state_regs[register["state"]]
+        meta = getattr(info, "ast_meta", None)
+        if meta is not None:
+            return _SOURCE_LOCATION(meta.src_file, meta.line, meta.col, base=base)
+        return None
+    if register["register"]:
+        return None
+    sites = TIMING_INSTANCE_SOURCE_LOCATIONS(instance, parser_state, base)
+    return next(iter(sites["call_sites"]), None)
+
+
+def _TIMING_PATH_GROUPS(serialized_paths, report, clocks, run_context):
+    """One row per pair of registers with a path between them, slowest first.
+
+    A tool that gives the slowest arrival at each register input, but not where
+    it starts (OPEN_TOOLS' register_inputs), gets rows without a launch.
+    Sets each path's `group`. Report rows only: DISTINCT_PATHS ranks paths for
+    the sweep.
+    """
+    parser_state = run_context.get("_parser_state")
+    if parser_state is None or run_context.get("measured_instance") is not None:
+        return []
+    names = TimingNames(parser_state, run_context.get("_timing_lookup"))
+    base = run_context.get("invocation_directory")
+    run_context["_timing_names"] = names
+    groups = {}
+
+    def add(clock, launch, capture, delay, result, path_id, members):
+        key = json.dumps([clock, launch, capture], sort_keys=True)
+        row = groups.setdefault(
+            key,
+            {
+                "clock": clock,
+                "launch": launch,
+                "capture": capture,
+                "delay_ns": delay,
+                "result": result,
+                "worst_path": path_id,
+                "_members": set(),
+            },
+        )
+        row["_members"].update(members)
+        if delay > row["delay_ns"]:
+            row.update(delay_ns=delay, worst_path=path_id)
+        if result == "miss":
+            row["result"] = result
+        return row
+
+    for path in serialized_paths:
+        delay = path["timing"]["delay_ns"]
+        if delay is None:
+            continue
+        launch, capture = (
+            names.register(path["endpoints"][side], side == "launch")
+            for side in ("launch", "capture")
+        )
+        # One endpoint can be reported for its clock, its MAIN and as a late path.
+        member = tuple(
+            (path["endpoints"][side]["name"], path["endpoints"][side]["pin"])
+            for side in ("launch", "capture")
+        )
+        path["group"] = add(
+            path["clock"],
+            launch,
+            capture,
+            delay,
+            _TIMING_REPORT_STATUS(path, clocks.get(path["clock"], {})),
+            path["id"],
+            [member],
+        )
+    for row in getattr(report, "register_inputs", ()):
+        clock = clocks.get(row["clock"])
+        if clock is None:
+            continue
+        endpoint = {
+            "name": row["cell"],
+            "aliases": [row["name"]] if row["name"] else [],
+            "primitive_type": row["cell_type"],
+            "pin_role": _TIMING_PIN_ROLE(
+                "OPEN_TOOLS", row["cell_type"], row["cell"], row["pin"]
+            ),
+        }
+        target = clock.get("target_mhz")
+        late = target and row["delay_ns"] > 1000.0 / target
+        group = add(
+            row["clock"],
+            None,
+            names.register(endpoint, False),
+            row["delay_ns"],
+            "miss" if late else "pass",
+            None,
+            (),
+        )
+        group["_inputs"] = group.get("_inputs", 0) + row["count"]
+    rows = sorted(
+        groups.values(),
+        key=lambda row: (
+            str(row["clock"]),
+            -row["delay_ns"],
+            json.dumps([row["launch"], row["capture"]], sort_keys=True),
+        ),
+    )
+    declared = {}
+    for index, row in enumerate(rows):
+        row["id"] = f"group_{index:04d}"
+        row["path_count"] = row.pop("_inputs", None) or len(row["_members"])
+        del row["_members"]
+        for end in filter(None, (row["launch"], row["capture"])):
+            key = end["instance"], end["state"], end["register"]
+            if key not in declared:
+                declared[key] = _TIMING_REGISTER_SOURCE(end, parser_state, base)
+            end["source"] = declared[key]
+    for path in serialized_paths:
+        if "group" in path:
+            path["group"] = path["group"]["id"]
+    return rows
 
 
 def _SOURCE_LOCATION(source, line, col=None, end_line=None, end_col=None, base=None):
@@ -2600,6 +3564,36 @@ def TIMING_STEP(item):
     return "logic", delay
 
 
+def _MARK_MOVED_LOGIC(contributions, names):
+    """Set `named_after` on the calls whose LUTs Vivado moved there: it names a
+    LUT after the register in front of which it computes, x[3]_i_2 for x_reg[3].
+
+    Only a hint. One LUT can serve several registers and has one name.
+    """
+    for row in (contributions or {}).get("functions", ()):
+        logic = names.table.get(row["instance"])
+        found = {}
+        for step in row["steps"]:
+            cell = (step["resource"] or "").rpartition("/")[0].rpartition("/")[2]
+            match = re.fullmatch(r"(\w+?)(\[[^\]]*\])*_i_\d+(__\d+)?", cell)
+            if not match or logic is None:
+                continue
+            register = match[1].lower()
+            own = {str(name).lower() for name in (*logic.inputs, *logic.outputs)}
+            own.update(name.lower() for name in getattr(logic, "variable_names", ()))
+            owners = names.functions_with_register(register)
+            if register in own or register in names.state_registers(row["instance"]):
+                continue
+            if len(owners) == 1:
+                hint = found.setdefault(
+                    register, {**owners[0], "steps": 0, "delay_ns": 0.0}
+                )
+                hint["steps"] += 1
+                hint["delay_ns"] += step["delay_ns"]
+        if found:
+            row["named_after"] = list(found.values())
+
+
 def TIMING_PATH_CONTRIBUTIONS(path, attribution):
     """Keep successive visits in path order and leave ambiguous increments unassigned."""
     steps = getattr(path, "path_elements", None)
@@ -2698,6 +3692,116 @@ def TIMING_PATH_CONTRIBUTIONS(path, attribution):
     }
 
 
+# The logic behind one register must be this much of a late path to be worth moving
+_EARLY_LOGIC_SHARE = 0.25
+
+
+def _FIND_EARLY_LOGIC(serialized_paths, paths, clocks, groups, run_context):
+    """Set `early_logic` on each clock's worst path if it is late and its first
+    part needs only the register it starts at."""
+    by_id = {row["id"]: row for row in groups}
+    for name, clock in clocks.items():
+        rows = [path for path in serialized_paths if path["clock"] == name]
+        worst = _WORST_TIMING_PATH(rows)
+        if (
+            worst is None
+            or "group" not in worst
+            or _TIMING_REPORT_STATUS(worst, clock) != "miss"
+        ):
+            continue
+        launch, capture = (
+            by_id[worst["group"]][side] for side in ("launch", "capture")
+        )
+        found = EARLY_LOGIC_FINDER(
+            launch, capture, worst["contributions"] or {}, run_context
+        )
+        if found is None:
+            continue
+        path = paths[serialized_paths.index(worst)]
+        steps = getattr(path, "path_elements", None) or ()
+        visits = worst["contributions"]["functions"][: found.pop("measured_visits")]
+        last_pin = getattr(path, "one_source_pin", None)
+        if last_pin is not None:
+            # The netlist's own answer, for logic the tool moved or merged too
+            last = [
+                i for i, step in enumerate(steps) if step.get("resource") == last_pin
+            ]
+        else:
+            last = [step["index"] for step in visits[-1]["steps"]] if visits else []
+        if not last:
+            continue
+        launched = 0.0  # when the clock edge reaches the launch register
+        for step in steps:
+            if TIMING_STEP(step)[0] != "clock":
+                break
+            launched = step["arrival_ns"]
+        depth = steps[last[-1]]["arrival_ns"] - launched
+        delay = worst["timing"]["reported_data_delay_ns"] or worst["timing"]["delay_ns"]
+        into = max(
+            (
+                row["delay_ns"]
+                for row in groups
+                if row["capture"]["instance"] == launch["instance"]
+                and row["capture"]["state"] == launch["state"]
+            ),
+            default=None,
+        )
+        if depth < _EARLY_LOGIC_SHARE * delay or depth + (into or 0.0) >= delay:
+            continue
+        worst["early_logic"] = {
+            **found,
+            "depth_ns": round(depth, 3),
+            "path_ns": round(delay, 3),
+            "slowest_path_into_register_ns": into,
+        }
+
+
+def _EARLY_LOGIC_TEXT(early):
+    if not early:
+        return []
+    register = _REGISTER_TEXT(early["register"], {})
+    name = early["register"]["register"]
+    lines = [
+        f"The first {early['depth_ns']:.1f} of this path's {early['path_ns']:.1f} ns "
+        f"depend only on the register {register}."
+    ]
+    calls = [row for row in early["logic"] if not row["is_operator"]]
+    places = {}
+    for row in early["logic"]:
+        if row["is_operator"] and row["source"]:
+            places.setdefault(row["source"]["path"], set()).add(row["source"]["line"])
+    for row in calls[:_EARLY_LOGIC_ROWS]:
+        at = (
+            f" ({row['source']['path']}:{row['source']['line']})"
+            if row["source"]
+            else ""
+        )
+        lines.append(
+            f"  {_INSTANCE_CALLS(row['instance'])[-1]}{at} uses nothing else; its result "
+            f"is {row['output_bits']} bit{'s' if row['output_bits'] != 1 else ''}."
+        )
+    if len(calls) > _EARLY_LOGIC_ROWS:
+        lines.append(f"  {len(calls) - _EARLY_LOGIC_ROWS} more calls use nothing else.")
+    for path, numbers in sorted(places.items()):
+        shown = sorted(numbers)
+        more = f" and {len(shown) - 8} more" if len(shown) > 8 else ""
+        lines.append(
+            f"  {path}, line{'s' if len(shown) > 1 else ''} "
+            f"{', '.join(map(str, shown[:8]))}{more}: operators that use nothing else."
+        )
+    lines.append(
+        f"  Compute that from the value going into {name}, and store the result in a "
+        f"register loaded together with {name}: that adds no cycle."
+    )
+    into = early["slowest_path_into_register_ns"]
+    if into is not None:
+        lines.append(
+            f"  The slowest path into {name} takes {into:.1f} ns, so about "
+            f"{into + early['depth_ns']:.1f} ns with this logic."
+        )
+    return lines
+
+
 def SERIALIZE_TIMING_EVIDENCE(report, run_context=None):
     """Normalize common timing evidence while retaining each backend's fields.
 
@@ -2725,6 +3829,7 @@ def SERIALIZE_TIMING_EVIDENCE(report, run_context=None):
         "part": run_context.get("part"),
         "measured_instance": run_context.get("measured_instance"),
         "purpose": run_context.get("purpose"),
+        "fmax_measurement": bool(run_context.get("fmax_measurement")),
         "timing_variant": run_context.get("timing_variant"),
         "identity": run_context.get("identity")
         or getattr(report, "input_signature", None),
@@ -2769,6 +3874,7 @@ def SERIALIZE_TIMING_EVIDENCE(report, run_context=None):
                 "result": "reported",
                 "tool_name": tool_clock_name,
                 "target_mhz": target_mhz,
+                "design_mhz": target["design_mhz"] if target else None,
                 "target_assignment": target_assignment,
                 "period_ns": getattr(path, "source_ns_per_clock", None),
                 "launch_clock": getattr(path, "launch_clock", None),
@@ -2853,6 +3959,7 @@ def SERIALIZE_TIMING_EVIDENCE(report, run_context=None):
                 "constrained_name": name,
                 "design_clock_name": name,
                 "target_mhz": domains[name]["target_mhz"],
+                "design_mhz": domains[name]["design_mhz"],
                 "target_assignment": "design",
                 "tool_name": None,
                 "period_ns": None,
@@ -2864,6 +3971,17 @@ def SERIALIZE_TIMING_EVIDENCE(report, run_context=None):
                 "relationship": None,
             },
         )
+    groups = []
+    try:
+        groups = _TIMING_PATH_GROUPS(
+            serialized_paths, report, clock_by_name, run_context
+        )
+    except Exception as error:
+        print(f"WARNING: could not group timing paths: {error}", flush=True)
+    run_context["_path_groups"] = groups
+    if tool == "VIVADO" and "_timing_names" in run_context:
+        for row in serialized_paths:
+            _MARK_MOVED_LOGIC(row["contributions"], run_context["_timing_names"])
     intervals = {}
     interval_ids = {}
     analysis_status = "not_configured"
@@ -2904,10 +4022,18 @@ def SERIALIZE_TIMING_EVIDENCE(report, run_context=None):
                 analysis_status = "unavailable"
         except Exception as error:
             analysis_status = "failed: " + error.__class__.__name__
+    if EARLY_LOGIC_FINDER is not None and run["purpose"] in _COMPARED_PURPOSES:
+        try:
+            _FIND_EARLY_LOGIC(
+                serialized_paths, paths, clock_by_name, groups, run_context
+            )
+        except Exception as error:
+            print(f"WARNING: could not look for early logic: {error}", flush=True)
     return {
         "schema_version": _TIMING_EVIDENCE_SCHEMA_VERSION,
         "run": run,
         "clocks": [clock_by_name[name] for name in sorted(clock_by_name)],
+        "path_groups": groups,
         "paths": serialized_paths,
         "pipeline_boundaries": {
             record["instance"]: _TIMING_EVIDENCE_VALUE(record)

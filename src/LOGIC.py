@@ -3782,6 +3782,8 @@ class VariableInfo:
         # Pypeline state register declared with an explicit `= value` in user or
         # library source (not compiler-generated): PY_TO_LOGIC.CHECK_ASIC_REGISTER_INITS
         self.init_explicit = False
+        # ASTMeta of a Pypeline state register's declaration, for timing reports
+        self.ast_meta = None
 
 
 def RECURSIVE_FIND_MAIN_FUNCS(

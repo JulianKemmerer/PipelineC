@@ -1175,6 +1175,8 @@ The simulation stops with an error, instead of guessing, when:
 | *(no mode flag)* | Timing-driven build: pipeline each eligible `@MAIN` to meet its clock goal |
 | `--comb` | Keep the design as written, with no automatic changes, and check its timing once per clock |
 | `--timing_console {misses,all,off}` | Choose how much path detail synthesis prints; default `misses` prints clock summaries and expands the worst path of each clock that misses its goal. Reports are written in all three modes |
+| `--timing_compare DIR` | Say what changed on each clock's worst path since the build in the output directory `DIR`, instead of the previous build in this one ([What changed since the last build](#what-changed-since-the-last-build)) |
+| `--fmax` | With `--comb`: measure the highest clock of the design as written, using a 1000 MHz goal for every clock ([The highest clock](#the-highest-clock---fmax)) |
 | `--no_synth` | Write the final VHDL and `vhdl_files.txt`, with no synthesis |
 | `--top NAME` | Name the generated top-level entity (default `top`) |
 | `--module_prefix PREFIX` | Start the name of every other entity and package of the final files with `PREFIX` (such as `enc_`), so separate builds can share one project ([Two builds in one project](#two-builds-in-one-project)) |
@@ -1199,7 +1201,7 @@ How the delay-estimate options work: [SYN_DESIGN.md](SYN_DESIGN.md#stored-measur
 With `--timing_console misses`, each synthesis result prints clock summaries and
 links to the text and JSON reports. Each clock that misses its goal also shows
 its worst path's endpoints, available source locations and register suggestions,
-and counts its other late paths. Use `all` to expand every path and isolated
+and lists its late paths by register. Use `all` to expand every path and isolated
 measurements too. Use `off` to keep just the files. A typical
 whole-design summary looks like this.
 
@@ -1212,6 +1214,29 @@ Its slack describes that experiment. Use the whole-design goal and slack to
 judge the design. A `missing` clock has no matching result. Shared clocks get
 one target even when several MAINs use them. Separate clocks at the same
 frequency keep their own results.
+
+The list of late paths shows what limits the clock next, slowest first:
+
+```text
+[timing] late paths of clk_100p0 by register, slowest first (4 groups, 97 register inputs; ...):
+[timing]    14.113 ns  x24   into accumulate.total              without it: at most 158.5 MHz
+[timing]     6.308 ns  x8    into timing_feedback.saved_scaled  without these 2: at most 459.1 MHz
+```
+
+`x24` counts the late bits. `at most 158.5 MHz` is the clock left by the next group
+if every path in the ones above it were cut. It is a limit, not a promise: Vivado gives
+only the slowest start of each register input, so another one can be close behind.
+nextpnr gives no start at all, hence `into`. The text report begins with the full list,
+then shows the slowest path of each group; the JSON has every path.
+
+When the first quarter or more of a late path needs only the register it starts at, the
+report names that logic. Moving it ahead of the register, into a second register loaded
+at the same time, takes it off the path without adding a cycle:
+
+```text
+[timing] The first 3.5 of this path's 6.4 ns depend only on the register command.code.
+[timing]   classify (checksum_unit.py:80) uses nothing else; its result is 4 bits.
+```
 
 Follow the launch and capture links in the text report. Check the primitive
 pin role and any existing registers before adding a cut. The report distinguishes
@@ -1227,6 +1252,42 @@ routes; cut candidates that meet the target rank before candidates that miss,
 then by added cycles and worst stage. Missing route costs and alignment
 requirements remain explicit. Inspect the affected RTL and align related data
 and control signals before adding a register.
+
+Without a suggestion, a `no cut advice` line says what stopped the compiler, such as a
+call with registers of its own.
+
+#### What changed since the last build
+
+Each `--comb` or full build into a directory that already holds one says what the edit did
+to each clock's worst path:
+
+```text
+[timing] compared with the previous build in this output directory:
+[timing]   The worst path still goes from timing_feedback.word to accumulate.total (14.140 ns, was 12.839; 70.7 MHz, was 77.9).
+[timing]   Registers added: saved_scaled (timing_feedback).
+[timing]   The added registers don't cut it.
+[timing]   timing_feedback_design.py:62 picks between saved_scaled and the value going into it, so paths get past that register.
+```
+
+A new register that leaves the worst path's ends and delay alone isn't on that path.
+Usually some logic still reads the value before the register; here the compiler found
+the multiplexer that does. `--timing_compare DIR` compares with a build in another
+directory. A `--comb` build is compared only with another `--comb` build.
+
+#### The highest clock (`--fmax`)
+
+Synthesis tools stop improving a design near its goal, so an ordinary build can report a
+much lower frequency than the design reaches, and miss a goal that it could meet.
+`--comb --fmax` gives every clock a 1000 MHz goal in whole-design synthesis. The hardware
+stays the same, since anything that depends on a clock's rate still uses the rate the
+design asks for. The build prints the result instead of a pass or miss:
+
+```text
+[timing] clock clk_100p0: highest clock 70.720 MHz (14.140 ns), measured with a 1000 MHz goal; the design asks for 100 MHz
+```
+
+The constraint file in that output directory holds the 1000 MHz goal too, so don't use it
+for a bitstream.
 
 An implemented netlist with no timing paths is an error, usually because all logic was
 optimized away and no top-level output remains. Connect an observable output, or mark
@@ -1327,6 +1388,8 @@ instead of globbing its directories:
   wiring, casts, byte conversions).
 - `<top>/sweep_history.json`: every whole-design timing iteration and the final status.
 - `*.timing.json` and `*.timing.log`: a machine-readable timing record and readable path report for each synthesis result. They sit beside the backend log, use the prefix `timing_` followed by its stem, a run identity, purpose and attempt number, and are written even with `--timing_console off`. The JSON keeps clock, endpoint, ordered-path, source-attribution, boundary and diagnostic planner evidence when the backend supplies it.
+- `timing_summary.json`: the worst path of each clock and the design's registers, for the
+  next build to [compare with](#what-changed-since-the-last-build).
 - `latency_profile.json`: what a synthesizing build built for each AUTO_PIPELINE and
   AUTO_MULTI_CYCLE, and whether it met timing; keep a copy to use as `--latency_hints`.
   `latency_memory.json` holds the verified results later builds reuse; deleting it is

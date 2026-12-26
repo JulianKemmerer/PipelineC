@@ -30,6 +30,8 @@ CCN is a branch-count heuristic, not a defect count. File hash and reproducible 
 
 ## Duplication and simplification
 
+**A run's identity includes this whole file** (working tree based on `e9ab5311`). `recipe_modules` hashes the module's source, also for PYRTL and CC_TOOLS, so any edit here, a report-only one included, discards the stored logs of all three. Vivado hashes the script it writes instead (`recipe_hash`), which keeps logs that the edit can't have changed. `_APPEND_REGISTER_TIMING` adds its lines to the log itself, so here an edit of it does need new logs: a script hash would need a version for what is added after the run.
+
 The inherited clone scan found many overlapping repeated statement windows in the primitive generator. Replace per-bit declarations/maps with width/pin descriptors and loops, preserving named exceptional pins and register policy. Do not count those overlapping windows as separate savings.
 
 Factor the common HDL-to-Yosys preparation used by this file, PYRTL, DEVICE_MODELS and CXXRTL into an artifact-producing operation. The shared runner should retain tool-specific switches and final-output requirements. An estimated 250–500 physical lines may disappear from the primitive renderer after helpers; this is unimplemented.

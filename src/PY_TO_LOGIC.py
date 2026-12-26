@@ -8073,6 +8073,9 @@ class FuncElaborator:
         var_info.is_static_local = True
         var_info.reset_mode = reset_mode
         var_info.init_explicit = init_explicit
+        var_info.ast_meta = LOGIC.ASTMeta(
+            src_file=self.src_file, line=node.lineno, col=node.col_offset, end_col=None
+        )
 
         self.logic.state_regs[var_name] = var_info
         self.logic.uses_nonvolatile_state_regs = True

@@ -222,6 +222,19 @@ class ParsedTimingReport:
                 path_report = PathReport(path_report_text)
                 self.path_reports[path_report.path_group] = path_report
 
+        # _ONE_SOURCE_TCL's answers, each for the path it was asked about
+        one_source_pins = dict(
+            re.findall(
+                r"^PYPELINEC_ONE_SOURCE\t[^\t]*\t([^\t]+)\t([^\t\n]+)$",
+                syn_output,
+                re.M,
+            )
+        )
+        for path_report in self.path_reports.values():
+            path_report.one_source_pin = one_source_pins.get(
+                f"{path_report.end_reg_name}/{path_report.end_pin_name}"
+            )
+
         if len(self.path_reports) == 0 and self.utilization["status"] != "over_capacity":
             print("Bad synthesis log?:", syn_output)
             raise Exception(f"Bad synthesis log?:{syn_output}")
@@ -1175,6 +1188,27 @@ ipx::archive_core $script_path/ip_repo/user.org_user_{ip_name}_1.0.zip [ipx::fin
     f.close()
 
 
+# For each clock's worst late path: the last cell on it whose inputs all come from
+# one register (its bits and copies are one). Vivado moves and merges the logic of
+# different functions, so cell names can't say how far that register's logic goes.
+_ONE_SOURCE_TCL = r"""
+foreach clock [get_clocks -quiet] {
+    set p [get_timing_paths -quiet -group $clock -max_paths 1 -slack_lesser_than 0]
+    if {[llength $p] != 1} {continue}
+    set last ""
+    foreach pin [get_pins -quiet -of_objects $p -filter {DIRECTION == OUT && IS_LEAF}] {
+        set registers {}
+        foreach start [all_fanin -quiet -flat -startpoints_only $pin] {
+            lappend registers [regsub -all {\[\d+\]|_rep\w*|/[^/]*$} $start {}]
+        }
+        if {[llength [lsort -unique $registers]] > 1} {break}
+        set last $pin
+    }
+    puts [join [list PYPELINEC_ONE_SOURCE $clock [get_property ENDPOINT_PIN $p] $last] "\t"]
+}
+"""
+
+
 def EXTRA_PATHS_TCL(params, parser_state, top_inst=None):
     """Bounded optional evidence. Query filters do not change timing constraints."""
     import AUTO_MULTI_CYCLE
@@ -1231,6 +1265,9 @@ proc pypeline_paths {scope paths limit} {
                 text += f"if {{[llength $pypeline_launch] && [llength $pypeline_capture]}} {{pypeline_paths {{{scope}}} [get_timing_paths -quiet -from $pypeline_launch -to $pypeline_capture -max_paths 1] 1}}\n"
     if top_inst is None:
         text += "pypeline_paths failing [get_timing_paths -quiet -max_paths 4096 -nworst 1 -slack_lesser_than 0] 4096\n"
+        # Once per build: another run's script stays what its stored log was made with
+        if SYN.WHOLE_DESIGN_RUN_PURPOSE == "comb_characterization":
+            text += _ONE_SOURCE_TCL
     text += 'puts "PYPELINEC_REPORT_MS [expr {[clock milliseconds] - $pypeline_extra_started}]"\n'
     text += '} pypeline_optional_error]} {puts [join [list PYPELINEC_OPTIONAL_ERROR $pypeline_optional_error] "\\t"]}\n'
     text += 'puts "PYPELINEC_OPTIONAL_END"\n'

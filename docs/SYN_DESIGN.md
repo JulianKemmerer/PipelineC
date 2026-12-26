@@ -871,10 +871,60 @@ observations and final MAIN verdicts retain references to the selected report;
 whole-design final implementation results remain identified by their run
 purpose.
 
+`path_groups` has one row per pair of registers with a path between them, slowest
+first, and each path's `group` is its row's `id`. `_TIMING_PATH_GROUPS` finds the
+registers with `TimingNames`, built once per report: it matches the tool's cell and net
+names against each function's `Logic.state_regs`, without bit numbers, register copies
+and the tool's suffixes. Only the sweep's `DISTINCT_PATHS` affects decisions; these rows
+don't reach it. The text report starts with every late group and then shows each group's
+slowest path, because at a goal nothing meets every path of the design is late.
+
+**nextpnr's log** names a cell after any net it drives and holds one path per clock.
+After each whole-design run, `OPEN_TOOLS._APPEND_REGISTER_TIMING` adds lines to it, so
+that a reused log has them too:
+
+- `PYPELINEC_REGISTER_NAME`: the primitive and the declared register of each cell at the
+  end of a reported path, found through the net names in Yosys's netlist. The parser
+  keeps them as the path's `start_aliases` and `start_report_cell_type` (and `end_`).
+  They are apart from `start_cell_type` because AUTO_MULTI_CYCLE acts on that one.
+- `PYPELINEC_REGISTER_INPUT`: the slowest arrival at each register's inputs, from
+  nextpnr's `--detailed-timing-report`. It has no start, so these groups have no
+  `launch`. `ParsedTimingReport.register_inputs` holds them, apart from the paths that
+  the sweep reads. nextpnr-xilinx has no such report and gets only the names.
+
+**Comparison with an earlier build.** Each `comb_characterization` and
+`final_implementation` report writes its `_TIMING_SUMMARY` to
+`<out_dir>/timing_summary.json`, one record per purpose, and first compares itself with
+the record that was there, or with `--timing_compare DIR`'s. Clocks match by their
+MAINs, since a clock's name has its goal in it. Registers match by file, function and
+name, without line numbers. If a register was added and the worst path kept its ends,
+`SWEEP.REGISTER_BYPASSES` looks in the dependency graph of the function that declares it
+for a MUX between the register and the value going into it. The evidence's `comparison`
+holds the result.
+
+**Logic that could run earlier.** `SWEEP.EARLY_LOGIC` finds the calls and operators
+between a worst path's two registers that depend on nothing but the first one. It follows
+the graph into calls with registers, where the cut analysis stops. How far that logic
+reaches along the path comes from its ordered steps, or on Vivado from
+`VIVADO._ONE_SOURCE_TCL`: Vivado moves and merges logic of different functions, so cell
+names can't tell. The query is only in the script of a `--comb` build, so the
+scripts of sweep and final runs, and their stored logs, stay as they are. The advice
+appears from `_EARLY_LOGIC_SHARE` of the path up, and only if the logic fits in front of
+the register. sky130's mapped netlist has generated names for its cells, so there is no
+advice there.
+
+`named_after` on a function's delay marks LUTs that Vivado named after a register of
+another function (`x[3]_i_2`): probably logic in front of that register, moved here.
+
+`--fmax` (`MEASURE_FMAX`) gives every clock the goal `INF_MHZ` in
+`GET_CLK_TO_MHZ_AND_CONSTRAINTS_PATH`, and in the report as its `target_mhz` beside the
+design's `design_mhz`. `GET_TARGET_MHZ`, which also decides hardware, keeps the design's
+rate.
+
 `--timing_console {misses,all,off}` changes only the extra console detail.
 `misses` is the default: it prints clock summaries, expands the worst path of
-each clock that misses its goal (`_WORST_TIMING_PATH`) and counts the clock's
-other late paths. It prints nothing for isolated measurements, which have no
+each clock that misses its goal (`_WORST_TIMING_PATH`) and lists the clock's
+`_CONSOLE_PATH_GROUPS` slowest groups. It prints nothing for isolated measurements, which have no
 design goal to miss. `all` expands every path and isolated measurements too. `off`
 suppresses the added timing block. All returned reports still produce both
 sidecars. A build that performs no synthesis, including an unchanged build,
@@ -908,7 +958,8 @@ Graph-supported candidates require a confirmed route through the recursive
 Logic hierarchy. The graph retains input ports but conservatively treats every
 connected input of a combinational child as a possible cause of each child
 output. State, feedback, memory, fixed-latency, clock-crossing and opaque-HDL
-children are barriers. Physical registers stop traversal through ordinary and
+children are barriers. When one of them hides part of a path, the advice's `stopped_by`
+names the calls and reasons, and the text says so (`_TRACE_STOP_REASONS`). Physical registers stop traversal through ordinary and
 AUTO_PIPELINE children alike. Hierarchy bookkeeping positions alone do not.
 A tagged child with missing timing parameters remains a barrier.
 Only instance-output placements count as a verified graph cut. One-boundary
@@ -1026,6 +1077,8 @@ observation, `fit_status` is `unknown`.
 | `-j N` / `--jobs N` | cap synthesis runs in flight and AUTO_FSM search workers (default `config/num_processes.cfg`). Really a memory knob -- see §4 |
 | `--comb` | no pipelining; one synthesis run reporting combinational fmax per clock |
 | `--timing_console {misses,all,off}` | choose added timing-path console detail; default `misses` expands the worst path of each clock missing its goal while keeping concise pass summaries. It never disables sidecar reports |
+| `--timing_compare DIR` | compare the build's timing with the build in DIR instead of the previous one in `--out_dir` (`SET_TIMING_COMPARE_DIR`, [Timing evidence sidecars](#timing-evidence-sidecars)) |
+| `--fmax` | with `--comb`: whole-design synthesis with an `INF_MHZ` goal on every clock, to measure the highest one |
 | `--no_synth` | write the final top and its VHDL file list, honoring fixed latencies and skipping whole-design synthesis |
 | `--full_hier_syn` | synthesize every hierarchy level for path delays; opaque `vhdl()` text starts at zero estimated delay |
 | `--no_hier_syn` | Collect geometry from required primitive operators; opaque `vhdl()` text starts at zero. Skip combinational frontier measurements and hierarchical fallback. AUTO_MCP endpoint evidence and AUTO_FSM calibration remain independent consumers. Usable stored measurements can still replace estimates (§6). |

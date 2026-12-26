@@ -1734,6 +1734,7 @@ def test_timing_evidence_complete_paths_and_multiple_clocks():
         "part": "xc7a100tcsg324-1",
         "measured_instance": "top",
         "purpose": "whole_design",
+        "fmax_measurement": False,
         "timing_variant": "comb",
         "identity": "run-id",
         "cache_origin": "fresh",
