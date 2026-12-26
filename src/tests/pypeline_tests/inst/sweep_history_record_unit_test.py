@@ -14,6 +14,8 @@
 # The build-level wiring (sweep, confirmation run, driver) is covered end to
 # end by sweep_planless_test.py, sweep_unpipelinable_test.py and
 # auto_pipeline_latency_test.py; these cases pin the verdict semantics.
+import contextlib
+import io
 import json
 import os
 import sys
@@ -227,7 +229,18 @@ def test_retained_observation_matches_winner_and_constraints():
             utilization=dict(status=status, resources={}, overutilization=[]),
             cache_hit=False,
             log_path=log,
+            timing_reports={"json": log + ".timing.json", "text": log + ".timing.log"},
         )
+
+    def kept_report_line(doc, console="misses"):
+        saved_console, SYN.TIMING_CONSOLE = SYN.TIMING_CONSOLE, console
+        printed = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(printed):
+                SWEEP.PRINT_KEPT_TIMING_REPORT(doc)
+        finally:
+            SYN.TIMING_CONSOLE = saved_console
+        return printed.getvalue()
 
     saved = (
         SYN.SYN_OUTPUT_DIRECTORY,
@@ -264,6 +277,13 @@ def test_retained_observation_matches_winner_and_constraints():
             assert doc["fit_status"] == "within_reported_limits"
             assert doc["auto_multi_cycle_ncycles"] == {"k": 2}
             assert doc["synthesis_cost"]["distinct_implementations"] == 3
+            # The console names the winner's report, not the last one printed
+            kept = kept_report_line(doc)
+            assert kept.endswith(": winner.log.timing.log\n"), kept
+            assert kept_report_line(doc, console="off") == ""
+            # One synthesis printed its only report already
+            assert kept_report_line({**doc, "observations": doc["observations"][:1]}) == ""
+            assert kept_report_line(None) == ""
 
             # The same winner observed twice: the newest matching log is kept.
             SWEEP.SYNTHESIS_OBSERVATIONS.append(
@@ -276,6 +296,7 @@ def test_retained_observation_matches_winner_and_constraints():
             # nor can the newest log's fit status.
             doc = SWEEP.WRITE_SWEEP_HISTORY(parser_state, params({"k": 4}), build_complete=False)
             assert doc["retained_observation"] is None
+            assert kept_report_line(doc) == ""
             assert doc["fit_status"] == "unknown", doc["fit_status"]
             assert doc["build_complete"] is False
             with open(os.path.join(out_dir, "top", "sweep_history.json")) as f:

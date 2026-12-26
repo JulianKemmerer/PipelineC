@@ -256,6 +256,7 @@ for any clock the tool returned no same-clock path for
 ([#472](issues_inventory.md#issue-472)).
 
 `TIMING_STEP` classifies launch, logic, routing, setup and clock increments.
+Only Vivado's detailed paths, nextpnr and DEVICE_MODELS give steps in path order.
 Vivado reports clock-to-Q within logic, and nextpnr includes both endpoints.
 `TIMING_PATH_CONTRIBUTIONS` reconciles combinational increments within the
 printed precision, preserves repeated visits in order and leaves ambiguous
@@ -869,7 +870,8 @@ Missing or uncertain evidence remains
 explicit. `.timing.log` renders the same evidence for inspection. Sweep
 observations and final MAIN verdicts retain references to the selected report;
 whole-design final implementation results remain identified by their run
-purpose.
+purpose. A sweep need not keep the last build it synthesized, so after several
+whole-design runs `SWEEP.PRINT_KEPT_TIMING_REPORT` prints the kept build's report.
 
 `path_groups` has one row per pair of registers with a path between them, slowest
 first, and each path's `group` is its row's `id`. `_TIMING_PATH_GROUPS` finds the
@@ -896,7 +898,8 @@ that a reused log has them too:
 `final_implementation` report writes its `_TIMING_SUMMARY` to
 `<out_dir>/timing_summary.json`, one record per purpose, and first compares itself with
 the record that was there, or with `--timing_compare DIR`'s. Clocks match by their
-MAINs, since a clock's name has its goal in it. Registers match by file, function and
+MAINs, since a clock's name has its goal in it. PyRTL names no registers, so there only the
+delays are compared. Registers match by file, function and
 name, without line numbers. If a register was added and the worst path kept its ends,
 `SWEEP.REGISTER_BYPASSES` looks in the dependency graph of the function that declares it
 for a MUX between the register and the value going into it. The evidence's `comparison`
@@ -955,7 +958,9 @@ that scope and keeps the original measured path root. Its local estimate does
 not price surrounding logic; a separate whole-interval estimate is reported
 only when the represented route costs and candidate placements can be priced.
 Graph-supported candidates require a confirmed route through the recursive
-Logic hierarchy. The graph retains input ports but conservatively treats every
+Logic hierarchy, which a path that ends at a declared register never has
+([SWEEP limitations](SWEEP_DESIGN.md#8-limitations-and-future-work), item 5).
+The graph retains input ports but conservatively treats every
 connected input of a combinational child as a possible cause of each child
 output. State, feedback, memory, fixed-latency, clock-crossing and opaque-HDL
 children are barriers. When one of them hides part of a path, the advice's `stopped_by`
@@ -1290,6 +1295,24 @@ section, below.
    `CONST_SL`/`SR_<n>_<type>` built-in before it ever reaches the operator
    registry, so only variable-amount shifts in that design reach a
    soft/raw choice at all.
+4. **Timing reports don't know a library's own stage names.** A RISC-V core's register
+   stages are chosen by name (`FETCH$end`, `EXE$end`), but a report gives registers and
+   source lines, so the designer translates each path by hand. A library could declare its
+   stages, with no hardware and no change to generated names:
+
+   ```python
+   timing_stages(  # proposed, not built
+       ["FETCH$end", "REG_RD$end", "EXE$end"],
+       registers={"fetched": "FETCH$end", "alu_result": "EXE$end"},
+       instances={"imem": "FETCH$end"},
+   )
+   ```
+
+   - **Why one call,** and not a label on each `Reg` declaration: it keeps the order in one
+     place, and it can label a memory, which has no `Reg` declaration.
+   - **Names only at first.** The order would also show that a path passes a stage by, which
+     the MUX hint can't tell for valid and ready logic. But a load and an add pass different
+     stages, so a warning needs one order for each, or it gives false alarms.
 
 ## History
 

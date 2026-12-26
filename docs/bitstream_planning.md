@@ -439,7 +439,7 @@ report line) is in `SYN.py`.
 |---|---|---|
 | OpenXC7 (`OPEN_TOOLS`) | Yosys, nextpnr-xilinx `--xdc`, `fasm2frames`, `frames2bit` | Read the generated XDC and the `--pins` files |
 | iCE40 (`OPEN_TOOLS`) | Yosys `synth_ice40` with GHDL, nextpnr-ice40 `--pcf`, `--pre-pack` clocks file, `--timing-allow-fail`, `--asc`; `icepack` to `top.bin` | All of it; the spike ran these steps by hand |
-| Vivado (`VIVADO`) | Non-project Tcl: read the final VHDL, the generated XDC and the `--pins` files; `synth_design -top`, `opt_design`, `place_design`, `route_design`, a timing summary, `write_bitstream` | All of it; `examples/pypeline/arty/build.tcl` is the model |
+| Vivado (`VIVADO`) | Non-project Tcl: read the final VHDL, the generated XDC and the `--pins` files; `synth_design -top`, `opt_design`, `place_design`, `route_design`, a timing summary, `write_bitstream` | All of it; `examples/pypeline/arty/build.tcl` is the model. Decide the goal for `synth_design` ([open question 4](#open-questions)) |
 | Gowin EDA (`GOWIN`) | `.cst`, `run all` | Accept a generated CST; untested here |
 | ECP5 (`nextpnr-ecp5`, `ecppack`); Gowin open flow (`nextpnr-himbaechel`, `gowin_pack`) | — | Later; the tools are in the OSS CAD Suite here |
 
@@ -523,3 +523,8 @@ clocks get phases when a design needs them.
    power-on reset: a counter whose registers start from their configuration values and
    holds the reset for its first cycles. The CPU's board tops need one in
    [M7](cpu_planning.md#m7-one-command-board-bitstreams).
+4. **Synthesis goal in the Vivado flow:** synthesize at the design's clock goal, or at
+   1000 MHz with the real goal from place and route on? Vivado stops improving near its
+   goal, and one CPU core met 100 MHz after routing only with the higher one
+   ([goal 1's result](cpu_planning.md#goal-1s-result)). One core is too few to choose a
+   default for every design.

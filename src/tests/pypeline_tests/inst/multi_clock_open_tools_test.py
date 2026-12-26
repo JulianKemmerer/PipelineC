@@ -14,6 +14,7 @@ the timing reports and the sweep do with more than one clock.
   worst path of mon_clk is inside the async FIFO mon, so the build fails with
   TIMING NOT MET naming "global FIFO mon" and its source line, and does not
   dismiss the path as "likely only limited by built in FIFO implementations".
+  The timing report judges each clock by its own goal: src_clk passes.
 
 Run: python3 multi_clock_open_tools_test.py --out_dir DIR
 """
@@ -88,6 +89,9 @@ def check_fifo_timing(out_dir):
     assert "likely only limited" not in out
     for main in ("mon_source", "mon_sink"):
         assert not re.search(rf"TIMING NOT MET: {main}\b", out), f"{main} was blamed"
+    for clock, result in (("clk_100p0_src", "pass; target 100 MHz"),
+                          ("clk_900p0_mon", "miss; target 900 MHz")):
+        assert f"[timing] clock {clock}: {result}" in out, f"timing report of {clock}"
     print("check_fifo_timing PASS")
 
 

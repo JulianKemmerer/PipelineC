@@ -753,7 +753,9 @@ iteration".
   (`build_complete: false`), so a build that dies later still leaves data.
   `WRITE_SWEEP_RESULTS` rewrites it at *Writing Results* (`build_complete: true`)
   before the driver's TIMING NOT MET exit, so failing builds get it too. The
-  final files and `latency_profile.json` follow it there. A `--comb`
+  final files and `latency_profile.json` follow it there. After several whole-design
+  syntheses, `PRINT_KEPT_TIMING_REPORT` prints its `selected_timing_reports`: the
+  report of the retained observation. A `--comb`
   characterization can also retain an observation without a verified goal verdict.
 
 Schema 3 retains the schema-2 final field names. `observations` records each
@@ -1556,7 +1558,7 @@ wrappers that assert on build output in `build_report_tests.py`:
 | `sweep_two_mains_test.py` | two MAINs: per-main plans, no-attribution fallback |
 | `sweep_fsm_auto_pipeline_test.py` | Reg-FSM main + AUTO_PIPELINE region (via `make_auto_pipeline_with_io_regs`): cut subtree is the tagged child, FSM latency stays 0 |
 | `sweep_stateful_boundary_test.py` | comb→stateful→comb: cuts stop at the stateful boundary |
-| `sweep_floor_detect_test.py` (build_report_device_models, sky130, 100 MHz; its unregistered `--syn_tool pyrtl` mode uses 50 MHz) | unreachable goal: floor predicted & blamed up front, sweep stops within 6 syn runs with `plateau` (sky130, prediction off) / `empirical_floor` (PyRTL, prediction matches) in `sweep_history.json`, results written, then `TIMING NOT MET` + non-zero exit |
+| `sweep_floor_detect_test.py` (build_report_device_models, sky130, 100 MHz; its unregistered `--syn_tool pyrtl` mode uses 50 MHz) | unreachable goal: floor predicted & blamed up front, sweep stops within 6 syn runs with `plateau` (sky130, prediction off) / `empirical_floor` (PyRTL, prediction matches) in `sweep_history.json`, results written with the kept build's timing report named, then `TIMING NOT MET` + non-zero exit |
 | `async_fifo_path_unit_test.py` (unit) | a parsed async FIFO design with fake path reports: a path inside `clk_cross_rx_FIFO` goes to the side MAIN of its path group (both without one), a path with one end in the instance and the other on a net to the FIFO, a side→consumer path to the consumer; `GLOBAL_INST_MAINS` over the side MAINs; `VHDL.CLK_CROSS_USES_XPM` |
 | `multi_clock_open_tools_test.py` (multi_clock, ECP5) | a sweep of a two-clock design cuts the user MAIN and not the FIFO side MAINs; an async FIFO missing its read clock's goal inside the FIFO ends `TIMING NOT MET: global FIFO mon [...]` |
 | `global_fifo_path_unit_test.py` (unit) | a parsed global FIFO design with fake path reports: Vivado-style and sky130-flattened paths inside the FIFO go to its MAIN alone, a FIFO→consumer path to the consumer, unattributable paths to the user MAINs; `WHY_NOT_SLICEABLE` reasons; the `TIMING NOT MET` line names `global FIFO rx [...]` |
@@ -1666,7 +1668,11 @@ Items 2-6 are collected with the other timing-model gaps in [#352](https://githu
    worst stage. Related input ports stay visible for alignment review.
    One-boundary internal splits remain unverified because the graph cannot
    express bit-level operation dependencies. Grouped output candidates are not
-   part of the fallback graph search. A possible path that no transfer takes is
+   part of the fallback graph search. The graph has no edge into a register, so
+   that a register's old value never counts as this cycle's logic. A path that
+   ends at a declared `Reg` therefore has no route in it and gets no cut
+   suggestion, also when the functions before that register could be cut (item 8).
+   A possible path that no transfer takes is
    only a designer-review hint; memory requests, state updates and protocol
    alignment are not inferred. It finds only a register whose other choice is a
    live value: a state register chosen between constants gets no hint, and neither
@@ -1697,6 +1703,40 @@ Items 2-6 are collected with the other timing-model gaps in [#352](https://githu
      relock when a lock's own path misses in context would be needed first.
    - **Also affected.** AUTO_FSM's pinned-unit placements use the same landscape
      (`AUTO_FSM_DESIGN.md#6-limitations-and-future-work`).
+8. **No cut suggestion between registers that the designer wrote.** The timing report
+   suggests a cut only for a path inside a function that the compiler pipelines. It could
+   also name the values to save in a `Reg` on an ordinary path. The designer decides this
+   today from the late paths by register, the comparison with the last build and the logic
+   that could run earlier
+   ([SYN_DESIGN.md](SYN_DESIGN.md#timing-evidence-sidecars)). That was enough for the
+   RISC-V core's search for its fastest configurations.
+   - **Example.** Two functions of two 16-bit additions each, between registers:
+
+     ```python
+     mixed = mix(sample, offset)
+     result = fold(mixed, bias)   # sample, offset, bias and result are Regs
+     ```
+
+     Saving `mixed` and `bias` in registers cuts the worst path from 9.50 to 5.67 ns on
+     sky130 and from 12.04 to 7.06 ns on iCE40 (`ICE40HX8K-CT256`), in `--comb` builds with
+     a 200 MHz goal. The report should name those two values. It names none on sky130,
+     iCE40 or Vivado, nor when the registers are inside the functions at each end, nor when
+     the `@MAIN` has no registers.
+   - **What stops it.** The graph has no edge into a register (item 5), so
+     `TIMING_GRAPH_INTERVAL` finds no route that ends at one. `ANALYZE_TIMING_EVIDENCE` also
+     takes the places for a cut from `BUILD_SLICE_LANDSCAPE`, which covers only functions
+     that the compiler can pipeline.
+   - **What to reuse.** `EARLY_LOGIC` already finds the logic between any two such registers,
+     with `_GRAPH_INTO_STATEFUL_CALLS` and the graph's `state_drivers`.
+     `TIMING_GRAPH_MINIMUM_CUTSET` picks a smallest set of values that every route crosses,
+     from any list of allowed places.
+   - **What it can name.** Only results of calls and operators in the design's own files:
+     nobody can add a `Reg` inside a library function. The path's own steps tell where its
+     middle is on Vivado and nextpnr. sky130's cells have generated names, so there it could
+     only list the places.
+   - **Loops.** A register inside an accumulator, or on a path back to a ready signal,
+     changes what the design does. The report should say that the path is a loop and suggest
+     nothing.
 
 ## History
 

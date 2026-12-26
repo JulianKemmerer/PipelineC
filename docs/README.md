@@ -1200,7 +1200,7 @@ How the delay-estimate options work: [SYN_DESIGN.md](SYN_DESIGN.md#stored-measur
 
 With `--timing_console misses`, each synthesis result prints clock summaries and
 links to the text and JSON reports. Each clock that misses its goal also shows
-its worst path's endpoints, available source locations and register suggestions,
+its worst path's endpoints, available source locations and hints,
 and lists its late paths by register. Use `all` to expand every path and isolated
 measurements too. Use `off` to keep just the files. A typical
 whole-design summary looks like this.
@@ -1214,6 +1214,13 @@ Its slack describes that experiment. Use the whole-design goal and slack to
 judge the design. A `missing` clock has no matching result. Shared clocks get
 one target even when several MAINs use them. Separate clocks at the same
 frequency keep their own results.
+
+A sweep prints this for each build it tries. The one it keeps need not be the last, so the
+results at the end name its report:
+
+```text
+[timing] report of the kept build: top/timing_..._sweep_iteration_0001.timing.log
+```
 
 The list of late paths shows what limits the clock next, slowest first:
 
@@ -1253,8 +1260,14 @@ then by added cycles and worst stage. Missing route costs and alignment
 requirements remain explicit. Inspect the affected RTL and align related data
 and control signals before adding a register.
 
-Without a suggestion, a `no cut advice` line says what stopped the compiler, such as a
-call with registers of its own.
+The compiler suggests a cut only for a path inside a function that it pipelines itself. For
+a path that ends at a `Reg` you wrote, use the list of late paths and the source lines. A
+`no cut advice` line says what stopped the compiler, such as a call with registers of its
+own. It is missing when the tool's names don't lead to one register at each end.
+Suggestions between your own registers are
+[future work](SWEEP_DESIGN.md#8-limitations-and-future-work) (item 8), and so are
+[a library's own stage names](SYN_DESIGN.md#10-limitations-and-future-work) in reports
+(item 4).
 
 #### What changed since the last build
 

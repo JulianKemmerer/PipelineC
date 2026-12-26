@@ -1022,7 +1022,7 @@ def _TIMING_SUMMARY(evidence, run_context):
             "mains": sorted(
                 target["main"]
                 for target in run_context.get("clock_targets") or ()
-                if target["constrained_name"] == name
+                if target["constrained_name"] == clock["design_clock_name"]
             ),
             "target_mhz": clock["target_mhz"],
             "delay_ns": worst["timing"]["delay_ns"],
@@ -1151,7 +1151,10 @@ def _COMPARE_TIMING(before, now, run_context):
         result["clocks"].append(
             {
                 "clock": name,
-                "same_path": old["ends"] == new["ends"],
+                # None: PyRTL doesn't name the ends.
+                "same_path": old["ends"] == new["ends"]
+                if all(old["text"] + new["text"])
+                else None,
                 "before": {k: old[k] for k in ("text", "delay_ns", "target_mhz")},
                 "now": {k: new[k] for k in ("text", "delay_ns", "target_mhz")},
                 "old_path_now_ns": old_path_now,
@@ -1195,7 +1198,12 @@ def _TIMING_COMPARISON_TEXT(comparison):
             f"({now['delay_ns']:.3f} ns, was {before['delay_ns']:.3f}; "
             f"{1000.0 / now['delay_ns']:.1f} MHz, was {1000.0 / before['delay_ns']:.1f})"
         )
-        if row["same_path"]:
+        if row["same_path"] is None:
+            lines.append(
+                f"  {clock}The worst path's delay changed {change}. "
+                "The tool doesn't name both of its ends."
+            )
+        elif row["same_path"]:
             lines.append(
                 f"  {clock}The worst path still goes from {now['text'][0]} to "
                 f"{now['text'][1]} {change}."

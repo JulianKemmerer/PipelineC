@@ -207,7 +207,7 @@ for the 100 MHz pin clock:
 
 The Arty cores are synthesized at a 1 GHz goal, then placed and routed at 100 MHz in
 Vivado's default steps. The synthesis goal matters here too: synthesized at 100 MHz, the FSM
-core missed its clock by 0.33 ns after routing. The pico-ice cores are placed and routed by
+core missed its clock by 0.33 ns after routing, with 1,898 LUTs instead of 1,959. The pico-ice cores are placed and routed by
 nextpnr at 12 MHz with the board's PCF, seed 1.
 
 Nothing shorter meets either clock: two cycles reach 89.3 MHz on Arty and don't fit the

@@ -8,6 +8,7 @@
 #    sweep_history.json (never iteration_limit)
 #  - the build FAILS with a non zero exit + TIMING NOT MET error block
 #    (results still written for debugging first)
+#  - the results name the timing report of the build the sweep kept
 #
 # --syn_tool picks the stop path under test (see the design's header):
 #  sky130 (100 MHz goal): the measured plateau sits far above the soft-floor
@@ -98,7 +99,8 @@ def main():
         sys.exit(1)
     history_path = os.path.join(out_dir, "top", "sweep_history.json")
     with open(history_path) as f:
-        final = json.load(f)["mains"][MAIN_NAME]["final"]
+        history = json.load(f)
+    final = history["mains"][MAIN_NAME]["final"]
     reason = final.get("stopped_reason")
     if reason not in want_reasons:
         print(
@@ -112,6 +114,13 @@ def main():
         sys.exit(1)
     if final.get("met") is not False:
         print(f"FAIL: {history_path} final verdict is not a failure: {final}")
+        sys.exit(1)
+    kept_report = history["selected_timing_reports"]["text"]
+    if f"[timing] report of the kept build: {kept_report}\n" not in out:
+        print(f"FAIL: the results don't name the kept build's report {kept_report}")
+        sys.exit(1)
+    if not os.path.exists(os.path.join(out_dir, kept_report)):
+        print(f"FAIL: the kept build's report {kept_report} doesn't exist")
         sys.exit(1)
     print(
         f"All sweep floor detect tests passed ({args.syn_tool}: {reason}, "

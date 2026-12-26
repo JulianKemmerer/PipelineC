@@ -376,6 +376,28 @@ def test_each_build_says_what_changed_since_the_last_one():
         console = _publish(stage, moved, "fifth", purpose=purpose)[1]
         assert "nothing to compare" in console, console
 
+    # sky130's timing calls every clock "clk", not by the design's name.
+    for design, end, delay, identity in (
+        (before, CODE, 14.0, "seventh"),
+        (stage, saved, 11.0, "eighth"),
+    ):
+        SYN._EARLIER_TIMING_SUMMARIES.clear()
+        path = _path(design, end, _total(), delay, path_group="clk")
+        console = _publish(design, _report([path]), identity)[1]
+    assert "The worst path moved (11.000 ns, was 14.000" in console, console
+
+    # PyRTL gives a delay and no names, which is no sign of the same path.
+    for identity, delay in (("ninth", 14.0), ("tenth", 14.1)):
+        SYN._EARLIER_TIMING_SUMMARIES.clear()
+        path = _path(before, CODE, _total(), delay, path_group=None)
+        path.start_reg_name = path.end_reg_name = None
+        design = stage if identity == "tenth" else before
+        console = _publish(design, _report([path]), identity)[1]
+    assert "The worst path's delay changed (14.100 ns, was 14.000" in console, console
+    assert "doesn't name both of its ends" in console, console
+    assert "Registers added: saved_scaled" in console, console
+    assert "don't cut it" not in console and "still goes" not in console, console
+
     # A sweep's own iterations are no builds to compare.
     SYN._EARLIER_TIMING_SUMMARIES.clear()
     console = _publish(before, slow, "sixth", purpose="sweep_iteration")[1]

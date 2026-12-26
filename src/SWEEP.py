@@ -6621,13 +6621,28 @@ def ADD_OVER_CAPACITY_FAILURES(parser_state, multimain_timing_params):
     return added
 
 
+def PRINT_KEPT_TIMING_REPORT(sweep_history):
+    """After several whole-design syntheses, name the timing report of the build
+    that was kept, which need not be the last one printed. sweep_history:
+    WRITE_SWEEP_HISTORY's document, or None."""
+    if sweep_history is None or SYN.TIMING_CONSOLE == "off":
+        return
+    reports = sweep_history["selected_timing_reports"]
+    if reports and len(sweep_history["observations"]) > 1:
+        print(
+            f"[timing] report of the kept build: {reports['text']}",
+            flush=True,
+        )
+
+
 def WRITE_SWEEP_RESULTS(parser_state, multimain_timing_params, src_file):
     """'Writing Results of Throughput Sweep', after a synthesizing build
     (AUTO_PIPELINE.DO_PIPELINED_BUILD). Everything here is written before the
     driver's TIMING NOT MET exit, so failing builds get it too: the depth
     summary, over-capacity failures (an over-capacity final netlist fails the
     build even when its timing met), the final sweep_history.json (the
-    machine-readable verdict for the design as built), the final files, and
+    machine-readable verdict for the design as built) and the timing report it
+    selects, the final files, and
     the latency profile (what this build built for each AUTO_PIPELINE /
     AUTO_MULTI_CYCLE, and the verified results remembered for the next
     one)."""
@@ -6650,6 +6665,7 @@ def WRITE_SWEEP_RESULTS(parser_state, multimain_timing_params, src_file):
     sweep_history = WRITE_SWEEP_HISTORY(
         parser_state, multimain_timing_params, build_complete=True
     )
+    PRINT_KEPT_TIMING_REPORT(sweep_history)
     SYN.WRITE_FINAL_FILES(multimain_timing_params, parser_state)
     if src_file.endswith(".py") and pypeline.AUTO_PIPELINE_BUILD_MODE() == "sweep":
         RECORD_LATENCY_PROFILE(parser_state, multimain_timing_params, sweep_history, untimed)
