@@ -10308,8 +10308,8 @@ def _sim_cast_deep(value, ctype):
 
 def _is_char_like_array(ctype):
     """True if ctype is an array (at any nesting depth) whose ultimate scalar element
-    is char or uint8_t. Gates deep casting at call boundaries and previously
-    declared whole-array assignments so other array types pass through."""
+    is char or uint8_t. Raw mode casts nothing else: a string assigned to one still
+    has to become its elements (_TypedAnnAssignRewriter._make_deep_cast)."""
     elem = _array_elem_ctype(ctype)
     while elem is not None and _array_elem_ctype(elem) is not None:
         elem = _array_elem_ctype(elem)
@@ -13963,8 +13963,8 @@ def _sim_cast_call_arg(pt, v):
     simulation. Scalar int/SimVal args get bit-accurate truncation (existing
     behavior); an array param (at any nesting depth) is routed through
     _sim_cast_deep, which accepts a (possibly nested) list, or a bare Python str
-    for char/uint8_t arrays, mirroring the elaboration-side string-literal-argument handling
-    in PY_TO_LOGIC._elab_call."""
+    for char/uint8_t arrays, mirroring the elaboration-side string-literal-argument
+    handling in PY_TO_LOGIC._elab_call."""
     if pt is None:
         return v
     if (type(v) is int or type(v) is SimVal) and _is_scalar_pypeline_int(pt):
