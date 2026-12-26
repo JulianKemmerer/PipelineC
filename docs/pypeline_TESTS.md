@@ -60,6 +60,7 @@ category per synthesis tool -- one pair for every backend `pypelinec` can select
 - [Indented function source coverage](#indented-function-source-coverage)
 - [Callee defined later coverage](#callee-defined-later-coverage)
 - [Interface function coverage](#interface-function-coverage)
+- [Imported module name coverage](#imported-module-name-coverage)
 - [Generated-name regression coverage](#generated-name-regression-coverage)
 - [Module prefix coverage](#module-prefix-coverage)
 - [Karatsuba leaf coverage](#karatsuba-leaf-coverage)
@@ -1475,6 +1476,7 @@ The global FIFO tests above also cover the generic instance code on its FIFO kin
 | `local_scalar_zero_test` | `native_vs_vhdl_sim` (`_comb`) | A scalar local declared without a value reads zero in native simulation and GHDL: read before any write, declared again in each iteration of an unrolled loop, and declared again after a write (the scalar forms of [#425](issues_inventory.md#issue-425)) |
 | `local_one_type_{fresh_struct,wider_value}_known_issue` | `known_issues` (needs GHDL) | Native simulation against GHDL, asserting the intended value: a struct declared again in an unrolled loop keeps the previous iteration's field in hardware; an unannotated local bound to a wider value keeps it in native simulation ([#425](issues_inventory.md#issue-425)) |
 | `local_one_type_errors_known_issue` | `known_issues` | In process: binding another struct type, or declaring a scalar or struct again with another type, gives no error naming the local and both types |
+| `if_branch_const_<form>_known_issue` | `known_issues` (needs GHDL) | Native simulation against GHDL, asserting the value of the arm taken: a local assigned a constant in each arm of a runtime `if` (`if`) or by a ternary (`ternary`), or bound to a constant before an `if` that assigns it a constant (`rebound_const`) or a runtime value in one arm or both (`rebound_one_arm`, `rebound_both_arms`), holds one constant in hardware ([#411](issues_inventory.md#issue-411)) |
 | `compound_target_type_known_issue` | `known_issues` | In process: an array of another length, or a plain integer, written to an array or struct target (a local, an initializer, an element, a field, a `Reg`, a return value) gives no error naming the target and its type ([#359](issues_inventory.md#issue-359)) |
 | `untyped_compound_store_test` | `native_sim`, `native_vs_vhdl_sim` (`_comb`) | Field, element, nested and `op=` stores through struct and array locals bound without an annotation (from a local, an element, a call or an unpacking), and through arrays that arrive by a later assignment, a `Reg`, an argument or a return, change only that local, at the width of the field or element (issue [#438](https://github.com/JulianKemmerer/PipelineC/issues/438)) |
 | `untyped_compound_store_forms_test` | `native_sim` | In process: row and element stores through an untyped local give a typed local's value or error, a slice store into a struct or array and a misspelled field raise, and a plain Python list or tuple keeps Python's semantics ([#438](https://github.com/JulianKemmerer/PipelineC/issues/438)) |
@@ -2081,8 +2083,9 @@ VHDL generator and one simulation model. Coverage:
 | Test | Category | What it covers |
 |---|---|---|
 | `later_callee_<form>_comb` | `native_vs_vhdl_sim` | A call to a hardware function defined later in its file elaborates, and both simulators check its result, for each form of `inst/later_callee_test.py`: a return, an operand, a nested argument, a statement (the callee drives a wire), an untyped local, a keyword argument, a callee without arguments, and a callee returning a struct; `module` calls by bare name inside an imported module, and `module_attr` through a module that imports the caller's module back ([#463](https://github.com/JulianKemmerer/PipelineC/issues/463)) |
-| `later_callee_typed_local` | `elab` | The same for a typed local holding the call, whose native simulation is a known issue (`known_issues:later_callee_typed_local_native_known_issue`) |
-| `later_callee_elab_test` | `elab_introspect` | A def elaborated first for a call is elaborated as in its own turn: through an alias or a list, with its own module's globals and prefix and only once; by a module-qualified call to a context-dependent `@MAIN`, specialized for the caller's clock; without the caller's scoped operator registrations. Direct or mutual recursion is an `ElaborationError` naming the cycle |
+| `later_callee_typed_local` | `elab` | The same for a typed local holding the call, whose native simulation is a known issue ([#477](issues_inventory.md#issue-477), `known_issues:later_callee_typed_local_native_known_issue`) |
+| `native_later_name_<form>_known_issue` | `known_issues` | Native simulation of a function that uses a name bound below it, for each kind of function the simulator rewrites: a `@MAIN` with a `Reg` (`main`), a `for` loop, an element store, a struct method that stores into `self`, a function that reads a global wire (`wire`) and a typed local reading a constant (`constant`) stop with a `NameError`; a constant bound above and again below (`rebound`) keeps its first value ([#477](issues_inventory.md#issue-477)). GHDL runs every form |
+| `later_callee_elab_test` | `elab_introspect` | A def elaborated first for a call is elaborated as in its own turn: through an alias or a list, with its own module's globals and prefix and only once; by a module-qualified call to a context-dependent `@MAIN`, specialized for the caller's clock (also when the `@MAIN` is already elaborated on its own); without the caller's scoped operator registrations. Direct or mutual recursion is an `ElaborationError` naming the cycle |
 
 ## Interface function coverage
 
@@ -2092,6 +2095,14 @@ VHDL generator and one simulation model. Coverage:
 | `interface_func_loop_test` | `native_sim`, `synth_device_models` | A loop where a later call feeds an earlier one: one generated `Feedback` carries the forward value back, one the reverse, and the result matches a hand-written twin |
 | `interface_func_plain_loop_known_issue` | `known_issues` | Native simulation of a plain value used before the call that produces it, which the generated function reads before it exists (an `UnboundLocalError`). The design asserts the running sum that feeding the value back gives ([#454](issues_inventory.md#issue-454)) |
 | `interface_func_twin_interface_known_issue` | `known_issues` | A module whose port halves come from two `make_stream_interface` calls with one payload type, which decoration and `Inst[f]` pair and an interface function rejects. The test asserts one rule: rejected where it is declared, or composed and simulated ([#455](issues_inventory.md#issue-455)) |
+
+## Imported module name coverage
+
+| Test | Category | What it covers |
+|---|---|---|
+| `cross_file_helper_name_test` | `elab_introspect` | A bare-name call in an imported file resolves to its own module's function, never to the top file's function of the same name |
+| `top_global_shadows_library_known_issue` | `known_issues` | A design's `CORE = 0` replaces the function a generated stream RAM module binds to `CORE`, and elaboration stops ([#441](issues_inventory.md#issue-441)). `-D SHADOW_CORE=0` is the control |
+| `top_global_shadows_module_<form>_known_issue` | `known_issues` (needs GHDL) | Native simulation against GHDL, asserting the imported module's own names: a factory's function that reads a constant (`constant`) or calls a function (`callee`) the design also defines, a function that reads `context`, a struct method, and a factory-made `@MAIN` (`main`) use the design's in hardware ([#441](issues_inventory.md#issue-441)). `-D FORM=plain` is the control |
 
 ## Generated-name regression coverage
 

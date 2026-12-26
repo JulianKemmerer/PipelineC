@@ -3582,7 +3582,7 @@ Added:
 - `hw_func_default_arg` (`elab`)
 - `hw_func_default_arg_error_test` (`elab_introspect`)
 - `ice40_wide_operator_ports_known_issue` (`known_issues`; `open_tools`; issue #446)
-- `if_branch_const_<form>_known_issue` (`known_issues`; forms `if` and `ternary`)
+- `if_branch_const_<form>_known_issue` (`known_issues`; issue #411, forms `if`, `ternary`, `rebound_const`, `rebound_one_arm` and `rebound_both_arms`)
 - `inferred_cmp_pin_known_issue` (`known_issues`; issue #445)
 - `interface_func_plain_loop_known_issue` (`known_issues`; issue #454)
 - `interface_func_twin_interface_known_issue` (`known_issues`; issue #455)
@@ -3594,7 +3594,7 @@ Added:
 - `later_callee_elab_test` (`elab_introspect`; #463)
 - `later_callee_field_known_issue` (`known_issues`; #71, the `make_pair(x).y` form of #463's reproducer, which fails wherever the callee is defined)
 - `later_callee_typed_local` (`elab`; #463)
-- `later_callee_typed_local_native_known_issue` (`known_issues`)
+- `later_callee_typed_local_native_known_issue` (`known_issues`; issue #477)
 - `library_factory_array_elem_test_comb` (`native_vs_vhdl_sim`)
 - `local_one_type_<form>_known_issue` (`known_issues`; forms `fresh_struct` and `wider_value`)
 - `local_one_type_errors_known_issue` (`known_issues`)
@@ -3605,6 +3605,7 @@ Added:
 - `module_prefix_build_test` (`build_report_device_models`)
 - `module_prefix_unit_test` (`unit`)
 - `module_value_bound_wire_test_comb` (`native_vs_vhdl_sim`)
+- `native_later_name_<form>_known_issue` (`known_issues`; issue #477, forms `main`, `loop`, `element`, `method`, `wire`, `constant` and `rebound`)
 - `native_sim_output_dir_known_issue` (`known_issues`; issue #459)
 - `native_struct_replace_cast_test` (`native_sim`)
 - `nested_declaration_<form>_known_issue` (`known_issues`; issue #146, forms `reg`, `if_type`, `loop_type` and `loop_struct`)
@@ -3683,6 +3684,7 @@ Added:
 - `struct_signed_prefix_test_comb` (`native_vs_vhdl_sim`)
 - `timing_attribution_unit_test` (`unit`) — source locations and repeated origins survive hierarchy attribution; escaped Yosys names, exact top-output and state/feedback aliases, pipeline boundaries, concrete AUTO_PIPELINE traversal, per-port input tracking for data and control, nested and reconvergent routes, state, memory, fixed-latency, clock-crossing and opaque-HDL barriers, verified output cuts, unverified bit-internal candidates, minimum cutsets, shared graph and register records, intermediate wrapper and core step matches, measured live-result MUX detection, unrelated-state and held-only MUX rejection, unconnected-wrapper rejection, latest arrivals across parallel routes, ranked one-cycle cut surfaces, multi-stage placement estimates, automatic-pipeline-region fallback scope, alignment mismatches, unknown route costs, complete measured-step accounting and target-first candidate ranking are covered; a 200-lane bus ranked without trying combinations; unresolved intervals listing only what stopped their trace; names and source records written once in the JSON
 - `top_global_shadows_library_known_issue` (`known_issues`)
+- `top_global_shadows_module_<form>_known_issue` (`known_issues`; issue #441, forms `constant`, `callee`, `context`, `method` and `main`)
 - `top_level_reader_order_test` (`build_report_device_models`)
 - `untimed_clock_known_issue` (`known_issues`; a clock with a goal that got no timing result is missing from the verdict)
 - `untyped_compound_store_forms_test` (`native_sim`)
@@ -3754,6 +3756,7 @@ Gained cases:
 - `interface_hw_func_pairing_error_test`: six (halves of two interfaces, halves of two same-payload interfaces pairing, one half on both sides, array ports of different dimensions, a lone half of a 2-D array port, and the `_if` naming lint on arguments, struct fields, `@interface` fields and interface function parameters)
 - `interface_test`: a `.stream_t` names its interface only when it is a struct, not when a scalar or array type every user shares
 - `interface_type_error_test`: a global wire of a 2-D array of `.fwd_t`; a `Reg`, `Feedback` and local of a 2-D array of halves, a local typed by an alias of a half, a copy of a port's half (an argument, an instance's return, an unpacking) and a call returning a bare half bound to a name, next to copies of its fields that elaborate; the `_if` naming lint on global wires holding an interface
+- `later_callee_elab_test`: a module-qualified call to a context-dependent `@MAIN` already elaborated on its own clock
 - `module_compound_const_known_issue`: its design gained a fifth form (a struct taken from a module-level table by a loop)
 - `name_index_test`: elaborated wrapper IO registers and forward latency from a source path with spaces
 - `openxc7_unit_test`: `PATH` vs `OSS_CAD_SUITE` resolution precedence and `PYPELINEC_YOSYS_GHDL_PLUGIN` fallback to `-m ghdl`; `GHDL_PREFIX` for OSS CAD Suite's and Debian's GHDL library layouts, endpoint cells and pins, cross-domain reports, final publication and cache provenance

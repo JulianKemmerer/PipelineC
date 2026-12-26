@@ -405,7 +405,9 @@ proceeds instead.
 `_elab_if` snapshots `env` around a runtime `if`'s arms, but not `const_env`: each arm's
 constant bindings land in it in turn, so a name the arms assign different constants
 holds the else arm's after the `if`, while native simulation runs the arm taken
-([#411](issues_inventory.md#issue-411)). For a module, which hardware can't pick at run
+([#411](issues_inventory.md#issue-411)). A name bound to a constant before the `if` is
+not in the `env` snapshot, so a runtime value an arm assigns it is dropped with the arm's
+`env`, and later reads find the constant. For a module, which hardware can't pick at run
 time, the const path raises instead
 ([wire access](#wire-access-in-hardware-function-bodies)).
 
@@ -1473,7 +1475,10 @@ merged_globals = {**func.__globals__, **parser_state.top_level_module_globals, *
 Priority: `closure_ns` > the top design file's globals > `func.__globals__`. The
 lowest-priority `func.__globals__` captures types imported at the top of the closure's
 source file (e.g. `vga_pos_t` imported in `vga/timing.py`) that are not present in the
-design file's globals. The calling `FuncElaborator`'s own namespace is never merged in (see
+design file's globals. A name both bind comes from the design file, not from the
+function's own module, for every function elaborated here: closures, struct methods and
+context-dependent functions ([#441](issues_inventory.md#issue-441)). The calling
+`FuncElaborator`'s own namespace is never merged in (see
 [the same-named local variable case](#interface--generated-reverse-wiring) under `@interface`). The
 struct-scan pass that registers closure structs in `parser_state.struct_to_field_type_dict`
 also inspects `func.__globals__` for struct types.
@@ -3665,8 +3670,11 @@ The AST for such a call has `expr.func` as `ast.Attribute` rather than `ast.Name
 4. Looks up `callee_name` in `FuncLogicLookupTable` — a fully-elaborated Logic(), never a
    stub: sub-files are elaborated first, and a def Step 7 has not reached yet (in a
    module importing the caller's back) is elaborated first by `_elaborate_top_level_def`.
-5. If not found (factory closure not yet elaborated): falls through to
-   `_elaborate_live_func(callee_name, live_func)`.
+5. If not found (factory closure not yet elaborated), or if the callee is
+   context-dependent: falls through to `_elaborate_live_func(callee_name, live_func)`. An
+   entry found for a context-dependent callee is a `@MAIN`'s own hardware, on that MAIN's
+   clock, so the call gets a specialization for the caller's context instead
+   ([Context-aware elaboration](#context-aware-elaboration)).
 
 The remainder of the call elaboration (port wiring, submodule instance creation) is
 identical to the simple-name path.
