@@ -12412,7 +12412,6 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
 
     def __init__(self, eval_ns, ann_ctypes_out, annotation_locals, sim_only=False):
         self._eval_ns = eval_ns
-        # A @sim_input/@sim_output body: plain Python stores through untyped locals
         self._sim_only = sim_only
         self._annotation_locals = annotation_locals
         self._ann_ctypes_out = ann_ctypes_out  # filled in-place: key → ctype_obj
