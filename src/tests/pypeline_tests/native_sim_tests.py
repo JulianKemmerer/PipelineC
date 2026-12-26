@@ -119,6 +119,9 @@ PLAIN_PYTHON_TEST_FILES = [
     # @struct and @interface field types postponed by
     # `from __future__ import annotations` are the types they name (issue #462).
     "struct_postponed_annotations_test.py",
+    # A store through an untyped local casts, raises and copies as the same
+    # store through a typed local does (issue #438).
+    "untyped_compound_store_forms_test.py",
 ]
 # fmt: on
 
@@ -137,6 +140,18 @@ def get_tests() -> list:
             name="global_wires_sim_test",
             category="native_sim",
             cmd=[PYPELINE_SIM, INST_DIR / "global_wires_sim_test.py", "--run", "10"],
+        )
+    )
+    tests.append(
+        Test(
+            name="untyped_compound_store_test",
+            category="native_sim",
+            cmd=[
+                PYPELINE_SIM,
+                INST_DIR / "untyped_compound_store_test.py",
+                "--run",
+                "all",
+            ],
         )
     )
     # The pico-ice i2s_rx_eth_tx example's blocks (single clock; the example's

@@ -1478,7 +1478,8 @@ The global FIFO tests above also cover the generic instance code on its FIFO kin
 | `local_one_type_errors_known_issue` | `known_issues` | In process: binding another struct type, or declaring a scalar or struct again with another type, gives no error naming the local and both types |
 | `if_branch_const_<form>_known_issue` | `known_issues` (needs GHDL) | Native simulation against GHDL, asserting the value of the arm taken: a local assigned a constant in each arm of a runtime `if` (`if`) or by a ternary (`ternary`), or bound to a constant before an `if` that assigns it a constant (`rebound_const`) or a runtime value in one arm or both (`rebound_one_arm`, `rebound_both_arms`), holds one constant in hardware ([#411](issues_inventory.md#issue-411)) |
 | `compound_target_type_known_issue` | `known_issues` | In process: an array of another length, or a plain integer, written to an array or struct target (a local, an initializer, an element, a field, a `Reg`, a return value) gives no error naming the target and its type ([#359](issues_inventory.md#issue-359)) |
-| `native_untyped_array_store_known_issue`, `native_untyped_struct_store_known_issue`, `native_untyped_struct_named_store_known_issue` | `known_issues` (needs GHDL) | Native simulation against GHDL, asserting the hardware's values: a store through a local bound without an annotation changes the original array, and a field store by attribute or by name raises ([#438](issues_inventory.md#issue-438)) |
+| `untyped_compound_store_test` | `native_sim`, `native_vs_vhdl_sim` (`_comb`) | Field, element, nested and `op=` stores through struct and array locals bound without an annotation (from a local, an element, a call or an unpacking), and through arrays that arrive by a later assignment, a `Reg`, an argument or a return, change only that local, at the width of the field or element (issue [#438](https://github.com/JulianKemmerer/PipelineC/issues/438)) |
+| `untyped_compound_store_forms_test` | `native_sim` | In process: row and element stores through an untyped local give a typed local's value or error, a slice store into a struct or array and a misspelled field raise, and a plain Python list or tuple keeps Python's semantics ([#438](https://github.com/JulianKemmerer/PipelineC/issues/438)) |
 | `invert_comparison_test` | `native_vs_vhdl_sim` (`_comb`) | `~` of an unannotated local bound to `==`, and of `==` (either operand order), `!=` and `<` directly, is a one-bit NOT, 1 or 0, in native simulation and GHDL, in a print, an `\|` and an `if` ([#444](issues_inventory.md#issue-444)) |
 | `invert_enum_struct_array_comparison_known_issue` | `known_issues` (needs GHDL) | Native simulation against GHDL: `~` of `==` with an `@enum` member on the left, or between two structs or two arrays, is Python's integer NOT in native simulation (`-1` or `-2`, true in an `if`), where the hardware's one-bit NOT gives 1 or 0 ([#444](issues_inventory.md#issue-444)) |
 | `loop_iter_naming_test` | `elab_introspect` | Loop-bound function calls, shadowing, non-callable errors and inline constructor names by iteration, alongside loop unrolling and naming |
@@ -1619,7 +1620,7 @@ covered:
   `sim_loop_reg_state_test`), casts, widths and types (`call_arg_width_test`,
   `nested_truncate_test`, `struct_ctor_positional_test`, `cast_interface_test`,
   `char_array_test`, `enum_test`, `enum_int_compare_test`, `match_test`, `bit_math_test`,
-  `bit_store_test`), the `sim_*` APIs
+  `bit_store_test`, `untyped_compound_store_test`, `untyped_compound_store_forms_test`), the `sim_*` APIs
   (`sim_input_test`, `sim_input_sim_statements_test`, `sim_output_direct_wire_test`,
   `sim_only_main_test`, `sim_print_test`,
   `sim_assert_finish_test`,

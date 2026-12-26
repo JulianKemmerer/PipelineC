@@ -3608,7 +3608,6 @@ Added:
 - `native_later_name_<form>_known_issue` (`known_issues`; issue #477, forms `main`, `loop`, `element`, `method`, `wire`, `constant` and `rebound`)
 - `native_sim_output_dir_known_issue` (`known_issues`; issue #459)
 - `native_struct_replace_cast_test` (`native_sim`)
-- `native_untyped_array_store_known_issue` (`known_issues`; #438)
 - `nested_declaration_<form>_known_issue` (`known_issues`; issue #146, forms `reg`, `if_type`, `loop_type` and `loop_struct`)
 - `numeric_struct_method_test` (`native_sim`)
 - `numeric_struct_method_test_comb` (`native_vs_vhdl_sim`)
@@ -3688,6 +3687,9 @@ Added:
 - `top_global_shadows_module_<form>_known_issue` (`known_issues`; issue #441, forms `constant`, `callee`, `context`, `method` and `main`)
 - `top_level_reader_order_test` (`build_report_device_models`)
 - `untimed_clock_known_issue` (`known_issues`; a clock with a goal that got no timing result is missing from the verdict)
+- `untyped_compound_store_forms_test` (`native_sim`)
+- `untyped_compound_store_test` (`native_sim`)
+- `untyped_compound_store_test_comb` (`native_vs_vhdl_sim`)
 - `var_ref_struct_elem_test_comb` (`native_vs_vhdl_sim`)
 - `variable_shift_amount_width_<form>_known_issue` (`known_issues`; forms `narrow_right`, `wide_right` and `narrow_left`; issue #443)
 - `verilator_run_all_known_issue` (`known_issues`)
@@ -3712,6 +3714,7 @@ Fixed and promoted out of `known_issues`:
 - `local_one_type_first_read_scalar_known_issue` (added after the snapshot), now `native_vs_vhdl_sim:local_scalar_zero_test_comb`, which runs this form and `fresh_scalar` in one build
 - `local_one_type_fresh_scalar_known_issue` (added after the snapshot), now `native_vs_vhdl_sim:local_scalar_zero_test_comb`
 - `module_value_wire_ref_<form>_known_issue` (three registrations, added after the snapshot, shared-bus spike reproducers; forms `tuple`, `loop` and `closure`), now `native_vs_vhdl_sim:module_value_wire_ref_<form>_comb`, plus three new forms: `alias`, `index` and `field` (their design was renamed to `inst/module_value_wire_ref_test.py`)
+- `native_untyped_array_store_known_issue`, `native_untyped_struct_named_store_known_issue` and `native_untyped_struct_store_known_issue` (added after the snapshot; #438), now `native_sim:untyped_compound_store_test` and `native_vs_vhdl_sim:untyped_compound_store_test_comb` in `inst/untyped_compound_store_test.py` (their designs, `inst/native_untyped_array_store_design.py` and `inst/native_untyped_struct_store_design.py`, are removed)
 - `native_bit_store_known_issue` (added after the snapshot), now `native_vs_vhdl_sim:bit_store_test_comb` (its design, `inst/native_bit_store_design.py`, is removed)
 - `native_struct_replace_cast_known_issue` (added after the snapshot; #401), now `native_sim:native_struct_replace_cast_test`, which also checks that `_make` and `_replace` keep `NamedTuple`'s errors and that a field write does not rebuild the other fields
 - `nested_interface_wire_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `unit:nested_interface_wire_test`

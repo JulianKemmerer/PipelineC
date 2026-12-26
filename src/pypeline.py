@@ -42,6 +42,7 @@ import dataclasses as _dataclasses
 import inspect as _inspect
 import itertools as _itertools
 import json as _json
+import operator as _operator
 import os as _os
 from pathlib import PurePosixPath as _PurePosixPath
 import re as _re
@@ -10619,7 +10620,7 @@ def INTRF_ASSIGN(dst, src):
 SimVal.__iter__ = None
 
 
-def _sim_bit_store(base, key, value):
+def _sim_bit_store(base, key, value, copy=True):
     """Return base with the bits key selects replaced by value: native
     simulation's `x[hi:lo] = v` and `x[i] = v` on an integer, which
     _TypedAnnAssignRewriter (Rule 7) and _sim_wire_bit_store turn into
@@ -10632,12 +10633,14 @@ def _sim_bit_store(base, key, value):
     (PY_TO_LOGIC._try_elab_bit_slice_assign), and accepts only a value exactly
     as wide as the slice.
 
-    A base that is not an integer (an untyped local holding a Python list or
-    dict) is stored into in place and returned, which is what plain Python's
-    `x[key] = v` does."""
+    A base that is not an integer (an untyped local holding an array, a struct,
+    or a plain Python list or dict) goes to _sim_local_store, or with
+    copy=False (simulation-only code) is stored into in place and returned."""
     if not isinstance(base, int):
-        base[key] = value
-        return base
+        if not copy:
+            base[key] = value
+            return base
+        return _sim_local_store(base, [(False, key)], value)
     if isinstance(key, slice):
         hi, lo = key.start, key.stop
     else:
@@ -10658,6 +10661,81 @@ def _untyped_replace(obj, **kwds):
     if kwds:
         return obj._replace(**kwds)
     return result
+
+
+def _sim_is_hw_compound(value):
+    """True for a struct, or a list whose first leaf is a hardware value."""
+    if isinstance(value, tuple):
+        return hasattr(value, "_fields")
+    while isinstance(value, list) and value:
+        value = value[0]
+        if isinstance(value, SimVal) or hasattr(value, "_fields"):
+            return True
+    return False
+
+
+def _sim_ctype_of(value):
+    """The ctype of a hardware value, an array's read from its first leaf and its
+    lengths, or None where the value does not carry one."""
+    dims = []
+    while isinstance(value, list) and value:
+        dims.append(len(value))
+        value = value[0]
+    if hasattr(value, "_fields"):
+        ctype = type(value)
+    else:
+        ctype = getattr(value, "_ctype", None)
+    if ctype is not None:
+        for dim in dims:
+            ctype = ctype[dim]
+    return ctype
+
+
+def _sim_cast_like(value, old):
+    """Cast value to the type of the array element old it replaces, as a store
+    into a typed array does (_sim_cast_deep)."""
+    ctype = _sim_ctype_of(old)
+    return value if ctype is None else _sim_cast_deep(value, ctype)
+
+
+def _sim_local_store(base, path, value, op=None):
+    """Store value at path in an untyped local, or apply `op=` there, and return
+    what the local now holds: a copy for a struct or array, which hardware
+    copies when it is bound, and base itself, stored into in place as plain
+    Python does, for anything else. Each path step is (is_attribute, key).
+    A slice of a struct or array raises, as it does on a typed local."""
+    (is_attr, key), rest = path[0], path[1:]
+    compound = _sim_is_hw_compound(base)
+    if compound and isinstance(key, slice):
+        raise TypeError(
+            "a slice store into a struct or array is not supported: "
+            "store one element at a time"
+        )
+    is_field = isinstance(key, str) and hasattr(base, "_fields")
+    old = None
+    if rest or op is not None or compound:
+        old = getattr(base, key) if is_field or is_attr else base[key]
+    if rest:
+        value = _sim_local_store(old, rest, value, op)
+        if value is old and not compound:
+            return base
+    else:
+        if op is not None:
+            value = getattr(_operator, op)(old, value)
+        if compound:
+            if not is_field:
+                value = _sim_cast_like(value, old)
+            elif (ctype := type(base).__annotations__.get(key)) is not None:
+                value = _sim_cast_deep(value, ctype)
+    if compound:
+        if is_field:
+            return _untyped_replace(base, **{key: value})
+        base = CharArray(base) if isinstance(base, CharArray) else list(base)
+    if is_attr:
+        setattr(base, key, value)
+    else:
+        base[key] = value
+    return base
 
 
 def _sim_lens_set(obj, path, value):
@@ -11433,6 +11511,7 @@ def _bit_store_key_node(subscript):
             args=[
                 slc.lower if slc.lower is not None else _ast.Constant(value=None),
                 slc.upper if slc.upper is not None else _ast.Constant(value=None),
+                *([slc.step] if slc.step is not None else []),
             ],
             keywords=[],
         )
@@ -12266,6 +12345,23 @@ def _sim_unpack_assignments(node, target, serial, visit_assign):
     return stmts
 
 
+_AUG_OPERATOR_NAMES = {
+    _ast.Add: "add",
+    _ast.Sub: "sub",
+    _ast.Mult: "mul",
+    _ast.MatMult: "matmul",
+    _ast.Div: "truediv",
+    _ast.FloorDiv: "floordiv",
+    _ast.Mod: "mod",
+    _ast.Pow: "pow",
+    _ast.LShift: "lshift",
+    _ast.RShift: "rshift",
+    _ast.BitOr: "or",
+    _ast.BitXor: "xor",
+    _ast.BitAnd: "and",
+}
+
+
 class _TypedAnnAssignRewriter(_ast.NodeTransformer):
     """Rewrites typed assignments to call _sim_cast, mirroring hardware truncation.
 
@@ -12317,16 +12413,22 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
        cast for a typed one. A SimVal is an immutable int, so the store must
        rebind the name. An untyped local is any name a plain `name = ...`
        earlier in the same function binds, unless the function declares it
-       `global` or `nonlocal`; _sim_bit_store stores into a non-integer value
-       (a Python list) in place, as Python would.
+       `global` or `nonlocal`. Any other store or `op=` rooted at one becomes
+       `var = _sim_local_store(var, [path...], expr)`, which copies a struct or
+       array, as hardware does when the local is bound, and stores into a plain
+       Python object in place, as Python would. A @sim_input/@sim_output body is
+       not hardware: its stores through untyped locals keep Python semantics.
     8. `var[name] = expr` uses the rule-4 lens write on a tracked
        compound target. Resolve the type from the executed path when the
        name is a Python expression (for example, a loop variable).
     """
 
-    def __init__(self, eval_ns, ann_ctypes_out, annotation_locals, casts=True):
+    def __init__(
+        self, eval_ns, ann_ctypes_out, annotation_locals, casts=True, sim_only=False
+    ):
         self._casts = casts  # False in raw mode: zero-inits and writes only
         self._eval_ns = eval_ns
+        self._sim_only = sim_only
         self._annotation_locals = annotation_locals
         self._ann_ctypes_out = ann_ctypes_out  # filled in-place: key → ctype_obj
         self._ann_serial = _itertools.count()
@@ -12689,19 +12791,20 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
     def visit_Assign(self, node):
         self.generic_visit(node)
         if len(node.targets) != 1:
-            return node  # tuple-unpack target, skip
+            for target in node.targets:
+                self._add_untyped_locals(target)
+            return node  # chained `x = y = ...`: no cast or lens write
         target = node.targets[0]
         if isinstance(target, _ast.Name):
             ctype = self._declared_types.get(target.id)
             if ctype is None:
                 if target.id in self._compound_declared:
                     ctype = self._compound_declared[target.id]
-                    if _is_char_like_array(ctype):
+                    if _array_elem_ctype(ctype) is not None:
                         self.modified = True
                         node.value = self._make_deep_cast(node.value, ctype, node)
                     return node
-                if target.id not in self._not_locals:
-                    self._untyped_locals.add(target.id)
+                self._add_untyped_locals(target)
                 return node
             new_node = _ast.Assign(
                 targets=node.targets,
@@ -12717,13 +12820,7 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
                     node, target, self._ann_serial, self.visit_Assign
                 )
             # `a, b = ...` binds untyped locals too (rule 7)
-            self._untyped_locals.update(
-                n.id
-                for n in _ast.walk(target)
-                if isinstance(n, _ast.Name)
-                and isinstance(n.ctx, _ast.Store)
-                and n.id not in self._not_locals
-            )
+            self._add_untyped_locals(target)
             return node
         if (
             isinstance(target, _ast.Subscript)
@@ -12754,12 +12851,69 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
                     ),
                     node,
                 )
+                if self._sim_only:
+                    synth.value.args.append(_ast.Constant(value=False))
                 return self.visit_Assign(synth)
         if isinstance(target, (_ast.Attribute, _ast.Subscript)):
             root, path, kinds = self._chain_to_path(target)
             if root in self._compound_declared:
                 return self._build_lens_write(root, path, kinds, node.value, node)
+            if self._copies_on_store(root):
+                return self._build_local_store(target, node.value, None, node)
         return node
+
+    def _copies_on_store(self, root):
+        return (
+            not self._sim_only
+            and root in self._untyped_locals
+            and root not in self._declared_types
+        )
+
+    def _add_untyped_locals(self, target):
+        self._untyped_locals.update(
+            n.id
+            for n in _ast.walk(target)
+            if isinstance(n, _ast.Name)
+            and isinstance(n.ctx, _ast.Store)
+            and n.id not in self._not_locals
+        )
+
+    def _build_local_store(self, target, value, op, ref_node):
+        """`local.field[i] = value` on an untyped local  →  `local =
+        _sim_local_store(local, [path...], value)`. An extended subscript is
+        left as plain Python."""
+        steps = []
+        while not isinstance(target, _ast.Name):
+            is_attr = isinstance(target, _ast.Attribute)
+            if is_attr:
+                key = _ast.Constant(value=target.attr)
+            else:
+                key = _bit_store_key_node(target)
+                if key is None:
+                    return ref_node
+            steps.append(
+                _ast.Tuple(elts=[_ast.Constant(value=is_attr), key], ctx=_ast.Load())
+            )
+            target = target.value
+        self.modified = True
+        args = [
+            _ast.Name(id=target.id, ctx=_ast.Load()),
+            _ast.List(elts=steps[::-1], ctx=_ast.Load()),
+            value,
+        ]
+        if op is not None:
+            args.append(_ast.Constant(value=op))
+        return _ast.copy_location(
+            _ast.Assign(
+                targets=[_ast.Name(id=target.id, ctx=_ast.Store())],
+                value=_ast.Call(
+                    func=_ast.Name(id="_sim_local_store", ctx=_ast.Load()),
+                    args=args,
+                    keywords=[],
+                ),
+            ),
+            ref_node,
+        )
 
     def visit_AugAssign(self, node):
         """Rule 5: `target op= expr` on a tracked target is `target = target op
@@ -12775,6 +12929,13 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
         else:
             root, _, _ = self._chain_to_path(target)
             tracked = root is not None and root in self._compound_declared
+            if not tracked and self._copies_on_store(root):
+                return self._build_local_store(
+                    target,
+                    node.value,
+                    f"i{_AUG_OPERATOR_NAMES[type(node.op)]}",
+                    node,
+                )
         if not tracked:
             return node
         self.modified = True
@@ -13357,7 +13518,11 @@ def _build_reg_sim_func(fn):
     annotation_locals = _sim_annotation_locals(func_def, _eval_ns)
     ann_ctypes_out: dict = {}
     _typed_rewriter = _TypedAnnAssignRewriter(
-        _eval_ns, ann_ctypes_out, annotation_locals, casts=not SIM_RAW_INTS
+        _eval_ns,
+        ann_ctypes_out,
+        annotation_locals,
+        casts=not SIM_RAW_INTS,
+        sim_only=getattr(orig_fn, "_pypeline_sim_only", False),
     )
     sig_types = dict(getattr(orig_fn, "__annotations__", {}))
     if _method_owner is not None:
@@ -13707,6 +13872,7 @@ def _build_reg_sim_func(fn):
         _sim_typed_lens_set=_sim_typed_lens_set,
         _sim_wire_typed_lens_write=_sim_wire_typed_lens_write,
         _sim_bit_store=_sim_bit_store,
+        _sim_local_store=_sim_local_store,
         _sim_current_inst_path=_sim_current_inst_path,
         _sim_loop_enter=_sim_loop_enter,
         _sim_loop_exit=_sim_loop_exit,
@@ -13795,15 +13961,15 @@ def _sim_cast(val, ctype):
 def _sim_cast_call_arg(pt, v):
     """Cast a hw_func call argument to its declared parameter ctype pt, for
     simulation. Scalar int/SimVal args get bit-accurate truncation (existing
-    behavior); a char/uint8_t-array-shaped param (at any nesting depth) is routed
-    through _sim_cast_deep, which accepts either a bare Python str or a (possibly
-    nested) list, mirroring the elaboration-side string-literal-argument handling
+    behavior); an array param (at any nesting depth) is routed through
+    _sim_cast_deep, which accepts a (possibly nested) list, or a bare Python str
+    for char/uint8_t arrays, mirroring the elaboration-side string-literal-argument handling
     in PY_TO_LOGIC._elab_call."""
     if pt is None:
         return v
     if (type(v) is int or type(v) is SimVal) and _is_scalar_pypeline_int(pt):
         return _sim_cast(v, pt)
-    if _is_char_like_array(pt):
+    if _array_elem_ctype(pt) is not None:
         return _sim_cast_deep(v, pt)
     if isinstance(v, str) and _is_scalar_pypeline_int(pt):
         raise TypeError(_str_to_scalar_message(v, pt))
@@ -14471,7 +14637,7 @@ def _sim_type_wrap(fn):
                 and _is_scalar_pypeline_int(pt)
             ):
                 new_kwargs[k] = _sim_cast(v, pt)
-            elif pt is not None and _is_char_like_array(pt):
+            elif pt is not None and _array_elem_ctype(pt) is not None:
                 new_kwargs[k] = _sim_cast_deep(v, pt)
             elif isinstance(v, str) and _is_scalar_pypeline_int(pt):
                 raise TypeError(_str_to_scalar_message(v, pt))
@@ -14519,7 +14685,7 @@ def _sim_type_wrap(fn):
             and _is_scalar_pypeline_int(ret_t)
         ):
             result = _sim_cast(result, ret_t)
-        elif ret_t is not None and _is_char_like_array(ret_t):
+        elif ret_t is not None and _array_elem_ctype(ret_t) is not None:
             result = _sim_cast_deep(result, ret_t)
         elif isinstance(result, str) and _is_scalar_pypeline_int(ret_t):
             raise TypeError(_str_to_scalar_message(result, ret_t))

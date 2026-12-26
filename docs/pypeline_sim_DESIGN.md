@@ -491,7 +491,7 @@ An `ast.NodeTransformer` applied by `_build_reg_sim_func` to the function body A
 Rules 1–2 cast typed writes, Rule 3 zeroes locals declared without a value, Rules 3b–4
 handle struct/array locals and registers, Rule 5 lowers augmented assignment onto Rules 2/4
 and Rule 6 tracks typed parameters like locals.
-Rule 7 rewrites integer bit stores. Rule 8 handles field names supplied by an expression.
+Rule 7 rewrites integer bit stores and stores through untyped locals. Rule 8 handles field names supplied by an expression.
 
 **Rule 1 — Annotated assignment** (`AnnAssign` with value, scalar int type):
 ```python
@@ -525,12 +525,12 @@ elaborates and simulates identically for exactly this reason: both backends reso
 loop iteration produced the narrower value.
 
 Like the elaborator side, **this free reassignment-across-widths behavior is specific to
-scalar int/uint locals**. A whole-value write to a `char_t` or `uint8_t` array local,
-parameter, register or feedback variable (at any nesting depth: Rule 2 finds the name in
-`_compound_declared` and gates on `_is_char_like_array`) goes through `_sim_cast_deep`.
-Each element takes the element type, and a string is zero-padded to the declared length,
-so a later element store finds every slot. Whole-value writes to structs and other arrays
-are not cast. The separate Rule 3/3b/4 lens machinery below (`_sim_lens_set` +
+scalar int/uint locals**. A whole-value write to an array local, parameter, register or
+feedback variable (at any nesting depth: Rule 2 finds the name in `_compound_declared`
+and gates on `_array_elem_ctype`) goes through `_sim_cast_deep`. Each element takes the
+element type, and a `char_t` or `uint8_t` string is zero-padded to the declared length,
+so a later element store finds every slot. Whole-value writes to structs are not cast.
+The separate Rule 3/3b/4 lens machinery below (`_sim_lens_set` +
 `_sim_cast_deep`) casts only the specific *leaf* ctype it can statically resolve. Neither
 path resizes a whole compound value to a differently-shaped declared type: a list of
 another length keeps its length
@@ -720,10 +720,11 @@ truncates the value to the slice's width, and keeps the base's ctype, normalizin
 result with `_sim_cast`. Elaboration accepts only a value exactly as wide as the slice
 (`PY_TO_LOGIC._try_elab_bit_slice_assign`).
 
-An untyped local is a name that a plain `name = ...` (or a tuple/list target) earlier in the
-same function binds, and the function does not declare `global` or `nonlocal`. Its value is
-only known at run time, so `_sim_bit_store` stores into a non-integer value (a Python list or
-dict local) in place and returns it, which is what Python's own `x[key] = v` does. The set of
+An untyped local is a name that a plain `name = ...` (or a tuple/list target)
+earlier in the same function binds, and the function does not declare `global` or `nonlocal`.
+Its value is only known at run time, so `_sim_bit_store` hands a non-integer value to `_sim_local_store`
+(see [Stores through untyped locals](#stores-through-untyped-locals)), except in a
+`@sim_input`/`@sim_output` body, where it stores into the value in place. The set of
 untyped locals is per function (`visit_FunctionDef` saves and restores it): a nested `def`
 that stores into a list of the enclosing function must not rebind the name, which would make
 it local to the nested `def`. A `global` name is left out (`visit_Global`) so its store stays
@@ -734,6 +735,32 @@ store, and elaboration rejects these forms too
 `_sim_lens_set`, which raises a `TypeError` naming the form (see below). A slice puts its
 `ast.Slice` node in Rule 4's path list, so the rewritten body fails to compile and
 `_build_reg_sim_func` runs the function unrewritten, where the store raises `TypeError`.
+
+#### Stores through untyped locals
+
+Hardware copies a struct or array when a local is bound to it, whatever the binding says about
+its type. A binding without an annotation gives the rewriter no type, so every other store or
+`op=` rooted at an untyped local is resolved at run time:
+
+```python
+copy[0][1] = v      →    copy = _sim_local_store(copy, [(False, 0), (False, 1)], v)
+s.value += 1        →    s = _sim_local_store(s, [(True, "value")], 1, "iadd")
+```
+
+`_sim_local_store` walks the path. A struct, or a list whose first leaf is a `SimVal` or a
+struct, is copied along the path, so the value it was bound from keeps its
+contents. The value written is cast to the field's type, or to the type read from the element it
+replaces (`_sim_ctype_of`), with `_sim_cast_deep` as a typed local's store is: a string fills a
+`char_t` or `uint8_t` row, and a string written to a scalar raises `TypeError`. A slice of a
+struct or array at any step raises `TypeError`: elaboration has no array slice store. Anything
+else (a `dict`, an object, a list of plain Python values) is stored into in place, as Python
+would.
+
+Elaboration reads only the first target of a chained `x = y = ...`, so chained assignment is
+not a supported way to bind a local.
+
+A `@sim_input`/`@sim_output` body is not hardware, so these stores are not rewritten there:
+a store into a list bound to a local changes that list, as in any Python code.
 
 **Unpacking onto fields or elements** (`Assign` with a tuple/list target holding an
 `Attribute` or `Subscript`, and no starred target): `o.out_if.stream, o.in_if.ready = a, b`
@@ -867,13 +894,13 @@ such rows. These call sites use the same deep cast:
    annotated initializers, whole assignments (Rule 2) and partial writes
    such as `.field = "literal"` or `[i] = "literal"` (Rule 4).
 2. **Call-argument casting** (`_sim_cast_call_arg` for positional args, `_run_body`'s kwarg
-   loop) — gated by `_is_char_like_array(pt)` (true for an array, at any nesting depth,
-   whose ultimate element is `char`/`uint8_t`) rather than `isinstance(v, str)`, so both a
-   bare string *and* a nested list-of-strings (2D grid) are handled uniformly. This covers
+   loop) — gated by `_array_elem_ctype(pt)` (not `None` for any array) rather than
+   `isinstance(v, str)`, so a list of numbers, a bare string *and* a nested list-of-strings
+   (2D grid) are handled uniformly. This covers
    a string literal passed directly as a call argument (e.g. `echo_name("Current:")`) and
    `sim_call(fn, s="hello")`.
 3. **Return-value casting** (`_run_body`) — every returned value is cast, not just
-   scalar-int returns: a `_is_char_like_array(ret_t)` return type routes the result through
+   scalar-int returns: an array return type routes the result through
    `_sim_cast_deep` too, which is what makes `sim_call(some_char_returning_fn)` produce a
    `CharArray` (comparable to `str`) rather than a plain list.
 4. **`_typed_new`** (struct construction) — the array-of-scalar field-casting branch now
@@ -3080,6 +3107,8 @@ gave it, since the `_RawField(int)` subclass has `__getitem__`; a field written 
 (`o.lo = x`) holds what was written, a plain `int` included.
 A bit store into a local (`x[7:0] = y`) works through
 `_TypedAnnAssignRewriter`'s Rule 7, as does a bit store into a scalar wire.
+An array's elements are plain `int`s here, so an array bound to an untyped local can't be told
+from a plain Python list: `x = arr; x[0] = v` also changes `arr` in raw mode. A struct is copied.
 
 ---
 
