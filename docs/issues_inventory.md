@@ -346,7 +346,7 @@ example to place the entry.
 
 - **Front ends:** Python. The C front end's `x(0, 7)` reverses the bits; StreamSoC's FFT `rev()` uses `v(0, 31)`.
 - **What happens:** the guide documents slices high index first (`x[7:0]`). `y: uint8_t = x[0:7]` is accepted anyway. The generated VHDL reads `x(7 downto 0)`, the bits in their original order, and native simulation stops with `ValueError: negative shift count`. Nothing says the form is unsupported. A slice assignment `x[0:7] = y` is built as `x[7:0] = y`, and native simulation raises the same error on it.
-- **Where to look:** `FuncElaborator._bit_bounds` in `src/PY_TO_LOGIC.py`, which `_try_elab_bit_slice` and `_try_elab_bit_slice_assign` share, swaps the bounds (`high, low = max(...), min(...)`). `SimVal.__getitem__` and `_sim_bit_store` in `src/pypeline.py` take `hi, lo` as written and compute a negative width. A fix either reverses the bits in both layers, as C does, or refuses low-first bounds in both.
+- **Where to look:** `FuncElaborator._bit_bounds` in `src/PY_TO_LOGIC.py`, which `_try_elab_bit_slice` and `_try_elab_bit_slice_assign` share, swaps the bounds (`high, low = max(...), min(...)`). `SimVal.__getitem__` and `_sim_bit_store` in `src/pypeline.py` take `hi, lo` as written and compute a negative width. The fix reverses the bits in both layers, as C does.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t reversed_bit_slice_known_issue -j 1` (XFAIL while the bug is present; needs GHDL). `pypeline_sim_debug.py` runs `inst/reversed_bit_slice_design.py`, whose `sim_assert(y == 0x80)` also fails in GHDL.
 - **Workaround:** split into bits, reverse them and join: `bits: uint1_t[8] = uint_to_array_le(x, 1)`, then `rbits[k] = bits[7 - k]` in a `for k in range(8)` loop, then `array_to_uint_le(rbits)`. Native simulation and GHDL agree on it.
 
@@ -355,9 +355,9 @@ example to place the entry.
 **[A literal shifted left by a variable amount keeps only the literal's own bits in hardware, and native simulation doesn't show it](https://github.com/JulianKemmerer/PipelineC/issues/480)**
 
 - **Front end:** Python.
-- **Intended behavior:** native simulation and the hardware agree. Either the build refuses a
-  plain integer there and says to give it a type, or the integer takes the type that the
-  result is assigned to. The issue leaves the choice open.
+- **Intended behavior:** the hardware's. The shift has the width of the integer on its left,
+  whatever the result is assigned to, so `5 << n` has 3 bits. A design that needs more casts
+  the integer, `uint16_t(5) << n`. Native simulation has to give the same.
 - **What happens** (on `f7f9cc7e`): for `m: uint16_t = 5 << n` with a `uint2_t` `n` from 0 to
   3, native simulation gives 5, 10, 20 and 40, and GHDL gives 5, 2, 4 and 0. There is no error
   and no warning. The same happens with a negative literal, and with any other plain Python
@@ -365,7 +365,7 @@ example to place the entry.
   local. A cast around the shift, `uint16_t(5 << n)`, doesn't help.
 - **`1 << n` is one bit wide,** so its result is 0 for every `n` but 0. With a one-bit `n` it
   builds and does that. With a wider `n`, [#443](#issue-443) makes the VHDL invalid, so fixing
-  #443 alone turns that error into silent wrong hardware.
+  #443 alone turns that error into a 0 that native simulation doesn't show.
 - **Where to look:** `_infer_const_ctype` (`src/PY_TO_LOGIC.py`) gives the integer the
   smallest type that holds it, as the guide says of
   [literals](pypeline_guide.md#integer-types), and the shifter is made for that type. In native
@@ -863,6 +863,12 @@ example to place the entry.
   for that form. `_build_reg_sim_func` collects declarations from the
   function's outer statement list. Declare the register or feedback there,
   with the use still conditional.
+- **A register declared in a loop is to be an error,** in both engines. An unrolled loop
+  reaches the same declaration again, so it can only name one register. A design that needs
+  several uses an array, or a struct whose fields a factory adds or leaves out. Today
+  native simulation raises `UnboundLocalError`, and in GHDL each iteration starts again from
+  the stored value. A register declared twice with no loop builds too, and the two
+  simulators disagree on it.
 - **A local's type is missed the same way** when the type's name is bound inside a
   compile-time `if` (`t = make_uint_t(W)`) or by an unrolled loop (`for t in TYPES:`). In
   native simulation `word: t = x` then silently keeps the bits that `t` drops (a `uint4_t`

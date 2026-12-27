@@ -1315,7 +1315,7 @@ still refuses #470's part named in a loop.
 |---|---|---|---|---|
 | 1 | [#469](issues_inventory.md#issue-469): `x: Inst[make_x(...)]` runs `make_x` again and again from Python 3.14 | Every factory needs a name first, `my_x = make_x(...)`. One line with a bus ran `make_bus` 153 times | about 35 lines | the bus |
 | 2 | [#470](issues_inventory.md#issue-470): one part of a port in `INTRF_ASSIGN` inside a `@hw_func`, or a part named in a loop | Two assignments for each part, one per direction, in the library and in each host that joins parts | about 50 lines | the bus |
-| 3 | [#146](issues_inventory.md#issue-146), its Pypeline half: native simulation misses a declaration inside a compile-time `if` or an unrolled loop | The arbiter declares the registers and `Feedback`s of every option at its top, used or not | S | the bus |
+| 3 | [#146](issues_inventory.md#issue-146), its Pypeline half: native simulation misses a declaration inside a compile-time `if`, or a type that an unrolled loop binds. A register declared in a loop becomes an error | The arbiter declares the registers and `Feedback`s of every option at its top, used or not | S | the bus |
 | 4 | [CF1](#compiler-features): a reversed interface as a part of another | The library writes each response stream out by hand, with a type that joins no other | S | the bus |
 | 5 | [CF6](#compiler-features): a whole port as an argument of a function | A `@MAIN` connects each of a bus's streams twice, once per direction, or the design uses a global `Inst` where a local call would do. Today the form is accepted and connects nothing ([#478](issues_inventory.md#issue-478)) | S to M | the bus |
 | 6 | [CF3, then CF4](#compiler-features): crossings | A FIFO per stream and a `@MAIN` per clock in the design | M | the first design on two clocks |
@@ -1712,4 +1712,4 @@ this one is deleted. What the library's guide and design notes don't hold by the
 - **`axi_reads_to_u32_stream`:** no StreamSoC device uses it.
 - **Blocking reads and writes.** A helper FSM can do them: it holds its input stream's
   `ready` at 0 until the response comes, as the CPU window does. No other StreamSoC host
-  works that way.  
+  works that way.
