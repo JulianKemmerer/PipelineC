@@ -483,11 +483,11 @@ Pypeline hardware is Python, so a C program cannot call it. Options:
   each device one pin file per board, which connects the device's wires to the board's
   pin modules ([Adding a device](../examples/pypeline/riscv/README.md#adding-a-device)).
   Pypeline ports are one-directional, so a tristate pin needs a wrapper or a new port
-  kind ([bitstream planning](bitstream_planning.md#later-programming-and-io-primitives)).
+  kind ([bitstream planning](bitstream_planning.md#programming-and-io-primitives)).
 - **No `FUNC_BLACKBOX`.** The TEMAC Ethernet IP is a `__vhdl__` component in C, marked
   `FUNC_BLACKBOX` so timing synthesis replaces it with IO registers. Pypeline has no such
   marker. Vendor primitives inside `vhdl()` (a PLL and its `BUFG`) resolve in Vivado and
-  nextpnr and are timed ([bitstream planning](bitstream_planning.md#spikes)), but what
+  nextpnr and are timed ([bitstream planning](bitstream_planning.md#one-pll)), but what
   timing synthesis does with an IP core whose files are not in the run has not been
   tested. The workaround is the one the DDR3 already uses: instantiate
   the IP in the board's `board.vhd` and connect it through `@MAIN` ports. Its receive and
@@ -497,9 +497,8 @@ Pypeline hardware is Python, so a C program cannot call it. Options:
 - **Clock sources.** StreamSoC's clocks come from outside the generated VHDL: the MIG
   makes its user-interface clock, the TEMAC its receive and transmit clocks, and the
   wrapper project the rest ([Clock domains](#clock-domains)). A Pypeline port can keep
-  that split, as `examples/pypeline/arty`'s MMCM in `board.vhd` does. Bitstream planning
-  makes PLLs Pypeline library code later
-  ([clocks, PLLs and resets](bitstream_planning.md#clocks-plls-and-resets)).
+  that split, as `examples/pypeline/arty`'s MMCM in `board.vhd` does. PLLs
+  written in Pypeline are future work ([bitstream planning](bitstream_planning.md#one-pll)).
 
 ## 9. Small language gaps and bugs
 

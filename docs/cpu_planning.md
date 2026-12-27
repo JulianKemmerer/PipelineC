@@ -35,6 +35,7 @@ here, with their conditions. Delete this file when the milestones are done.
 - [M6: Multi-cycle cores at the boards' pin clocks](#m6-multi-cycle-cores-at-the-boards-pin-clocks)
   - [Goals](#goals)
   - [Goal 1's result](#goal-1s-result)
+  - [The configuration for each pin clock](#the-configuration-for-each-pin-clock)
   - [Goal 2's result](#goal-2s-result)
   - [Phases](#phases)
   - [Measuring and testing](#measuring-and-testing)
@@ -43,6 +44,7 @@ here, with their conditions. Delete this file when the milestones are done.
   - [A latency for any block](#a-latency-for-any-block)
   - [Standard compiler estimates](#standard-compiler-estimates)
 - [M7: One-command board bitstreams](#m7-one-command-board-bitstreams)
+  - [100 MHz through OpenXC7](#100-mhz-through-openxc7)
 - [M8: Final review and what was put off](#m8-final-review-and-what-was-put-off)
 - [Deferred](#deferred)
 - [Open questions](#open-questions)
@@ -124,7 +126,7 @@ The user runs the hardware checks, on two boards as they are wired for StreamSoC
 - **pico-ice numbers are noisy.** Cell counts move by several percent with changes that
   keep the logic, and the placement seed moves an estimate by a few percent.
 - **nextpnr's iCE40 estimate is pessimistic:** bench builds estimating 9.7 to 10.4 MHz
-  run correctly at 15.938 MHz. A `--bit_gen` build still stops on a failed estimate
+  run correctly at 15.938 MHz. A `--pins` build still stops on a failed estimate
   ([bitstream planning](bitstream_planning.md#command-line)), so M6 and M7 target the
   estimate.
 
@@ -157,7 +159,7 @@ is a reference for the multi-cycle cores, not a candidate.
 | Milestone | Delivers | Before it starts | Done when |
 |---|---|---|---|
 | [M6](#m6-multi-cycle-cores-at-the-boards-pin-clocks) | Two multi-cycle RV32I cores whose clock edges fall where a configuration puts them, searched for the most instructions per second | M5, done | Goal 1 is met and goal 2's search is done, latencies the build picks and latencies for any block are tried, and the winners pass the ISA tests in both styles, natively and in GHDL, and a test device that responds late |
-| [M7](#m7-one-command-board-bitstreams) | RISC-V board tops on an M6 core and the boards' pin clocks, built to bitstreams by one command | M6 done, and bitstream planning's pin-clock phases for iCE40 and Vivado | One command per board builds the bitstream for the same firmware on Arty and on pico-ice, with no hand-written wrapper or constraint file |
+| [M7](#m7-one-command-board-bitstreams) | RISC-V board tops on an M6 core and the boards' pin clocks, built to bitstreams by one command | M6 done, and bitstream planning's pico-ice and Arty phases | One command per board, with the board's pin file, builds the bitstream for the same firmware on Arty and on pico-ice, with no hand-written wrapper |
 | [M8](#m8-final-review-and-what-was-put-off) | The user's final review of the whole CPU, then a decision on each item put off | M7 done | The review's notes are acted on, and every item put off is pursued, kept deferred or dropped |
 
 ## M6: Multi-cycle cores at the boards' pin clocks
@@ -212,6 +214,23 @@ nextpnr at 12 MHz with the board's PCF, seed 1.
 
 Nothing shorter meets either clock: two cycles reach 89.3 MHz on Arty and don't fit the
 pico-ice.
+
+### The configuration for each pin clock
+
+A board top built with `--pins` ([M7](#m7-one-command-board-bitstreams)) uses:
+
+| Board, pin clock | `-D CORE` | `-D CORE_CONFIG` | Instructions per second |
+|---|---|---|---:|
+| Arty, 100 MHz | `fsm` | `REGFILE_BRAM_OTHER_EXE_REG` | 33.3 million |
+| pico-ice, 12 MHz | `fsm` | `REGFILE_BRAM_OTHER_EXE_REG` | 4 million |
+
+The lines put the register file in block RAM and a register after execute, so every
+instruction takes three cycles. The staged core takes the same configuration at the same
+rate. The FSM core is the default because it is smaller and has a little more margin
+after routing on both boards. The Arty's numbers are Vivado's, and its `--pins` builds go
+through OpenXC7: [M7 checks the choice there](#100-mhz-through-openxc7) and changes this
+row if the core misses 100 MHz. Phases 14 and 15 update the table if they find a better
+configuration.
 
 ### Goal 2's result
 
@@ -354,7 +373,8 @@ leaves this list, with any text here that no later phase uses. Every phase below
   25 ps until physical optimization. Synthesize a routed Vivado build at a 1 GHz goal too,
   with the real clock from place and route on: that alone took the FSM core's slack at
   100 MHz from -0.33 to 0.92 ns. Goal 2's numbers are estimates until a PLL clocks a
-  board at them ([bitstream planning's later phases](bitstream_planning.md#phases)).
+  board at them, which `--pins` builds don't support
+  ([future work](bitstream_planning.md#one-pll)).
 - **A program's own rate** is recorded apart from the configuration's: the clock times
   the retired instructions over the cycles, for a named ELF, from the reset's release to
   the halt. The [run report](../include/pypeline/cpu/README.md#run-report) counts both.
@@ -488,31 +508,33 @@ The clock settings that make the winners' rates:
 **Before it starts:**
 
 - M6 is done.
-- [Bitstream planning](bitstream_planning.md#phases)'s pin-clock phases for iCE40 and
-  Vivado have landed: pins in board modules, generated constraint files and `--bit_gen`.
-  Those phases are tested on blink builds first.
-- The Arty builds through Vivado until OpenXC7 supports the A7-100T
-  ([bitstream planning's open question 1](bitstream_planning.md#open-questions)).
+- [Bitstream planning](bitstream_planning.md#phases)'s phases 1 and 2 have landed: `--pins`
+  bitstreams for the pico-ice and the Arty, and board clocks that bring their own
+  power-on reset. Those phases are tested on blinks first.
+- The CPU meets 100 MHz through OpenXC7, with the
+  [configuration found there](#100-mhz-through-openxc7) if the current one misses.
 
 What M7 adds for the CPU:
 
 - **Board tops on the pin clocks:** each RISC-V board top imports the SoC module, the
   board's clock module and the pin files of the devices it maps. It declares no pins
   itself.
-  - The Arty runs on `board.arty.clocks`' `clk100`, and the pico-ice on 12 MHz from
-    `ICE_35`, with no PLL wrapper.
+  - The Arty runs on `board.arty.clocks`' `clk100`, and the pico-ice on the 12 MHz of
+    `ICE_35` from its new clock module, with no PLL wrapper.
+  - Each defaults to [its pin clock's configuration](#the-configuration-for-each-pin-clock).
   - UART divisors already follow each clock domain's rate. The pico-ice top also takes
     its report's repeat period from the clock rate, as it now does from `PLL_CLK_MHZ`.
-- **Reset:** with no PLL lock, the reset comes from the source that bitstream planning
-  chooses for pin clocks ([its open question 3](bitstream_planning.md#open-questions)).
+- **Reset:** the board clock's own
+  [power-on reset](bitstream_planning.md#power-on-reset) takes the place of the PLL lock.
+  The measurement tops use it already.
 - **No VGA on the Arty yet:** the run report's display needs a 25 MHz pixel rate, and M5
   runs the CPU and the screen on one 25 MHz clock. The Arty's pin-clock top leaves the
   display out, so its checks read RGB LED 0 and the green LEDs, without the cycle count,
   the retired count and the signature ([Deferred](#deferred)).
 - **Devices to pins:** the example's device pin files (`gpio/hardware/gpio_arty_pins.py`
   and the like) already connect devices to board pin modules. The run report's pins are
-  still wired in the board tops, and move to pin files too. Generated constraints place
-  the modules' own ports, so no names need to match the boards' constraint files.
+  still wired in the board tops, and move to pin files too. The board modules' ports have
+  the names in the board maker's pin file, which the build gets with `--pins`.
 - **Firmware rebuilds:** a firmware edit needs the one command again, because the
   firmware is in the IMEM and DMEM contents. The up-to-date check already declares the
   firmware files.
@@ -528,9 +550,45 @@ M7 is done when:
 - one `pypelinec` command per board turns the firmware of M5's bench checks into a
   bitstream for Arty and for pico-ice, and the checks pass, the Arty's without the VGA
   display;
-- no wrapper or constraint file for those boards is written by hand;
+- no wrapper for those boards is written by hand, and the pin files are the board makers';
 - each RISC-V board top has a registered synthesis test;
-- the board READMEs give the one command beside the manual steps.
+- the board READMEs give the one command beside the manual steps, and name the pin-clock
+  configuration as the default, with its cycles per instruction.
+
+### 100 MHz through OpenXC7
+
+The Arty's configuration was chosen with Vivado. If it misses 100 MHz through OpenXC7, find
+the one that meets it, with OpenXC7's own timing. The tool stays, and no tool settings or
+seeds are tried.
+
+- **What to find:** the fewest cycles per instruction that meet 100 MHz. At a fixed clock
+  that is the most instructions per second.
+- **The build:** the Arty measurement top with `--syn_tool open_tools --comb`, which places
+  and routes for the A7-100T and keeps exactly the configuration's registers. The clock
+  is the pin's 100 MHz. Take the limiting paths from its timing report, and check the
+  choice with a `--pins` build.
+- **Order:**
+  1. `REGFILE_BRAM_OTHER_EXE_REG`, three cycles: the current choice.
+  2. `MOST_REGISTERS_WB_REG_EXE3`, thirteen cycles: about the fastest that register stages
+     alone can make it. If this misses too, the path is outside the core's configuration. In
+     Vivado that was the SoC's memory map, 7.3 ns from request to response registers. It
+     needs a register of its own, before any search.
+  3. Between the two, add the one stage that cuts the limiting path, from
+     [the table of places](../include/pypeline/riscv/pypeline_riscv_guide.md#writing-a-configuration),
+     and build again. First try moving a stage at three cycles, then four cycles, and so on.
+     Stop at the first count that passes. A named configuration is used where one fits;
+     otherwise add a line to `CONFIGURATIONS`.
+  4. The FSM core first. Build the staged core only at the count that passed and the one
+     below it.
+- **A path no line can cut** needs a logic change, as goal 2's search made
+  ([what made the short configurations fast](#goal-2s-result)). It has to help or leave alone
+  the pico-ice and Vivado results, since the cores are shared.
+- **With a latency the build picks,** ask for margin over 100 MHz
+  ([`syn_mhz=` in `--pins` builds](bitstream_planning.md#margin-for-auto-blocks)), since
+  the final run places the design again with the board's pins.
+- **Record** each build's cycles, clock, size and limiting path here, then update
+  [the pin clock's row](#the-configuration-for-each-pin-clock). A new configuration runs the
+  ISA tests that [phase 16](#phases) runs on every one chosen.
 
 ## M8: Final review and what was put off
 
@@ -599,9 +657,8 @@ moving what users need to the guide and READMEs.
     cycle per store in a program, and gives RAM and MMIO stores lines of their own;
   - a device that halts the core apart from an access.
 - **The run report's VGA display on the Arty's 100 MHz pin clock:** the display advances
-  one pixel every fourth cycle, or waits for a PLL to give it 25 MHz. Its PMOD module,
-  `board.arty.vga_pmod_ja_jb`, names its ports `ja_0` to `jb_5`, where the `.xdc` has
-  `ja[0]` to `jb[5]`, and M5's `board.vhd` port map bridges the two.
+  one pixel every fourth cycle, as the Arty's VGA test pattern will
+  ([bitstream planning](bitstream_planning.md#examples-to-convert)).
 - **Privileged architecture:**
   - interrupts, timers and counters (`mtime`, `mcycle`, Zicntr);
   - privilege modes below machine mode.
@@ -655,6 +712,5 @@ moving what users need to the guide and READMEs.
 
 ## Open questions
 
-M6 has none left. The boards' own questions for M7 are in
-[bitstream planning](bitstream_planning.md#open-questions): reset on a pin clock, pin
-syntax, and OpenXC7 for the A7-100T.
+M6 has none left. M7's is whether the current configuration meets
+[100 MHz through OpenXC7](#100-mhz-through-openxc7).
