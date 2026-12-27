@@ -10,7 +10,8 @@ the module's name (a write that misses the wire fails there). One form per
 - tuple (default): `MODULES[0].port = count`, and the reader also reads
   `MODULES[0].port`: a constant chain, resolved when the function is decorated.
 - loop: `for module in MODULES: module.port = count`, and the reader also reads
-  through a loop variable: the module is known only per iteration (native
+  through a loop variable. INTRF_ASSIGN connects two of its interface wires.
+  The module is known only per iteration (native
   simulation resolves it at run time; elaboration unrolls the loop).
 - closure: a factory's @hw_func writes `module.port`, a closure variable.
 - alias: `(first,) = MODULES` and `held = first`, then `held.port = count`:
@@ -74,8 +75,20 @@ def writer():
             module.port = count
             module.pair.a = count
             module.pair.b = count + 1
+    if FORM == "loop":
+        ports.incoming_if.stream.data = count + 300
+        ports.incoming_if.stream.valid = 1
+        ports.outgoing_if.ready = 1
     if FORM != "field":
         ports.pair = ports.pair_t(count, count + 1)
+
+
+if FORM == "loop":
+
+    @MAIN
+    def connect_interface():
+        for module in MODULES:
+            INTRF_ASSIGN(module.outgoing_if, module.incoming_if)
 
 
 @MAIN
@@ -98,5 +111,12 @@ def reader():
     sim_assert(port == cycle, "port, read the writer's way, holds the writer's count")
     sim_assert(ports.port == cycle, "port, read by name, holds the writer's count")
     sim_assert(ports.pair.b == cycle + 1, "pair.b holds the writer's count + 1")
+    if FORM == "loop":
+        sim_print(
+            f"module interface data={ports.outgoing_if.stream.data} ready={ports.incoming_if.ready}",
+            debug=True,
+        )
+        sim_assert(ports.outgoing_if.stream.valid & ports.incoming_if.ready)
+        sim_assert(ports.outgoing_if.stream.data == cycle + 300)
     if cycle == 3:
         sim_finish()

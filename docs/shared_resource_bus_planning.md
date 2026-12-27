@@ -480,7 +480,7 @@ All of these join with one line, on one clock or across two:
 |---|---|
 | A host's `Wire[X_if_t]`, or another instance's port, to an instance's port | works today |
 | One part of a port to one part of another, on global wires: a host's, `ddr.hosts_if.cpu_if`, or a numbered host's, `ddr.hosts_if.tile_if[2]` | works today |
-| The same inside a `@hw_func`, or with a part's name computed in a loop | [#470](issues_inventory.md#issue-470) |
+| The same inside a `@hw_func`, or with a part's name computed in a loop | works today |
 | A whole port as an argument of a function called in a `@MAIN` | CF6: today both halves are connected leaf by leaf |
 | A response stream to a `Fifo[T]` end | CF1: a reversed stream written out by hand is another type |
 | A whole host port to a FIFO | CF3, `Fifo[X_if_t]` |
@@ -1308,20 +1308,18 @@ the AXI-Stream blocks don't expect.
 Each of these would otherwise shape the source of the library, a device or a host, and leave
 it to be revisited. So they land before the code that needs them, each with its own tests and
 guide text. They are in the order to work through. None is in the repository. All but #146,
-#405 and #443 were tried together in a scratch copy of the compiler. There, native simulation
-still refuses #470's part named in a loop.
+#405 and #443 were tried together in a scratch copy of the compiler.
 
 | # | What | Without it | Size | Before |
 |---|---|---|---|---|
 | 1 | [#469](issues_inventory.md#issue-469): `x: Inst[make_x(...)]` runs `make_x` again and again from Python 3.14 | Every factory needs a name first, `my_x = make_x(...)`. One line with a bus ran `make_bus` 153 times | about 35 lines | the bus |
-| 2 | [#470](issues_inventory.md#issue-470): one part of a port in `INTRF_ASSIGN` inside a `@hw_func`, or a part named in a loop | Two assignments for each part, one per direction, in the library and in each host that joins parts | about 50 lines | the bus |
 | 3 | [#146](issues_inventory.md#issue-146), its Pypeline half: native simulation misses a declaration inside a compile-time `if`, or a type that an unrolled loop binds. A register declared in a loop becomes an error | The arbiter declares the registers and `Feedback`s of every option at its top, used or not | S | the bus |
 | 4 | [CF1](#compiler-features): a reversed interface as a part of another | The library writes each response stream out by hand, with a type that joins no other | S | the bus |
 | 5 | [CF6](#compiler-features): a whole port as an argument of a function | A `@MAIN` connects each of a bus's streams twice, once per direction, or the design uses a global `Inst` where a local call would do. Today the form is accepted and connects nothing ([#478](issues_inventory.md#issue-478)) | S to M | the bus |
 | 6 | [CF3, then CF4](#compiler-features): crossings | A FIFO per stream and a `@MAIN` per clock in the design | M | the first design on two clocks |
 | 7 | [#405](issues_inventory.md#issue-405) and [#443](issues_inventory.md#issue-443): reversed bit slices, and shift amounts of any width | The FFT's `rev()` and `uint16_t(1) << s` are written another way | XS each | the FFT |
 
-#470, CF1 and CF6 walk the leaves of an interface in the same way, so they share one walker.
+CF1 and CF6 reuse `interface_leaves` from the [interface assignment planner](pypeline_DESIGN.md#interface-assignment-planner).
 [Code today and after each fix](#code-today-and-after-each-fix) shows each item.
 
 These known issues are not in the way. Code in the usual style doesn't meet them, and fixing
@@ -1370,23 +1368,6 @@ ddr: Inst[ddr_bus]
 ddr: Inst[shared_bus.make_bus(ddr_bus_types, DDR_HOSTS)]
 ```
 
-**2. [#470](issues_inventory.md#issue-470):** parts of a port joined inside a `@hw_func`, by name
-and in a loop. Here `o` is the function's result.
-
-```python
-# Today: one assignment per direction
-o.ddr_if.write_if = writer_if
-o.writer_if = ddr_if.write_if
-for part in host_if_t._fields:
-    o.out_if[part] = in_if[part]
-    o.in_if[part] = out_if[part]
-
-# After
-INTRF_ASSIGN(o.ddr_if.write_if, writer_if)
-for part in host_if_t._fields:
-    INTRF_ASSIGN(o.out_if[part], in_if[part])
-```
-
 **3. [#146](issues_inventory.md#issue-146):** a register that only one option of a factory uses.
 
 ```python
@@ -1428,7 +1409,7 @@ stream; any other part is an error that names it.
 
 | # | Feature | What it removes | Where | Size |
 |---|---|---|---|---|
-| CF1 | `Feedback[X_if_t]` as an interface field: a nested interface the other way round | The library's own reversed stream type, and the tuple form for responses | `_split_field` in [`interface.py`](../include/pypeline/interface.py), and `INTRF_ASSIGN` in `pypeline.py` and `PY_TO_LOGIC.py` | S |
+| CF1 | `Feedback[X_if_t]` as an interface field: a nested interface the other way round | The library's own reversed stream type, and the tuple form for responses | `_split_field` in [`interface.py`](../include/pypeline/interface.py), and `interface_leaves` in `pypeline.py`, which both engines' `INTRF_ASSIGN` uses | S |
 | CF3 | `Fifo[X_if_t]`: a FIFO per stream of an interface | A declaration and a line per stream in hand-made crossings | `_FifoType` and `_make_global_fifo_async_parts` in `pypeline.py`, `GlobalFifoDecl._realize_async` in `PY_TO_LOGIC.py`, and a one-clock `make_interface_fifo` in the stream library | S to M |
 | CF4 | `Inst` ports that cross clocks | The FIFOs and the `@MAIN` per clock: moving a host to another clock changes only that clock | A `GlobalInstDecl` for modules with a `split` that, like `GlobalFifoDecl`, adds its `@MAIN`s after clock assignment (`_add_late_mains`), one per part, with CF3's crossings between them | M |
 | CF6 | A whole port as an argument: `Wire[X_if_t]`, a part of one, or `X_if_t(a_if=..., b_if=...)` built from these. The call connects both halves | Global instances and per-leaf wiring where a `@MAIN` calls a module | `_elab_call` and the scan for written wires in `PY_TO_LOGIC.py`, `_GlobalWireRewriter` in `pypeline.py` | S to M |
@@ -1604,7 +1585,7 @@ port that crosses clocks, the shared pipeline's rate at a real clock, and
 | S18 | A display reads in bursts of 16 through the bus as it is, beside a slow host that reads single words | Both get every word in order, in both simulators, and the display's FIFO never runs empty |
 | S19 | The MIG's own Verilog (version 4.2: AXI port, user interface and controller), with a model of the PHY and the DRAM that answers each read with its address, in Icarus Verilog. Runs of 5,000 to 16,000 cycles, with StreamSoC's MIG settings and with the other address order | The rates of [The DDR3's rate](#the-ddr3s-rate), and the 249 and 475 of [Full rate](#full-rate). All read data is right |
 | S20 | *Prototype CF4:* the generated bus in front of S19's MIG, as a netlist from Yosys: StreamSoC's six hosts on three clocks, in both versions. The GPU and the frame-buffer writer never pause, the display reads for 25 MHz pixels, and the CPU makes one access at a time. Runs of 8,000 cycles | The MIG rows of [Throughput or area](#throughput-or-area). Each address arrives with its own word, all read data is right, and the MIG is never ready for a write without one offered |
-| S21 | *Prototype CF1 and #470:* an interface with credits and plain fields and no valid/ready, with a reversed part, and parts joined one by one | Both simulators print the same values in every cycle. The compiler without them refuses the reversed part |
+| S21 | *Prototype CF1:* an interface with credits and plain fields and no valid/ready, with a reversed part, and parts joined one by one | Both simulators print the same values in every cycle. The compiler without them refuses the reversed part |
 | S22 | *Prototype:* [the memory test](#the-memory-test) with the RAM inside the bus and in order, with the RAM in a module of its own and ids, and with the MIG's pins and ids | The two with a RAM pass, with the same output in every cycle, in both simulators. The one with pins elaborates and its VHDL is written. It wasn't simulated |
 | S23 | *Prototype:* `device=make_stream_auto_pipeline(f)`, and a block RAM table through `connect=` with converters | All results are right: the pipeline's natively, with a fast host and a slow one, and the table's in both simulators |
 | S24 | *Prototype:* the memory test's bus joined by hand from one `Inst` per channel | The same output as `make_bus` for 90 cycles, natively |
@@ -1617,7 +1598,7 @@ port that crosses clocks, the shared pipeline's rate at a real clock, and
 | S31 | *Prototype:* a plain function as `device=`, with the muxes from and to two hosts inside its `AUTO_PIPELINE`, at 2 stages. One host pauses at times | All results are right in both simulators. Each host gets 96 or 97 results in the first 199 cycles, and also with `always_ready` hosts, natively |
 | S32 | A stream of `make_ndarray_fragment_t(make_kept_data_bus_t(uint8_t, 4), 1)` in a port, joined to a `make_axis_interface(4)` wire with `INTRF_ASSIGN` | The same words and last flags in both simulators, on the compiler as it is |
 | S33 | An `Inst` whose one port has a named port and an array of ports in it, each joined with `INTRF_ASSIGN`, the array's in a loop | The same values in both simulators, on the compiler as it is |
-| S34 | The code [of each fix](#code-today-and-after-each-fix) and [of each feature](#code-today-and-after-each-feature), as small designs with plain integers for the AXI and float types. "After" is on the scratch compiler, so without #146, #405 and #443 | "Today" and "After" print the same values in both simulators, except #470's loop, whose "After" runs in GHDL only. The crossings also pass in GHDL with two unrelated clocks: 53 words read, all right, in each of the three forms |
+| S34 | The code [of each fix](#code-today-and-after-each-fix) and [of each feature](#code-today-and-after-each-feature), as small designs with plain integers for the AXI and float types. "After" is on the scratch compiler, so without #146, #405 and #443 | "Today" and "After" print the same values in both simulators. The crossings also pass in GHDL with two unrelated clocks: 53 words read, all right, in each of the three forms |
 
 S12's builds are the evidence that one source serves one clock and several. No spike measured
 a clock rate, so phase 2's synthesis tests are the first to.

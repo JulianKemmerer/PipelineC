@@ -11551,6 +11551,188 @@ def _sim_store_leaf_ctype(ctype, kinds):
     return ctype, False
 
 
+class IntrfAssignError(ValueError):
+    """Invalid operands or port pairing in an INTRF_ASSIGN statement."""
+
+
+def interface_leaves(iface):
+    """Yield (field/index path, is_feedback) in interface field order."""
+    for field in iface._fields:
+        ann = iface.__annotations__[field]
+        feedback = isinstance(ann, _FeedbackType)
+        inner = ann.inner_ctype if feedback else ann
+        dims, leaf = _array_dims_and_leaf(inner)
+        if getattr(leaf, "_pypeline_is_interface", False):
+            for indices in _itertools.product(*(range(size) for size in dims)):
+                for path, reverse in interface_leaves(leaf):
+                    yield (field, *indices, *path), reverse
+        else:
+            yield (field,), feedback
+
+
+def _intrf_operand_type(ctype):
+    return _struct_by_ctype_name.get(ctype, ctype)
+
+
+def with_named_fields(expr, type_of, name_of):
+    """Normalize string subscripts in a typed reference to attribute steps."""
+    if not isinstance(expr, (_ast.Attribute, _ast.Subscript)):
+        return expr
+    expr = _copy.copy(expr)
+    expr.value = with_named_fields(expr.value, type_of, name_of)
+    owner = _intrf_operand_type(type_of(expr.value))
+    if isinstance(expr, _ast.Subscript):
+        name = name_of(expr.slice, owner) if hasattr(owner, "_fields") else None
+        if not isinstance(name, str):
+            return expr
+        expr = _ast.copy_location(
+            _ast.Attribute(value=expr.value, attr=name, ctx=expr.ctx), expr
+        )
+    if hasattr(owner, "_fields") and expr.attr not in owner._fields:
+        raise IntrfAssignError(f"{_ctype_str(owner)!r} has no field {expr.attr!r}")
+    return expr
+
+
+def _intrf_ref_path(expr):
+    """Split a reference into its base and the field/index steps above it."""
+    if isinstance(expr, (_ast.Attribute, _ast.Subscript)):
+        base, steps = _intrf_ref_path(expr.value)
+        return base, (*steps, expr)
+    return expr, ()
+
+
+def _intrf_apply_steps(base, steps):
+    # The feedback path is synthetic. Its steps inherit the assignment span
+    # during elaboration, as whole-port feedback assignments do.
+    for step in steps:
+        if isinstance(step, _ast.Attribute):
+            base = _ast.Attribute(value=base, attr=step.attr, ctx=_ast.Load())
+        else:
+            base = _ast.Subscript(value=base, slice=step.slice, ctx=_ast.Load())
+    return base
+
+
+def _intrf_leaf_ref(base, path):
+    for step in path:
+        if isinstance(step, str):
+            base = _ast.Attribute(value=base, attr=step, ctx=_ast.Load())
+        else:
+            base = _ast.Subscript(
+                value=base, slice=_ast.Constant(value=step), ctx=_ast.Load()
+            )
+    return base
+
+
+def intrf_assign_operands(call):
+    """Get the two operands of a standalone INTRF_ASSIGN call."""
+    if (
+        len(call.args) != 2
+        or call.keywords
+        or any(isinstance(arg, _ast.Starred) for arg in call.args)
+    ):
+        raise IntrfAssignError(
+            "INTRF_ASSIGN(dst, src) expects exactly 2 positional arguments"
+        )
+    return call.args
+
+
+def intrf_assign_pairs(dst, src, type_of, params, *, is_wire=None):
+    """Plan forward then feedback (target, value) AST pairs for both engines.
+
+    type_of returns the type of a path, or None when native simulation cannot
+    infer it. params contains the Python parameter names. is_wire identifies
+    wire paths whose type is only known at run time.
+    """
+    td, ts = (_intrf_operand_type(type_of(expr)) for expr in (dst, src))
+
+    def role(expr, ctype):
+        if ctype is None:
+            return "wire" if is_wire is not None and is_wire(expr) else None
+        if isinstance(ctype, str) and "[" in ctype:
+            return "array"
+        return _hs_classify_type(ctype)
+
+    cd, cs = role(dst, td), role(src, ts)
+    iface_d = getattr(td, "_pypeline_interface", None)
+    iface_s = getattr(ts, "_pypeline_interface", None)
+    iface = iface_d or iface_s
+    if (
+        iface is None
+        or cd not in (None, "fwd", "wire")
+        or cs not in (None, "fwd", "wire")
+    ):
+        raise IntrfAssignError(
+            "INTRF_ASSIGN(dst, src) expects forward halves or Wire[if_t]s, "
+            f"got {_ctype_str(td)!r} ({cd}) and {_ctype_str(ts)!r} ({cs})"
+        )
+    if (
+        iface_d is not None
+        and iface_s is not None
+        and not _same_interface(iface_d, iface_s)
+    ):
+        raise IntrfAssignError(
+            "INTRF_ASSIGN(dst, src) operands must belong to the same @interface "
+            f"(got {_ctype_str(td)!r} and {_ctype_str(ts)!r})"
+        )
+
+    holder, dst_steps = _intrf_ref_path(dst)
+    mixed = cd == "wire" or cs == "wire"
+    if cd != "wire" and (
+        not isinstance(holder, _ast.Name)
+        or holder.id in params
+        or not dst_steps
+        or not isinstance(dst_steps[0], _ast.Attribute)
+    ):
+        raise IntrfAssignError(
+            "INTRF_ASSIGN dst forward half must be a return struct field (e.g. o.out_if)"
+        )
+
+    fb_dst, fb_src = dst, src
+    if iface.fb_t is not None:
+        if cs != "wire":
+            input_port, src_steps = _intrf_ref_path(src)
+            if not isinstance(input_port, _ast.Name) or input_port.id not in params:
+                raise IntrfAssignError(
+                    "INTRF_ASSIGN src forward half must be an input port argument "
+                    "(e.g. in_if), not an instance output field"
+                )
+            if cd == "wire":
+                raise IntrfAssignError(
+                    "INTRF_ASSIGN(wire, in_if) cannot infer return struct for feedback; "
+                    "write wire.stream, o.in_if.ready = in_if.stream, wire.ready"
+                )
+            fb_src = _intrf_apply_steps(
+                _ast.Attribute(value=holder, attr=input_port.id, ctx=_ast.Load()),
+                src_steps,
+            )
+        if cd != "wire":
+            fb_dst = _intrf_apply_steps(
+                _ast.Name(id=dst_steps[0].attr, ctx=_ast.Load()), dst_steps[1:]
+            )
+        for kind, other in ((cd, fb_dst), (cs, fb_src)):
+            if kind != "wire" and (
+                _ctype_str(type_of(other)) != _ctype_str(iface.fb_t)
+            ):
+                raise IntrfAssignError(
+                    f"INTRF_ASSIGN feedback half {_ast.unparse(other)!r} must be "
+                    f"{_ctype_str(iface.fb_t)!r}"
+                )
+
+    if not mixed:
+        forward = [(dst, src)]
+        feedback = [] if iface.fb_t is None else [(fb_src, fb_dst)]
+    else:
+        forward, feedback = [], []
+        for path, reverse in interface_leaves(iface):
+            if reverse:
+                feedback.append(
+                    (_intrf_leaf_ref(fb_src, path), _intrf_leaf_ref(fb_dst, path))
+                )
+            else:
+                forward.append((_intrf_leaf_ref(dst, path), _intrf_leaf_ref(src, path)))
+    return forward + feedback
+
+
 class _WireRoot(typing.NamedTuple):
     """A whole-wire root found by _GlobalWireRewriter._wire_root. Static: key is
     the wire's sim key and ctype its inner type. Dynamic (key None): the module
@@ -11706,6 +11888,15 @@ class _ModuleWireRefs:
                 added = True
         return added
 
+    def dynamic_ctype(self, attr):
+        """A run-time module's wire type when all reached declarations agree."""
+        types = {
+            _ctype_str(ctype): ctype
+            for key, ctype in self.ctypes.items()
+            if key.rpartition(".")[2] == attr
+        }
+        return next(iter(types.values())) if len(types) == 1 else None
+
     def resolve(self, holder, attr):
         """The _WireRoot of `holder.attr`, or None if it isn't a module's wire."""
         if isinstance(holder, _ast.Name):
@@ -11754,20 +11945,95 @@ class _ModuleWireRefs:
         return None
 
 
-def _type_error_stmt(msg, ref_node):
-    """`raise TypeError(msg)` at ref_node's location: how the native rewriters
-    reject an INTRF_ASSIGN form, when the statement runs."""
-    st = _ast.Raise(
-        exc=_ast.Call(
-            func=_ast.Name(id="TypeError", ctx=_ast.Load()),
-            args=[_ast.Constant(value=msg)],
-            keywords=[],
-        ),
-        cause=None,
-    )
-    st = _ast.copy_location(st, ref_node)
-    _ast.fix_missing_locations(st)
-    return st
+def _sim_intrf_assign(node, type_of, params, visit_assign, *, is_wire=None):
+    """Lower a native INTRF_ASSIGN through the caller's usual assignment pass."""
+
+    def error(message):
+        if isinstance(message, str):
+            message = _ast.Constant(value=message)
+        return _ast.copy_location(
+            _ast.Raise(
+                exc=_ast.Call(
+                    func=_ast.Name(id="TypeError", ctx=_ast.Load()),
+                    args=[message],
+                    keywords=[],
+                ),
+                cause=None,
+            ),
+            node,
+        )
+
+    def assign(target, value):
+        target = _copy.deepcopy(target)
+        target.ctx = _ast.Store()
+        stmt = _ast.copy_location(
+            _ast.Assign(targets=[target], value=_copy.deepcopy(value)), node
+        )
+        lowered = visit_assign(_ast.fix_missing_locations(stmt))
+        return lowered if isinstance(lowered, list) else [lowered]
+
+    def lower(names):
+        pending = []
+
+        def name_of(key, owner):
+            if isinstance(key, _ast.Constant):
+                return key.value
+            shape = _ast.dump(key)
+            if shape in names:
+                return names[shape]
+            pending.append((shape, key, owner))
+            return None
+
+        try:
+            dst, src = (with_named_fields(expr, type_of, name_of) for expr in operands)
+            if not pending:
+                return [
+                    stmt
+                    for target, value in intrf_assign_pairs(
+                        dst, src, type_of, params, is_wire=is_wire
+                    )
+                    for stmt in assign(target, value)
+                ]
+        except IntrfAssignError as exc:
+            return [error(str(exc))]
+
+        # Specialize one selector at a time so nested field paths can use the
+        # type of an already selected parent. Both halves reuse its value.
+        shape, key, owner = pending[0]
+        temp = (
+            f"__intrf_field_{node.lineno}_{node.col_offset}_{id(node)}_{len(names)}__"
+        )
+        store = assign(_ast.Name(id=temp), key)
+        load = _ast.Name(id=temp, ctx=_ast.Load())
+        otherwise = [
+            error(
+                _ast.JoinedStr(
+                    values=[
+                        _ast.Constant(value=f"{_ctype_str(owner)!r} has no field "),
+                        _ast.FormattedValue(value=load, conversion=ord("r")),
+                    ]
+                )
+            )
+        ]
+        for field in reversed(owner._fields):
+            test = _ast.Compare(
+                left=load, ops=[_ast.Eq()], comparators=[_ast.Constant(value=field)]
+            )
+            otherwise = [
+                _ast.copy_location(
+                    _ast.If(
+                        test=test, body=lower({**names, shape: field}), orelse=otherwise
+                    ),
+                    node,
+                )
+            ]
+        return store + otherwise
+
+    try:
+        operands = intrf_assign_operands(node.value)
+    except IntrfAssignError as exc:
+        return [error(str(exc))]
+    return lower({})
 
 
 class _GlobalWireRewriter(_ast.NodeTransformer):
@@ -11818,6 +12084,7 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
         self,
         wire_names,
         module_refs,
+        sig_anns,
         wire_ctypes=None,
         leaf_ctypes_out=None,
         claim_key=None,
@@ -11846,6 +12113,8 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
         # partially owns (see _sim_wire_reset_claims for the full semantics).
         self.written_wire_names: set = set()
         self._claim_key = claim_key
+        self._sig_anns = sig_anns  # parameter name -> type, for INTRF_ASSIGN
+        self._local_anns = {}  # local name -> annotation AST
         self.modified = False
 
     def _record_write(self, root):
@@ -12155,166 +12424,58 @@ class _GlobalWireRewriter(_ast.NodeTransformer):
                 )
         return self.generic_visit(node)
 
-    def _wire_expr_ctype(self, expr):
-        root = self._wire_root(expr)
+    def visit_AnnAssign(self, node):
+        if isinstance(node.target, _ast.Name):
+            self._local_anns[node.target.id] = node.annotation
+        return self.generic_visit(node)
+
+    def _intrf_type(self, expr):
+        """Type of a wire, parameter or declared local path, or None if unknown.
+
+        A parameter's type comes from the function's evaluated signature: a
+        factory's function has no closure cell for a name (its interface, say)
+        that only the signature uses, so evaluating the AST here can't find it.
+        """
+        root, _, kinds = self._wire_chain_to_path(expr)
         if root is not None:
-            return root.ctype
-        if isinstance(expr, (_ast.Attribute, _ast.Subscript)):
-            root, _path, kinds = self._wire_chain_to_path(expr)
-            if root is not None and root.ctype is not None:
-                return _sim_store_leaf_ctype(root.ctype, kinds)[0]
-        return None
-
-    def _intrf_field_assigns(self, iface, dst_fwd, src_fwd, dst_fb, src_fb, ref_node):
-        """Recursively emit leaf forward and feedback Assign ASTs for iface."""
-        fwd_stmts, fb_stmts = [], []
-
-        def _walk(cur_iface, d_f, s_f, d_b, s_b):
-            for fname in cur_iface._fields:
-                ann = cur_iface.__annotations__[fname]
-                is_fb = isinstance(ann, _FeedbackType)
-                inner = ann.inner_ctype if is_fb else ann
-                dims, leaf = _array_dims_and_leaf(inner)
-                if getattr(leaf, "_pypeline_is_interface", False):
-                    # Nested interface (or array of interfaces)
-                    def _step(base, idx_list, fname=fname):
-                        if base is None:
-                            return None
-                        n = _ast.Attribute(
-                            value=_copy.deepcopy(base), attr=fname, ctx=_ast.Load()
-                        )
-                        for k in idx_list:
-                            n = _ast.Subscript(
-                                value=n, slice=_ast.Constant(value=k), ctx=_ast.Load()
-                            )
-                        return n
-
-                    ranges = [()]
-                    for d in dims:
-                        ranges = [r + (i,) for r in ranges for i in range(d)]
-                    for idx_tuple in ranges:
-                        _walk(
-                            leaf,
-                            _step(d_f, idx_tuple),
-                            _step(s_f, idx_tuple),
-                            _step(d_b, idx_tuple),
-                            _step(s_b, idx_tuple),
-                        )
-                elif is_fb:
-                    if s_b is not None and d_b is not None:
-                        st = _ast.copy_location(
-                            _ast.Assign(
-                                targets=[
-                                    _ast.Attribute(
-                                        value=_copy.deepcopy(s_b),
-                                        attr=fname,
-                                        ctx=_ast.Store(),
-                                    )
-                                ],
-                                value=_ast.Attribute(
-                                    value=_copy.deepcopy(d_b),
-                                    attr=fname,
-                                    ctx=_ast.Load(),
-                                ),
-                            ),
-                            ref_node,
-                        )
-                        fb_stmts.append(st)
-                else:
-                    if d_f is not None and s_f is not None:
-                        st = _ast.copy_location(
-                            _ast.Assign(
-                                targets=[
-                                    _ast.Attribute(
-                                        value=_copy.deepcopy(d_f),
-                                        attr=fname,
-                                        ctx=_ast.Store(),
-                                    )
-                                ],
-                                value=_ast.Attribute(
-                                    value=_copy.deepcopy(s_f),
-                                    attr=fname,
-                                    ctx=_ast.Load(),
-                                ),
-                            ),
-                            ref_node,
-                        )
-                        fwd_stmts.append(st)
-
-        _walk(iface, dst_fwd, src_fwd, dst_fb, src_fb)
-        return fwd_stmts + fb_stmts
-
-    def _intrf_assign_error_stmt(self, ref_node, msg):
-        self.modified = True
-        return _type_error_stmt(msg, ref_node)
+            ctype = (
+                root.ctype
+                if root.key is not None
+                else self._module_refs.dynamic_ctype(root.attr)
+            )
+            return _sim_store_leaf_ctype(ctype, kinds)[0]
+        base, steps = _intrf_ref_path(expr)
+        if not isinstance(base, _ast.Name):
+            return None
+        if base.id in self._local_anns:
+            ann = _ast.Expression(body=self._local_anns[base.id])
+            try:
+                ctype = eval(compile(ann, "<ann>", "eval"), self._module_refs._eval_ns)
+            except (ContextAccessError, QuotedTypeError):
+                raise
+            except Exception:
+                return None
+        else:
+            ctype = self._sig_anns.get(base.id)
+        kinds = [_sim_store_path_step(step)[2] for step in steps]
+        return _sim_store_leaf_ctype(ctype, kinds)[0]
 
     def visit_Expr(self, node):
+        call = node.value
         if (
-            isinstance(node.value, _ast.Call)
-            and isinstance(node.value.func, _ast.Name)
-            and node.value.func.id == "INTRF_ASSIGN"
-            and len(node.value.args) == 2
+            isinstance(call, _ast.Call)
+            and isinstance(call.func, _ast.Name)
+            and call.func.id == "INTRF_ASSIGN"
+            and any(self._has_wire_leaf(arg) for arg in call.args)
         ):
-            dst, src = node.value.args
-            dst_is_wire = self._has_wire_leaf(dst)
-            src_is_wire = self._has_wire_leaf(src)
-            if dst_is_wire or src_is_wire:
-                td = self._wire_expr_ctype(dst) if dst_is_wire else None
-                ts = self._wire_expr_ctype(src) if src_is_wire else None
-                iface_d = getattr(td, "_pypeline_interface", None)
-                iface_s = getattr(ts, "_pypeline_interface", None)
-                if (
-                    iface_d is not None
-                    and iface_s is not None
-                    and not _same_interface(iface_d, iface_s)
-                ):
-                    return self._intrf_assign_error_stmt(
-                        node,
-                        f"INTRF_ASSIGN(dst, src) operands must belong to the same @interface (got {td!r} and {ts!r})",
-                    )
-                iface = iface_d or iface_s
-                if iface is None:
-                    return self._intrf_assign_error_stmt(
-                        node,
-                        f"INTRF_ASSIGN(dst, src) expects forward halves or Wire[if_t]s (got {td!r} and {ts!r})",
-                    )
-                if dst_is_wire and src_is_wire:
-                    raw = self._intrf_field_assigns(iface, dst, src, dst, src, node)
-                elif src_is_wire and (
-                    isinstance(dst, _ast.Attribute)
-                    or (
-                        isinstance(dst, _ast.Subscript)
-                        and isinstance(dst.value, _ast.Attribute)
-                    )
-                ):
-                    if isinstance(dst, _ast.Attribute):
-                        fb_dst = _ast.Name(id=dst.attr, ctx=_ast.Load())
-                    else:
-                        fb_dst = _ast.Subscript(
-                            value=_ast.Name(id=dst.value.attr, ctx=_ast.Load()),
-                            slice=_copy.deepcopy(dst.slice),
-                            ctx=_ast.Load(),
-                        )
-                    raw = self._intrf_field_assigns(iface, dst, src, fb_dst, src, node)
-                elif dst_is_wire and not src_is_wire and iface.fb_t is None:
-                    raw = self._intrf_field_assigns(iface, dst, src, None, None, node)
-                elif dst_is_wire:
-                    return self._intrf_assign_error_stmt(
-                        node,
-                        "INTRF_ASSIGN(wire, in_if) cannot infer return struct for feedback; write wire.stream, o.in_if.ready = in_if.stream, wire.ready",
-                    )
-                else:
-                    return self._intrf_assign_error_stmt(
-                        node,
-                        "INTRF_ASSIGN dst forward half must be a return struct field (e.g. o.out_if)",
-                    )
-                self.modified = True
-                stmts = []
-                for s in raw:
-                    _ast.fix_missing_locations(s)
-                    v = self.visit_Assign(s)
-                    stmts += v if isinstance(v, list) else [v]
-                return stmts
+            self.modified = True
+            return _sim_intrf_assign(
+                node,
+                self._intrf_type,
+                self._sig_anns,
+                self.visit_Assign,
+                is_wire=self._has_wire_leaf,
+            )
         return self.generic_visit(node)
 
 
@@ -12684,109 +12845,30 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
         return node
 
     def visit_Expr(self, node):
-        self.generic_visit(node)
         call = node.value
         if not (
             isinstance(call, _ast.Call)
             and isinstance(call.func, _ast.Name)
             and call.func.id == "INTRF_ASSIGN"
         ):
-            return node
-        # _GlobalWireRewriter already lowered the forms with a wire or a Fifo end,
-        # so this is the port form, INTRF_ASSIGN(o.X_if, in_if)
+            return self.generic_visit(node)
+        # _GlobalWireRewriter already lowered statements with a wire end.
         self.modified = True
-        lowered = self._intrf_port_assigns(call, node)
-        if isinstance(lowered, str):
-            return _type_error_stmt(lowered, node)
-        stmts = []
-        for s in lowered:
-            _ast.fix_missing_locations(s)
-            v = self.visit_Assign(s)
-            stmts += v if isinstance(v, list) else [v]
-        return stmts
+        return _sim_intrf_assign(
+            node, self._declared_type, self._sig_anns, self.visit_Assign
+        )
 
     def _declared_type(self, expr):
-        """The declared type of a local or parameter, or of a field or element
-        path off one; None when the rewriter can't know it (an instance result)."""
-        if isinstance(expr, _ast.Name):
-            return self._compound_declared.get(expr.id) or self._sig_anns.get(expr.id)
-        if isinstance(expr, _ast.Attribute):
-            t = self._declared_type(expr.value)
-            if t is not None and expr.attr in getattr(t, "_fields", ()):
-                return t.__annotations__[expr.attr]
+        """Type of a declared local/parameter path, if known before simulation."""
+        root, _, kinds = self._chain_to_path(expr)
+        if root is None:
             return None
-        if isinstance(expr, _ast.Subscript):
-            t = self._declared_type(expr.value)
-            return None if t is None else _array_elem_ctype(t)
-        return None
-
-    def _intrf_port_assigns(self, call, ref_node):
-        """The forward and feedback Assigns of a port INTRF_ASSIGN(o.X_if, src),
-        or the message elaboration rejects the form with: the checks follow
-        PY_TO_LOGIC's _elab_INTRF_ASSIGN. A source the rewriter can't type (an
-        instance's output) is only checked for being a port argument."""
-        if len(call.args) != 2 or call.keywords:
-            return "INTRF_ASSIGN(dst, src) expects exactly 2 positional arguments"
-        dst, src = call.args
-        dst_t, src_t = self._declared_type(dst), self._declared_type(src)
-
-        def name(t):
-            return repr(getattr(t, "__name__", str(t)))
-
-        if dst_t is None:
-            return (
-                "INTRF_ASSIGN dst forward half must be a return struct field "
-                "(e.g. o.out_if)"
-            )
-        cd = _hs_classify_type(dst_t)
-        cs = None if src_t is None else _hs_classify_type(src_t)
-        if cd != "fwd" or cs not in (None, "fwd"):
-            got_s = "an instance output" if src_t is None else f"{name(src_t)} ({cs})"
-            return (
-                f"INTRF_ASSIGN(dst, src) expects forward halves or Wire[if_t]s, "
-                f"got {name(dst_t)} ({cd}) and {got_s}"
-            )
-        iface = dst_t._pypeline_interface
-        if src_t is not None and not _same_interface(iface, src_t._pypeline_interface):
-            return (
-                f"INTRF_ASSIGN(dst, src) operands must belong to the same "
-                f"@interface (got {name(dst_t)} and {name(src_t)})"
-            )
-        if isinstance(dst, _ast.Attribute):
-            holder, port, idx = dst.value, dst.attr, None
-        elif isinstance(dst, _ast.Subscript) and isinstance(dst.value, _ast.Attribute):
-            holder, port, idx = dst.value.value, dst.value.attr, dst.slice
-        else:
-            return (
-                "INTRF_ASSIGN dst forward half must be a return struct field "
-                "(e.g. o.out_if)"
-            )
-        store = _copy.deepcopy(dst)
-        store.ctx = _ast.Store()
-        assigns = [
-            _ast.copy_location(_ast.Assign(targets=[store], value=src), ref_node)
-        ]
-        if iface.fb_t is None:
-            return assigns
-        if not (isinstance(src, _ast.Name) and src.id in self._sig_anns):
-            return (
-                "INTRF_ASSIGN src forward half must be an input port argument "
-                "(e.g. in_if), not an instance output field"
-            )
-        # Feedback, by the _if pairing: the fb_t argument named like dst's port
-        # into the return field named like src
-        fb_val = _ast.Name(id=port, ctx=_ast.Load())
-        if idx is not None:
-            fb_val = _ast.Subscript(
-                value=fb_val, slice=_copy.deepcopy(idx), ctx=_ast.Load()
-            )
-        fb_target = _ast.Attribute(
-            value=_copy.deepcopy(holder), attr=src.id, ctx=_ast.Store()
+        ctype = (
+            self._compound_declared.get(root)
+            or self._declared_types.get(root)
+            or self._sig_anns.get(root)
         )
-        assigns.append(
-            _ast.copy_location(_ast.Assign(targets=[fb_target], value=fb_val), ref_node)
-        )
-        return assigns
+        return _sim_store_leaf_ctype(ctype, kinds)[0]
 
     def visit_Assign(self, node):
         self.generic_visit(node)
@@ -13472,6 +13554,7 @@ def _build_reg_sim_func(fn):
         _wire_rewriter = _GlobalWireRewriter(
             global_wire_names,
             module_refs,
+            getattr(orig_fn, "__annotations__", {}),
             global_wire_ctypes,
             wire_leaf_ctypes_out,
             _wire_claim_key,

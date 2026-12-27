@@ -77,7 +77,8 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   | the command line, build records, the up-to-date check, replay, report output | `unit`, `build_report_device_models` |
   | the planner, sweep policy, timing parsing | those two and `synth_device_models` |
 
-- **A change to `loose` or `raw` native simulation** also runs the `native_sim` designs in
+- **A change to `loose` or `raw` native simulation** (any change to
+  `_TypedAnnAssignRewriter`, which `raw` runs too) also runs the `native_sim` designs in
   that mode, on unmodified master and with the change, since the suite runs nearly all of
   them in `strict`: `python3 src/pypeline_sim.py DESIGN.py --run all --mode raw`, or for a
   test that calls `sim_call` itself, `pypeline.SIM_RAW_INTS = True` before the design is

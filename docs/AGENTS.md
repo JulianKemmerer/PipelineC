@@ -41,9 +41,11 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   keeping goes in the file's `## History` section, under the entry owning the topic
   ([conventions](pypeline_DESIGN.md#documentation-conventions)).
 - **Edit in place:** change the section that covers the subject; never append summary
-  paragraphs or trailing notes. Other docs link to that section rather than restate what
-  grows with the work (the cores a top accepts, a plan's status), so the next change
-  edits one place.
+  paragraphs or trailing notes. Read the text on both sides of what you insert: a new
+  subsection must not cut a section off from its last paragraph, nor a new paragraph
+  come before the sentence that says what the section is about. Other docs link to that
+  section rather than restate what grows with the work (the cores a top accepts, a
+  plan's status), so the next change edits one place.
 - **Finished plan items leave the plan:** when you complete a plan's to-do list, delete
   the done items (or the section) and every status line or link saying work waits on
   them; don't rewrite them as a description of the new code, and don't name measurements
@@ -113,6 +115,9 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
 - **Check the guide first:** a form it documents as not supported is no bug, and needs no
   new issue, unless it builds wrong hardware. One that crashes instead of giving a clear
   error belongs on [#362](issues_inventory.md#issue-362).
+- **Run the snippet before you draft:** a bug you only read out of the code may be
+  stopped by an earlier check (a type refused where it is declared), and then there is
+  no bug. A feature that a planning doc already lists needs no draft either.
 - **When you find a bug to address later,** including a form your own change leaves
   broken, draft a GitHub issue under the headings of the
   [issue template](../.github/ISSUE_TEMPLATE/issue.md): a title, the human's

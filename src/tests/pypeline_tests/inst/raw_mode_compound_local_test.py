@@ -44,6 +44,7 @@ from pypeline import (  # noqa: E402
     struct,
     uint8_t,
 )
+from interface import interface  # noqa: E402
 from stream import make_stream_interface  # noqa: E402
 
 
@@ -115,6 +116,37 @@ def intrf_assign_port(in_if: u8_if_t.fwd_t, out_if: u8_if_t.fb_t) -> relay_t:
     o: relay_t = _relay_zero()
     INTRF_ASSIGN(o.out_if, in_if)
     return o
+
+
+@interface
+class pair_if_t(NamedTuple):
+    a_if: u8_if_t
+    b_if: u8_if_t
+
+
+@struct
+class partial_relay_t(NamedTuple):
+    in_if: pair_if_t.fb_t
+    out_if: pair_if_t.fwd_t
+
+
+@hw_func
+def intrf_assign_parts(
+    in_if: pair_if_t.fwd_t, out_if: pair_if_t.fb_t
+) -> partial_relay_t:
+    o: partial_relay_t
+    INTRF_ASSIGN(o.out_if.a_if, in_if.a_if)
+    for name in ("b_if",):
+        INTRF_ASSIGN(o.out_if[name], in_if[name])
+    return o
+
+
+def test_intrf_assign_parts_connect_in_raw_mode():
+    incoming = pair_if_t.fwd_t(a_if=_fwd(11, 1), b_if=_fwd(22, 1))
+    ready = pair_if_t.fb_t(a_if=u8_if_t.fb_t(ready=1), b_if=u8_if_t.fb_t(ready=0))
+    r = sim_call(intrf_assign_parts, incoming, ready)
+    assert (int(r.out_if.a_if.stream.data), int(r.out_if.b_if.stream.data)) == (11, 22)
+    assert (int(r.in_if.a_if.ready), int(r.in_if.b_if.ready)) == (1, 0)
 
 
 @hw_func

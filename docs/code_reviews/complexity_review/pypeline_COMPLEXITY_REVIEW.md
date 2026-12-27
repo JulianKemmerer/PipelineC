@@ -42,6 +42,18 @@ AST shape as array indexing. The shared `_sim_store_path_step` and
 [elaborator review](PY_TO_LOGIC_COMPLEXITY_REVIEW.md#duplication-and-simplification)
 describes what fails when the pre-scan misses a store.
 
+The two native rewriters share
+[the interface assignment planner](../../pypeline_DESIGN.md#interface-assignment-planner)
+with elaboration (working tree based on `5710bdd2`). Wire lowering runs first,
+before the typed pass knows the local declarations. The wire rewriter therefore
+evaluates local annotations itself, without the local constants that
+`_sim_annotation_locals` gives the typed pass, so `alias_t = ports_t` then
+`o: alias_t` has a type in one pass and none in the other. Evaluating a
+*parameter's* annotation from the AST fails more often: a factory's function has no
+closure cell for a name that only its signature uses, so parameter types must come
+from the function's `__annotations__`. One table of declared types, built before
+both passes, would remove the second lookup.
+
 Which `holder.attr` is another module's wire is decided twice, by different
 means (working tree based on `c71657eb`). Native simulation's `_ModuleWireRefs`
 reads the AST once at decoration: it evaluates constant chains from globals and

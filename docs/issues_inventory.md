@@ -112,7 +112,6 @@ example to place the entry.
 | [#441](#issue-441) | Python | A design's top-level name replaces an imported module's own in that module's factory-made functions and `@MAIN`s, struct methods and functions that read `context`: wrong hardware, or a failed build | Yes, native and GHDL |
 | [#416](#issue-416) | Python | A wire that only a simulation-only `@MAIN` reads gets no port, so synthesis drops the hardware that computes it; one that only such a `@MAIN` drives stops elaboration | Yes |
 | [#456](#issue-456) | Python | Two names of one scope that become one VHDL name are accepted: locals, struct fields or global wires equal once made legal VHDL (`x`, `x_`) merge into one, and struct fields or global wires that differ only in case give invalid VHDL | Yes, GHDL |
-| [#470](#issue-470) | Python | `INTRF_ASSIGN` with one part of a port, inside a hardware function, leaves an input's ready undriven when that input has the part's name; other forms stop the build | Yes, native and GHDL |
 | [#478](#issue-478) | Python | A whole interface wire passed as a port's argument is accepted and not connected, without a message; with the returned half connected by hand, the VHDL is invalid | Yes, native and GHDL |
 | [#475](#issue-475) | Python | A struct method that reads `context.clock`, used on two clocks, stops the build, or gives both clocks the first one's hardware when another method or a factory's function calls it | Yes, in the generated VHDL |
 | [#318](#issue-318) | Unknown | Vivado removes logic it treats as a timing loop | No, needs Vivado |
@@ -146,6 +145,7 @@ example to place the entry.
 | [#469](#issue-469) | Python | From Python 3.14, `x: Inst[make_x(...)]` in the module that defines `make_x` recurses without end | Yes, Python 3.14 |
 | [#458](#issue-458) | Python | A plain Python helper called inside an expression, or as an annotated local's value, elaborates as a hardware function and stops the build | Yes |
 | [#464](#issue-464) | Python | A struct constructor as the value of a runtime-index element write stops the build | Yes |
+| [#481](#issue-481) | Python | `INTRF_ASSIGN` called as `pypeline.INTRF_ASSIGN` or through a renamed import stops native simulation with a misleading error, and between global wires the first also stops the build | Yes, native and elaboration |
 | [#362](#issue-362) | Python | Unsupported constructs crash with internal errors | Yes |
 | [#414](#issue-414) | Python | An operator implementation with `Reg` state crashes elaboration, and native simulation gives all its uses one state | Yes |
 | [#445](#issue-445) | Python | `register_inferred_ops(cmp=True)` stops every build that compares integers | Yes |
@@ -660,46 +660,6 @@ example to place the entry.
 - **Workaround:** choose names that differ by more than case and stay distinct once made
   legal VHDL ([Source Naming Rules](pypeline_guide.md#source-naming-rules)), `MemoryMap`
   device names included. Heed an "auto-mangled" warning: rename the name it reports.
-
-### Issue #470
-
-**[`INTRF_ASSIGN` with one part of a port, inside a hardware function, silently leaves the ready undriven or is refused](https://github.com/JulianKemmerer/PipelineC/issues/470)**
-
-- **Front end:** Python.
-- **Intended behavior:** `INTRF_ASSIGN` connects any `@interface`, nested ones included
-  ([the guide](pypeline_guide.md#the-stream-interface-validready-handshaking)), so one
-  part of a port connects in both directions, as a whole port does.
-- **What happens** (on `3a3d411e`): take a port `pair_if` whose interface has the parts
-  `a_if` and `b_if`. Inside a `@hw_func`:
-  - `INTRF_ASSIGN(o.pair_if.a_if, a_if)`, with an input port named like the part, builds
-    and simulates without an error, but connects only the forward half. `o.a_if.ready`
-    is never driven, so no word moves, in native simulation and in GHDL.
-  - `INTRF_ASSIGN(o.pair_if.a_if, x_if)`, with an input port of another name, stops with
-    `Unknown name 'a_if' in func 'join'`, a name the function doesn't use.
-  - `INTRF_ASSIGN(o.x_if, pair_if.a_if)`, a part of an input port as the source, is
-    refused: `src forward half must be an input port argument (e.g. in_if), not an
-    instance output field`.
-  - `INTRF_ASSIGN(o.out_if[name], in_if[name])`, a part whose name is computed, as in a
-    library's loop over the parts of any interface, is refused the same way. Native
-    simulation also refuses it on a global `Wire`, `Inst` or `Fifo` port (`got None and
-    None`), where elaboration connects it.
-
-  One named part of a global `Wire`, `Inst` or `Fifo` port connects correctly.
-- **Where to look:** a port's two halves have one name, in the arguments and in the
-  returned struct, and both lowerings look for the second half by the last attribute:
-  `_port_ref` in `FuncElaborator._elab_INTRF_ASSIGN` (`src/PY_TO_LOGIC.py`), and
-  `_intrf_port_assigns` (`src/pypeline.py`) for native simulation. For `o.pair_if.a_if`
-  that is the port `a_if` of `o.pair_if` instead of the part `a_if` of the port
-  `pair_if`. Taking the port from the attribute next to the returned struct or the
-  argument, and repeating the rest of the path on the other half, is the likely fix. Both
-  also accept only a bare name as the source. For a computed name, native simulation
-  has to find the part's type when the statement runs, since `_declared_type` reads
-  the source only.
-- **Reproduce:** `run_all.py --category known_issues -k intrf_assign_port_part -j 4` (XFAIL
-  while the bug is present), one registration per form.
-- **Workaround:** assign both directions: `o.pair_if.a_if = a_if` and
-  `o.a_if = pair_if.a_if`. With a computed name, `o.out_if[name] = in_if[name]` and
-  `o.in_if[name] = out_if[name]`.
 
 ### Issue #478
 
@@ -1460,6 +1420,30 @@ example to place the entry.
   so the constructor reaches `_elaborate_live_func` instead of `_elab_compound_init`.
 - **Reproduce:** `run_all.py --category known_issues -t ctor_var_index_write_known_issue -j 1` (XFAIL while the bug is present).
 - **Workaround:** bind the value to a typed local first.
+
+### Issue #481
+
+**[`INTRF_ASSIGN` called by any other name than `INTRF_ASSIGN` fails](https://github.com/JulianKemmerer/PipelineC/issues/481)**
+
+- **Front end:** Python.
+- **Intended behavior:** the call connects the same two ends whatever name reaches it, as
+  other library functions do.
+- **What happens** (on `5710bdd2` with #470's fix), for `pypeline.INTRF_ASSIGN(...)` and
+  for `join_if(...)` after `from pypeline import INTRF_ASSIGN as join_if`:
+  - Native simulation stops with `RuntimeError: INTRF_ASSIGN() must be called as a
+    statement inside a @hw_func or @MAIN`, though it is one.
+  - Between ports of a `@hw_func`, both elaborate. Between global wires, `join_if`
+    elaborates and `pypeline.INTRF_ASSIGN` stops the build with `writes global wire
+    'b_if', which was not found before elaborating the function`.
+- **Where to look:** `_GlobalWireRewriter.visit_Expr` and
+  `_TypedAnnAssignRewriter.visit_Expr` (`src/pypeline.py`) compare the spelling of the
+  name. `_prescan_written_globals` (`src/PY_TO_LOGIC.py`) resolves the callable, but only
+  for a bare name. `_elab_stmt` resolves both forms. The fix resolves the callable in all
+  of them.
+- **Reproduce:** `run_all.py --category known_issues -k intrf_assign_ -j 1` (XFAIL while
+  the bug is present), one registration per form of
+  `inst/intrf_assign_module_qualified_design.py`.
+- **Workaround:** `from pypeline import INTRF_ASSIGN`, and call it by that name.
 
 ### Issue #362
 

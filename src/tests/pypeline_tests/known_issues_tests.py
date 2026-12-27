@@ -838,26 +838,22 @@ def get_tests() -> list:
             expect_fail=True,
         )
     )
-    # Issue #470. INTRF_ASSIGN with one part of a port, inside a hardware
-    # function: a part of an input port as the source is refused (split), a part
-    # of an output port as the destination stops on a name the function doesn't
-    # use (join), and with the input port named like the part, both engines accept
-    # it and never drive the input's ready (join_same_name; the design's
-    # sim_assert catches it). A part with a computed name, `o.out_if[name]`, is
-    # refused (by_name). One registration per form, since the first stops the
-    # run.
-    for form in ("split", "join", "join_same_name", "by_name"):
+    # Issue #481. INTRF_ASSIGN called as pypeline.INTRF_ASSIGN or through a renamed
+    # import elaborates between ports, but native simulation doesn't rewrite it.
+    # Between global wires, the module-qualified call also stops elaboration.
+    for name, form, args in (
+        ("module_qualified", "port", ["--sim", "--comb", "--run", "all"]),
+        ("module_qualified_wire", "wire", ["--comb", "--no_synth"]),
+        ("renamed", "renamed", ["--sim", "--comb", "--run", "all"]),
+    ):
         tests.append(
             Test(
-                name=f"intrf_assign_port_part_{form}_known_issue",
+                name=f"intrf_assign_{name}_known_issue",
                 category="known_issues",
                 cmd=[
                     PYPELINEC,
-                    INST_DIR / "intrf_assign_port_part_design.py",
-                    "--sim",
-                    "--comb",
-                    "--run",
-                    "all",
+                    INST_DIR / "intrf_assign_module_qualified_design.py",
+                    *args,
                     "-D",
                     f"FORM={form}",
                 ],

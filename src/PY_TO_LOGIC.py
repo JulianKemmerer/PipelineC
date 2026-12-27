@@ -2643,6 +2643,7 @@ class FuncElaborator:
         for real, once elaboration actually reaches each write. The second
         walk's const_env bindings are undone before it returns.
         """
+        deferred_src = False  # a wire operand needs compile-time field bindings
         written = set()
         read = set()
         store_chain_nodes = set()  # id(node) of target-chain nodes (not slices)
@@ -2680,8 +2681,9 @@ class FuncElaborator:
                         elt.value if isinstance(elt, ast.Starred) else elt, into
                     )
 
-        def scan(nodes):
+        def scan(nodes, *, bound=False):
             """Add the writes, then the reads, of every node in nodes."""
+            nonlocal deferred_src
             nodes = list(nodes)
             for node in nodes:
                 if isinstance(node, ast.Assign):
@@ -2715,16 +2717,26 @@ class FuncElaborator:
                     dst_arg, src_arg = node.value.args
                     visit_target(dst_arg, written)
                     visit_target(dst_arg, read)
-                    src_key = resolve(src_arg)
-                    src_fb_none = False
-                    if src_key and src_key in self.parser_state.global_vars:
-                        src_tname = self.parser_state.global_vars[src_key].type_name
-                        src_t = _pypeline_mod._struct_by_ctype_name.get(src_tname)
-                        src_iface = getattr(src_t, "_pypeline_interface", None)
-                        if src_iface is not None and src_iface.fb_t is None:
-                            src_fb_none = True
-                    if not src_fb_none:
-                        visit_target(src_arg, written)
+                    src_t = self._peek_target_ctype(src_arg, register=False)
+                    src_t = _pypeline_mod._struct_by_ctype_name.get(src_t, src_t)
+                    src_iface = getattr(src_t, "_pypeline_interface", None)
+                    if src_iface is None or src_iface.fb_t is not None:
+                        targets = set()
+                        visit_target(src_arg, targets)
+                        if (
+                            not bound
+                            and src_t is None
+                            and targets
+                            and any(
+                                isinstance(part, ast.Subscript)
+                                for part in ast.walk(src_arg)
+                            )
+                        ):
+                            # A loop or an earlier binding may supply a struct
+                            # field name. Decide after that name is available.
+                            deferred_src = True
+                        else:
+                            written.update(targets)
                     visit_target(src_arg, read)
                 elif isinstance(node, ast.AnnAssign) and node.value is not None:
                     visit_target(node.target, written)
@@ -2759,7 +2771,7 @@ class FuncElaborator:
         # than a plain global (a struct constant's field): a loop variable, an
         # alias, a loop-indexed element
         wire_names = self.parser_state.pypeline_module_wire_names
-        if any(
+        if deferred_src or any(
             isinstance(node, ast.Attribute)
             and node.attr in wire_names
             and not (
@@ -2771,7 +2783,9 @@ class FuncElaborator:
         ):
             saved = dict(self.const_env)
             try:
-                self._prescan_bound_statements(self.func_def.body, scan)
+                self._prescan_bound_statements(
+                    self.func_def.body, lambda nodes: scan(nodes, bound=True)
+                )
             finally:
                 self.const_env = saved
         return written, read
@@ -6728,14 +6742,14 @@ class FuncElaborator:
         ast.fix_missing_locations(new_expr)
         return self._elab_expr(new_expr)
 
-    def _peek_target_ctype(self, node):
+    def _peek_target_ctype(self, node, *, register=True):
         """Resolve an operand type without instantiating a hardware receiver."""
         if isinstance(node, ast.Call):
             callee = self._try_eval_const(node.func)
             if hasattr(callee, "_fields"):
                 return callee
             if isinstance(node.func, ast.Attribute) and callee is None:
-                owner = self._peek_target_ctype(node.func.value)
+                owner = self._peek_target_ctype(node.func.value, register=register)
                 callee = _pypeline_mod.get_struct_method(owner, node.func.attr)
             return getattr(callee, "return_t", None)
         if isinstance(node, ast.Name):
@@ -6750,20 +6764,20 @@ class FuncElaborator:
             mkey = self._module_wire_key(node.value, node.attr)
             if mkey is not None and mkey in self.parser_state.global_vars:
                 return self.parser_state.global_vars[mkey].type_name
-            pt = self._peek_target_ctype(node.value)
+            pt = self._peek_target_ctype(node.value, register=register)
             if pt is None:
                 return None
             pcls = _pypeline_mod._struct_by_ctype_name.get(pt, pt)
             if hasattr(pcls, "_fields") and node.attr in pcls._fields:
                 ft = pcls.__annotations__[node.attr]
                 return (
-                    _inner_ctype_to_str(ft, self.parser_state)
+                    _inner_ctype_to_str(ft, self.parser_state if register else None)
                     if isinstance(ft, type)
                     else ft
                 )
             return None
         if isinstance(node, ast.Subscript):
-            pt = self._peek_target_ctype(node.value)
+            pt = self._peek_target_ctype(node.value, register=register)
             if pt is None:
                 return None
             if isinstance(pt, str) and _is_array(pt):
@@ -6771,177 +6785,80 @@ class FuncElaborator:
             parent = _pypeline_mod._struct_by_ctype_name.get(pt, pt)
             if hasattr(parent, "_fields"):
                 field = self._try_eval_const(node.slice)
-                return parent.__annotations__.get(field)
+                return (
+                    parent.__annotations__.get(field)
+                    if isinstance(field, str)
+                    else None
+                )
             return _array_elem_ctype(pt)
         return None
 
     def _elab_INTRF_ASSIGN(self, call):
         """Lower INTRF_ASSIGN(dst, src) into forward (src->dst) and feedback (dst->src) assignments."""
-        if len(call.args) != 2 or call.keywords:
-            raise ElaborationError(
-                "INTRF_ASSIGN(dst, src) expects exactly 2 positional arguments", call
-            )
-        dst, src = call.args
-        td = self._peek_target_ctype(dst)
-        ts = self._peek_target_ctype(src)
-        if td is None:
-            _, td = self._elab_expr(dst)
-        if ts is None:
-            ws, ts = self._elab_expr(src)
-            src_tmp = f"intrf_src_{_loc_str(self.src_file, call)}"
-            hw_src = self._hw_name(src_tmp)
-            # Bound like _hs_valid_ready_asts' scratch names
-            self.env[hw_src] = (ws, ts)
-            self.logic.wire_to_c_type[hw_src] = ts
-            src = ast.Name(id=src_tmp, ctx=ast.Load())
-        cd = _pypeline_mod._hs_classify_type(td)
-        cs = _pypeline_mod._hs_classify_type(ts)
-        if cd not in ("fwd", "wire") or cs not in ("fwd", "wire"):
-            raise ElaborationError(
-                f"INTRF_ASSIGN(dst, src) expects forward halves or Wire[if_t]s, got {td!r} ({cd}) and {ts!r} ({cs})",
-                call,
-            )
-        iface_d = getattr(
-            _pypeline_mod._struct_by_ctype_name.get(td, td), "_pypeline_interface", None
-        )
-        iface_s = getattr(
-            _pypeline_mod._struct_by_ctype_name.get(ts, ts), "_pypeline_interface", None
-        )
-        if not _pypeline_mod._same_interface(iface_d, iface_s):
-            raise ElaborationError(
-                f"INTRF_ASSIGN(dst, src) operands must belong to the same @interface (got {td!r} and {ts!r})",
-                call,
-            )
 
-        def _to_store(node):
-            c = copy.deepcopy(node)
-            if isinstance(c, ast.Attribute):
-                c.ctx = ast.Store()
-            elif isinstance(c, ast.Subscript):
-                c.ctx = ast.Store()
-            elif isinstance(c, ast.Name):
-                c.ctx = ast.Store()
-            return c
+        def bind_expr(expr, name):
+            wire, ctype = self._elab_expr(expr)
+            hw_name = self._hw_name(name)
+            self.env[hw_name] = (wire, ctype)
+            self.logic.wire_to_c_type[hw_name] = ctype
+            return ast.copy_location(ast.Name(id=name, ctx=ast.Load()), expr), ctype
 
-        step_col = [0]
+        try:
+            dst, src = _pypeline_mod.intrf_assign_operands(call)
+            dst, src = (
+                _pypeline_mod.with_named_fields(
+                    expr,
+                    self._peek_target_ctype,
+                    lambda key, _owner: self._try_eval_const(key),
+                )
+                for expr in (dst, src)
+            )
+            td = self._peek_target_ctype(dst)
+            ts = self._peek_target_ctype(src)
+            if td is None:
+                _, td = self._elab_expr(dst)
+            if ts is None:
+                # Bind the operand like _hs_valid_ready_asts' scratch names.
+                src, ts = bind_expr(src, f"intrf_src_{_loc_str(self.src_file, call)}")
 
-        def _emit_assign(target, value):
-            stmt = ast.Assign(targets=[_to_store(target)], value=copy.deepcopy(value))
+            def type_of(expr):
+                if expr is dst:
+                    return td
+                if expr is src:
+                    return ts
+                return self._peek_target_ctype(expr)
+
+            pairs = _pypeline_mod.intrf_assign_pairs(
+                dst, src, type_of, self.logic.pypeline_input_ports
+            )
+        except _pypeline_mod.IntrfAssignError as exc:
+            raise ElaborationError(str(exc), call) from None
+
+        # A computed hardware index can appear in both directions or in
+        # several leaf stores. Instantiate its logic once at its source span.
+        index_uses = {}
+        for pair in pairs:
+            for expr in pair:
+                while isinstance(expr, (ast.Attribute, ast.Subscript)):
+                    if isinstance(expr, ast.Subscript) and not isinstance(
+                        expr.slice, (ast.Name, ast.Constant)
+                    ):
+                        index_uses.setdefault(expr.slice, []).append(expr)
+                    expr = expr.value
+        for index, uses in index_uses.items():
+            if len(uses) > 1 and self._try_eval_const(index) is None:
+                name = f"intrf_index_{_loc_str(self.src_file, index)}"
+                ref, _ = bind_expr(index, name)
+                for use in uses:
+                    use.slice = ref
+
+        for step_col, (target, value) in enumerate(pairs):
+            target = copy.deepcopy(target)
+            target.ctx = ast.Store()
+            stmt = ast.Assign(targets=[target], value=copy.deepcopy(value))
             ast.copy_location(stmt, call)
-            stmt.col_offset = (call.col_offset or 0) + step_col[0]
-            step_col[0] += 1
-            ast.fix_missing_locations(stmt)
-            self._elab_assign(stmt)
-
-        def _walk_fields(cur_iface, d_f, s_f, d_b, s_b):
-            for fname in cur_iface._fields:
-                ann = cur_iface.__annotations__[fname]
-                is_fb = isinstance(ann, _pypeline_mod._FeedbackType)
-                inner = ann.inner_ctype if is_fb else ann
-                dims, leaf = _pypeline_mod._array_dims_and_leaf(inner)
-                if getattr(leaf, "_pypeline_is_interface", False):
-
-                    def _step(base, idx_list, fname=fname):
-                        if base is None:
-                            return None
-                        n = ast.Attribute(
-                            value=copy.deepcopy(base), attr=fname, ctx=ast.Load()
-                        )
-                        for k in idx_list:
-                            n = ast.Subscript(
-                                value=n, slice=ast.Constant(value=k), ctx=ast.Load()
-                            )
-                        return n
-
-                    ranges = [()]
-                    for d in dims:
-                        ranges = [r + (i,) for r in ranges for i in range(d)]
-                    for idx_tuple in ranges:
-                        _walk_fields(
-                            leaf,
-                            _step(d_f, idx_tuple),
-                            _step(s_f, idx_tuple),
-                            _step(d_b, idx_tuple),
-                            _step(s_b, idx_tuple),
-                        )
-                elif is_fb:
-                    if s_b is not None and d_b is not None:
-                        _emit_assign(
-                            ast.Attribute(
-                                value=copy.deepcopy(s_b), attr=fname, ctx=ast.Load()
-                            ),
-                            ast.Attribute(
-                                value=copy.deepcopy(d_b), attr=fname, ctx=ast.Load()
-                            ),
-                        )
-                else:
-                    if d_f is not None and s_f is not None:
-                        _emit_assign(
-                            ast.Attribute(
-                                value=copy.deepcopy(d_f), attr=fname, ctx=ast.Load()
-                            ),
-                            ast.Attribute(
-                                value=copy.deepcopy(s_f), attr=fname, ctx=ast.Load()
-                            ),
-                        )
-
-        def _port_ref(expr):
-            if isinstance(expr, ast.Name):
-                return None, expr.id, None
-            if isinstance(expr, ast.Attribute):
-                return expr.value, expr.attr, None
-            if isinstance(expr, ast.Subscript) and isinstance(
-                expr.value, ast.Attribute
-            ):
-                return expr.value.value, expr.value.attr, expr.slice
-            return None, None, None
-
-        # Forward: src -> dst
-        if cd == "fwd" and cs == "fwd":
-            _emit_assign(dst, src)
-        else:
-            _walk_fields(iface_d, dst, src, None, None)
-
-        # Feedback: dst -> src
-        if iface_d.fb_t is None:
-            return
-        ret_obj = None
-        if cd == "wire":
-            fb_dst = dst
-        else:
-            ret_obj, out_port, out_idx = _port_ref(dst)
-            if ret_obj is None:
-                raise ElaborationError(
-                    "INTRF_ASSIGN dst forward half must be a return struct field (e.g. o.out_if)",
-                    call,
-                )
-            fb_dst = ast.Name(id=out_port, ctx=ast.Load())
-            if out_idx is not None:
-                fb_dst = ast.Subscript(
-                    value=fb_dst, slice=copy.deepcopy(out_idx), ctx=ast.Load()
-                )
-
-        if cs == "wire":
-            fb_src = src
-        elif isinstance(src, ast.Name):
-            if ret_obj is None:
-                raise ElaborationError(
-                    "INTRF_ASSIGN(wire, in_if) cannot infer return struct for feedback; write wire.stream, o.in_if.ready = in_if.stream, wire.ready",
-                    call,
-                )
-            fb_src = ast.Attribute(
-                value=copy.deepcopy(ret_obj), attr=src.id, ctx=ast.Load()
-            )
-        else:
-            raise ElaborationError(
-                "INTRF_ASSIGN src forward half must be an input port argument (e.g. in_if), not an instance output field",
-                call,
-            )
-
-        if cd == "fwd" and cs == "fwd":
-            _emit_assign(fb_src, fb_dst)
-        else:
-            _walk_fields(iface_d, None, None, fb_dst, fb_src)
+            stmt.col_offset = (call.col_offset or 0) + step_col
+            self._elab_assign(ast.fix_missing_locations(stmt))
 
     def _elab_bit_manip_call(self, expr):
         """Elaborate a call to a bit manipulation primitive function.

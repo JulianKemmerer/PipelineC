@@ -6,6 +6,8 @@ from typing import NamedTuple
 
 from pypeline import *
 
+from stream import make_stream_interface
+
 
 @struct
 class pair_t(NamedTuple):
@@ -17,3 +19,8 @@ class pair_t(NamedTuple):
 port: Wire[uint8_t]
 # Written whole, or field by field through a loop variable (FORM=field).
 pair: Wire[pair_t]
+
+
+word_if_t = make_stream_interface(uint16_t)
+incoming_if: Wire[word_if_t]
+outgoing_if: Wire[word_if_t]

@@ -333,6 +333,55 @@ def m(in_if: u8_if_t.fwd_t, out_if: u8_if_t.fb_t) -> sub_t:
     )
 
 
+def test_elab_intrf_assign_part_errors():
+    for tag, stmt, message in (
+        ("wrong_wire", "INTRF_ASSIGN(o.out_if[0], w_u16_if)", "same @interface"),
+        ("array", "INTRF_ASSIGN(o.out_if, in_if)", "expects forward halves or Wire"),
+        (
+            "argument",
+            "INTRF_ASSIGN(in_if[0], o.out_if[0])",
+            "must be a return struct field",
+        ),
+        (
+            "unknown",
+            "INTRF_ASSIGN(o.missing_if, in_if[0])",
+            "has no field 'missing_if'",
+        ),
+        (
+            "named_unknown",
+            "INTRF_ASSIGN(o[name], in_if[0])",
+            "has no field 'missing_if'",
+        ),
+        (
+            "missing_fb",
+            "INTRF_ASSIGN(other.out_if, in_if[0])",
+            "feedback half 'out_if'",
+        ),
+    ):
+        _expect_elab_error(
+            f"""
+@struct
+class result_t(NamedTuple):
+    in_if: u8_if_t.fb_t[2]
+    out_if: u8_if_t.fwd_t[2]
+
+@struct
+class holder_t(NamedTuple):
+    out_if: u8_if_t.fwd_t
+
+@MAIN(reset=rst)
+def m(in_if: u8_if_t.fwd_t[2], out_if: u8_if_t.fb_t[2]) -> result_t:
+    o: result_t
+    other: holder_t
+    for name in ('missing_if',):
+        {stmt}
+    return o
+""",
+            f"intrf_assign_part_{tag}",
+            message,
+        )
+
+
 def test_elab_unpack_errors():
     _expect_elab_error(
         """
@@ -532,6 +581,83 @@ def test_native_intrf_assign_errors():
     sim_reset()
 
 
+def test_native_intrf_assign_part_errors():
+    @struct
+    class result_t(NamedTuple):
+        in_if: u8_if_t.fb_t[2]
+        out_if: u8_if_t.fwd_t[2]
+
+    @struct
+    class holder_t(NamedTuple):
+        out_if: u8_if_t.fwd_t
+
+    @hw_func
+    def wrong_wire(in_if: u8_if_t.fwd_t[2], out_if: u8_if_t.fb_t[2]) -> result_t:
+        o: result_t
+        INTRF_ASSIGN(o.out_if[0], w2_native)
+        return o
+
+    @hw_func
+    def array(in_if: u8_if_t.fwd_t[2], out_if: u8_if_t.fb_t[2]) -> result_t:
+        o: result_t
+        INTRF_ASSIGN(o.out_if, in_if)
+        return o
+
+    @hw_func
+    def argument(in_if: u8_if_t.fwd_t[2], out_if: u8_if_t.fb_t[2]) -> result_t:
+        o: result_t
+        INTRF_ASSIGN(in_if[0], o.out_if[0])
+        return o
+
+    @hw_func
+    def unknown(in_if: u8_if_t.fwd_t[2], out_if: u8_if_t.fb_t[2]) -> result_t:
+        o: result_t
+        INTRF_ASSIGN(o.missing_if, in_if[0])
+        return o
+
+    @hw_func
+    def named_unknown(in_if: u8_if_t.fwd_t[2], out_if: u8_if_t.fb_t[2]) -> result_t:
+        o: result_t
+        for name in ("missing_if",):
+            INTRF_ASSIGN(o[name], in_if[0])
+        return o
+
+    @hw_func
+    def missing_fb(in_if: u8_if_t.fwd_t[2], out_if: u8_if_t.fb_t[2]) -> result_t:
+        o: result_t
+        other: holder_t
+        INTRF_ASSIGN(other.out_if, in_if[0])
+        return o
+
+    @hw_func
+    def arity():
+        INTRF_ASSIGN(w1_native)
+
+    @hw_func
+    def keywords():
+        INTRF_ASSIGN(dst=w1_native, src=w2_native)
+
+    for fn, msg in (
+        (wrong_wire, "same @interface"),
+        (array, "expects forward halves or Wire"),
+        (argument, "must be a return struct field"),
+        (unknown, "has no field 'missing_if'"),
+        (named_unknown, "has no field 'missing_if'"),
+        (missing_fb, "feedback half 'out_if'"),
+    ):
+        _expect_native_error(
+            TypeError, lambda: sim_call(fn, [fwd, fwd], [fb, fb]), fn.__name__, msg
+        )
+    for fn in (arity, keywords):
+        _expect_native_error(
+            TypeError,
+            lambda: sim_call(fn),
+            fn.__name__,
+            "expects exactly 2 positional arguments",
+        )
+    sim_reset()
+
+
 def test_native_unpack_errors():
     # Python's own count check, as elaboration's "cannot unpack" error
     @struct
@@ -557,8 +683,10 @@ def test_native_unpack_errors():
 if __name__ == "__main__":
     test_elab_hs_errors()
     test_elab_intrf_assign_errors()
+    test_elab_intrf_assign_part_errors()
     test_elab_unpack_errors()
     test_native_hs_errors()
     test_native_intrf_assign_errors()
+    test_native_intrf_assign_part_errors()
     test_native_unpack_errors()
     print("handshake_syntax_error_test: PASS")

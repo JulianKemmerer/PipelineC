@@ -269,6 +269,9 @@ COMB_TEST_FILES = [
     # VHDL), INTRF_ASSIGN and attribute/subscript tuple target unpacking checked
     # between native sim and GHDL.
     ("handshake_syntax_test.py", INST_DIR, []),
+    # INTRF_ASSIGN with one part of a port, by name, index and computed name, on
+    # ports and global ends: both directions, in native sim and GHDL (#470).
+    ("intrf_assign_port_part_test.py", INST_DIR, []),
 ]
 # Non---comb (pipelined/scheduled) compares: full build, then native sim runs
 # with the discovered latencies emulated, diffed against real pipelined VHDL.

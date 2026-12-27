@@ -774,15 +774,12 @@ works and a count mismatch raises `ValueError`, which elaboration rejects too
 **Handshake and interface helpers.** `visit_Call` uses `_hs_short_ports(a, b, a_name, b_name)`
 only for `hs_wave(prefix, a, b)`, preserving its diagnostic shorthand
 `hs_wave(prefix, o, X_if)`. The public `hs_*` predicates accept raw bit pairs; structured
-handshake calls are recognized separately as receiver methods. `visit_Expr` lowers the port
-form of `INTRF_ASSIGN(o.X_if, src)` (and `o.X_if[i]`), the form `_GlobalWireRewriter`
-leaves: `o.X_if = src`, then, unless the interface is forward-only, the feedback
-`o.<src name> = X_if` by the `_if` pairing. `_declared_type` types both operands from the
-declared locals and parameters, and `_intrf_port_assigns` applies `_elab_INTRF_ASSIGN`'s
-checks with its messages; a rejected form becomes `raise TypeError(...)`
-(`_type_error_stmt`), which raises when the statement runs. A source it can't type (an
-instance's output) passes only for a forward-only interface, as elaboration requires a port
-argument there for the feedback.
+handshake calls are recognized separately as receiver methods. For port-only
+`INTRF_ASSIGN`, `visit_Expr` uses `_declared_type` to resolve fields and indices of
+declared locals and parameters. Both native entry points use
+[`_sim_intrf_assign` and the shared planner](pypeline_DESIGN.md#interface-assignment-planner).
+An instance output whose type is unknown can be the source of a forward-only
+assignment. A source with feedback must be an input port argument or a global end.
 
 ### `_sim_cast_deep(value, ctype)` — Typed Casting Through Arrays
 
@@ -1161,7 +1158,7 @@ to module-level `Wire[T]`/`Input[T]`/`Output[T]` names to call the sim wire stat
 | `wire[hi:lo] = expr` / `wire[i] = expr` on a scalar integer wire (incl. `module_alias.wire[hi:lo]`) | `_sim_wire_bit_store('wire', slice(hi, lo) or i, expr)` (Expr stmt, a whole-wire write) |
 | `wire += expr` (AugAssign, whole-wire) | `_sim_wire_write('wire', _sim_cast_deep(_sim_wire_read('wire') + expr, <wire ctype>))` |
 | `wire.field += expr` (AugAssign, field/index) | `_sim_wire_lens_write('wire', [path...], _sim_cast_deep(_sim_wire_lens_read('wire', [path...]) + expr, <leaf ctype>))` |
-| `INTRF_ASSIGN(dst, src)` with any wire or `Fifo[T]` end | `_intrf_field_assigns` recursively expands forward (`src -> dst`) and feedback (`dst -> src`, omitted if `fb_t is None`) leaf assigns, checking `@interface` match via `_same_interface` and emitting `raise TypeError(...)` on mismatch/invalid operands |
+| `INTRF_ASSIGN(dst, src)` with a global wire, `Inst` port or `Fifo[T]` end | `_sim_intrf_assign` plans the leaf assigns ([shared planner](pypeline_DESIGN.md#interface-assignment-planner)), and each becomes the wire store above. A leaf stored into a local is left to the typed pass. `_intrf_type` types a wire by its path, a parameter by the function's evaluated signature and a local by its annotation |
 
 **Every write is cast to the type it stores into** (`_cast_to_wire_type`): the wire's type for
 a whole-wire write, the leaf type for a field/index write. A named field expression

@@ -2756,7 +2756,11 @@ helpers used for real, later, when each touch is actually elaborated):
   Mirrors `_elab_assign`'s sim-input-return-value skip (`wire = some_sim_input_fn()`,
   the `@sim_input` return-value form, is a pure elaboration no-op and must not count
   as a write) so a design combining `@sim_input`/`@sim_output` with global wires
-  isn't misclassified.
+  isn't misclassified. `INTRF_ASSIGN` writes its destination, and its source only if
+  that can carry feedback: `_peek_target_ctype` types the source path, so an element of
+  an `Input` array or a forward-only part of a wire is only read. A source with a
+  computed part, `w_if[name]`, that this walk can't type also starts the second walk
+  below, which decides it.
 - **read**: every wire-resolving `Name`/`Attribute` in `Load` context that is NOT
   merely the base chain of a write target. This distinction matters because Python
   puts the base `Name` of `w.x = e` in Load context — naive Load-scanning would
@@ -4248,14 +4252,14 @@ path coverage.
   through that name, so an operand with hardware of its own is built once. Native methods
   use `_hs_extract_valid_ready`; `hs_wave` retains its diagnostic shorthand through
   `pypeline._hs_short_ports`.
-- `_elab_INTRF_ASSIGN` (dispatched from `_elab_stmt` for standalone `INTRF_ASSIGN(dst, src)`
-  calls, and rejected as a value in `_elab_call`) validates that both operands share the
-  same `@interface` (`_same_interface` compares the halves' C type names, so two calls of
-  one factory, such as independent `make_stream_interface(T)` or `Fifo[T]` ends, match)
-  and lowers to ordered forward (`src -> dst`) and feedback (`dst -> src`) leaf assignments
-  via synthetic temporaries (`intrf_src_*`), skipping feedback when `fb_t is None`. For
-  port halves, `_port_ref` finds the other half by the operand's last attribute, which is
-  wrong for one part of a port ([#470](issues_inventory.md#issue-470)).
+- `_elab_INTRF_ASSIGN` handles standalone `INTRF_ASSIGN(dst, src)` in `_elab_stmt`.
+  `_elab_call` rejects it as a value. It looks up operand types with `_peek_target_ctype`,
+  normalizes compile-time string subscripts, and uses an `intrf_src_*` binding if it
+  must elaborate the source to find its type. It passes the Python parameter names
+  from `logic.pypeline_input_ports` to the
+  [shared assignment planner](pypeline_DESIGN.md#interface-assignment-planner), then
+  elaborates its pairs as assignments at successive column offsets. A hardware
+  index expression shared across the pairs is bound once at its source location.
 
 ---
 

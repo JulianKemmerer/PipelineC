@@ -1245,7 +1245,8 @@ named plainly, each a native simulation against GHDL that asserts the writer's c
   value: a tuple element, a loop variable, a factory's closure variable, locals bound by
   unpacking and by copying a local, a loop-indexed element and a field of a struct wire
   through a loop variable. The reader also reads the wire by the module's name, so a
-  write native simulation loses fails there. Reverting the native rewrite fails every
+  write native simulation loses fails there. The loop form also joins two interface
+  wires of its module with `INTRF_ASSIGN`. Reverting the native rewrite fails every
   form in native simulation, and reverting elaboration's lookup stops every form but
   the closure's with "Unknown reference base".
 - `module_value_bound_wire_test_comb` (`native_vs_vhdl_sim`) reads a reset wire in an
@@ -1297,14 +1298,19 @@ The remaining global wire tests:
   `handshake_syntax_error_test` (`elab_introspect`) checks each form's errors in
   elaboration and in native simulation, by exception type and message, in pairs of
   functions by form (`hs_*`, `INTRF_ASSIGN`, unpacking).
-  `intrf_assign_port_part_<form>_known_issue` (`known_issues`) connects one part of a port
-  whose interface is made of interfaces, inside a hardware function: a part of an input
-  port as the source is refused (`split`), a part of an output port as the destination
-  stops on a name the function doesn't use (`join`), with the input port named like
-  the part, both engines accept it and never drive the input's ready
-  (`join_same_name`), and a part with a computed name, `o.out_if[name]`, is refused
-  (`by_name`). The design asserts that a word moves every cycle
-  ([#470](issues_inventory.md#issue-470)).
+  `intrf_assign_port_part_test_comb` (`native_vs_vhdl_sim`) checks both directions
+  when splitting or joining port parts, including a part whose name matches an
+  input, arrays with hardware indices, computed field names, global ends, a factory's
+  function whose interface only its signature names, and
+  interfaces with credits or forward-only payloads. `global_wire_access_test`
+  checks that a forward-only wire part and an input array element used as
+  `INTRF_ASSIGN` sources count as reads. `raw_mode_compound_local_test` checks
+  named and computed parts with native width casts disabled.
+  `intrf_assign_<form>_known_issue` (`known_issues`) calls the statement as
+  `pypeline.INTRF_ASSIGN(...)` (`module_qualified`) or through a renamed import
+  (`renamed`), which native simulation doesn't lower, and as `pypeline.INTRF_ASSIGN(...)`
+  between global wires, which stops elaboration (`module_qualified_wire`)
+  ([#481](issues_inventory.md#issue-481)).
   `whole_port_argument_<form>_known_issue` (`known_issues`) passes a `Wire[if_t]` as a
   port's argument: the half that the function returns is connected to nothing
   (`unused_result`), and connected by hand, native simulation is right and GHDL rejects

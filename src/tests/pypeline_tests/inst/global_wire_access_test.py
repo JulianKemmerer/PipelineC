@@ -137,6 +137,41 @@ def _parse(src, name):
         return PY_TO_LOGIC.PARSE_FILE(path)
 
 
+def test_intrf_assign_reads_forward_only_global_parts():
+    state = _parse(
+        """
+from interface import interface
+
+@interface
+class data_if_t(NamedTuple):
+    payload: uint16_t
+
+@interface
+class outer_if_t(NamedTuple):
+    part_if: data_if_t
+
+source_if: Wire[outer_if_t]
+source_pins_if: Input[data_if_t.wire_t[2]]
+wire_dst_if: Output[data_if_t.wire_t]
+pin_dst_if: Output[data_if_t.wire_t]
+
+@MAIN
+def drive():
+    source_if.part_if.payload = 1234
+
+@MAIN
+def connect():
+    for name in ("part_if",):
+        INTRF_ASSIGN(wire_dst_if, source_if[name])
+    INTRF_ASSIGN(pin_dst_if, source_pins_if[1])
+""",
+        "intrf_assign_read_only_parts.py",
+    )
+    for name in ("source_if", "source_pins_if"):
+        use = state.global_wire_access[name]["connect"]
+        assert use.reads and not use.writes, use
+
+
 def _record_pairs(state):
     """{(wire, func)} of the functions whose Logic records name a global wire."""
     pairs = set()

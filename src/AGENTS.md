@@ -76,6 +76,11 @@ the same forms and give the same errors.
   instance's result has no declared type) is resolved at run time by a helper the
   rewritten code calls. Raw mode (`SIM_RAW_INTS`) runs `_TypedAnnAssignRewriter` without
   its casts: a lowering added there must also work on uncast values.
+- **Take a parameter's type from the function's `__annotations__`,** never by evaluating
+  the annotation's AST: a factory's function has no closure cell for a name that only
+  its signature uses, so the lookup fails there and works in every module-level test.
+  A type a rewriter can't find is unknown, not wrong: a check that refuses it breaks
+  designs that ran.
 - **Know the ways in.** MAINs come from `@MAIN` on a def, factories, `Inst[f]` and global
   FIFOs (whose late MAINs and crossing functions are made after clock assignment). Bodies
   are elaborated by `PARSE_FILE`, as callees, and by `ELABORATE_LIVE_ROOTS` (native
@@ -84,10 +89,12 @@ the same forms and give the same errors.
 - **Native simulation keys register state by the calling line:** a wrapper calls its
   hardware function from exactly one line, since two branches that each call it get
   separate state.
-- **Try the forms before you call a feature done.** Run each accepted and each rejected
-  form both ways (`--sim`, and `--no_synth` or GHDL): same result, or same error naming
-  what the user wrote. A form that also fails without your feature is a separate bug:
-  draft it.
+- **Try the forms before you call a feature done,** or a fix that rewrites a lowering or
+  adds a check. Run each accepted and each rejected form both ways (`--sim`, and
+  `--no_synth` or GHDL): same result, or same error naming what the user wrote. Run them
+  on the unmodified compiler too: one that passes only there is a regression, which the
+  existing tests may not have, and one that also fails there is a separate bug: draft it.
+  The report lists the forms you ran, so a missing one shows.
   - *Operand:* a parameter, declared local (set by its declaration, and by a later
     assignment of the whole value), register, wire, module constant, call or
     instance result, unrolled loop element, factory-made type, and a hand-written type

@@ -3033,7 +3033,7 @@ shared `Logic.vhdl_module_text` field (also used by the C frontend's `__vhdl__("
 | `.xfer()` / `.stall()` / `.waiting()` / `.idle()` | Struct methods for whole stream wires, FIFO ends, split stream values and paired ports; elaborated directly (`_elab_hs_call`) without submodule instances and evaluated natively via `_hs_extract_valid_ready` |
 | `hs_xfer(valid, ready)` / `hs_stall(valid, ready)` / `hs_waiting(valid, ready)` / `hs_idle(valid, ready)` | Builtin helpers for raw 1-bit pairs only |
 | `hs_wave(prefix, ...)` | Records `<prefix>_valid` and `<prefix>_ready` waveforms from a stream wire, interface halves, split stream and ready, or bit pair into `_sim_wave_recorder`; marked `_is_sim_output` so elaboration emits zero hardware |
-| `INTRF_ASSIGN(dst, src)` | Statement-only interface assignment helper connecting any `@interface` forward `src -> dst` and feedback `dst -> src` across ports, `Wire[if_t]`, `Fifo[T]` ends, nested interfaces, arrays, and forward-only interfaces (`fb_t is None`); compatibility checked via `_same_interface` |
+| `INTRF_ASSIGN(dst, src)` | Statement-only interface assignment helper connecting any `@interface` forward `src -> dst` and feedback `dst -> src` across ports, `Wire[if_t]`, `Fifo[T]` ends, nested interfaces, arrays, and forward-only interfaces (`fb_t is None`); see the [assignment planner](#interface-assignment-planner) |
 | `sim_assert(cond, msg=None)` | simulation-only condition check — raises `AssertionError` in native sim, elaborates to VHDL `assert ... report ... severity failure;` (see `PY_TO_LOGIC_DESIGN.md`) |
 | `sim_finish()` | simulation-only stop at the end of the cycle — in native sim records a request that `pypeline_sim.py` turns into `SimFinish` after the cycle's final pass (an outermost `sim_call()`, after its call), elaborates to VHDL `std.env.finish;` (see `PY_TO_LOGIC_DESIGN.md`) |
 | `@initial` / `@final` (`sim=`) | Host-Python hooks run once at the start / end of a simulation (the bare form is `sim=True`; `syn=True` raises `ValueError`); never elaborated, zero-argument; marks `_is_pypeline_hook`, appends `(fn, when)` to `_hook_registry` (see `pypeline_sim_DESIGN.md` and `PY_TO_LOGIC_DESIGN.md`) |
@@ -3118,6 +3118,30 @@ All types are declared as proper Python `class` statements with `_CTypeMeta` as 
 (not variable assignments), so Pylance/pyright accepts them as valid type expressions.
 Adding `# pyright: reportInvalidTypeForm=none` to design files suppresses warnings for
 dynamically-produced types like factory structs.
+
+### Interface assignment planner
+
+`intrf_assign_pairs` plans the forward stores before the feedback stores.
+It compares the interfaces by both halves' C type names via `_same_interface`,
+so separate calls to one type factory can pair. For two port halves it assigns
+a whole selected half in each direction. If either end is a global wire,
+instance port or FIFO end, `interface_leaves` expands nested interfaces and
+their arrays into field/index paths tagged with their direction. Arrays of
+ordinary payload fields remain leaf assignments.
+
+A destination port path `o.out_if.part_if[i]` has its feedback at
+`out_if.part_if[i]`. A source port path `in_if.part_if[j]` gets its feedback at
+`o.in_if.part_if[j]`. The planner checks the feedback paths for the expected
+half type and skips them for a forward-only interface. A wire destination and
+a feedback-bearing source port require explicit stores because the statement
+has no result struct to receive that feedback.
+
+`with_named_fields` turns a struct subscript with a known name into an attribute.
+Elaboration resolves the name as a compile-time value. When native simulation
+only knows the struct's type at rewrite time, `_sim_intrf_assign` emits a branch
+for each field and evaluates the selector once. An unknown field raises
+`TypeError` when the statement runs, as do other forms rejected by the planner.
+The generated stores use the ordinary wire and local assignment rewriters.
 
 ## Tests
 
