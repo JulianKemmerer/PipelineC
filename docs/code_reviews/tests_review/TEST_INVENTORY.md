@@ -3562,6 +3562,7 @@ Added:
 - `compound_target_type_known_issue` (`known_issues`)
 - `conditional_feedback_known_issue` (`known_issues`; issue #146's Pypeline `Feedback` form)
 - `conditional_global_decl_test` (`elab_introspect`)
+- `constant_left_shift_<form>_known_issue` (`known_issues`; issue #480, forms `literal` and `constant`)
 - `context_elab_test` (`elab_introspect`)
 - `context_sim_pins_build_test` (`build_report_device_models`)
 - `context_sim_test_comb` (`native_vs_vhdl_sim`)

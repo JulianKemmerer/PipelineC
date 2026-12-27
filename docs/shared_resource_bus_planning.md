@@ -60,7 +60,9 @@ then becomes the plan and takes over what is left here ([Phases](#phases)).
 - [Room for later](#room-for-later)
   - [AXI bursts as AXI-Stream](#axi-bursts-as-axi-stream)
 - [Fix first](#fix-first)
+  - [Code today and after each fix](#code-today-and-after-each-fix)
 - [Compiler features](#compiler-features)
+  - [Code today and after each feature](#code-today-and-after-each-feature)
 - [Spikes](#spikes)
 - [Phases](#phases)
 - [Deferred](#deferred)
@@ -1306,19 +1308,21 @@ the AXI-Stream blocks don't expect.
 Each of these would otherwise shape the source of the library, a device or a host, and leave
 it to be revisited. So they land before the code that needs them, each with its own tests and
 guide text. They are in the order to work through. None is in the repository. All but #146,
-#405 and #443 were tried together in a scratch copy of the compiler.
+#405 and #443 were tried together in a scratch copy of the compiler. There, native simulation
+still refuses #470's part named in a loop.
 
 | # | What | Without it | Size | Before |
 |---|---|---|---|---|
 | 1 | [#469](issues_inventory.md#issue-469): `x: Inst[make_x(...)]` runs `make_x` again and again from Python 3.14 | Every factory needs a name first, `my_x = make_x(...)`. One line with a bus ran `make_bus` 153 times | about 35 lines | the bus |
-| 2 | [#470](issues_inventory.md#issue-470): one part of a port in `INTRF_ASSIGN` inside a `@hw_func`, or a part named in a loop | A tuple assignment per stream, in the library and in each host that joins parts | about 50 lines | the bus |
+| 2 | [#470](issues_inventory.md#issue-470): one part of a port in `INTRF_ASSIGN` inside a `@hw_func`, or a part named in a loop | Two assignments for each part, one per direction, in the library and in each host that joins parts | about 50 lines | the bus |
 | 3 | [#146](issues_inventory.md#issue-146), its Pypeline half: native simulation misses a declaration inside a compile-time `if` or an unrolled loop | The arbiter declares the registers and `Feedback`s of every option at its top, used or not | S | the bus |
 | 4 | [CF1](#compiler-features): a reversed interface as a part of another | The library writes each response stream out by hand, with a type that joins no other | S | the bus |
 | 5 | [CF6](#compiler-features): a whole port as an argument of a function | A `@MAIN` connects each of a bus's streams twice, once per direction, or the design uses a global `Inst` where a local call would do. Today the form is accepted and connects nothing ([#478](issues_inventory.md#issue-478)) | S to M | the bus |
 | 6 | [CF3, then CF4](#compiler-features): crossings | A FIFO per stream and a `@MAIN` per clock in the design | M | the first design on two clocks |
-| 7 | [#405](issues_inventory.md#issue-405) and [#443](issues_inventory.md#issue-443): reversed bit slices, and shift amounts of any width | The FFT's `rev()` and `1 << s` are written another way | XS each | the FFT |
+| 7 | [#405](issues_inventory.md#issue-405) and [#443](issues_inventory.md#issue-443): reversed bit slices, and shift amounts of any width | The FFT's `rev()` and `uint16_t(1) << s` are written another way | XS each | the FFT |
 
 #470, CF1 and CF6 walk the leaves of an interface in the same way, so they share one walker.
+[Code today and after each fix](#code-today-and-after-each-fix) shows each item.
 
 These known issues are not in the way. Code in the usual style doesn't meet them, and fixing
 them wouldn't change it:
@@ -1348,6 +1352,73 @@ them wouldn't change it:
 Native simulation runs a design in which a wire's writer function has two instances, and
 elaboration rejects it with a clear error. So new wiring is elaborated before a native run is
 trusted.
+
+### Code today and after each fix
+
+Code under "Today" runs on the repository's compiler. Code under "After" needs that item and
+those above it in the table ([S34](#spikes)). Items 4 to 6 are under
+[Compiler features](#code-today-and-after-each-feature).
+
+**1. [#469](issues_inventory.md#issue-469):** a factory called in the declaration of an instance.
+
+```python
+# Today
+ddr_bus = shared_bus.make_bus(ddr_bus_types, DDR_HOSTS)
+ddr: Inst[ddr_bus]
+
+# After
+ddr: Inst[shared_bus.make_bus(ddr_bus_types, DDR_HOSTS)]
+```
+
+**2. [#470](issues_inventory.md#issue-470):** parts of a port joined inside a `@hw_func`, by name
+and in a loop. Here `o` is the function's result.
+
+```python
+# Today: one assignment per direction
+o.ddr_if.write_if = writer_if
+o.writer_if = ddr_if.write_if
+for part in host_if_t._fields:
+    o.out_if[part] = in_if[part]
+    o.in_if[part] = out_if[part]
+
+# After
+INTRF_ASSIGN(o.ddr_if.write_if, writer_if)
+for part in host_if_t._fields:
+    INTRF_ASSIGN(o.out_if[part], in_if[part])
+```
+
+**3. [#146](issues_inventory.md#issue-146):** a register that only one option of a factory uses.
+
+```python
+# Today: declared for every bus, used or not
+turn: Reg[num_t]
+if in_order:
+    turn += 1
+
+# After
+if in_order:
+    turn: Reg[num_t]
+    turn += 1
+```
+
+**7. [#405](issues_inventory.md#issue-405) and [#443](issues_inventory.md#issue-443):** the FFT's
+bit-reversed index and its butterfly size, with a `uint16_t` `s`. The `1` has a type in both,
+as in C: a bare `1` is one bit wide in the hardware ([#480](issues_inventory.md#issue-480)).
+
+```python
+# Today
+bits: uint1_t[LOG2_NFFT] = uint_to_array_le(j, 1)
+reversed_bits: uint1_t[LOG2_NFFT]
+for k in range(LOG2_NFFT):
+    reversed_bits[k] = bits[LOG2_NFFT - 1 - k]
+array_index: index_t = array_to_uint_le(reversed_bits)
+amount: uint4_t = s                       # the shifter's own width for a uint16_t
+m: uint16_t = uint16_t(1) << amount
+
+# After
+array_index: index_t = j[0:LOG2_NFFT - 1]
+m: uint16_t = uint16_t(1) << s
+```
 
 ## Compiler features
 
@@ -1396,16 +1467,119 @@ stream; any other part is an error that names it.
   timing attribution, and changes to the guide's
   [limitations](pypeline_guide.md#limitations--not-yet-supported).
 
+### Code today and after each feature
+
+"Today" and "After" mean the same as [for the fixes](#code-today-and-after-each-fix).
+
+**CF1:** a host's port whose responses go to a FIFO, `words: Fifo[axi_read_data_t]`.
+
+```python
+# Today: a type of its own for a response stream, which joins no other stream
+@interface
+class read_data_if_t(NamedTuple):
+    stream: Feedback[make_stream_t(axi_read_data_t)]
+    ready:  uint1_t
+
+@interface
+class host_read_if_t(NamedTuple):
+    req_if:  axi_read_req_if_t
+    data_if: read_data_if_t
+
+# ... in the host's @MAIN
+words.wr.stream = ddr_if.data_if.stream
+ddr_if.data_if.ready = words.wr.ready
+if ddr_if.data_if.stream.xfer(ddr_if.data_if.ready):
+    ...
+
+# After
+@interface
+class host_read_if_t(NamedTuple):
+    req_if:  axi_read_req_if_t
+    data_if: Feedback[axi_read_data_if_t]
+
+# ... in the host's @MAIN
+INTRF_ASSIGN(words.wr, ddr_if.data_if)
+if ddr_if.data_if.xfer():
+    ...
+```
+
+**CF6:** two hosts of a bus that a `@MAIN` calls.
+
+```python
+# Today: every stream twice, once per direction. y_if_t is a response type as in CF1
+@MAIN(cpu_clk)
+def shared_sqrt():
+    o = sqrt_bus(hosts_if=sqrt_bus.hosts_if_t.fwd_t(
+        power_if=host_calc_if_t.fwd_t(
+            x_if=x_if_t.fwd_t(stream=power.sqrt_if.x_if.stream),
+            y_if=y_if_t.fwd_t(ready=power.sqrt_if.y_if.ready),
+        ),
+        gpu_if=host_calc_if_t.fwd_t(
+            x_if=x_if_t.fwd_t(stream=gpu.sqrt_if.x_if.stream),
+            y_if=y_if_t.fwd_t(ready=gpu.sqrt_if.y_if.ready),
+        ),
+    ))
+    power.sqrt_if.x_if.ready = o.hosts_if.power_if.x_if.ready
+    power.sqrt_if.y_if.stream = o.hosts_if.power_if.y_if.stream
+    gpu.sqrt_if.x_if.ready = o.hosts_if.gpu_if.x_if.ready
+    gpu.sqrt_if.y_if.stream = o.hosts_if.gpu_if.y_if.stream
+
+# After
+@MAIN(cpu_clk)
+def shared_sqrt():
+    sqrt_bus(hosts_if=sqrt_bus.hosts_if_t(power_if=power.sqrt_if, gpu_if=gpu.sqrt_if))
+```
+
+The other way today is a global instance, `sqrt: Inst[sqrt_bus]`, with an `INTRF_ASSIGN` for each
+host.
+
+**CF3, then CF4:** a host that only reads, on another clock than the bus. A host that also writes
+has five streams, so five FIFOs today.
+
+```python
+# Today: a FIFO for each stream, and a @MAIN on each clock
+cpu_req:  Fifo[axi_read_req_t] = global_fifo(16)
+cpu_data: Fifo[axi_read_data_t] = global_fifo(16)
+
+@MAIN(cpu_clk)
+def cpu_side():
+    INTRF_ASSIGN(cpu_req.wr, cpu.ddr_if.req_if)
+    cpu.ddr_if.data_if.stream = cpu_data.rd.stream
+    cpu_data.rd.ready = cpu.ddr_if.data_if.ready
+
+@MAIN(ui_clk)
+def ddr_side():
+    INTRF_ASSIGN(ddr.hosts_if.cpu_if.req_if, cpu_req.rd)
+    cpu_data.wr.stream = ddr.hosts_if.cpu_if.data_if.stream
+    ddr.hosts_if.cpu_if.data_if.ready = cpu_data.wr.ready
+
+# After CF3: a FIFO for each port
+cpu_ddr: Fifo[host_read_if_t] = global_fifo(16)
+
+@MAIN(cpu_clk)
+def cpu_side():
+    INTRF_ASSIGN(cpu_ddr.wr, cpu.ddr_if)
+
+@MAIN(ui_clk)
+def ddr_side():
+    INTRF_ASSIGN(ddr.hosts_if.cpu_if, cpu_ddr.rd)
+
+# After CF4: the same line as on one clock
+@MAIN(cpu_clk)
+def connect_cpu():
+    INTRF_ASSIGN(ddr.hosts_if.cpu_if, cpu.ddr_if)
+```
+
 ## Spikes
 
 Each ran with Python 3.14.4 and GHDL 5.0.1, as `--comb` builds: S1 to S20 on commit `3a3d411e`,
-S21 to S27 on `5becb04e`, the others on `613accad`. "Both simulators" means native simulation
+S21 to S27 on `5becb04e`, S28 to S33 on `613accad`, S34 on `f7f9cc7e`. "Both simulators" means native simulation
 and the generated cocotb testbench in GHDL. "Four clocks" and "three clocks" are the same
 source with unrelated clocks, built with `--no_synth` and run in GHDL from a hand-written
 testbench. *Prototype* marks a run on the scratch compiler. S1 to S8 used an earlier arbiter,
 which held a host until its transfer was done.
 
-Not tried yet: CF4 with the hosts as parts of one port (its prototype had a port for each host),
+Not tried yet: CF4 with several hosts as parts of one port (its prototype had a port for each host),
 `buffer=`, `dev_buffer=` and `domain=` as options of `make_bus`, the default `max_in_flight` of a
 port that crosses clocks, the shared pipeline's rate at a real clock, and
 `make_stream_to_writes`.
@@ -1443,6 +1617,7 @@ port that crosses clocks, the shared pipeline's rate at a real clock, and
 | S31 | *Prototype:* a plain function as `device=`, with the muxes from and to two hosts inside its `AUTO_PIPELINE`, at 2 stages. One host pauses at times | All results are right in both simulators. Each host gets 96 or 97 results in the first 199 cycles, and also with `always_ready` hosts, natively |
 | S32 | A stream of `make_ndarray_fragment_t(make_kept_data_bus_t(uint8_t, 4), 1)` in a port, joined to a `make_axis_interface(4)` wire with `INTRF_ASSIGN` | The same words and last flags in both simulators, on the compiler as it is |
 | S33 | An `Inst` whose one port has a named port and an array of ports in it, each joined with `INTRF_ASSIGN`, the array's in a loop | The same values in both simulators, on the compiler as it is |
+| S34 | The code [of each fix](#code-today-and-after-each-fix) and [of each feature](#code-today-and-after-each-feature), as small designs with plain integers for the AXI and float types. "After" is on the scratch compiler, so without #146, #405 and #443 | "Today" and "After" print the same values in both simulators, except #470's loop, whose "After" runs in GHDL only. The crossings also pass in GHDL with two unrelated clocks: 53 words read, all right, in each of the three forms |
 
 S12's builds are the evidence that one source serves one clock and several. No spike measured
 a clock rate, so phase 2's synthesis tests are the first to.

@@ -103,6 +103,7 @@ example to place the entry.
 | [#370](#issue-370) | Python | Factory calls that differ only inside a numpy array of over 1000 elements elaborate as one function | Yes |
 | [#369](#issue-369) | Python | A top-level function that folds a `.latency` constant can keep its pass-1 VHDL in pass 2 | Yes, in-process |
 | [#405](#issue-405) | Python | A low-index-first bit slice `x[0:7]` is built as `x[7:0]`, and native simulation raises | Yes, GHDL |
+| [#480](#issue-480) | Python | A plain integer shifted left by a variable amount (`5 << n`) keeps only its own bits in hardware, and native simulation keeps them all | Yes, native and GHDL |
 | [#385](#issue-385) | Python | `scope=` operator registrations are ignored on top-level functions and leak through shared callees | Yes, in process |
 | [#436](#issue-436) | Python | A `scope=` operator registration outlives its scope function and attaches to an unrelated function that reuses its address | Yes, in process |
 | [#460](#issue-460) | Python | A stateful function in a ternary arm or `and`/`or` operand that Python skips advances every cycle in hardware | Yes, GHDL |
@@ -348,6 +349,32 @@ example to place the entry.
 - **Where to look:** `FuncElaborator._bit_bounds` in `src/PY_TO_LOGIC.py`, which `_try_elab_bit_slice` and `_try_elab_bit_slice_assign` share, swaps the bounds (`high, low = max(...), min(...)`). `SimVal.__getitem__` and `_sim_bit_store` in `src/pypeline.py` take `hi, lo` as written and compute a negative width. A fix either reverses the bits in both layers, as C does, or refuses low-first bounds in both.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t reversed_bit_slice_known_issue -j 1` (XFAIL while the bug is present; needs GHDL). `pypeline_sim_debug.py` runs `inst/reversed_bit_slice_design.py`, whose `sim_assert(y == 0x80)` also fails in GHDL.
 - **Workaround:** split into bits, reverse them and join: `bits: uint1_t[8] = uint_to_array_le(x, 1)`, then `rbits[k] = bits[7 - k]` in a `for k in range(8)` loop, then `array_to_uint_le(rbits)`. Native simulation and GHDL agree on it.
+
+### Issue #480
+
+**[A literal shifted left by a variable amount keeps only the literal's own bits in hardware, and native simulation doesn't show it](https://github.com/JulianKemmerer/PipelineC/issues/480)**
+
+- **Front end:** Python.
+- **Intended behavior:** native simulation and the hardware agree. Either the build refuses a
+  plain integer there and says to give it a type, or the integer takes the type that the
+  result is assigned to. The issue leaves the choice open.
+- **What happens** (on `f7f9cc7e`): for `m: uint16_t = 5 << n` with a `uint2_t` `n` from 0 to
+  3, native simulation gives 5, 10, 20 and 40, and GHDL gives 5, 2, 4 and 0. There is no error
+  and no warning. The same happens with a negative literal, and with any other plain Python
+  integer on the left: a module constant, a factory's argument, a loop's index, an untyped
+  local. A cast around the shift, `uint16_t(5 << n)`, doesn't help.
+- **`1 << n` is one bit wide,** so its result is 0 for every `n` but 0. With a one-bit `n` it
+  builds and does that. With a wider `n`, [#443](#issue-443) makes the VHDL invalid, so fixing
+  #443 alone turns that error into silent wrong hardware.
+- **Where to look:** `_infer_const_ctype` (`src/PY_TO_LOGIC.py`) gives the integer the
+  smallest type that holds it, as the guide says of
+  [literals](pypeline_guide.md#integer-types), and the shifter is made for that type. In native
+  simulation, `SimVal.__rlshift__` (`src/pypeline.py`) returns `int(o) << int(self)`, with no
+  width.
+- **Reproduce:** `run_all.py --category known_issues -k constant_left_shift -j 2` (XFAIL while
+  the bug is present; needs GHDL), one registration per form.
+- **Workaround:** give the integer the type of the result, and the amount the width that #443
+  needs: `uint16_t(5) << uint4_t(n)`.
 
 ### Issue #385
 
@@ -1333,6 +1360,8 @@ example to place the entry.
   `wide_right` and `narrow_left` (`inst/variable_shift_amount_width_design.py` with
   `-D FORM=`; XFAIL while the bug is present; need GHDL). `wide_right` also fails
   natively, on the design's assertion of the shifted-out value.
+- **Fix with it:** [#480](#issue-480). The error of this issue is what stops most shifts of a
+  plain integer, such as `1 << n`, which would otherwise build and give 0.
 - **Workaround:** give the amount the port's width (`amount: uint6_t = n` for a 33-bit
   value), and clamp a wider amount by hand first.
 

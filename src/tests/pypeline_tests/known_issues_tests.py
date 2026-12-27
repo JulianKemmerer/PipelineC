@@ -588,6 +588,25 @@ def get_tests() -> list:
                 requires=["ghdl"],
             )
         )
+    # Issue #480. A plain Python integer shifted left by a variable amount has
+    # the smallest type that holds it in hardware, so the bits that move past
+    # it are lost, and native simulation keeps them. The amounts have the width
+    # the shifter takes, so issue #443 doesn't stop the build. Needs GHDL.
+    for form in ("literal", "constant"):
+        tests.append(
+            Test(
+                name=f"constant_left_shift_{form}_known_issue",
+                category="known_issues",
+                cmd=[
+                    PYPELINE_SIM_DEBUG,
+                    INST_DIR / "constant_left_shift_design.py",
+                    "--sim", "--comb", "--run", "all", "-D", f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+                requires=["ghdl"],
+            )
+        )
     # `==` on an @enum member, a struct or an array is that Python type's own
     # and returns a bool in native simulation, so `~` of such a comparison is
     # -1 or -2 instead of a one-bit NOT: true in an `if`. The native/GHDL

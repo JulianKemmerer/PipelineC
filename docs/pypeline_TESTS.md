@@ -729,6 +729,15 @@ one's VHDL, and native simulation shifts the wide form by the amount's low bits.
 asserts Python's result, so each passes once both simulators agree with it. Tracked as
 [#443](issues_inventory.md#issue-443).
 
+**Known issue: a plain integer shifted left by a variable amount.**
+`constant_left_shift_design.py` (known_issues, needs GHDL; one registration per `-D FORM`,
+`constant_left_shift_<form>_known_issue`) prints `5 << amount` and `-4 << amount` (`literal`),
+and the same shift of a module constant, a factory's argument, a loop's index and an untyped
+local (`constant`). The hardware keeps only the integer's own bits, and native simulation
+keeps them all, so the comparison of the two fails. The amounts have the width that the
+shifter takes, so the build doesn't stop on #443. Tracked as
+[#480](issues_inventory.md#issue-480).
+
 **Known issue: a wire-only `@pipeline_latency` body.**
 `pipeline_latency_wire_body_design.py` (known_issues) declares `@pipeline_latency(1)`
 on `return x`. Its entity's sensitivity list ends in a dangling comment, which GHDL
