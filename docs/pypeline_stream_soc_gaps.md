@@ -13,7 +13,11 @@ below include the work the clocks add. The CPU's single-cycle core, memory map a
 ([RISC-V guide](../include/pypeline/riscv/pypeline_riscv_guide.md)) and listed under
 [What already maps](#what-already-maps). [cpu_planning.md](cpu_planning.md) plans the
 multi-cycle core of gap 4. The statements about Pypeline were checked against commit
-`9724e1e5`, and those of gap 2 against `3a3d411e`.
+`9724e1e5`, and those of gap 2 against `613accad`.
+
+This document becomes the plan of StreamSoC's port, `pypeline_stream_soc_planning.md`, once the
+bus of gap 2 works on the board with a CPU as a host. It then takes over what
+[the bus's plan](shared_resource_bus_planning.md#phases) still holds, and that plan is deleted.
 
 ## Table of Contents
 
@@ -22,6 +26,7 @@ multi-cycle core of gap 4. The statements about Pypeline were checked against co
 - [Clock domains](#clock-domains)
 - [1. Python software on the CPU](#1-python-software-on-the-cpu)
 - [2. Shared resource bus and AXI memory-mapped library](#2-shared-resource-bus-and-axi-memory-mapped-library)
+  - [Descriptors and data movers](#descriptors-and-data-movers)
 - [3. Generating module-level hardware from Python code](#3-generating-module-level-hardware-from-python-code)
 - [4. Multi-cycle RISC-V CPU and block-RAM memories](#4-multi-cycle-risc-v-cpu-and-block-ram-memories)
 - [5. Dataflow device libraries](#5-dataflow-device-libraries)
@@ -131,7 +136,12 @@ sits behind async FIFOs, so Pypeline's lack of related clocks
   each synchronized by `xil_cdc2_bit` where it is read; `xil_mem_rst_done`, the MIG's
   ready flag; and the TEMAC's four port bundles, between the instance on its reference
   clock and its receive and transmit clocks.
-- **Reset:** `cpu_top` synchronizes its `areset` input with `xil_cdc2_bit`.
+- **Reset:** `cpu_top` synchronizes its `areset` input with `xil_cdc2_bit`. The wrapper drives
+  that input from three things: the MIG's reset, its `init_calib_complete`, and the I2S clock's
+  reset. So the CPU, and the software that uses the DDR3, starts once the memory is calibrated.
+  The generated VHDL has the same information in `xil_mem_rst_done`, which none of StreamSoC's
+  hosts reads. In the port the CPU's reset reads it, and the wrapper only resets the MIG
+  ([the MIG's reset](shared_resource_bus_planning.md#the-migs-reset)).
 
 Each of these maps ([What already maps](#what-already-maps)), and the
 [pico-ice I2S-to-Ethernet example](../examples/pypeline/pico_ice/README.md#i2s-audio-to-ethernet)
@@ -202,7 +212,9 @@ port. Pypeline has none of this; it has AXI-Stream only. The C code to replace i
   so a read-only or one-channel bus carries no dummy write channels. Each host's port
   has only the channels it uses, and no id field: only the device's port has ids
   ([bus types](shared_resource_bus_planning.md#bus-types)). Also the AXI4 memory-mapped
-  payload types (`axi_write_req_t` ... `axi_read_data_t`, `axi32_host_to_dev_t`). Struct
+  payload types (`axi_write_req_t` ... `axi_read_data_t`, `axi32_host_to_dev_t`), made of the
+  same types as AXI-Stream's so that bursts can follow
+  ([AXI bursts](shared_resource_bus_planning.md#axi-bursts-as-axi-stream)). Struct
   factories cover this well.
 - **The arbiter.** `dev_arb_pipelined`, the multiple-in-flight round-robin arbiter from M
   hosts to N device ports, with id tagging and response routing by id, or without ids for a
@@ -215,10 +227,11 @@ port. Pypeline has none of this; it has AXI-Stream only. The C code to replace i
   bus's one arbiter). StreamSoC's third,
   `DECL_AXI_SHARED_BUS_CSR_DEV`, is the AXI-Lite register device behind its buttons,
   which the memory map's register banks replace.
-- **Data mover.** `u32_stream_to_axi_writes`: stream to DDR3 writes driven by descriptors,
-  which carry the audio and power data. No StreamSoC device uses its reverse,
-  `axi_reads_to_u32_stream`.
-- **Descriptor helpers** for software: `axi_descriptor_t` and the `mm_axi_desc_*` macros.
+- **Data mover and descriptors.** `u32_stream_to_axi_writes` and the `mm_axi_desc_*` macros
+  ([below](#descriptors-and-data-movers)).
+- **The MIG's IP core.** StreamSoC's `ddr_axi_32b` isn't in the repository. The bus's plan adds
+  it with its memory test
+  ([the MIG's settings](shared_resource_bus_planning.md#the-ddr3s-rate)).
 
 Two language points make this harder than a straight port:
 
@@ -236,9 +249,10 @@ Two language points make this harder than a straight port:
   ([bus plan](shared_resource_bus_planning.md#the-host-table)).
 - **A C bus is a bundle of global wires and FIFOs plus an arbiter MAIN.** A library factory
   cannot declare those (gap 3). On one clock it doesn't have to: the whole bus fits in one
-  `@hw_func`, which the design declares as one `Inst`
-  ([the bus on one clock](shared_resource_bus_planning.md#the-bus-on-one-clock)). Hosts on
-  other clocks also need FIFOs, which the compiler is to add (gap 3).
+  `@hw_func` ([the bus on one clock](shared_resource_bus_planning.md#the-bus-on-one-clock)).
+  Hosts on other clocks also need FIFOs, which the compiler is to add (gap 3). StreamSoC's bus
+  is a global `Inst`, since its hosts are on three clocks. Most other wiring of the SoC is
+  clearer as a `@MAIN` that calls functions, as C's connecting `MAIN`s do.
 
 On the CPU side, StreamSoC's `MM_SHARED_AXI_TO_FROM_HOST` maps the DDR3 bus into the
 CPU's address space. In Pypeline, a bus attaches as a window of the
@@ -261,8 +275,47 @@ crossings come before the bus is used on several clocks.
 
 [shared_resource_bus_planning.md](shared_resource_bus_planning.md) plans the bus: first the
 [fixes and features](shared_resource_bus_planning.md#fix-first) that would otherwise leave
-workarounds in the source, then the bus on one clock with a block RAM and with the DDR3, and
-then several clocks.
+workarounds in the source, then the bus on one clock with a block RAM and with the DDR3,
+several clocks, and a CPU as a host. StreamSoC's own hosts come after it.
+
+### Descriptors and data movers
+
+Audio and power data go to the DDR3 in buffers that the software hands out. A descriptor,
+`axi_descriptor_t`, says where a buffer is and how long: `{addr, num_words}`. The software
+writes one to a handshake register in its memory map, the device's data mover fills the
+buffer, and the same descriptor comes back through a second register:
+
+```text
+ CPU: firmware and memory map                 device                        DDR3 bus
+
+ mm_axi_desc_write                    +-------------------------+
+   *_desc_to_write  ----------------->| u32_stream_to_axi_writes|
+                                      |  1. take a descriptor   |    writes
+              samples or powers ----->|  2. write num_words     |-------------> one host port
+ mm_axi_desc_try_read                 |  3. give it back        |
+   *_desc_written   <-----------------|                         |
+        |                             +-------------------------+
+        v
+ read the buffer through the CPU's window onto the DDR3
+```
+
+| Device | Descriptor streams | Between the CPU and the data mover | Bus port |
+|---|---|---|---|
+| Ethernet audio, [`eth_to_i2s/hardware/device.c`](../examples/stream_soc/eth_to_i2s/hardware/device.c) | `i2s_rx_desc_to_write`, `i2s_rx_desc_written` | two 16-deep async FIFOs, `i2s_rx_desc_to_write_fifo` and `i2s_rx_descriptors_monitor_fifo` | on the Ethernet receive clock |
+| Power, [`power/hardware/device.c`](../examples/stream_soc/power/hardware/device.c) | `power_desc_to_write`, `power_desc_written` | nothing: both are on the CPU's clock | on the CPU's clock |
+
+| In C | In Pypeline |
+|---|---|
+| `MM_STREAM(axi_descriptor_t, ...)` with `HANDSHAKE_MM_WRITE` and `_READ` | A `MemoryMap` handshake register whose type is `axi_descriptor_t`. Works today |
+| `u32_stream_to_axi_writes`, whose FSM has the states `DESCRIPTOR_IN`, `DO_TRANSFER` and `DESCRIPTOR_OUT` | [`make_stream_to_writes`](shared_resource_bus_planning.md#sending-requests-and-moving-data), in the bus library |
+| `GLOBAL_STREAM_FIFO(axi_descriptor_t, ...)` | `Fifo[axi_descriptor_t]`. Works today |
+| `power_to_ddr_connect`, `rx_main`: `MAIN`s that call the serializer and the data mover | The same as a `@MAIN`, which hands the data mover its bus port |
+| `mm_axi_desc_write`, `_sized_write`, `_read` and `_try_read`, which turn a pointer and a number of elements into a descriptor and back, and wrap `mm_handshake_*` | The same macros in a software header of the bus library. `mem_map.h` already has the struct, once the map uses it, and the `mm_handshake_*` helpers |
+
+- **The audio writer can't wait.** The Ethernet receive path has no flow control, so in C words
+  that come while the data mover has no descriptor are lost without a sign. In the port a
+  `sim_assert` reports them.
+- **The reverse, `axi_reads_to_u32_stream`,** has no user in StreamSoC.
 
 ## 3. Generating module-level hardware from Python code
 
@@ -290,11 +343,11 @@ Still missing:
   guide's Limitations table lists "Global FIFOs and instances made by library code". In
   StreamSoC that includes clock-crossing FIFOs the C libraries declare: the shared bus's
   (gap 2) and the VGA library's pixel FIFO. A module on one clock doesn't need this: a
-  library returns it as one `@hw_func`, and the design declares one `Inst`.
+  library returns it as one `@hw_func`, which the design calls in a `@MAIN`.
 - **No instance arrays.** There is no way to say "each instance that writes this wire gets
   its own element of this array", which is what `INST_ARRAY` does for the shared bus
   (gap 2). The [bus plan](shared_resource_bus_planning.md#the-host-table) does without
-  them: each host has a port of its own, named or numbered.
+  them: each host has its own part of the bus's `hosts_if` port, named or numbered.
 
 Today's workaround is to write out the wires, FIFOs and `Inst[f]` declarations in the
 design module, with made `@MAIN`s for the repeated parts. That is workable for one SoC but
@@ -305,7 +358,11 @@ device module declares its own wires, and the SoC module connects them to the me
 What closing it probably looks like: for clock crossings, an `Inst` whose ports may be used
 on other clocks, with the compiler adding the FIFOs, as the bus plan proposes
 ([compiler features](shared_resource_bus_planning.md#compiler-features)). That covers both
-of StreamSoC's cases. In general, library-made wires, ports, FIFOs and instances would
+of StreamSoC's cases. Ports that vary with a library's settings need no feature: the factory
+makes them the fields of one struct or interface, or the elements of an array
+([#479](issues_inventory.md#issue-479)).
+
+In general, library-made wires, ports, FIFOs and instances would
 register themselves by value when constructed, with names derived from the construction
 site so they stay a pure function of the source. A per-instance port allocation for
 multi-writer wires would be a large change that the bus plan does not need.
@@ -464,9 +521,13 @@ code isn't revisited.
 1. Gap 4: a multi-cycle core with block-RAM memories, as
    [cpu_planning.md](cpu_planning.md)'s milestones plan.
 2. Gap 2, in the order of the bus plan's [phases](shared_resource_bus_planning.md#phases):
-   the language work it needs, the bus on one clock with a block RAM and then the DDR3, and
-   several clocks. Its compiler features are the parts of gap 3 that StreamSoC needs.
+   the language work it needs, the bus on one clock with a block RAM and then the DDR3,
+   several clocks, and the CPU's test of both memories. Its compiler features are the parts of
+   gap 3 that StreamSoC needs. This document is then renamed to a plan.
 3. Gap 9's two bugs, before the FFT.
-4. The rest of gap 3, scoped by what later devices need.
-5. Gap 5 devices one at a time, then gap 7 for whole-SoC testing.
+4. Gap 5's devices one at a time, each with its host of the bus: the VGA reader, the GPU and the
+   frame-buffer writer first, then power and audio with their
+   [descriptors and data movers](#descriptors-and-data-movers).
+5. The rest of gap 3, scoped by what these devices turn out to need, and gap 7 for whole-SoC
+   testing.
 6. Gaps 6 and 1 last, as their own projects.

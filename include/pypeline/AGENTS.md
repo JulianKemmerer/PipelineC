@@ -5,9 +5,13 @@ here, `examples/pypeline/`, test designs and downstream designs.
 
 ## Writing Pypeline designs and libraries
 
-- **Library features stay pure Pypeline** (raw `vhdl()`, `@pipeline_latency`,
-  `@sim_model` and generated functions), with no `src/` changes and no C front-end
-  machinery. A compiler bug you hit gets a draft issue and a reproducer right away
+- **Library features stay pure Pypeline** (raw `vhdl()`, `@pipeline_latency` and
+  `@sim_model` included), with no `src/` changes and no C front-end
+  machinery. Users read the libraries to learn how to write Pypeline, so don't write source
+  into a string and run it, as some older ones do with `_exec_generated_func`. Where a
+  function's ports vary, the factory varies their types: a struct with a field per named port,
+  an array for numbered ones, or a mix. If the language can't express a module, draft an issue
+  for the missing feature. A compiler bug you hit gets a draft issue and a reproducer right away
   ([Issues](../../docs/AGENTS.md#issues)), a library workaround if a clean one exists
   (described in the draft, so the next design to hit the bug finds it) and a handoff for
   the fix.
@@ -40,6 +44,10 @@ here, `examples/pypeline/`, test designs and downstream designs.
   Check multi-clock behavior with HDL simulation or synthesis.
 - **Library building blocks don't use global wires:** they compose through arguments and
   returns (or `Feedback` pairs). Global wires are the user's choice at the top level.
+- **Wire a design with functions called in a `@MAIN`** where that is enough, not with global
+  instances: the order of the calls and assignments shows how data flows. `Inst[f]` is for
+  an instance that several modules or clocks must reach, such as a clock crossing or a
+  SoC's shared bus.
 - **Use stateful functions every cycle, outside `if`s,** and send a request with valid 0
   when idle: a use under an `if` infers a clock enable, which works but hides what the
   hardware does. Pure logic and plain `Reg` writes may sit under an `if`.

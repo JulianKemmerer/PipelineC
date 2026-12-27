@@ -112,6 +112,7 @@ example to place the entry.
 | [#416](#issue-416) | Python | A wire that only a simulation-only `@MAIN` reads gets no port, so synthesis drops the hardware that computes it; one that only such a `@MAIN` drives stops elaboration | Yes |
 | [#456](#issue-456) | Python | Two names of one scope that become one VHDL name are accepted: locals, struct fields or global wires equal once made legal VHDL (`x`, `x_`) merge into one, and struct fields or global wires that differ only in case give invalid VHDL | Yes, GHDL |
 | [#470](#issue-470) | Python | `INTRF_ASSIGN` with one part of a port, inside a hardware function, leaves an input's ready undriven when that input has the part's name; other forms stop the build | Yes, native and GHDL |
+| [#478](#issue-478) | Python | A whole interface wire passed as a port's argument is accepted and not connected, without a message; with the returned half connected by hand, the VHDL is invalid | Yes, native and GHDL |
 | [#475](#issue-475) | Python | A struct method that reads `context.clock`, used on two clocks, stops the build, or gives both clocks the first one's hardware when another method or a factory's function calls it | Yes, in the generated VHDL |
 | [#318](#issue-318) | Unknown | Vivado removes logic it treats as a timing loop | No, needs Vivado |
 | [#367](#issue-367) | C | An explicit cast that narrows a signed value gives the wrong result | Yes, GHDL |
@@ -165,6 +166,7 @@ example to place the entry.
 | [#372](#issue-372) | Python | `AUTO_PIPELINE(latency=N)` adds N cuts when `@pipeline_latency` calls already supply N cycles | Yes |
 | [#389](#issue-389) | Python | A path inside an imported helper is blamed on the function around it | Yes, in process |
 | [#459](#issue-459) | Python | `run_all.py`'s `pdw_tb` leaves a `pipelinec_output_*` folder in the directory it was started from | Yes |
+| [#479](#issue-479) | Python | A factory can't give its function a computed set of separate input ports, only one struct or array of them (feature request) | Yes, native and elaboration |
 | [#403](#issue-403) | C | The top level's `#pragma INST_ARRAY` connections come out in a hash-dependent order, so `top.vhd` changes between builds | Yes |
 
 ## Wrong hardware, or simulation disagrees with hardware
@@ -671,6 +673,36 @@ example to place the entry.
 - **Workaround:** assign both directions: `o.pair_if.a_if = a_if` and
   `o.a_if = pair_if.a_if`. With a computed name, `o.out_if[name] = in_if[name]` and
   `o.in_if[name] = out_if[name]`.
+
+### Issue #478
+
+**[A whole interface wire passed as a port's argument isn't connected, and nothing says so](https://github.com/JulianKemmerer/PipelineC/issues/478)**
+
+- **Front end:** Python.
+- **Intended behavior:** the call connects both halves of the port, as `INTRF_ASSIGN` does
+  for a port of a global `Inst`. A part of a wire (`bus_if.write_if`), an array of
+  interfaces, and a port with parts in both directions work in the same way.
+- **What happens** (on `613accad`): with `a_if: Wire[chan_if_t]`, a call
+  `relay(in_if=a_if, out_if=b_if)` passes a value that holds both halves where the port
+  takes one.
+  - With the result unused, no word moves, in native simulation and in GHDL. There is no
+    error and no warning.
+  - With the returned halves connected leaf by leaf (`a_if.ready = r.in_if.ready`), native
+    simulation is right. The VHDL maps the whole wire's record to the half's port, and
+    GHDL rejects it: `can't associate "relay_..._in_if" with port "in_if"`.
+- **Where to look:** neither engine compares a struct argument's type with its port's.
+  `FuncElaborator._elab_call` (`src/PY_TO_LOGIC.py`) gives the port wire the argument's
+  type, except between integers. In native simulation (`_sim_type_wrap` in
+  `src/pypeline.py`), the function reads the fields it needs, which the whole wire has.
+  The fix takes the port's half from the wire, and connects the returned half to it as
+  `INTRF_ASSIGN` does. The scan for the wires a function writes has to count that half
+  as a write by the caller.
+- **Reproduce:** `run_all.py --category known_issues -k whole_port_argument -j 2` (XFAIL
+  while the bug is present), one registration per form.
+- **Workaround:** pass each half built in the call, and connect the returned halves:
+  `r = relay(in_if=chan_if_t.fwd_t(stream=a_if.stream), ...)`, then
+  `a_if.ready = r.in_if.ready`. Or declare a global instance, `relay0: Inst[relay]`, and
+  join it with `INTRF_ASSIGN`.
 
 ### Issue #475
 
@@ -1759,6 +1791,30 @@ example to place the entry.
   (XFAIL while a `native_sim` registration runs `pypelinec` with no output folder; it
   lists them without running them).
 - **Workaround:** delete the folders.
+
+### Issue #479
+
+**[A factory can't give its function a computed set of separate input ports](https://github.com/JulianKemmerer/PipelineC/issues/479)**
+
+- **Front end:** Python.
+- **Intended behavior:** the workaround below is how library code is written, and no design is
+  blocked. An unpacking operation can come later that makes each field of a struct argument an
+  input port of its own. Its spelling is open: `**ins: ins_t` is short, but in standard
+  Python typing it says that every extra argument is an `ins_t`. A keyword that only
+  Pypeline has isn't wanted.
+- **What happens** (on `613accad`), with `def add_all(**ins: ins_t)`:
+  - Elaboration stops at `ins[name]` with `Unknown reference base 'ins' in func 'add_all'`.
+  - Native simulation runs the function as plain Python, without converting the arguments to
+    the types of the fields: 260 stays 260 where the field is a `uint8_t`.
+- **Where to look:** `_sim_type_wrap` (`src/pypeline.py`) converts only the arguments that the
+  signature names. `FuncElaborator._setup_inputs` (`src/PY_TO_LOGIC.py`) makes an input port
+  for each of those, and doesn't look at a `**` argument, which would have to be refused until
+  it is supported.
+- **Reproduce:** `run_all.py --category known_issues -k separate_input_ports -j 2` (XFAIL until
+  it is supported), one registration for elaboration and one for native simulation.
+- **Workaround:** vary the types, as for outputs. Named inputs of any types are the fields of one
+  struct argument, `add_all(ins_t(cpu=n, gpu=10))`. Numbered inputs of one type are one array
+  argument, with its length from a parameter. Structs and arrays nest.
 
 ### Issue #403
 

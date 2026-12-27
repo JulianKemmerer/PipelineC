@@ -3660,6 +3660,7 @@ Added:
 - `riscv_stalled_load_reset_<point>_<core>_<table>` (`native_sim`, `native_vs_vhdl_sim`)
 - `runner_selection_test` (`unit`; repeated `-t` and `-k`, `--list` marking tests that would skip for a missing tool)
 - `scoped_registration_id_reuse_known_issue` (`known_issues`; #436)
+- `separate_input_ports_<form>_known_issue` (`known_issues`; issue #479, forms `elaborate` and `convert`)
 - `sim_assert_fail_print_test` (`build_report_device_models`)
 - `sim_finish_print_test_comb` (`native_vs_vhdl_sim`)
 - `sim_input_cache_key_known_issue` (`known_issues`)
@@ -3696,6 +3697,7 @@ Added:
 - `variable_shift_amount_width_<form>_known_issue` (`known_issues`; forms `narrow_right`, `wide_right` and `narrow_left`; issue #443)
 - `verilator_run_all_known_issue` (`known_issues`)
 - `vhdl_name_collision_<form>_known_issue` (`known_issues`; issue #456, forms `case_fields`, `case_wires`, `sanitized_locals`, `sanitized_fields` and `sanitized_wires`)
+- `whole_port_argument_<form>_known_issue` (`known_issues`; issue #478, a `Wire[if_t]` as a port's argument, forms `unused_result` and `by_leaf`)
 
 Fixed and promoted out of `known_issues`:
 
