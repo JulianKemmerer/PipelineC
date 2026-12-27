@@ -28,7 +28,6 @@ still wanted.
   - [One PLL](#one-pll)
   - [Programming and IO primitives](#programming-and-io-primitives)
   - [More tools and clocks](#more-tools-and-clocks)
-- [Open question](#open-question)
 
 ## Goal and scope
 
@@ -242,7 +241,7 @@ guide's [board clocks](pypeline_guide.md#clock-pins-and-board-clocks), `SYN_DESI
 | Phase | Delivers | Before it starts | Done when |
 |---|---|---|---|
 | 1. pico-ice | The shared checks; the iCE40 flow; `board.pico_ice.clocks` with its reset; the [pico-ice blink](#examples-to-convert) | — | A registered test builds the blink's `top.bin` with `ice40.pcf` and checks that its pins were placed; tests cover each early error and a final run that misses timing; the bitstream blinks the LED |
-| 2. Arty | The shared checks for OpenXC7; the reset in `board.arty.clocks`; the JA to JD port names; the [Arty example](#examples-to-convert); the 100T's chip database in the README's OpenXC7 install steps | — | A registered test builds the example for the A7-100T, it runs on the board, and the Vivado wrapper flow still builds |
+| 2. Arty | The shared checks for OpenXC7; the reset in `board.arty.clocks`; the JA to JD port names; the [Arty example](#examples-to-convert) | — | A registered test builds the example for the A7-100T, it runs on the board, and the Vivado wrapper flow still builds |
 | 3. Remaining examples and docs | The other [examples](#examples-to-convert); [margin for AUTO blocks](#margin-for-auto-blocks), first needed by the donuts; README's [Getting Started on a Dev Board](README.md#getting-started-on-a-dev-board) leads with `--pins`, and keeps wrappers for designs with a PLL, several clocks, vendor IP or tristate pins | Phases 1 and 2 | Each converted example's README gives its one command |
 
 Phases 1 and 2 are independent apart from the shared checks, which the first to run adds.
@@ -353,10 +352,3 @@ that a simulation top runs on a pin clock.
   a top in their own HDL, and write a bitstream when timing fails; FuseSoC, Edalize, apio
   and PyFPGA run the same tools on pin files the user writes. LiteX's board files and PLL
   settings search are worth borrowing from for the items above.
-
-## Open question
-
-**Does the CPU meet 100 MHz on the Arty through OpenXC7?** Only Vivado has timed it there.
-Another session is timing it. If it misses, its register stages change
-([100 MHz through OpenXC7](cpu_planning.md#100-mhz-through-openxc7)), and the Arty stays
-on OpenXC7.

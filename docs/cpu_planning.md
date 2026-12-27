@@ -228,8 +228,9 @@ The lines put the register file in block RAM and a register after execute, so ev
 instruction takes three cycles. The staged core takes the same configuration at the same
 rate. The FSM core is the default because it is smaller and has a little more margin
 after routing on both boards. The Arty's numbers are Vivado's, and its `--pins` builds go
-through OpenXC7: [M7 checks the choice there](#100-mhz-through-openxc7) and changes this
-row if the core misses 100 MHz. Phases 14 and 15 update the table if they find a better
+through OpenXC7, where this core reaches 90.84 MHz:
+[M7 finds a configuration that meets 100 MHz](#100-mhz-through-openxc7) and changes this
+row. Phases 14 and 15 update the table if they find a better
 configuration.
 
 ### Goal 2's result
@@ -511,8 +512,8 @@ The clock settings that make the winners' rates:
 - [Bitstream planning](bitstream_planning.md#phases)'s phases 1 and 2 have landed: `--pins`
   bitstreams for the pico-ice and the Arty, and board clocks that bring their own
   power-on reset. Those phases are tested on blinks first.
-- The CPU meets 100 MHz through OpenXC7, with the
-  [configuration found there](#100-mhz-through-openxc7) if the current one misses.
+- The CPU meets 100 MHz through OpenXC7, with a
+  [configuration found there](#100-mhz-through-openxc7): the current one misses.
 
 What M7 adds for the CPU:
 
@@ -557,8 +558,8 @@ M7 is done when:
 
 ### 100 MHz through OpenXC7
 
-The Arty's configuration was chosen with Vivado. If it misses 100 MHz through OpenXC7, find
-the one that meets it, with OpenXC7's own timing. The tool stays, and no tool settings or
+The Arty's configuration was chosen with Vivado and misses 100 MHz through OpenXC7. Find
+one that meets it, with OpenXC7's own timing. The tool stays, and no tool settings or
 seeds are tried.
 
 - **What to find:** the fewest cycles per instruction that meet 100 MHz. At a fixed clock
@@ -568,7 +569,9 @@ seeds are tried.
   is the pin's 100 MHz. Take the limiting paths from its timing report, and check the
   choice with a `--pins` build.
 - **Order:**
-  1. `REGFILE_BRAM_OTHER_EXE_REG`, three cycles: the current choice.
+  1. `REGFILE_BRAM_OTHER_EXE_REG`, three cycles: the current choice. It
+     misses, at 90.84 MHz after routing: 11.0 ns, 8.2 ns of it routing, from the FSM
+     core's `decoded` register to `alu_result`.
   2. `MOST_REGISTERS_WB_REG_EXE3`, thirteen cycles: about the fastest that register stages
      alone can make it. If this misses too, the path is outside the core's configuration. In
      Vivado that was the SoC's memory map, 7.3 ns from request to response registers. It
@@ -712,5 +715,5 @@ moving what users need to the guide and READMEs.
 
 ## Open questions
 
-M6 has none left. M7's is whether the current configuration meets
+M6 has none left. M7's is which configuration meets
 [100 MHz through OpenXC7](#100-mhz-through-openxc7).

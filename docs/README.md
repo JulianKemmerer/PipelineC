@@ -1592,6 +1592,13 @@ for which part selects which tool.
     [OPEN_TOOLS.py](../src/OPEN_TOOLS.py):
     * [FPGAwars/OpenXC7 prebuilt releases](https://github.com/FPGAwars/tools-openxc7/releases).
     * [openXC7/toolchain-installer](https://github.com/openXC7/toolchain-installer) for a source build.
+    * A FPGAwars bundle ships no chipdbs: each part's is a separate download. The bundle's
+      `XILINX-PARTS-INDEX.json` names the file (`asset`) and the release it is in
+      (`release-tag`). Download it from
+      `https://github.com/FPGAwars/tools-openxc7/releases/download/<release-tag>/<asset>`
+      and unpack it into the bundle's `chipdb/`, with `tar -xzf <asset> -C chipdb`. An Arty
+      A7-100T needs the asset for `xc7a100tcsg324`. A chipdb from another release is
+      rejected.
     * `OPENXC7_CHIPDB` and `PRJXRAY_DB_DIR` override nonstandard chipdb/database layouts.
     * The chipdb must be the part's own package: `xc7a35tcpg236.bin` for
       `xc7a35tcpg236-1`. To use a chipdb named only by device, such as the
