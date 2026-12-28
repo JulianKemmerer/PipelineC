@@ -164,31 +164,6 @@ def get_tests() -> list:
                 expect_fail=True,
             )
         )
-    # Issue #469. From Python 3.14 a module-level declaration whose annotation
-    # calls a factory of its own module (Inst[make_add(3)]) recurses without end:
-    # decorating what the factory defines evaluates the module's annotations
-    # again. Elaboration and native simulation stop with a RecursionError. Python
-    # 3.10 to 3.13 run the design. One registration per form, since the first
-    # stops the run.
-    for form in ("hw_func", "struct_method"):
-        tests.append(
-            Test(
-                f"factory_in_own_module_annotation_{form}_known_issue",
-                "known_issues",
-                [
-                    PYPELINEC,
-                    INST_DIR / "factory_in_own_module_annotation_design.py",
-                    "--sim",
-                    "--comb",
-                    "--run",
-                    "all",
-                    "-D",
-                    f"FORM={form}",
-                ],
-                needs_out_dir=True,
-                expect_fail=True,
-            )
-        )
     # A @sim_input's once-per-cycle cache is keyed by the function alone: its
     # calls in one cycle all get the first call's result, whatever their
     # arguments, and a body with Reg state advances only the registers of the

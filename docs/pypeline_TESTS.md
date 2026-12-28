@@ -682,14 +682,17 @@ Python 3.14 and later when their mechanism is missing:
   ([#417](https://github.com/JulianKemmerer/PipelineC/issues/417));
 - a `@hw_func` wrapper made in a loop keeps the annotations of its own iteration;
 - module-level `Wire` annotations are read while the module still runs;
+- the first read can use copied globals, a failed evaluation retries only the failed
+  declaration, a later declaration of the same name wins, and a read of Python's own
+  module annotations preserves the values Pypeline uses;
 - an undecorated nested function that uses such a local fails with an error naming the
   function to decorate.
 
-`factory_in_own_module_annotation_<form>_known_issue` (`known_issues`; forms `hw_func` and
-`struct_method`) simulates a module-level declaration whose annotation calls a factory of
-the same module, `Inst[make_add(3)]` or a `Wire` of a struct with a method. From Python
-3.14 it stops with a `RecursionError`: decorating what the factory defines evaluates the
-module's annotations again ([#469](issues_inventory.md#issue-469)).
+| Test | Category | What it covers |
+|---|---|---|
+| `declaration_evaluated_once_test` | `elab_introspect` | Counts factory invocations for each elaboration and native import, including an imported module. |
+| `factory_in_declaration_test_comb` | `native_vs_vhdl_sim` | Factories in top-level `Inst`, `Wire`, `Input`, `Output` and `Fifo` declarations, a `Wire` and an `Inst` of an imported module's own factories, and a factory function that reads an earlier wire whose type alias is rebound later. |
+| `factory_in_own_module_annotation_<form>_comb` | `native_vs_vhdl_sim` | Separate `hw_func` and `struct_method` runs. A declaration in a compile-time `if` calls a factory of the same module, and decorating its product reads the annotations during evaluation. |
 
 `nested_declaration_test.py` (`native_vs_vhdl_sim`) compares native simulation and
 GHDL for declarations in compile-time branches and unrolled loops, and for types that a

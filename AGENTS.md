@@ -254,12 +254,15 @@ Then report, in this order (a pull request description too):
    only a vendor tool (Vivado, Quartus, ...) you can't get, Google Chrome or
    `vcd2fst` is one.
 5. **What you observed:** each command with its result, never before its run finishes,
-   and whether a pass count is one complete run or reruns of failures. Base
-   recommendations on test results. A table that compares choices measures every side
+   and whether a pass count is one complete run or reruns of failures. Give a cause for a
+   result ("load", "variance") only when you checked it; otherwise call it unexplained.
+   Base recommendations on test results. A table that compares choices measures every side
    under the same settings, and shows a case you didn't measure as not measured.
 6. **Your failures apart from existing ones,** against a baseline from the same commit
    and cache state. Before calling a failure a known issue or a regression, check the
    issue's reproducer (and the baseline when needed): a similar symptom is not enough.
+   A test that fails on the baseline too may be failing on what both runs share (a
+   sandbox, a redirected temporary directory): rerun it with the runner's defaults.
    Give the evidence and the issue number; never hide a failure.
 7. **Regressions and added costs as such** (a shortcut some designs lose, a check that
    now elaborates the design), with the measured cost and who is affected, not as a

@@ -3566,11 +3566,12 @@ Added:
 - `context_sim_pins_build_test` (`build_report_device_models`)
 - `context_sim_test_comb` (`native_vs_vhdl_sim`)
 - `ctor_var_index_write_known_issue` (`known_issues`; #464)
+- `declaration_evaluated_once_test` (`elab_introspect`)
 - `efinity_retiming_timing_top_known_issue` (`known_issues`; `efinity`; issue #447)
 - `example_riscv_compute_tb_sim` (`native_sim`; the example's standalone compute device testbench, without a CPU or firmware)
 - `example_riscv_top_blinky_comb` (`native_vs_vhdl_sim`; the example's blinky trace for a fixed 160 cycles)
 - `example_riscv_top_loopback_<core>_sim` (`native_sim`)
-- `factory_in_own_module_annotation_<form>_known_issue` (`known_issues`; issue #469, forms `hw_func` and `struct_method`)
+- `factory_in_declaration_test_comb` (`native_vs_vhdl_sim`)
 - `func_source_test` (`unit`)
 - `global_wire_access_test` (`elab_introspect`)
 - `global_wire_bit_select_test_comb` (`native_vs_vhdl_sim`)
@@ -3706,6 +3707,7 @@ Fixed and promoted out of `known_issues`:
 - `class_qualified_method_<form>_known_issue` (added after the snapshot; #465, forms `read` and `write`), now cases in `native_vs_vhdl_sim:struct_method_test_comb` (queries) and `elab_introspect:struct_method_error_test` (the rejected write)
 - `canonical_callable_struct_known_issue` (added after the snapshot; #437), now `elab:canonical_callable_struct`, whose design also elaborates an `@interface` form
 - `conditional_feedback_known_issue` and `nested_declaration_<form>_known_issue` (added after the snapshot; the Pypeline forms of #146), now cases in `native_vs_vhdl_sim:nested_declaration_test_comb`; the declarations that are errors are in `elab_introspect:state_declaration_error_test`
+- `factory_in_own_module_annotation_<form>_known_issue` (added after the snapshot; #469, forms `hw_func` and `struct_method`), now `native_vs_vhdl_sim:factory_in_own_module_annotation_<form>_comb` (their design was renamed to `inst/factory_in_own_module_annotation_test.py`)
 - `factory_module_closure_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `unit:factory_module_closure_test`
 - `global_wire_bit_select_<form>_known_issue` (four registrations, added after the snapshot; forms `imported_bit`, `imported_slice`, `imported_store` and `top_first_read`), now the one `native_vs_vhdl_sim:global_wire_bit_select_test_comb` (their design was renamed to `inst/global_wire_bit_select_test.py` and runs every form in one build)
 - `global_wire_unshared_readback_known_issue` (its row says where)
@@ -3756,7 +3758,7 @@ Gained cases:
 - `doc_links_test`: a complete `## Table of Contents` in every Markdown file of 400 or more lines, not only the design docs
 - `double_parse_file_test`: four (a factory that holds a module, a factory's struct and interface specialized on closures, RAM role names that change spelling in VHDL, stable context specializations, and stable struct method instance names, callees and result type keys across parses)
 - `example_riscv_compute_tb_sim`: the byte-swap device and firmware operand values
-- `factory_closure_naming_test`: two (struct keys for callable and object factory arguments that differ, and for closures that match)
+- `factory_closure_naming_test`: six (struct keys for callable and object factory arguments that differ, and for closures that match; module annotations first read through a copy of the globals, after a declaration that raised, for a name declared twice, and beside a read of the module's own `__annotations__`)
 - `global_inst_api_unit_test`: an interface port whose halves come from two `make_stream_interface` calls with one payload
 - `global_wire_errors_test`: two (a module picked by a runtime `if` or ternary, and a write the pre-scan missed)
 - `interface_func_test`: a nested interface function whose docstring continues at column 0
@@ -3767,6 +3769,7 @@ Gained cases:
 - `module_compound_const_known_issue`: its design gained a fifth form (a struct taken from a module-level table by a loop)
 - `name_index_test`: elaborated wrapper IO registers and forward latency from a source path with spaces
 - `openxc7_unit_test`: `PATH` vs `OSS_CAD_SUITE` resolution precedence and `PYPELINEC_YOSYS_GHDL_PLUGIN` fallback to `-m ghdl`; `GHDL_PREFIX` for OSS CAD Suite's and Debian's GHDL library layouts, endpoint cells and pins, cross-domain reports, final publication and cache provenance; the register names and arrivals added to nextpnr's log, and the report options asked only of a nextpnr that has them
+- `postponed_signature_annotations_test_comb`: two global instances whose declarations call the module's own factories
 - `ram_test`: named RAM role mappings, repeated-kind arrays, interleaved physical port ordering, model keyword binding and hardware (signal, loop parameter and predefined VHDL) and metadata name conflicts; init contents kept out of the name descriptions of all four RAM factories; forced block RAM/ROM VHDL styles and latency validation
 - `raw_mode_compound_local_test`: unpacking onto struct fields and the port form of `INTRF_ASSIGN` (#415); a method receiver written once per store; a string value of a character or byte array; a runtime-named field store and a typed scalar left uncast
 - `reset_sim_timeline_test`: the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset

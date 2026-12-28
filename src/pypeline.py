@@ -1897,7 +1897,8 @@ def collapse_overflow_name(full: str, fallback_prefix: str, max_len: int) -> str
 #     it at decoration, _closure_values merges it back in. The same holds on
 #     every Python under `from __future__ import annotations`;
 #   - a module's globals hold an __annotate__ function instead of an
-#     __annotations__ dict: _module_annotations;
+#     __annotations__ dict, and each call evaluates every declaration again:
+#     _module_annotations evaluates each one once and keeps the value;
 #   - functools.wraps copies __annotate__ instead of the evaluated dict, so a
 #     wrapper's annotations would be evaluated late, against whatever the
 #     names are bound to by then: _wraps.
@@ -2004,19 +2005,46 @@ def _closure_values(fn):
     return values
 
 
+def _kept_module_annotations(annotate):
+    """The values of the module-level annotations executed so far, by name, from
+    `annotate`, the module's __annotate__ function (Python 3.14+). Each
+    declaration is evaluated once, at its first read, and its value stays on
+    `annotate`, so it lives as long as the module. Calling a factory in a
+    declaration reads the annotations again when it decorates a function
+    (issue #469): that read gets the declarations above it."""
+    # The compiler adds a declaration's index to this set once it has executed,
+    # and __annotate__ evaluates only the indices in it. It reads the set from
+    # its own globals: a reader can hold a copy (_make_global_inst_main's).
+    module_globals = annotate.__globals__
+    executed = module_globals["__conditional_annotations__"]
+    values, done = annotate.__dict__.setdefault("_pypeline_annotations", ({}, set()))
+    for index in sorted(executed - done):
+        done.add(index)
+        module_globals["__conditional_annotations__"] = {index}
+        try:
+            values.update(annotate(1))  # annotationlib.Format.VALUE
+        except BaseException:
+            done.discard(index)
+            raise
+        finally:
+            module_globals["__conditional_annotations__"] = executed
+    return values
+
+
 def _module_annotations(module_globals):
     """The module-level annotations (Wire[T], Input[T], Output[T], Inst[f],
     Fifo[T] declarations, ...) of the module whose globals dict is
-    `module_globals`: while the module runs, those executed so far. Python
-    3.14+ keeps an __annotate__ function in the globals instead of an
-    __annotations__ dict, until something reads the module's attribute.
-    Raises QuotedTypeError for a declaration written as a string."""
-    annotations = module_globals.get("__annotations__")
-    if annotations is None:
-        annotate = module_globals.get("__annotate__")
-        if annotate is None:
-            return {}
-        annotations = annotate(1)  # annotationlib.Format.VALUE
+    `module_globals`: while the module runs, those executed so far. Each is
+    evaluated once. Python 3.14+ keeps an __annotate__ function in the globals.
+    It is read first, since reading the module's __annotations__ attribute adds
+    a dict of newly evaluated values beside it. Earlier Pythons, and modules
+    with `from __future__ import annotations`, have only the __annotations__
+    dict. Raises QuotedTypeError for a declaration written as a string."""
+    annotate = module_globals.get("__annotate__")
+    if annotate is not None:
+        annotations = _kept_module_annotations(annotate)
+    else:
+        annotations = module_globals.get("__annotations__", {})
     if any(isinstance(ann, str) for ann in annotations.values()):
         _resolve_module_annotations(annotations, module_globals)
     return annotations

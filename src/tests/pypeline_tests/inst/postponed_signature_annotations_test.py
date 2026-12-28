@@ -13,6 +13,10 @@ the import. Each check failed on its own:
   (`make_count`);
 - a global wire did not exist in native simulation (`shared`).
 
+Two instances (`add_9`, `count_90`) call the same factories in their declarations.
+declaration_evaluated_once_test.py checks that each runs its factory once per
+import, from `factory_calls`.
+
 Registered in native_vs_vhdl_sim_tests.py (--comb): native simulation and GHDL
 print the same values, and the assertions hold in both.
 """
@@ -21,6 +25,7 @@ from __future__ import annotations
 
 from pypeline import (
     MAIN,
+    Inst,
     NamedTuple,
     Reg,
     Wire,
@@ -47,6 +52,8 @@ class wrap_t(NamedTuple):
 
 shared: Wire[wrap_t]
 
+factory_calls = []
+
 
 @hw_func
 def low_byte(x: uint8_t) -> uint16_t:
@@ -59,6 +66,8 @@ def add_300(x: uint16_t) -> uint8_t:
 
 
 def make_add(elem_t, k):
+    factory_calls.append(f"add {k}")
+
     @hw_func
     def add(a: elem_t, b: wrap_t) -> elem_t:
         return a + b.x + k
@@ -67,9 +76,12 @@ def make_add(elem_t, k):
 
 
 add_7 = make_add(uint8_t, 7)
+add_9: Inst[make_add(uint8_t, 9)]
 
 
 def make_count(elem_t, step):
+    factory_calls.append(f"count {step}")
+
     @hw_func
     def count() -> uint16_t:
         total: Reg[elem_t]
@@ -81,6 +93,7 @@ def make_count(elem_t, step):
 
 
 count_100 = make_count(uint8_t, 100)
+count_90: Inst[make_count(uint8_t, 90)]
 
 if True:
 
@@ -106,10 +119,13 @@ def check():
     method: uint16_t = wrap.low_sum(wide)
     merged: wrap_t = wrap.merged(wrap)
     added: uint8_t = add_7(250, wrap)
+    add_9.a = 250
+    add_9.b = wrap
     bumped: wrap_t = bump(shared)
     sim_print(
         f"argument={argument} result={result} method={method} merged={merged.x} "
-        f"added={added} shared={shared.x} bumped={bumped.x}",
+        f"added={added} shared={shared.x} bumped={bumped.x} "
+        f"instances={add_9.out},{count_90.out}",
         debug=True,
     )
     sim_assert(argument == 44, "the argument is not cast to uint8_t")
@@ -117,8 +133,11 @@ def check():
     sim_assert(method == 244, "the method's argument is not cast to uint8_t")
     sim_assert(merged.x == 144, "the merged field is not a uint8_t")
     sim_assert(added == 201, "the factory's types are not uint8_t")
+    sim_assert(add_9.out == 203, "the instance's types are not uint8_t")
     if cycle == 3:
         # 0, 100, 200, then 300 wrapped by the uint8_t register
         sim_assert(shared.x == 44, "the register or the wire is not a uint8_t")
+        # 0, 90, 180, then 270 wrapped
+        sim_assert(count_90.out == 14, "the instance's register is not a uint8_t")
         sim_finish()
     cycle += 1

@@ -1312,7 +1312,6 @@ guide text. They are in the order to work through. None is in the repository. Al
 
 | # | What | Without it | Size | Before |
 |---|---|---|---|---|
-| 1 | [#469](issues_inventory.md#issue-469): `x: Inst[make_x(...)]` runs `make_x` again and again from Python 3.14 | Every factory needs a name first, `my_x = make_x(...)`. One line with a bus ran `make_bus` 153 times | about 35 lines | the bus |
 | 4 | [CF1](#compiler-features): a reversed interface as a part of another | The library writes each response stream out by hand, with a type that joins no other | S | the bus |
 | 5 | [CF6](#compiler-features): a whole port as an argument of a function | A `@MAIN` connects each of a bus's streams twice, once per direction, or the design uses a global `Inst` where a local call would do. Today the form is accepted and connects nothing ([#478](issues_inventory.md#issue-478)) | S to M | the bus |
 | 6 | [CF3, then CF4](#compiler-features): crossings | A FIFO per stream and a `@MAIN` per clock in the design | M | the first design on two clocks |
@@ -1355,17 +1354,6 @@ trusted.
 Code under "Today" runs on the repository's compiler. Code under "After" needs that item and
 those above it in the table ([S34](#spikes)). Items 4 to 6 are under
 [Compiler features](#code-today-and-after-each-feature).
-
-**1. [#469](issues_inventory.md#issue-469):** a factory called in the declaration of an instance.
-
-```python
-# Today
-ddr_bus = shared_bus.make_bus(ddr_bus_types, DDR_HOSTS)
-ddr: Inst[ddr_bus]
-
-# After
-ddr: Inst[shared_bus.make_bus(ddr_bus_types, DDR_HOSTS)]
-```
 
 **7. [#405](issues_inventory.md#issue-405) and [#443](issues_inventory.md#issue-443):** the FFT's
 bit-reversed index and its butterfly size, with a `uint16_t` `s`. The `1` has a type in both,
@@ -1575,7 +1563,6 @@ port that crosses clocks, the shared pipeline's rate at a real clock, and
 | S23 | *Prototype:* `device=make_stream_auto_pipeline(f)`, and a block RAM table through `connect=` with converters | All results are right: the pipeline's natively, with a fast host and a slow one, and the table's in both simulators |
 | S24 | *Prototype:* the memory test's bus joined by hand from one `Inst` per channel | The same output as `make_bus` for 90 cycles, natively |
 | S25 | *Prototype:* `in_order=True`: two hosts that always ask, with a device that answers after 30 cycles, natively. Then a bus with four hosts that read and write, `max_in_flight=16`, in Yosys for the xc7a100t, both ways | 500 transfers in 500 cycles, none lost. 529 LUTs, LUT RAM included, and 941 flip-flops, against 491 and 907 with ids |
-| S26 | `mem: Inst[make_bus(...)]` on Python 3.14, without and with the fix of #469 | `make_bus` runs 153 times and elaboration takes 92 s before it stops at another missing feature. With the fix it runs 3 times, and the whole build takes 15 s |
 | S27 | *Prototype:* a device that answers one host after 4 cycles and the other after 20, so out of order, by id | In both simulators, 100 of the first 208 answers come after the answer to a later request, each host gets its own words in order, and the device answers in every cycle |
 | S28 | A whole `Wire[X_if_t]` as a port's argument. *Prototype CF6:* the same with the feature, for a port with parts in both directions | Without the feature: with the results connected leaf by leaf, native simulation is right and GHDL rejects the VHDL. With the results unused, nothing is connected, and neither simulator nor the build says so. With it, one line connects the port, both simulators agree, and the `whole_port_argument` reproducers pass |
 | S29 | *Prototype CF1 and CF6:* the bus library with one `hosts_if` port and no generated source, with readers that always ask. The port is built in the call from named hosts' wires, a list or an array wire, given as one wire, or an `Inst`'s. With ids, with `in_order=True`, and with `always_ready` hosts | Every word is right in both simulators, and the device takes a request in each of 300 cycles |
@@ -1600,7 +1587,7 @@ later one to remove.
                                          StreamSoC's plan: its hosts <----------+
 ```
 
-1. **The language first:** rows 1 to 5 of [Fix first](#fix-first), in that order. The
+1. **The language first:** rows 4 and 5 of [Fix first](#fix-first), in that order. The
    known-issue tests become ordinary ones. CF1 and CF6 are tested with an interface that isn't a
    stream, too.
 2. **The bus on one clock, and the memory test on a block RAM.**

@@ -7,6 +7,7 @@ import re
 import os
 import sys
 import typing
+from types import ModuleType
 
 sys.path.insert(
     0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
@@ -257,6 +258,84 @@ def test_module_annotations_read_while_module_runs():
     assert sorted(anns) == ["a", "b"], anns
     assert all(isinstance(v, PL._WireType) for v in anns.values()), anns
     print("test_module_annotations_read_while_module_runs PASS")
+
+
+def test_module_annotations_first_read_through_copied_globals():
+    # Generated MAINs hold a copy, but Python evaluates with the original globals.
+    mod_ns = {"read_annotations": PL._module_annotations}
+    exec(
+        "seen = []\n"
+        "def make(name):\n"
+        "    seen.append((name, tuple(read_annotations(globals()))))\n"
+        "    return object()\n"
+        "a: make('a')\n"
+        "b: make('b')\n"
+        "c: make('c')\n",
+        mod_ns,
+    )
+    anns = PL._module_annotations(dict(mod_ns))
+    assert tuple(anns) == ("a", "b", "c"), anns
+    assert PL._module_annotations(mod_ns) == anns
+    assert mod_ns["seen"] == [
+        ("a", ()),
+        ("b", ("a",)),
+        ("c", ("a", "b")),
+    ], mod_ns["seen"]
+
+
+def test_module_annotations_retry_a_failed_evaluation():
+    if sys.version_info < (3, 14):
+        return  # Eager annotations raise when the module runs.
+    mod_ns = {}
+    exec(
+        "calls = []\n"
+        "ready = False\n"
+        "def make(name):\n"
+        "    calls.append(name)\n"
+        "    if name == 'b' and not ready:\n"
+        "        raise RuntimeError('annotation not ready')\n"
+        "    return object()\n"
+        "a: make('a')\n"
+        "b: make('b')\n"
+        "c: make('c')\n",
+        mod_ns,
+    )
+    try:
+        PL._module_annotations(mod_ns)
+    except RuntimeError as exc:
+        assert str(exc) == "annotation not ready", exc
+    else:
+        raise AssertionError("annotation evaluation did not raise")
+    assert mod_ns["calls"] == ["a", "b"], mod_ns["calls"]
+    mod_ns["ready"] = True
+    assert tuple(PL._module_annotations(mod_ns)) == ("a", "b", "c")
+    assert mod_ns["calls"] == ["a", "b", "b", "c"], mod_ns["calls"]
+
+
+def test_module_annotations_later_declaration_wins():
+    mod_ns = {"read_annotations": PL._module_annotations}
+    exec(
+        "calls = []\n"
+        "def make(annotation):\n"
+        "    calls.append(annotation)\n"
+        "    return annotation\n"
+        "value: make(int)\n"
+        "first = read_annotations(globals())['value']\n"
+        "value: make(float)\n",
+        mod_ns,
+    )
+    assert mod_ns["first"] is int
+    assert PL._module_annotations(mod_ns)["value"] is float
+    assert mod_ns["calls"] == [int, float], mod_ns["calls"]
+
+
+def test_module_annotations_survive_a_python_annotations_read():
+    module = ModuleType("python_annotations_fixture")
+    exec("value: object()\n", vars(module))
+    first = PL._module_annotations(vars(module))["value"]
+    python_value = module.__annotations__["value"]
+    assert (python_value is first) == (sys.version_info < (3, 14))
+    assert PL._module_annotations(vars(module))["value"] is first
 
 
 def _make_undecorated_widen(n):
@@ -1147,6 +1226,10 @@ if __name__ == "__main__":
     test_local_annotation_only_name_kept_in_closure()
     test_hw_func_wrapper_keeps_annotations_of_its_definition()
     test_module_annotations_read_while_module_runs()
+    test_module_annotations_first_read_through_copied_globals()
+    test_module_annotations_retry_a_failed_evaluation()
+    test_module_annotations_later_declaration_wins()
+    test_module_annotations_survive_a_python_annotations_read()
     test_undecorated_local_annotation_only_name()
     test_recursive_naming_uses_callables_own_globals_and_recovers_annotations()
     test_same_factory_same_args_dedups()

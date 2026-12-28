@@ -206,6 +206,14 @@ def get_tests() -> list:
             cmd=[INST_DIR / "conditional_global_decl_test.py"],
         )
     )
+    # Module annotation factories run once on each design import.
+    tests.append(
+        Test(
+            name="declaration_evaluated_once_test",
+            category="elab_introspect",
+            cmd=[INST_DIR / "declaration_evaluated_once_test.py"],
+        )
+    )
     # A sub-file's bare helper call binds to that file's own (or imported)
     # function, never the top file's same-named one pre-registered in Step 6.
     tests.append(

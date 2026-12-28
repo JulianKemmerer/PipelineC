@@ -3396,9 +3396,9 @@ Everything after discovery is unchanged:
 `_global_wire_declarations` uses the same module-scope walker for `ast.AnnAssign`.
 `pypeline._module_annotations` supplies the live annotations. A declaration in
 a nested block counts only if Python recorded its name. This applies to
-`Wire`, `Input`, `Output`, `Inst` and `Fifo`. Direct module declarations keep
-their source annotation evaluation unless they share a name with a conditional
-declaration.
+`Wire`, `Input`, `Output`, `Inst` and `Fifo`. Every declaration takes its
+hardware type from the same live annotations that native simulation reads.
+The source supplies its location and initializer form.
 
 When several sites declare one conditional name (an `if`/`else` choosing a port's
 width, or a top-level declaration that a nested one overrides), the live annotation
@@ -3421,12 +3421,12 @@ but board tops choose their pins under a module-level `if`.
 
 Limits:
 
-- A declaration that is not nested still takes its type from evaluating its annotation
-  against the module's final globals. On Python 3.10–3.13, Python evaluated it when the
-  declaration ran, so a type alias rebound after the declaration (`T = uint4_t`,
-  `led: Output[T]`, `T = uint3_t`) gives elaboration `uint3_t` and native simulation
-  `uint4_t`. A nested declaration uses the live annotation and agrees. 3.14 evaluates
-  both late and agrees.
+- Elaboration and native simulation always agree on a declaration's type, but a type
+  alias rebound after the declaration (`T = uint4_t`, `led: Output[T]`, `T = uint3_t`) can
+  give another type on another Python. Python 3.10–3.13 evaluate the annotation when the
+  declaration runs (`uint4_t`). 3.14 and, on every Python, `from __future__ import
+  annotations` leave it to the first read: `uint4_t` if a hardware function, or a struct
+  with a method, is decorated between the declaration and the rebinding, else `uint3_t`.
 - When one name has several sites, choosing one evaluates every site's annotation, the
   untaken branches' included, so a factory called in an annotation (`Inst[make_f(4)]`)
   runs for each.

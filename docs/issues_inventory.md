@@ -142,7 +142,6 @@ example to place the entry.
 | [#443](#issue-443) | Python | A shift by a variable amount gives invalid VHDL unless the amount has ceil(log2(width)) bits, and native simulation truncates a wider amount | Yes, GHDL |
 | [#391](#issue-391) | Python | `AUTO_PIPELINE(f, latency=2)` of a function with a variable multiply cannot realize 2 clocks | Yes |
 | [#402](#issue-402) | Python | A module-level struct or array constant used directly in a hardware function does not elaborate | Yes |
-| [#469](#issue-469) | Python | From Python 3.14, `x: Inst[make_x(...)]` in the module that defines `make_x` recurses without end | Yes, Python 3.14 |
 | [#458](#issue-458) | Python | A plain Python helper called inside an expression, or as an annotated local's value, elaborates as a hardware function and stops the build | Yes |
 | [#464](#issue-464) | Python | A struct constructor as the value of a runtime-index element write stops the build | Yes |
 | [#481](#issue-481) | Python | `INTRF_ASSIGN` called as `pypeline.INTRF_ASSIGN` or through a renamed import stops native simulation with a misleading error, and between global wires the first also stops the build | Yes, native and elaboration |
@@ -1332,31 +1331,6 @@ example to place the entry.
 - **Where to look:** in `src/PY_TO_LOGIC.py`, step 4 of `FuncElaborator._elab_name` makes a module global into hardware only when it is an `int` or `bool`. For a base that is not a hardware variable, `_elab_ref_read` falls back to `_try_eval_const` and hands the value to `_elab_python_value`, which also accepts only an `int` or `bool`; a variable index never const-folds, so it reports an unknown base. A typed local goes through `_elab_compound_init_from_pyval`, which lays the value out element by element at the local's type. Possible fix: bind a compound constant that has a type (a `@struct` instance, or a name in the module's `__annotations__`) to an implicit typed local through that path, and give one that has none an error that names it and suggests a typed local.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t module_compound_const_known_issue -j 1` (XFAIL while the bug is present). The design, `src/tests/pypeline_tests/inst/module_compound_const_design.py`, has one line of each form; the build stops at the first.
 - **Workaround:** bind the constant to a typed local (`t: uint8_t[2] = T`, `k: pair_t = K`, or `r: pair_t = row` inside the loop) and use the local. WireGuard's synthesizable testbenches do this for every test-vector table they index with a register or write to a port ([`encrypt_syn_tb.py`](https://github.com/chili-chips/wireguard-fpga/blob/main/3.build/pypeline_build/src/chacha20poly1305/encrypt_syn_tb.py), [`decrypt_syn_tb.py`](https://github.com/chili-chips/wireguard-fpga/blob/main/3.build/pypeline_build/src/chacha20poly1305/decrypt_syn_tb.py), [`mac_components_tb.py`](https://github.com/chili-chips/wireguard-fpga/blob/main/3.build/pypeline_build/src/poly1305/mac_components_tb.py)), and `examples/pypeline/dsp/pdw/pdw_reset_test.py` binds its tables the same way.
-
-### Issue #469
-
-**[From Python 3.14, `x: Inst[make_x(...)]` in the module that defines `make_x` recurses without end](https://github.com/JulianKemmerer/PipelineC/issues/469)**
-
-- **Front end:** Python, on Python 3.14 and later.
-- **Intended behavior:** each module-level declaration is evaluated once, as before Python
-  3.14, and a module that is still running shows the declarations executed so far.
-- **What happens** (on `3a3d411e`): elaboration and native simulation stop with
-  `RecursionError: maximum recursion depth exceeded`. `pair: Wire[make_pair(uint8_t)]` does
-  the same when the struct has a method. A factory from another module doesn't recurse, but
-  it runs at every read of the annotations, 22 times in the native simulation of a design
-  with one such instance, so one that builds a large module slows the build down.
-- **Where to look:** `_module_annotations` (`src/pypeline.py`) calls the module's
-  `__annotate__` at each read, which evaluates every declaration again
-  ([lazy annotations](pypeline_DESIGN.md#lazy-annotations-python-314)). Decorating a
-  hardware function or a struct's method reads the annotations of its module
-  (`_sim_type_wrap`, `_build_reg_sim_func`), so evaluating the declaration runs the factory,
-  which decorates, which evaluates the declaration. Keeping the evaluated values per module
-  and declaration, and returning those there are while one is being evaluated, is the likely
-  fix.
-- **Reproduce:** `run_all.py --category known_issues -k factory_in_own_module_annotation -j 2`
-  on Python 3.14 (XFAIL while the bug is present), one registration per form.
-- **Workaround:** name the result first: `add3_hw = make_add(3)`, then
-  `add3: Inst[add3_hw]`.
 
 ### Issue #458
 

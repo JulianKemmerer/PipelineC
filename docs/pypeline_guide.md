@@ -2532,6 +2532,8 @@ expensive:
 
 Global signals are module-level wires shared between `@MAIN` functions.
 They are declared at module scope (outside any function) using a type annotation.
+Keep any name used in a global declaration's type bound to the same value throughout
+the module, since Python versions can evaluate that type at different points.
 A build's `diagram.html` shows every `@MAIN` and the global wires between them, field
 by field and in the direction each field is driven
 ([Viewing the design](README.md#viewing-the-design)).
@@ -6316,7 +6318,6 @@ a feature discussion, or a reproducer.
 | Language | **`sim_print` of a whole multidimensional `char_t` array** | Invalid VHDL | `{grid}` for a `char_t[2][4]` builds, and native simulation prints the list of rows, but GHDL rejects the generated print. Interpolate one row at a time, `{grid[0]}` | [Reproducer](../src/tests/pypeline_tests/inst/sim_print_char_array_grid_design.py) |
 | Language | **Float literals as hardware values** | Not supported | Use `float_t.as_const(value)` at elaboration time | [#345](https://github.com/JulianKemmerer/PipelineC/discussions/345) |
 | Language | **Global wires through `from module import ...`** | Not supported | `from module import *` and `from module import name` work for functions, types and constants. A `Wire[T]` has no Python value to import, so use `import module` and `module.w` (see [Calling functions across files](#calling-functions-across-files)) | — |
-| Language | **A module-level declaration whose annotation calls a factory of the same module, from Python 3.14** | Build error | `add3: Inst[make_add(3)]` in the module that defines `make_add`, or a `Wire` of such a factory's struct with methods, stops elaboration and simulation with a `RecursionError`. Name the result first: `add3_hw = make_add(3)`, then `add3: Inst[add3_hw]` | [#469](issues_inventory.md#issue-469) |
 | Language | **Initializers on `Wire[T]` / `Input[T]` / `Output[T]`** | Not allowed | Assign inside `@MAIN` instead | — |
 | Language | **`INTRF_ASSIGN` called by another name** | Error | `pypeline.INTRF_ASSIGN(...)`, or a call through `from pypeline import INTRF_ASSIGN as join_if`, stops native simulation. Between global wires, `pypeline.INTRF_ASSIGN(...)` also stops the build. Use `from pypeline import INTRF_ASSIGN` and call it by that name | [#481](issues_inventory.md#issue-481) |
 | Language | **A whole interface wire as a port's argument** | Not connected, or invalid VHDL | With `a_if: Wire[bus_if_t]`, a call `relay(in_if=a_if, ...)` is accepted, but connects nothing back to `a_if`, and no message says so. If you connect the returned half yourself, native simulation is right and the VHDL is invalid. Build the half in the call, `in_if=bus_if_t.fwd_t(...)`, and assign the returned half's fields, or declare a global instance and use `INTRF_ASSIGN` | [#478](issues_inventory.md#issue-478) |

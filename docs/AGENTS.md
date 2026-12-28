@@ -48,8 +48,9 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   plan's status), so the next change edits one place.
 - **Finished plan items leave the plan:** when you complete a plan's to-do list, delete
   the done items (or the section) and every status line or link saying work waits on
-  them; don't rewrite them as a description of the new code, and don't name measurements
-  after the work ("with the cleanup"): give their conditions.
+  them, and correct the ranges and counts that include them ("rows 1 to 5"); don't
+  rewrite them as a description of the new code, and don't name measurements after the
+  work ("with the cleanup"): give their conditions.
 - **Document a limit by the condition the code branches on,** and name every call that
   condition affects, without "usually" where the code decides.
 - **Check what you write about generated HDL in a generated file,** not in the generator

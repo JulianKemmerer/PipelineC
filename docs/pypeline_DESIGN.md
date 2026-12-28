@@ -569,13 +569,25 @@ thing on every supported Python:
     elaboration stops with an `ElaborationError` that asks for `@hw_func`
     (`PY_TO_LOGIC._check_annotation_names_kept`), instead of the name falling through
     `_annotation_to_ctype` as a bare type name.
-- **Module globals hold `__annotate__`, not `__annotations__`.** The globals dict has
-  only the `__annotate__` function until something reads the module's `__annotations__`
-  attribute. `_module_annotations(module_globals)` returns the dict when present, else
-  calls `__annotate__` with format `VALUE`, which evaluates the declarations executed so
-  far. Each such call evaluates them again, so the readers use only what a declaration holds
-  (its type, `volatile`), never the object's identity, and an annotation that calls a
-  factory of its own module recurses ([#469](issues_inventory.md#issue-469)). Readers:
+- **Module globals hold `__annotate__`, not `__annotations__`.** Each call of that
+  function evaluates every declaration executed so far, and the module's
+  `__annotations__` attribute does the same once more. `_module_annotations(module_globals)`
+  evaluates each declaration once instead, at its first read, and keeps the value on the
+  `__annotate__` function, so it lives as long as the module and each import starts
+  afresh (`_kept_module_annotations`).
+  - The compiler records the declarations executed so far as a set of indices,
+    `__conditional_annotations__`, which `__annotate__` reads from its own globals. The
+    helper calls it with one new index at a time, in source order. It changes the set in
+    `annotate.__globals__`, since a generated MAIN reads through a copy of the globals.
+  - Decorating a hardware function, or a struct with a method, reads its module's
+    annotations. When a factory called in a declaration does that, the read returns the
+    declarations above it, as Python before 3.14 does.
+  - A declaration that raises is evaluated again at the next read. Those above it stay kept.
+  - A loop that declares one name several times with different types keeps the type of the
+    first read, since every pass has the same index.
+
+  Before 3.14, and under `from __future__ import annotations`, the globals hold the
+  `__annotations__` dict, and `_module_annotations` returns that. Readers:
   `_build_reg_sim_func`'s global wire discovery, `_free_name_picker`,
   `pypeline_sim._discover_wire_names` and `PY_TO_LOGIC`'s global wire and clock
   discovery. The live annotations determine which

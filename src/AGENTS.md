@@ -162,7 +162,9 @@ the same forms and give the same errors.
   actions in `sweep_history.json` before and after.
 - **Generated names move with line numbers:** library code is named from its source line
   (`pypeline_py_lNNNN`), so editing `pypeline.py` renames what is defined below. Not a
-  regression.
+  regression, and not a reason to place code: a helper goes beside its caller, not at the
+  end of the file to keep the lines above it. Before you compare two trees' VHDL, replace
+  those names, `pypeline.py:NNNN` in comments and each tree's own path.
 - **Generated names carry source columns too** (`_loc_str`): a change to how a function's
   source is read or parsed (dedented, wrapped, offset) renames the instances inside
   every function it reaches, factory-made library blocks included. Diff a library-heavy
@@ -212,8 +214,9 @@ Time compiler or simulator changes only. Run A and B once each, from frozen
 copies, with the same command and fresh output directories (or two copies of one warm
 directory when the step needs a prior build), under the same load: never time one side
 while your own background runs share the machine (one reported 35% slowdown was only
-that). Only a cost far beyond load noise is a finding: don't serialize or repeat runs to
-settle a few percent.
+that). When others use the machine too, start A and B together and compare user CPU time
+(`/usr/bin/time -f %U`), not wall time. Only a cost far beyond load noise is a finding:
+don't serialize or repeat runs to settle a few percent.
 
 Time the path you added code to, on the input that makes it grow: a long native run for
 code every simulated call or cycle runs, a design with many parallel lanes for a search

@@ -152,6 +152,9 @@ COMB_TEST_FILES = [
     # Parameter, return and method types, a factory's types, a register's and a
     # global wire's under `from __future__ import annotations` (issue #467).
     ("postponed_signature_annotations_test.py", INST_DIR, []),
+    # Factories in every top-level global declaration form, with an imported
+    # module and a wire whose type alias is rebound after the first read.
+    ("factory_in_declaration_test.py", INST_DIR, []),
     # Port annotations reaching a factory-local struct through a factory
     # argument (`p: src.pair_t`): the port must take the resolved type, not a
     # bare 'pair_t' (KeyError) or an unrelated same-named global's struct
@@ -407,6 +410,26 @@ def get_tests() -> list:
         )
         for filename, source_dir, extra_args in COMB_TEST_FILES
     ]
+    # Factories in conditional declarations of their own module, one run per
+    # form so both the instance and the struct method reach each simulator.
+    for form in ("hw_func", "struct_method"):
+        tests.append(
+            Test(
+                name=f"factory_in_own_module_annotation_{form}_comb",
+                category="native_vs_vhdl_sim",
+                cmd=[
+                    PYPELINE_SIM_DEBUG,
+                    INST_DIR / "factory_in_own_module_annotation_test.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+            )
+        )
     # Character-array text stops at the first NUL and stays printable after
     # indexed writes and whole assignments. The ROM feeds the console pattern.
     for case in ("nul", "element_store", "whole_assignment", "line_buffer"):

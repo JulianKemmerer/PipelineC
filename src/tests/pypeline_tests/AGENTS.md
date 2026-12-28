@@ -26,6 +26,12 @@ Install them any way that works:
 - **If you use Nix:** `nix-shell nix/dev-shell.nix` provides all of them.
 - **Distribution packages are the last resort:** they are old, and Ubuntu 26.04 has no
   `yosys-plugin-ghdl` for Yosys to load GHDL with.
+- **Other Python versions install the same way:** `uv python install`, or an archive of
+  [python-build-standalone](https://github.com/astral-sh/python-build-standalone/releases)
+  unpacked in the scratch directory, with its `bin/` first on `PATH` for the runner. A
+  change that depends on the Python version (annotations, closures, frames, `ast`, a
+  CPython internal) runs its tests on the oldest and newest supported releases, and on
+  the two either side of the version where the behavior changes.
 
 [Running](../../../docs/pypeline_TESTS.md#running) lists each package, how the tools are
 found and what each category needs.
@@ -55,6 +61,8 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   its log names each test more than once, so counting lines gives a wrong total.
 - **Read the logs of failures:** the runner makes a fresh output root and prints each
   test's log path. Keep timeouts on unless the workload calls for an override.
+- **Don't move the output root to a deeper directory:** each test's `TMPDIR` is inside
+  it, and Chrome aborts with -6 when that path is longer than about 65 characters.
 - **Fit `-j` to the machine's memory:** it doesn't limit the tool jobs one test starts,
   and each can take gigabytes. Check free memory first, and run vendor-tool tests at
   `-j 1`.
@@ -117,6 +125,7 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
 
 - **Check existing coverage first** ([test inventory](../../../docs/code_reviews/tests_review/TEST_INVENTORY.md),
   a grep of `test_*` names); extend or cite what exists, and say what each new test adds.
+  Extending adds a case: don't convert the forms a test already runs to the new one.
 - **Test the general case:** the condition the code branches on and every code path that
   produces the behavior ([general case](../../../AGENTS.md#bugs-find-the-general-case)).
 - **Pick the test by the bug's failure mode and the intended behavior:** an elaboration

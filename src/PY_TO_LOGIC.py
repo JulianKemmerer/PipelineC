@@ -8579,8 +8579,10 @@ def _global_wire_declarations(tree, module_globals, declared):
     A declaration nested in a module-level block (see _module_level_statements)
     counts only if its name is in `declared`, the module's live annotations,
     which hold only the declarations that ran; the block's condition is never
-    re-evaluated. The live annotation is then the declared type, and the
-    source node only supplies the location and the initializer form."""
+    re-evaluated. Every declaration takes its type from the live annotation.
+    The source node supplies the location and the initializer form. When a
+    conditional name has several source sites, their annotations are evaluated
+    to select the site."""
     eval_ns = {**module_globals}
 
     def evaluate(node):
@@ -8639,10 +8641,8 @@ def _global_wire_declarations(tree, module_globals, declared):
 
     for node in nodes:
         name = node.target.id
-        if name not in candidates:
-            yield node, evaluate(node)
-        elif node is candidates[name]:
-            yield node, declared[name]
+        if name not in candidates or node is candidates[name]:
+            yield node, declared.get(name)
 
 
 def _discover_global_wires(tree, module_globals, parser_state, name_prefix=None):
