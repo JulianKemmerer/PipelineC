@@ -12585,12 +12585,13 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
     """
 
     def __init__(
-        self, eval_ns, ann_ctypes_out, annotation_locals, casts=True, sim_only=False
+        self, eval_ns, ann_ctypes_out, declarations, casts=True, sim_only=False
     ):
         self._casts = casts  # False in raw mode: zero-inits and writes only
         self._eval_ns = eval_ns
         self._sim_only = sim_only
-        self._annotation_locals = annotation_locals
+        self._declarations = declarations
+        self.state_declarations = []  # (AnnAssign, _SimDeclaration) of each state
         self._ann_ctypes_out = ann_ctypes_out  # filled in-place: key → ctype_obj
         self._ann_serial = _itertools.count()
         self._sig_anns = {}
@@ -12738,16 +12739,14 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
         self.generic_visit(node)
         if not isinstance(node.target, _ast.Name):
             return node  # tuple-unpack or subscript target, skip
-        try:
-            ann_val = eval(
-                compile(_ast.Expression(body=node.annotation), "<ann>", "eval"),
-                self._eval_ns,
-                self._annotation_locals.get(node),
-            )
-        except (ContextAccessError, QuotedTypeError):
-            raise
-        except Exception:
-            return node
+        if node in self._declarations:
+            declaration = self._declarations[node]
+            if declaration is None:
+                return node
+            ann_val = declaration.annotation
+        else:
+            declaration = None
+            ann_val, _ = _sim_annotation_value(node, self._eval_ns)
         if isinstance(ann_val, str):
             raise QuotedTypeError(f"the type of local {node.target.id!r}", ann_val)
         if _is_compound_pypeline_type(ann_val):
@@ -12785,8 +12784,7 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
                 # Reg[T]/Feedback[T] where T is a struct/array: the read-back value is
                 # an immutable NamedTuple or a list (CharArray for char rows), like a
                 # bare compound local, so nested .field=/[i]= writes need the same
-                # lens rewrite. The AnnAssign itself is left untouched —
-                # _build_reg_sim_func handles Reg/Feedback read/zero-init separately.
+                # lens rewrite. _build_reg_sim_func emits the state reads.
                 self._compound_declared[node.target.id] = ann_val.inner_ctype
             elif _is_scalar_pypeline_int(ann_val.inner_ctype):
                 # Reg[T]/Feedback[T] where T is scalar: the read-back value is a
@@ -12795,9 +12793,14 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
                 # _sim_cast wrap. Without this, `var` can become an untyped/
                 # unmasked raw Python int on a later cycle, which then poisons any
                 # bitwise op combining it with a properly-typed sibling operand.
-                # The AnnAssign itself is left untouched — _build_reg_sim_func
-                # handles the actual read/zero-init separately.
                 self._declared_types[node.target.id] = ann_val.inner_ctype
+            if declaration is not None and (
+                isinstance(ann_val, _RegType) or node.value is None
+            ):
+                # The AnnAssign must not stay: an initial value would overwrite
+                # what _build_reg_sim_func reads from the register every call.
+                self.state_declarations.append((node, declaration))
+                return _ast.copy_location(_ast.Pass(), node)
             return node
         if not _is_scalar_pypeline_int(ann_val):
             return node  # Wire, Input, Output — skip
@@ -13231,55 +13234,613 @@ class _SimLoopInstanceRewriter(_ast.NodeTransformer):
         return [ordinal_init, node]
 
 
-def _sim_annotation_locals(func_def, eval_ns):
-    """Earlier Python constants for each typed declaration, in source order.
+# Augmented assignment operators for const_env updates (b += 1 etc.)
+AUG_OP_MAP = {
+    _ast.Add: lambda a, b: a + b,
+    _ast.Sub: lambda a, b: a - b,
+    _ast.Mult: lambda a, b: a * b,
+    _ast.Div: lambda a, b: a // b,
+    _ast.Mod: lambda a, b: a % b,
+}
 
-    A local type such as count_t = make_uint_t(width()) must be visible
-    both when inserting width casts and when constructing register state.
-    Resolve only assignments needed by an annotation or its initializer.
+# Safety limit shared by elaboration and the build-time walk: prevents a non-terminating
+# (or absurdly long) compile-time loop from hanging the compiler.
+MAX_LOOP_UNROLL = 65536
+
+
+def const_target_names(target):
+    """Flat tuple of every leaf Name id in a (possibly nested) constant
+    assignment target -- a bare Name, or a Tuple/List of the same. Used by
+    _elab_for (the loop target) and _elab_unpack_assign (an unpacking
+    assignment target) -- both bind their values via _bind_const_target,
+    never by building a hardware value for the tuple/list itself."""
+    if isinstance(target, _ast.Name):
+        return (target.id,)
+    if isinstance(target, (_ast.Tuple, _ast.List)):
+        names = []
+        for elt in target.elts:
+            if isinstance(elt, _ast.Starred):
+                raise NotImplementedError(
+                    f"starred assignment targets (a, *rest = ...) are not "
+                    f"supported: {_ast.dump(target)}"
+                )
+            names.extend(const_target_names(elt))
+        return tuple(names)
+    raise NotImplementedError(f"Unsupported assignment target: {_ast.dump(target)}")
+
+
+def bind_const_target(constants, target, value):
+    """Recursively destructure `value` onto a (possibly nested) Name/Tuple/List
+    assignment target, writing every leaf into constants. Raises ValueError for a
+    value that doesn't fit the target."""
+    if isinstance(target, _ast.Name):
+        constants[target.id] = value
+        return
+    if not isinstance(target, (_ast.Tuple, _ast.List)):
+        raise NotImplementedError(f"Unsupported assignment target: {_ast.dump(target)}")
+    try:
+        items = list(value)
+    except TypeError:
+        raise ValueError(
+            f"cannot unpack non-iterable {type(value).__name__} value"
+        ) from None
+    if len(items) != len(target.elts):
+        raise ValueError(
+            f"cannot unpack {len(items)} value(s) into {len(target.elts)} target(s)"
+        )
+    for elt, item in zip(target.elts, items):
+        bind_const_target(constants, elt, item)
+
+
+def match_value_nodes(pattern):
+    """Return the value expressions for a case, or an empty list for '_'."""
+    if (
+        isinstance(pattern, _ast.MatchAs)
+        and pattern.pattern is None
+        and pattern.name is None
+    ):
+        return []
+    arms = pattern.patterns if isinstance(pattern, _ast.MatchOr) else [pattern]
+    for arm in arms:
+        if not isinstance(arm, _ast.MatchValue):
+            raise ValueError(arm)
+    return [arm.value for arm in arms]
+
+
+def _build_time_match_cases(stmt, const):
+    """The cases of a match statement that _elab_match can run, in order, each
+    with whether hardware picks it. With a constant subject, the first case that
+    constants select is the last one yielded; before it come the cases with a
+    value or a guard that isn't constant. Otherwise, every case."""
+    subject = const(stmt.subject)
+    if subject is None:
+        for case in stmt.cases:
+            yield case, True
+        return
+    runtime = False
+    for case in stmt.cases:
+        try:
+            values = match_value_nodes(case.pattern)
+        except ValueError:
+            # The hardware elaborator rejects patterns outside its subset.
+            # A native-only function can still take any such case.
+            values = ()
+            matches = None
+        else:
+            consts = [const(v) for v in values]
+            if not values or subject in consts:
+                matches = True
+            else:
+                matches = None if None in consts else False
+        if matches is False:
+            continue
+        guard = True if case.guard is None else const(case.guard)
+        if guard is not None and not guard:
+            continue
+        unconditional = matches is True and guard is not None
+        yield case, runtime or not unconditional
+        if unconditional:
+            break
+        runtime = True
+
+
+def build_time_statements(stmts, constants, const, is_wire, keep=None):
+    """Yield (node, in_loop, at_run_time) in build order.
+
+    Walks stmts as elaboration will run them: binds in constants what
+    elaboration binds in const_env (a loop's target once per element, a name
+    assigned an elaboration-time constant, augmented assignments to one) and
+    follows only the branch that a constant `if` or `match` takes. Each simple
+    statement, `for` and test is yielded before it takes effect, so the caller
+    sees it with the bindings it runs with.
+
+    const(node) gives an expression's value, or None if it isn't an
+    elaboration-time constant. is_wire(name) tells an assignment that drives
+    hardware from one that binds a constant. keep, a set, limits the walk to the
+    statements in it.
     """
-    needed = set()
-    assignments = set()
-    for stmt in reversed(func_def.body):
-        if isinstance(stmt, _ast.AnnAssign):
-            needed.update(
-                node.id
-                for node in _ast.walk(stmt)
-                if isinstance(node, _ast.Name) and isinstance(node.ctx, _ast.Load)
-            )
-        elif (
-            isinstance(stmt, _ast.Assign)
-            and len(stmt.targets) == 1
-            and isinstance(stmt.targets[0], _ast.Name)
-            and stmt.targets[0].id in needed
-        ):
-            assignments.add(stmt)
-            needed.discard(stmt.targets[0].id)
-            needed.update(
-                node.id for node in _ast.walk(stmt.value) if isinstance(node, _ast.Name)
-            )
-    if not assignments:
-        return {}
-    locals_by_node = {}
-    constants = {}
-    for stmt in func_def.body:
-        if stmt in assignments:
-            name = stmt.targets[0].id
-            try:
-                with _ConstFolding():
-                    constants[name] = eval(
-                        compile(
-                            _ast.Expression(body=stmt.value), "<local_const>", "eval"
-                        ),
-                        {**eval_ns, **constants},
+
+    def walk(stmts, in_loop=False, at_run_time=False):
+        for stmt in stmts:
+            if keep is not None and stmt not in keep:
+                continue
+            if isinstance(stmt, _ast.For):
+                items = None
+                iter_val = const(stmt.iter)
+                if iter_val is not None and not isinstance(iter_val, (set, frozenset)):
+                    try:
+                        items = list(_itertools.islice(iter_val, MAX_LOOP_UNROLL + 1))
+                    except TypeError:
+                        pass
+                if items is None or len(items) > MAX_LOOP_UNROLL:
+                    yield stmt, True, at_run_time
+                    yield from walk(stmt.body, True, at_run_time)
+                    continue
+                for val in items:
+                    try:
+                        bind_const_target(constants, stmt.target, val)
+                    except ValueError:
+                        break
+                    yield stmt, True, at_run_time
+                    yield from walk(stmt.body, True, at_run_time)
+            elif isinstance(stmt, _ast.If):
+                yield stmt.test, in_loop, at_run_time
+                test = const(stmt.test)
+                if test is None:
+                    yield from walk(stmt.body, in_loop, True)
+                    yield from walk(stmt.orelse, in_loop, True)
+                else:
+                    yield from walk(
+                        stmt.body if test else stmt.orelse, in_loop, at_run_time
                     )
-            except ContextAccessError:
-                raise
-            except Exception:
-                constants.pop(name, None)
-        elif isinstance(stmt, _ast.AnnAssign) and constants:
-            locals_by_node[stmt] = constants.copy()
-    return locals_by_node
+            elif isinstance(stmt, _ast.While):
+                # As _elab_while: unrolled while its condition is a constant
+                for _ in range(MAX_LOOP_UNROLL):
+                    yield stmt.test, in_loop, at_run_time
+                    test = const(stmt.test)
+                    if not test:
+                        if test is None:
+                            yield from walk(stmt.body, True, at_run_time)
+                        break
+                    yield from walk(stmt.body, True, at_run_time)
+            elif isinstance(stmt, _ast.Match):
+                yield stmt.subject, in_loop, at_run_time
+                for case, runtime in _build_time_match_cases(stmt, const):
+                    if case.guard is not None:
+                        yield case.guard, in_loop, at_run_time
+                    yield from walk(case.body, in_loop, at_run_time or runtime)
+            elif isinstance(stmt, (_ast.With, _ast.Try)):
+                for _, value in _ast.iter_fields(stmt):
+                    if isinstance(value, _ast.AST):
+                        yield value, in_loop, at_run_time
+                    elif isinstance(value, list):
+                        if all(isinstance(v, _ast.stmt) for v in value):
+                            yield from walk(value, in_loop, at_run_time)
+                        else:
+                            for child in value:
+                                if isinstance(child, _ast.ExceptHandler):
+                                    yield from walk(child.body, in_loop, at_run_time)
+                                elif isinstance(child, _ast.AST):
+                                    yield child, in_loop, at_run_time
+            else:
+                yield stmt, in_loop, at_run_time
+                if isinstance(stmt, _ast.Assign) and len(stmt.targets) == 1:
+                    target = stmt.targets[0]
+                    try:
+                        names = const_target_names(target)
+                    except NotImplementedError:  # a field, element or starred target
+                        continue
+                    # As _elab_assign: a ternary with a constant test is the arm
+                    # it picks, and a name that is a wire is written, not bound.
+                    value = stmt.value
+                    while isinstance(value, _ast.IfExp):
+                        test = const(value.test)
+                        if test is None:
+                            break
+                        value = value.body if test else value.orelse
+                    val = (
+                        const(value) if names and not any(map(is_wire, names)) else None
+                    )
+                    if val is not None:
+                        try:
+                            bind_const_target(constants, target, val)
+                        except ValueError:
+                            val = None
+                    if val is None:
+                        for name in names:
+                            constants.pop(name, None)
+                elif (
+                    isinstance(stmt, _ast.AugAssign)
+                    and isinstance(stmt.target, _ast.Name)
+                    and stmt.target.id in constants
+                ):
+                    name = stmt.target.id
+                    rhs = const(stmt.value)
+                    op_fn = AUG_OP_MAP.get(type(stmt.op))
+                    if rhs is None or op_fn is None:
+                        constants.pop(name)
+                    else:
+                        constants[name] = op_fn(constants[name], rhs)
+
+    yield from walk(stmts)
+
+
+class StateDeclarationError(ValueError):
+    """A Reg or Feedback is declared where a function can't have one: in a loop,
+    in a runtime branch, or under a name that is already declared."""
+
+
+def state_declaration_error(
+    func_name, filename, node, kind, in_loop, at_run_time, first_line
+):
+    """The StateDeclarationError for a declaration that a Reg or Feedback (kind)
+    is part of, or None if it is valid. Shared by native sim and
+    PY_TO_LOGIC's FuncElaborator, so both give the same message. node declares
+    state in a loop (in_loop) or a runtime branch (at_run_time), or a name first
+    bound on first_line."""
+    name = node.target.id
+    location = f"{func_name} ({filename}:{node.lineno})"
+    if in_loop:
+        detail = (
+            "is declared in a loop. Move the declaration before the loop, "
+            "or use an array of registers or one register of a struct "
+            "whose fields a factory adds or leaves out."
+        )
+    elif at_run_time:
+        detail = (
+            "is declared inside a runtime if or match. Declare it before "
+            "the branch and keep the use inside."
+        )
+    elif first_line is not None:
+        detail = f"is declared again. The first declaration is on line {first_line}."
+    else:
+        return None
+    return StateDeclarationError(f"{location}: {kind} {name!r} {detail}")
+
+
+class _SimDeclaration(typing.NamedTuple):
+    """A declaration that the build reaches: the value of its annotation and,
+    for a Reg or Feedback, the build-time locals its initial value can read."""
+
+    annotation: object
+    constants: dict
+
+
+def names_bound_inside(node):
+    """Names BOUND by the expression itself: comprehension targets and lambda
+    args. `[i * 3 for i in range(4)]` binds its own `i`, so a hardware local
+    named `i` does not shadow it -- Python's own scoping rule, and the one
+    native sim follows when it runs the same expression."""
+    bound = set()
+    for sub in _ast.walk(node):
+        if isinstance(sub, _ast.comprehension):
+            bound |= {t.id for t in _ast.walk(sub.target) if isinstance(t, _ast.Name)}
+        elif isinstance(sub, _ast.Lambda):
+            a = sub.args
+            bound |= {
+                arg.arg
+                for arg in (
+                    list(getattr(a, "posonlyargs", []))
+                    + list(a.args)
+                    + list(a.kwonlyargs)
+                    + [x for x in (a.vararg, a.kwarg) if x is not None]
+                )
+            }
+    return bound
+
+
+def _sim_loads(node):
+    """Names an expression reads from the function around it."""
+    nodes = list(_ast.walk(node))
+    names = {
+        n.id for n in nodes if isinstance(n, _ast.Name) and isinstance(n.ctx, _ast.Load)
+    }
+    if any(isinstance(n, (_ast.comprehension, _ast.Lambda)) for n in nodes):
+        names -= names_bound_inside(node)
+    return names
+
+
+def _sim_annotation_value(node, namespace):
+    """(type, None) for the type a declaration names, or (None, the exception)
+    if it doesn't evaluate."""
+    try:
+        with _ConstFolding():
+            return eval(
+                compile(_ast.Expression(body=node.annotation), "<ann>", "eval"),
+                namespace,
+            ), None
+    except (ContextAccessError, QuotedTypeError):
+        raise
+    except Exception as exc:
+        return None, exc
+
+
+def _sim_nested_declarations(func_def, code, eval_ns, sim_only):
+    """{AnnAssign: _SimDeclaration, or None if the build doesn't reach it}, for
+    _TypedAnnAssignRewriter.
+
+    Follows build_time_statements, as elaboration's pre-scan does, through the
+    declarations and only those other statements that can affect them: which
+    branch is taken, what a type or a register's initial value reads. An
+    ordinary local whose type is the same wherever it is declared needs no
+    following. Raises StateDeclarationError for a Reg or Feedback that can't be
+    declared where it is.
+
+    A simulation-only body runs as Python, with break, return and try. So a test
+    that reads one of its locals is a run-time one, its `while` bodies are
+    followed once, and so are the `for` bodies whose loop variable no
+    declaration needs: the scan, at import, must not run a testbench's loop or
+    the call that gives its items."""
+    loads = _functools.cache(_sim_loads)
+    parents = {}  # statement -> the compound statement it is in, or None
+    annotations = []
+    binders = {}  # name -> the statements that assign it
+    names_by_binding = {}
+
+    def collect(nodes, parent=None):
+        for node in nodes:
+            if isinstance(
+                node, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)
+            ):
+                continue
+            if isinstance(node, _ast.stmt):
+                parents[node] = parent
+            if isinstance(node, _ast.AnnAssign) and isinstance(node.target, _ast.Name):
+                annotations.append(node)
+            elif isinstance(node, (_ast.Assign, _ast.AugAssign, _ast.For)):
+                targets = (
+                    node.targets if isinstance(node, _ast.Assign) else [node.target]
+                )
+                names_by_binding[node] = {
+                    name.id
+                    for target in targets
+                    for name in _ast.walk(target)
+                    if isinstance(name, _ast.Name) and isinstance(name.ctx, _ast.Store)
+                }
+                for name in names_by_binding[node]:
+                    binders.setdefault(name, []).append(node)
+            collect(
+                (
+                    child
+                    for child in _ast.iter_child_nodes(node)
+                    if isinstance(
+                        child, (_ast.stmt, _ast.ExceptHandler, _ast.match_case)
+                    )
+                ),
+                node if isinstance(node, _ast.stmt) else parent,
+            )
+
+    collect(func_def.body)
+    if not annotations:
+        return {}
+
+    args = func_def.args
+    params = [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]
+    lines = {arg.arg: arg.lineno for arg in params if arg is not None}
+    hardware = set(lines)
+    local_names = set(code.co_varnames) | set(code.co_cellvars)
+    # From Python 3.12, co_varnames holds the names of inlined comprehensions
+    # too, which hide nothing from the rest of the body.
+    body_nodes = list(_ast.walk(func_def))
+    comprehension_targets = {
+        name
+        for comp in body_nodes
+        if isinstance(comp, _ast.comprehension)
+        for name in _ast.walk(comp.target)
+        if isinstance(name, _ast.Name)
+    }
+    if comprehension_targets:
+        assigned = {
+            node.id
+            for node in body_nodes
+            if isinstance(node, _ast.Name)
+            and isinstance(node.ctx, _ast.Store)
+            and node not in comprehension_targets
+        }
+        inner_names = {name.id for name in comprehension_targets}
+        local_names -= inner_names - assigned - hardware
+
+    keep = set()  # the statements to follow
+    needed = set()  # names whose build-time values they read
+    tests = set()  # the expressions among them that pick a branch
+    whiles = set()
+
+    def include(node):
+        while node is not None and node not in keep:
+            keep.add(node)
+            read = []
+            if isinstance(node, (_ast.If, _ast.While)):
+                read = [node.test]
+                if isinstance(node, _ast.While):
+                    whiles.add(node.test)
+            elif isinstance(node, _ast.Match):
+                read = [node.subject]
+                for case in node.cases:
+                    read += [
+                        n.value
+                        for n in _ast.walk(case.pattern)
+                        if isinstance(n, _ast.MatchValue)
+                    ]
+                    if case.guard is not None:
+                        read.append(case.guard)
+            tests.update(read)
+            if isinstance(node, _ast.For) and not sim_only:
+                read = [node.iter]
+            elif isinstance(node, (_ast.Assign, _ast.AugAssign)):
+                read = [node.value]
+            for expr in read:
+                needed.update(loads(expr))
+            node = parents[node]
+
+    by_name = {}
+    # declaration -> its _sim_annotation_value, where no local is part of it
+    fixed = {}
+    may_be_state = set()
+    for node in annotations:
+        by_name.setdefault(node.target.id, []).append(node)
+        if loads(node.annotation) & local_names:
+            may_be_state.add(node)
+            continue
+        fixed[node] = _sim_annotation_value(node, eval_ns)
+        ann, _ = fixed[node]
+        if ann is None or isinstance(ann, (_RegType, _FeedbackType)):
+            may_be_state.add(node)
+    declarations = {}
+    selected = set()
+    for name, nodes in by_name.items():
+        if may_be_state.isdisjoint(nodes) and (
+            all(parents[node] is None for node in nodes)
+            # In a branch, its type must not reach the name's other writes when
+            # the branch isn't taken.
+            or (len(nodes) == 1 and name not in binders and name not in hardware)
+        ):
+            declarations.update((n, _SimDeclaration(fixed[n][0], {})) for n in nodes)
+            continue
+        selected.update(nodes)
+        for node in nodes:
+            include(node)
+            needed.update(loads(node.annotation))
+            if node not in may_be_state:
+                continue
+            if node.value is not None:
+                needed.update(loads(node.value))
+            for binding in binders.get(name, ()):
+                if binding.lineno < node.lineno:
+                    include(binding)  # it takes the name first
+
+    followed = set()
+    while needed - followed:
+        for name in needed - followed:
+            followed.add(name)
+            for binding in binders.get(name, ()):
+                include(binding)
+                if isinstance(binding, _ast.For):
+                    needed.update(loads(binding.iter))
+
+    # What a build-time expression can read: the values of the locals known so
+    # far, and everything else but the locals and what native simulation runs a
+    # wire read as. One namespace, since a generator expression or a lambda in
+    # the expression sees only its globals.
+    constants = {k: v for k, v in eval_ns.items() if k not in local_names}
+    wire_reads = {"_sim_wire_read", "_sim_wire_lens_read", "_sim_module_wire_read"}
+    compiled = {}
+    # Locals whose value a test can't be decided by: here, all; in hardware,
+    # those that a run-time branch may or may not have assigned
+    unsettled = set(local_names) if sim_only else set()
+    values = {
+        part
+        for n in keep
+        if isinstance(n, (_ast.Assign, _ast.AugAssign))
+        for part in _ast.walk(n.value)
+    }
+    not_followed = whiles | {
+        n.iter
+        for n in keep
+        if isinstance(n, _ast.For) and names_by_binding[n].isdisjoint(needed)
+    }
+    late_name = False  # a test reads a name that the module defines later (#477)
+
+    def const(node):
+        nonlocal late_name
+        names = loads(node)
+        if (
+            names & hardware
+            or names & wire_reads
+            or any(n in local_names and n not in constants for n in names)
+            or (node in tests and names & unsettled)
+            or (sim_only and node in not_followed)
+        ):
+            return None
+        try:
+            if node not in compiled:
+                compiled[node] = compile(
+                    _ast.Expression(body=node), "<declaration_const>", "eval"
+                )
+            with _ConstFolding():
+                return eval(compiled[node], constants)
+        except (ContextAccessError, QuotedTypeError):
+            raise
+        except NameError:
+            late_name = late_name or node not in values
+            return None
+        except Exception:
+            return None
+
+    declarations.update(dict.fromkeys(selected))
+    state_kinds = {}
+    differing = set()
+    for node, in_loop, at_run_time in build_time_statements(
+        func_def.body,
+        constants,
+        const,
+        hardware.__contains__,
+        keep,
+    ):
+        for name in names_by_binding.get(node, ()):
+            lines.setdefault(name, node.lineno)
+            if at_run_time:
+                unsettled.add(name)
+            elif not sim_only:
+                unsettled.discard(name)
+        if node not in selected:
+            continue
+        name = node.target.id
+        build_time_locals = {n: constants[n] for n in local_names if n in constants}
+        if node in fixed:
+            ann, ann_error = fixed[node]
+        else:
+            # Unlike a test, an annotation can name a type of the scope around
+            # the function where a local has the same name.
+            ann, ann_error = _sim_annotation_value(
+                node, {**eval_ns, **build_time_locals}
+            )
+        kind = None
+        if isinstance(ann, (_RegType, _FeedbackType)):
+            kind = "Reg" if isinstance(ann, _RegType) else "Feedback"
+        elif (
+            ann is None
+            and isinstance(node.annotation, _ast.Subscript)
+            and isinstance(node.annotation.value, _ast.Name)
+            and node.annotation.value.id in ("Reg", "Feedback")
+        ):
+            message = (
+                f"Could not resolve {node.annotation.value.id}[...] annotation type "
+                f"for '{name}': {_ast.dump(node.annotation)}"
+            )
+            if parents[node] is None:
+                raise NotImplementedError(message) from ann_error
+            if not late_name:
+                # Not at import: the hardware builds if the module defines the
+                # name later (#477).
+                raise StateDeclarationError(
+                    f"{func_def.name} ({code.co_filename}:{node.lineno}): "
+                    f"{message} ({ann_error})"
+                )
+        if (kind or name in state_kinds) and not late_name:
+            # After a late name, the branches followed may not be the ones taken;
+            # Python's own NameError stops the body at the test that reads it.
+            error = state_declaration_error(
+                func_def.name,
+                code.co_filename,
+                node,
+                kind or state_kinds[name],
+                in_loop and kind is not None,
+                at_run_time and not sim_only and kind is not None,
+                lines.get(name),
+            )
+            if error:
+                raise error
+        lines.setdefault(name, node.lineno)
+        hardware.add(name)
+        if kind:
+            state_kinds[name] = kind
+        prior = declarations[node]
+        if prior and str(prior.annotation) != str(ann):
+            differing.add(node)
+        declarations[node] = _SimDeclaration(ann, build_time_locals if kind else {})
+    # A local with another type in each iteration is #425: apply neither type.
+    declarations.update(dict.fromkeys(differing))
+    return declarations
 
 
 class _StructMethodCalls(_ast.NodeTransformer):
@@ -13441,7 +14002,7 @@ def _build_reg_sim_func(fn):
                 <reg> = <__reg_init_reg>         # reset reg to initial each pass
                 # only when feedback_names non-empty:
                 <__fb_snap_fb> = <fb>            # snapshot per feedback var
-                <original body minus stripped AnnAssigns>
+                <rewritten body, with state declarations replaced by pass>
                 # when feedback_names non-empty — convergence check (simplified:
                 # the code below adds the unsuppressed final pass):
                 if <fb> == <__fb_snap_fb> [and ...]:
@@ -13598,14 +14159,25 @@ def _build_reg_sim_func(fn):
     # In SIM_RAW_INTS mode no _sim_cast calls are injected, so plain Python
     # arithmetic flows through unchanged; declarations and compound writes are
     # still rewritten, since they are what bind and update the local.
-    annotation_locals = _sim_annotation_locals(func_def, _eval_ns)
+    sim_only = getattr(orig_fn, "_pypeline_sim_only", False)
+    try:
+        declarations = _sim_nested_declarations(
+            func_def, orig_fn.__code__, _eval_ns, sim_only
+        )
+    except StateDeclarationError as exc:
+        message = str(exc)
+
+        def invalid_declaration(*args, **kwargs):
+            raise StateDeclarationError(message)
+
+        return invalid_declaration, True
     ann_ctypes_out: dict = {}
     _typed_rewriter = _TypedAnnAssignRewriter(
         _eval_ns,
         ann_ctypes_out,
-        annotation_locals,
+        declarations,
         casts=not SIM_RAW_INTS,
-        sim_only=getattr(orig_fn, "_pypeline_sim_only", False),
+        sim_only=sim_only,
     )
     sig_types = dict(getattr(orig_fn, "__annotations__", {}))
     if _method_owner is not None:
@@ -13670,39 +14242,14 @@ def _build_reg_sim_func(fn):
     _ast.fix_missing_locations(func_def)
     _loop_rewriter_modified = _loop_rewriter.modified
 
-    # Discover register and feedback variable names by evaluating each AnnAssign
-    # annotation against the function's eval namespace.
-    # Typed local AnnAssigns (e.g. x: int16_t = 512) were already rewritten to plain
-    # Assign nodes by _TypedAnnAssignRewriter above, so only Reg[T]/Feedback[T] remain.
+    # The typed rewriter consumes the reached state declarations in place.
     reg_names = []
     reg_zeros = {}  # name → power-on default value, computed once at decoration time
     reg_reset_modes = {}  # name → "reset" / "no_reset" (Reg[T, RESET] / NO_RESET)
     feedback_names = []
     feedback_zeros = {}  # name → typed zero bootstrap value (struct/array-aware)
-    for stmt in func_def.body:
-        if not (
-            isinstance(stmt, _ast.AnnAssign) and isinstance(stmt.target, _ast.Name)
-        ):
-            continue
-        _merged_ns = {**_eval_ns, **annotation_locals.get(stmt, {})}
-        try:
-            ann_val = eval(
-                compile(_ast.Expression(body=stmt.annotation), "<ann>", "eval"),
-                _merged_ns,
-            )
-        except ContextAccessError:
-            raise
-        except Exception as _ann_exc:
-            if (
-                isinstance(stmt.annotation, _ast.Subscript)
-                and isinstance(stmt.annotation.value, _ast.Name)
-                and stmt.annotation.value.id in ("Reg", "Feedback")
-            ):
-                raise NotImplementedError(
-                    f"Could not resolve {stmt.annotation.value.id}[...] annotation type "
-                    f"for '{stmt.target.id}': {_ast.dump(stmt.annotation)}"
-                ) from _ann_exc
-            continue
+    for stmt, declaration in _typed_rewriter.state_declarations:
+        ann_val = declaration.annotation
         if isinstance(ann_val, _RegType):
             reg_names.append(stmt.target.id)
             if ann_val.reset_mode is not None:
@@ -13715,7 +14262,7 @@ def _build_reg_sim_func(fn):
                             compile(
                                 _ast.Expression(body=stmt.value), "<reg_init>", "eval"
                             ),
-                            _merged_ns,
+                            {**_eval_ns, **declaration.constants},
                         )
                     # Dict-style struct init {"field": val} → convert to NamedTuple
                     # so that field access (pt.x) works in the simulated body; this
@@ -13757,24 +14304,7 @@ def _build_reg_sim_func(fn):
     ):
         return None, False
 
-    # Strip Reg[T] annotations (with or without init value) and Feedback[T]
-    # annotation-only stmts from the body — init values are handled via
-    # __reg_zero_<name>__ injected into new_globals; the AnnAssign itself must not
-    # remain or it would overwrite the _sim_reg_read result.
-    _reg_set = set(reg_names)
-    _fb_set = set(feedback_names)
-    orig_body = [
-        stmt
-        for stmt in func_def.body
-        if not (
-            isinstance(stmt, _ast.AnnAssign)
-            and isinstance(stmt.target, _ast.Name)
-            and (
-                stmt.target.id in _reg_set
-                or (stmt.target.id in _fb_set and stmt.value is None)
-            )
-        )
-    ]
+    orig_body = func_def.body
 
     # --- Build transformed function body ---
 

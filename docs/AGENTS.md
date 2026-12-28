@@ -117,7 +117,9 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   error belongs on [#362](issues_inventory.md#issue-362).
 - **Run the snippet before you draft:** a bug you only read out of the code may be
   stopped by an earlier check (a type refused where it is declared), and then there is
-  no bug. A feature that a planning doc already lists needs no draft either.
+  no bug. Nor is there one if only your own harness fails, such as a wrapper that adds a
+  flag the script doesn't offer. A feature that a planning doc already lists needs no draft
+  either.
 - **When you find a bug to address later,** including a form your own change leaves
   broken, draft a GitHub issue under the headings of the
   [issue template](../.github/ISSUE_TEMPLATE/issue.md): a title, the human's

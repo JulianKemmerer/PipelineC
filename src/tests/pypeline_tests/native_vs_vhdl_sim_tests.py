@@ -262,6 +262,8 @@ COMB_TEST_FILES = [
     # A reset wire read in an `if` through a module that a library factory is
     # given in a tuple: the wire, not the truthy reset object.
     ("module_value_bound_wire_test.py", INST_DIR, []),
+    # Compile-time branches and loops resolve the same declarations in both engines.
+    ("nested_declaration_test.py", INST_DIR, []),
     # A wire of an array of stream interfaces, Wire[iface[2]], is an array of the
     # interface's .wire_t: two producers drive the streams, a consumer the readies.
     ("interface_array_wire_test.py", INST_DIR, []),

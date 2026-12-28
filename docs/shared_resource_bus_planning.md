@@ -1307,13 +1307,12 @@ the AXI-Stream blocks don't expect.
 
 Each of these would otherwise shape the source of the library, a device or a host, and leave
 it to be revisited. So they land before the code that needs them, each with its own tests and
-guide text. They are in the order to work through. None is in the repository. All but #146,
-#405 and #443 were tried together in a scratch copy of the compiler.
+guide text. They are in the order to work through. None is in the repository. All but #405 and
+#443 were tried together in a scratch copy of the compiler.
 
 | # | What | Without it | Size | Before |
 |---|---|---|---|---|
 | 1 | [#469](issues_inventory.md#issue-469): `x: Inst[make_x(...)]` runs `make_x` again and again from Python 3.14 | Every factory needs a name first, `my_x = make_x(...)`. One line with a bus ran `make_bus` 153 times | about 35 lines | the bus |
-| 3 | [#146](issues_inventory.md#issue-146), its Pypeline half: native simulation misses a declaration inside a compile-time `if`, or a type that an unrolled loop binds. A register declared in a loop becomes an error | The arbiter declares the registers and `Feedback`s of every option at its top, used or not | S | the bus |
 | 4 | [CF1](#compiler-features): a reversed interface as a part of another | The library writes each response stream out by hand, with a type that joins no other | S | the bus |
 | 5 | [CF6](#compiler-features): a whole port as an argument of a function | A `@MAIN` connects each of a bus's streams twice, once per direction, or the design uses a global `Inst` where a local call would do. Today the form is accepted and connects nothing ([#478](issues_inventory.md#issue-478)) | S to M | the bus |
 | 6 | [CF3, then CF4](#compiler-features): crossings | A FIFO per stream and a `@MAIN` per clock in the design | M | the first design on two clocks |
@@ -1366,20 +1365,6 @@ ddr: Inst[ddr_bus]
 
 # After
 ddr: Inst[shared_bus.make_bus(ddr_bus_types, DDR_HOSTS)]
-```
-
-**3. [#146](issues_inventory.md#issue-146):** a register that only one option of a factory uses.
-
-```python
-# Today: declared for every bus, used or not
-turn: Reg[num_t]
-if in_order:
-    turn += 1
-
-# After
-if in_order:
-    turn: Reg[num_t]
-    turn += 1
 ```
 
 **7. [#405](issues_inventory.md#issue-405) and [#443](issues_inventory.md#issue-443):** the FFT's
@@ -1598,7 +1583,7 @@ port that crosses clocks, the shared pipeline's rate at a real clock, and
 | S31 | *Prototype:* a plain function as `device=`, with the muxes from and to two hosts inside its `AUTO_PIPELINE`, at 2 stages. One host pauses at times | All results are right in both simulators. Each host gets 96 or 97 results in the first 199 cycles, and also with `always_ready` hosts, natively |
 | S32 | A stream of `make_ndarray_fragment_t(make_kept_data_bus_t(uint8_t, 4), 1)` in a port, joined to a `make_axis_interface(4)` wire with `INTRF_ASSIGN` | The same words and last flags in both simulators, on the compiler as it is |
 | S33 | An `Inst` whose one port has a named port and an array of ports in it, each joined with `INTRF_ASSIGN`, the array's in a loop | The same values in both simulators, on the compiler as it is |
-| S34 | The code [of each fix](#code-today-and-after-each-fix) and [of each feature](#code-today-and-after-each-feature), as small designs with plain integers for the AXI and float types. "After" is on the scratch compiler, so without #146, #405 and #443 | "Today" and "After" print the same values in both simulators. The crossings also pass in GHDL with two unrelated clocks: 53 words read, all right, in each of the three forms |
+| S34 | The code [of each fix](#code-today-and-after-each-fix) and [of each feature](#code-today-and-after-each-feature), as small designs with plain integers for the AXI and float types. "After" is on the scratch compiler, so without #405 and #443 | "Today" and "After" print the same values in both simulators. The crossings also pass in GHDL with two unrelated clocks: 53 words read, all right, in each of the three forms |
 
 S12's builds are the evidence that one source serves one clock and several. No spike measured
 a clock rate, so phase 2's synthesis tests are the first to.

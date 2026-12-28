@@ -42,6 +42,14 @@ from pypeline import (
     _arith_promote,
     _arith_output_ctype,
     _array_elem_ctype,
+    AUG_OP_MAP,
+    MAX_LOOP_UNROLL,
+    bind_const_target,
+    build_time_statements,
+    const_target_names,
+    match_value_nodes,
+    names_bound_inside,
+    state_declaration_error,
     encode_param_value,
     capture_factory_args,
     collapse_overflow_name,
@@ -96,15 +104,6 @@ BIN_OP_MAP = {
     ast.LtE: LOGIC.BIN_OP_LTE_NAME,
     ast.Eq: LOGIC.BIN_OP_EQ_NAME,
     ast.NotEq: LOGIC.BIN_OP_NEQ_NAME,
-}
-
-# Augmented assignment operators for const_env updates (b += 1 etc.)
-AUG_OP_MAP = {
-    ast.Add: lambda a, b: a + b,
-    ast.Sub: lambda a, b: a - b,
-    ast.Mult: lambda a, b: a * b,
-    ast.Div: lambda a, b: a // b,
-    ast.Mod: lambda a, b: a % b,
 }
 
 # Arithmetic ops where output width differs from inputs and sign promotion applies.
@@ -568,10 +567,6 @@ INLINE_CTOR_PREFIX = "INLINE_CTOR_"
 # Prefix for temporary match subject and pattern bindings. Bracketed source
 # locations keep them disjoint from user names. They never become hardware wires.
 MATCH_SUBJECT_PREFIX = "MATCH_SUBJECT_"
-
-# Safety limit shared by _elab_for and _elab_while: prevents a non-terminating
-# (or absurdly long) compile-time loop from hanging the compiler.
-_MAX_LOOP_UNROLL = 65536
 
 # Call-site aliases too generic to name a submodule instance with (see
 # _elab_submodule_instance) -- typically a factory's own pass-through
@@ -2073,24 +2068,18 @@ class ElaborationError(Exception):
 
 def _match_values(pattern, func_name, src_file):
     """Return the value expressions for a case, or an empty list for '_'."""
-    if (
-        isinstance(pattern, ast.MatchAs)
-        and pattern.pattern is None
-        and pattern.name is None
-    ):
-        return []
-    arms = pattern.patterns if isinstance(pattern, ast.MatchOr) else [pattern]
-    for arm in arms:
-        if not isinstance(arm, ast.MatchValue):
-            hint = ""
-            if isinstance(arm, ast.MatchAs) and arm.pattern is None and arm.name:
-                hint = f" A bare name captures the value; write the member dotted, 'case state_t.{arm.name}:'."
-            raise ElaborationError(
-                f"Unsupported match pattern {type(arm).__name__} in func "
-                f"'{func_name}' ({src_file}:{arm.lineno}). "
-                "Use a value, values joined by |, or _, optionally with a guard." + hint
-            )
-    return [arm.value for arm in arms]
+    try:
+        return match_value_nodes(pattern)
+    except ValueError as exc:
+        arm = exc.args[0]
+        hint = ""
+        if isinstance(arm, ast.MatchAs) and arm.pattern is None and arm.name:
+            hint = f" A bare name captures the value; write the member dotted, 'case state_t.{arm.name}:'."
+        raise ElaborationError(
+            f"Unsupported match pattern {type(arm).__name__} in func "
+            f"'{func_name}' ({src_file}:{arm.lineno}). "
+            "Use a value, values joined by |, or _, optionally with a guard." + hint
+        ) from None
 
 
 def _match_covers_enum(enum, cases):
@@ -2162,27 +2151,6 @@ def _method_result_struct(owner, method_name, visible_type, parser_state):
     return result_t
 
 
-def _const_target_names(target):
-    """Flat tuple of every leaf ast.Name id in a (possibly nested) constant
-    assignment target -- a bare Name, or a Tuple/List of the same. Used by
-    _elab_for (the loop target) and _elab_unpack_assign (an unpacking
-    assignment target) -- both bind their values via _bind_const_target,
-    never by building a hardware value for the tuple/list itself."""
-    if isinstance(target, ast.Name):
-        return (target.id,)
-    if isinstance(target, (ast.Tuple, ast.List)):
-        names = []
-        for elt in target.elts:
-            if isinstance(elt, ast.Starred):
-                raise NotImplementedError(
-                    f"starred assignment targets (a, *rest = ...) are not "
-                    f"supported: {ast.dump(target)}"
-                )
-            names.extend(_const_target_names(elt))
-        return tuple(names)
-    raise NotImplementedError(f"Unsupported assignment target: {ast.dump(target)}")
-
-
 class FuncElaborator:
     def __init__(
         self,
@@ -2252,6 +2220,11 @@ class FuncElaborator:
         # instances emitted inside unrolled loop iterations are uniquely named.
         # Nested loops accumulate: "FOR_i_0_FOR_j_2_" etc.
         self.loop_instance_prefix = ""
+        # For state_declaration_error: the source line that first binds each
+        # hardware name, and whether a runtime match is being elaborated (its
+        # last case can need no mux, so no clock enable shows it).
+        self._declaration_lines = {}
+        self._runtime_match = False
         # VHDL name-safety tracking (populated by _hw_name)
         self._vhdl_names_lower: dict = {}  # safe_name.lower() -> safe_name
         self._mangled_names: set = set()  # python names that have triggered a warning
@@ -2410,30 +2383,6 @@ class FuncElaborator:
         keys = self.parser_state.pypeline_module_wire_keys
         return keys.get((mod.__name__, attr_name))
 
-    def _names_bound_inside(self, node):
-        """Names BOUND by the expression itself: comprehension targets and lambda
-        args. `[i * 3 for i in range(4)]` binds its own `i`, so a hardware local
-        named `i` does not shadow it -- Python's own scoping rule, and the one
-        native sim follows when it runs the same expression."""
-        bound = set()
-        for sub in ast.walk(node):
-            if isinstance(sub, ast.comprehension):
-                bound |= {
-                    t.id for t in ast.walk(sub.target) if isinstance(t, ast.Name)
-                }
-            elif isinstance(sub, ast.Lambda):
-                a = sub.args
-                bound |= {
-                    arg.arg
-                    for arg in (
-                        list(getattr(a, "posonlyargs", []))
-                        + list(a.args)
-                        + list(a.kwonlyargs)
-                        + [x for x in (a.vararg, a.kwarg) if x is not None]
-                    )
-                }
-        return bound
-
     def _refs_hw_local(self, node):
         """True if the expression reads a name that is a declared hardware local.
 
@@ -2441,7 +2390,7 @@ class FuncElaborator:
         hardware local shadows them, exactly as in _elab_name's env-first lookup
         and in native sim (which just runs the body as Python).
         """
-        bound = self._names_bound_inside(node)
+        bound = names_bound_inside(node)
         return any(
             isinstance(sub, ast.Name)
             and isinstance(sub.ctx, ast.Load)
@@ -2633,7 +2582,7 @@ class FuncElaborator:
         that elaboration later folds away still counts. A wire reached through a
         module that only elaboration-time values pick (`for module in MODULES:
         module.port = x`, `MODULES[i].port` with a loop index, `m = MODULES[0]`)
-        is found by a second walk, _prescan_bound_statements, which binds those
+        is found by a second walk, build_time_statements, which binds those
         values in const_env as elaboration will.
 
         Runs before any real elaboration, so it must not call anything that
@@ -2781,142 +2730,28 @@ class FuncElaborator:
             and self._module_wire_key(node.value, node.attr) is None
             for node in ast.walk(self.func_def)
         ):
+
+            def const(node):
+                # A value elaboration would reject (a @sim_input call) is simply
+                # not constant here.
+                try:
+                    return self._try_eval_const(node)
+                except ElaborationError:
+                    return None
+
             saved = dict(self.const_env)
             try:
-                self._prescan_bound_statements(
-                    self.func_def.body, lambda nodes: scan(nodes, bound=True)
-                )
+                for node, _, _ in build_time_statements(
+                    self.func_def.body,
+                    self.const_env,
+                    const,
+                    lambda name: self._resolve_global_wire(name) is not None,
+                ):
+                    if not isinstance(node, ast.For):
+                        scan(ast.walk(node), bound=True)
             finally:
                 self.const_env = saved
         return written, read
-
-    def _prescan_bound_statements(self, stmts, scan):
-        """Walk stmts as elaboration will run them, for _prescan_written_globals:
-        bind in const_env what elaboration binds there (a loop's target once per
-        element, a name assigned an elaboration-time constant, augmented
-        assignments to one), follow only the branch a constant `if` takes, and
-        scan each simple statement with those bindings. A value elaboration
-        would reject (a @sim_input call) is simply not constant here."""
-
-        def const(node):
-            try:
-                return self._try_eval_const(node)
-            except ElaborationError:
-                return None
-
-        for stmt in stmts:
-            if isinstance(stmt, ast.For):
-                items = None
-                iter_val = const(stmt.iter)
-                if iter_val is not None and not isinstance(iter_val, (set, frozenset)):
-                    try:
-                        items = list(iter_val)
-                    except TypeError:
-                        items = None
-                if items is None or len(items) > _MAX_LOOP_UNROLL:
-                    self._prescan_bound_statements(stmt.body, scan)
-                    continue
-                for val in items:
-                    try:
-                        self._bind_const_target(stmt.target, val, stmt)
-                    except ElaborationError:
-                        break
-                    self._prescan_bound_statements(stmt.body, scan)
-            elif isinstance(stmt, ast.If):
-                scan(ast.walk(stmt.test))
-                test = const(stmt.test)
-                if test is None:
-                    self._prescan_bound_statements(stmt.body, scan)
-                    self._prescan_bound_statements(stmt.orelse, scan)
-                else:
-                    self._prescan_bound_statements(
-                        stmt.body if test else stmt.orelse, scan
-                    )
-            elif isinstance(stmt, ast.While):
-                # As _elab_while: unrolled while its condition is a constant
-                for _ in range(_MAX_LOOP_UNROLL):
-                    scan(ast.walk(stmt.test))
-                    test = const(stmt.test)
-                    if not test:
-                        if test is None:
-                            self._prescan_bound_statements(stmt.body, scan)
-                        break
-                    self._prescan_bound_statements(stmt.body, scan)
-            elif isinstance(stmt, ast.Match):
-                scan(ast.walk(stmt.subject))
-                for case in self._prescan_match_cases(stmt, const):
-                    if case.guard is not None:
-                        scan(ast.walk(case.guard))
-                    self._prescan_bound_statements(case.body, scan)
-            elif isinstance(stmt, (ast.With, ast.Try)):
-                for _field, value in ast.iter_fields(stmt):
-                    if isinstance(value, ast.AST):
-                        scan(ast.walk(value))
-                    elif isinstance(value, list):
-                        if all(isinstance(v, ast.stmt) for v in value):
-                            self._prescan_bound_statements(value, scan)
-                        else:
-                            for v in value:
-                                if isinstance(v, ast.ExceptHandler):
-                                    self._prescan_bound_statements(v.body, scan)
-                                elif isinstance(v, ast.AST):
-                                    scan(ast.walk(v))
-            else:
-                scan(ast.walk(stmt))
-                if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
-                    try:
-                        names = _const_target_names(stmt.targets[0])
-                    except NotImplementedError:  # a field, element or starred target
-                        names = ()
-                    # As _elab_assign: a name that is a wire is written, not bound
-                    val = (
-                        const(stmt.value)
-                        if names
-                        and all(self._resolve_global_wire(n) is None for n in names)
-                        else None
-                    )
-                    if val is not None:
-                        try:
-                            self._bind_const_target(stmt.targets[0], val, stmt)
-                        except ElaborationError:
-                            val = None
-                    if val is None:
-                        for name in names:
-                            self.const_env.pop(name, None)
-                elif (
-                    isinstance(stmt, ast.AugAssign)
-                    and isinstance(stmt.target, ast.Name)
-                    and stmt.target.id in self.const_env
-                ):
-                    rhs = const(stmt.value)
-                    op_fn = AUG_OP_MAP.get(type(stmt.op))
-                    if rhs is None or op_fn is None:
-                        self.const_env.pop(stmt.target.id)
-                    else:
-                        self.const_env[stmt.target.id] = op_fn(
-                            self.const_env[stmt.target.id], rhs
-                        )
-
-    def _prescan_match_cases(self, stmt, const):
-        """The cases of a match statement _elab_match can run, for
-        _prescan_bound_statements: with a constant subject, the first case whose
-        values and guard are constants that select it (none if no case does);
-        else, or when a value or guard isn't constant, every case."""
-        subject = const(stmt.subject)
-        if subject is None:
-            return stmt.cases
-        for case in stmt.cases:
-            try:
-                values = _match_values(case.pattern, self.func_name, self.src_file)
-            except ElaborationError:
-                return stmt.cases
-            consts = [const(v) for v in values]
-            guard = True if case.guard is None else const(case.guard)
-            if guard is None or any(v is None for v in consts):
-                return stmt.cases
-            if (not values or subject in consts) and guard:
-                return [case]
-        return []
 
     def elaborate(self):
         with _pypeline_mod.BIND_CONTEXT(**self.context_values):
@@ -3030,6 +2865,7 @@ class FuncElaborator:
                 )
             typ = self._port_ctype(arg.arg, arg.annotation, eval_ns)
             input_ports[arg.arg] = name
+            self._declaration_lines[name] = arg.lineno
             self.logic.inputs.append(name)
             _add_wire(self.logic, name, typ)
             self.logic.variable_names.add(name)
@@ -3564,6 +3400,7 @@ class FuncElaborator:
                             f"the branch that picks it, or pick the module with "
                             f"an elaboration-time condition."
                         )
+                    self._declaration_lines.setdefault(hw_name, target.lineno)
                     self.const_env[python_name] = (
                         const_val  # const_env uses Python names
                     )
@@ -3779,7 +3616,7 @@ class FuncElaborator:
         loc = _loc_str(self.src_file, stmt)
         const_val = None
         if all(isinstance(elt, (ast.Name, ast.Tuple, ast.List)) for elt in target.elts):
-            target_names = _const_target_names(target)
+            target_names = const_target_names(target)
             if all(
                 _sanitize_vhdl_name(n) not in self.env
                 and self._resolve_global_wire(n) is None
@@ -3841,6 +3678,28 @@ class FuncElaborator:
         # (a local variable's annotation isn't evaluated at all), so a same-named
         # hardware local cannot be what `Reg[T]`/`uint8_t[N]` refers to.
         ann_val = self._try_eval_const(stmt.annotation, allow_hw_shadow=True)
+        kind = None
+        if isinstance(ann_val, (_RegType, _FeedbackType)):
+            kind = "Reg" if isinstance(ann_val, _RegType) else "Feedback"
+        declared_kind = None
+        if var_name in self.logic.state_regs:
+            declared_kind = "Reg"
+        elif var_name in self.logic.feedback_vars:
+            declared_kind = "Feedback"
+        if kind or declared_kind:
+            at_run_time = len(self.logic.clock_enable_wires) > 1 or self._runtime_match
+            error = state_declaration_error(
+                self.func_def.name,
+                self.src_file,
+                stmt,
+                kind or declared_kind,
+                kind is not None and bool(self.loop_instance_prefix),
+                kind is not None and at_run_time,
+                self._declaration_lines.get(var_name),
+            )
+            if error:
+                raise error
+        self._declaration_lines.setdefault(var_name, stmt.lineno)
         if isinstance(ann_val, _RegType):
             owning_if_t = _interface_half_owner(ann_val.inner_ctype)
             if owning_if_t is not None:
@@ -4226,12 +4085,12 @@ class FuncElaborator:
         items = []
         for val in it:
             items.append(val)
-            if len(items) > _MAX_LOOP_UNROLL:
+            if len(items) > MAX_LOOP_UNROLL:
                 raise ElaborationError(
-                    f"for loop exceeded {_MAX_LOOP_UNROLL} unroll "
+                    f"for loop exceeded {MAX_LOOP_UNROLL} unroll "
                     f"iterations: {ast.dump(stmt.iter)}"
                 )
-        target_names = _const_target_names(stmt.target)
+        target_names = const_target_names(stmt.target)
         label = "_".join(_sanitize_vhdl_name(n) for n in target_names) or "v"
         if len(label) > 32:
             label = _sanitize_vhdl_name(target_names[0]) + "_etc"
@@ -4245,32 +4104,20 @@ class FuncElaborator:
         # leave loop var(s) at their last value (matches PipelineC behaviour)
 
     def _bind_const_target(self, target, value, node):
-        """Recursively destructure `value` onto a (possibly nested) Name/
-        Tuple/List assignment target, writing every leaf into const_env.
+        """Write every leaf of `target` into const_env (bind_const_target).
         Pure elaboration-time bookkeeping -- never builds a hardware value.
         Used by _elab_for (the loop target, every iteration) and
         _elab_unpack_assign (a fully compile-time-constant unpack RHS)."""
-        if isinstance(target, ast.Name):
-            self.const_env[target.id] = value
-            return
-        if isinstance(target, (ast.Tuple, ast.List)):
-            try:
-                items = list(value)
-            except TypeError:
-                raise ElaborationError(
-                    f"cannot unpack non-iterable {type(value).__name__} "
-                    f"value (at {_loc_str(self.src_file, node)})"
+        try:
+            bind_const_target(self.const_env, target, value)
+            for name in const_target_names(target):
+                self._declaration_lines.setdefault(
+                    _sanitize_vhdl_name(name), node.lineno
                 )
-            if len(items) != len(target.elts):
-                raise ElaborationError(
-                    f"cannot unpack {len(items)} value(s) into "
-                    f"{len(target.elts)} target(s) (at "
-                    f"{_loc_str(self.src_file, node)})"
-                )
-            for elt, item in zip(target.elts, items):
-                self._bind_const_target(elt, item, node)
-            return
-        raise NotImplementedError(f"Unsupported assignment target: {ast.dump(target)}")
+        except ValueError as exc:
+            raise ElaborationError(
+                f"{exc} (at {_loc_str(self.src_file, node)})"
+            ) from None
 
     def _elab_while(self, stmt):
         """while condition: body
@@ -4304,9 +4151,9 @@ class FuncElaborator:
                 )
             if not cond_val:
                 break
-            if iteration >= _MAX_LOOP_UNROLL:
+            if iteration >= MAX_LOOP_UNROLL:
                 raise ElaborationError(
-                    f"while loop exceeded {_MAX_LOOP_UNROLL} unroll iterations — "
+                    f"while loop exceeded {MAX_LOOP_UNROLL} unroll iterations — "
                     f"ensure the condition becomes False at elaboration time. "
                     f"Condition: {ast.dump(stmt.test)}"
                 )
@@ -4617,8 +4464,13 @@ class FuncElaborator:
             branches.append((case, alternatives))
 
         self.env.update(bindings)
-        for branch in _match_if_chain(subject, branches):
-            self._elab_stmt(branch)
+        saved_runtime_match = self._runtime_match
+        self._runtime_match |= const is None
+        try:
+            for branch in _match_if_chain(subject, branches):
+                self._elab_stmt(branch)
+        finally:
+            self._runtime_match = saved_runtime_match
         for key in bindings:
             del self.env[key]
         if const is not None:
@@ -7944,6 +7796,7 @@ class FuncElaborator:
 
     def _declare_var(self, var_name, typ, node):
         """First sight of a local variable: base wire driven by zeros, no alias."""
+        self._declaration_lines.setdefault(var_name, node.lineno)
         _add_wire(self.logic, var_name, typ)
         self.logic.variable_names.add(var_name)
         zeros_wire = LOGIC.BUILD_CONST_WIRE(

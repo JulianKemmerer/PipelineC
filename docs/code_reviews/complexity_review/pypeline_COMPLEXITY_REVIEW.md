@@ -47,7 +47,7 @@ The two native rewriters share
 with elaboration (working tree based on `5710bdd2`). Wire lowering runs first,
 before the typed pass knows the local declarations. The wire rewriter therefore
 evaluates local annotations itself, without the local constants that
-`_sim_annotation_locals` gives the typed pass, so `alias_t = ports_t` then
+`_sim_nested_declarations` gives the typed pass, so `alias_t = ports_t` then
 `o: alias_t` has a type in one pass and none in the other. Evaluating a
 *parameter's* annotation from the AST fails more often: a factory's function has no
 closure cell for a name that only its signature uses, so parameter types must come

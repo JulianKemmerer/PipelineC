@@ -81,6 +81,16 @@ the same forms and give the same errors.
   its signature uses, so the lookup fails there and works in every module-level test.
   A type a rewriter can't find is unknown, not wrong: a check that refuses it breaks
   designs that ran.
+- **A native rewriter runs at import,** and a hardware build imports the design too. So
+  it must not stop on what the hardware accepts, such as a name that the module defines
+  further down: raise from the function it returns, when that is called. Nor may it run the
+  design: following a testbench's `while True:`, or evaluating a call or an iterable in a
+  `@sim_output` body, hangs the import or takes an item from a scoreboard.
+- **Evaluate a build-time expression in one namespace,** `{**globals, **locals}`. With the
+  locals apart, a generator expression or a lambda in it doesn't see them, and since a
+  failed lookup means "not constant", the result is wrong with no error. The names it binds
+  itself are none of the function's (`names_bound_inside`), though from Python 3.12
+  `co_varnames` has a comprehension's.
 - **Know the ways in.** MAINs come from `@MAIN` on a def, factories, `Inst[f]` and global
   FIFOs (whose late MAINs and crossing functions are made after clock assignment). Bodies
   are elaborated by `PARSE_FILE`, as callees, and by `ELABORATE_LIVE_ROOTS` (native
@@ -105,12 +115,17 @@ the same forms and give the same errors.
     `uint8_t` or `char_t` array a string value too, then store an element.
   - *Spelling:* every one Python allows (a method called on the object or its class,
     keywords, defaults), a wrong count of arguments or targets, a misspelled name.
+  - *Build-time expression* (a type, a condition, a loop's items, a register's initial
+    value): a comprehension, a generator, a lambda and a ternary, each reading a local; a
+    constant that a runtime `if` sets first; a name in the branch that isn't taken.
   - *Position:* a ternary arm, `and`/`or` operand, runtime `if`, loop, register
     initializer, argument, return, value of a runtime-index write.
   - *Source:* used before its definition, imported, postponed annotations (`from
     __future__ import annotations`); a type written as a string must be an error.
   - *Hardware around it:* a plain function, a factory's, `Inst[f]`, a global FIFO,
-    `AUTO_PIPELINE`, `AUTO_FSM`, a `@pipeline_latency` caller, two clock domains.
+    `AUTO_PIPELINE`, `AUTO_FSM`, a `@pipeline_latency` caller, two clock domains. For
+    native code also a `@sim_input` or `@sim_output` body, which is any Python: `while
+    True:`, `break`, an early `return`, `try`.
 
 ## Reports, logs and tool parsers
 

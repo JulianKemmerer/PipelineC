@@ -97,7 +97,7 @@ example to place the entry.
 | [#202](#issue-202) | Both | Signed `%` gives the wrong sign when the divisor is negative | Yes, GHDL |
 | [#60](#issue-60) | Both | `a = b = x`: C crashes; Python drives only `a` | Yes |
 | [#122](#issue-122) | Both | Clock enables and FEEDBACK ready signals are pipelined like data | No |
-| [#146](#issue-146) | Both | C: a `static` declared inside an `if` never updates. Python: native simulation misses a declaration, or a local's type, inside a compile-time `if` or an unrolled loop | Yes, GHDL for C, native and GHDL for Python |
+| [#146](#issue-146) | C | A `static` declared inside an `if` never updates | Yes, GHDL |
 | [#192](#issue-192) | Both | A feedback variable with no default assignment becomes an undriven net | Yes, GHDL for Python |
 | [#410](#issue-410) | Both | A `sim_print` or `sim_assert` inside a called function is dropped from the VHDL when the call's result is unused, and printed once for two calls with the same inputs | Python yes, GHDL; C from the code |
 | [#370](#issue-370) | Python | Factory calls that differ only inside a numpy array of over 1000 elements elaborate as one function | Yes |
@@ -810,35 +810,8 @@ example to place the entry.
 
 **[a `static` declared inside an `if` never updates][i146]**
 
-- **Front ends:** C for the silent no-update. A Pypeline `Reg[T]` declaration inside a
-  runtime `if` fails with `No covering wire found for ('count',)`. With a true
-  elaboration-time condition, GHDL runs the register on `3556d10e`, but native
-  simulation raises `UnboundLocalError` on its first use. For example, move the
-  `reg_text` declaration into the `CASE == "element_store"` branch in the
-  [character-array fixture](../src/tests/pypeline_tests/inst/sim_print_char_array_test.py)
-  and run its `element_store` case. A `Feedback[T]` first read inside a
-  compile-time `if` after its declaration in that branch raises the same
-  exception, as when the example's `soc()` feeds a multi-cycle core's completed
-  event back to the exit mailbox. Run `run_all.py --category known_issues -t conditional_feedback_known_issue -j 1`
-  for that form. `_build_reg_sim_func` collects declarations from the
-  function's outer statement list. Declare the register or feedback there,
-  with the use still conditional.
-- **A register declared in a loop is to be an error,** in both engines. An unrolled loop
-  reaches the same declaration again, so it can only name one register. A design that needs
-  several uses an array, or a struct whose fields a factory adds or leaves out. Today
-  native simulation raises `UnboundLocalError`, and in GHDL each iteration starts again from
-  the stored value. A register declared twice with no loop builds too, and the two
-  simulators disagree on it.
-- **A local's type is missed the same way** when the type's name is bound inside a
-  compile-time `if` (`t = make_uint_t(W)`) or by an unrolled loop (`for t in TYPES:`). In
-  native simulation `word: t = x` then silently keeps the bits that `t` drops (a `uint4_t`
-  holds 30, where GHDL reads 14), and a struct or array `word: t` raises
-  `UnboundLocalError`. `_sim_annotation_locals` looks up such names only in the outer
-  statement list, and `_TypedAnnAssignRewriter.visit_AnnAssign` leaves the statement as it
-  is when the lookup fails. Bind the type's name in the outer statement list or at module
-  level. A loop whose types differ gives one local two types, which is
-  [#425](#issue-425). Run `run_all.py --category known_issues -k nested_declaration -j 2`
-  for these forms and the register's.
+- **Front ends:** C. A Pypeline `Reg` declared inside a runtime `if` is an error that says
+  where to declare it.
 - **What happens:** the design used to be rejected; now it builds, but the register never takes the updated value. In the generated VHDL the incremented value only feeds the output, and `REG_VAR_count` keeps the old one.
 - **Where to look:** `C_AST_STATIC_NON_CONST_DECL_TO_LOGIC` (`src/C_TO_LOGIC.py:3384`), reached from the static-declaration check in `C_AST_DECL_TO_LOGIC` (`:3583`).
 - **Reproduce:**

@@ -35,6 +35,7 @@ For the shared pypeline.py type system and `SimVal` foundations, see
   - [Named field writes in native simulation](#named-field-writes-in-native-simulation)
   - [`_sim_lens_set(obj, path, value)` — Immutable-Aware Deep Set](#_sim_lens_setobj-path-value--immutable-aware-deep-set)
 - [`_build_reg_sim_func` — AST Transformation at Decoration Time](#_build_reg_sim_func--ast-transformation-at-decoration-time)
+  - [Which declarations a function reaches](#which-declarations-a-function-reaches)
   - [Struct method calls](#struct-method-calls)
   - [Transformed Function Body Pattern](#transformed-function-body-pattern)
   - [Closure Variable Caveat](#closure-variable-caveat)
@@ -812,8 +813,9 @@ matching C's `T x[A][B]` and `PY_TO_LOGIC.py`'s elaboration-side `_array_first_d
 
 **What is NOT rewritten:**
 - `Wire[T]`, `Input[T]`, `Output[T]` descriptor annotations
-- The `Reg[T]`/`Feedback[T]` `AnnAssign` node itself, for either scalar or compound inner
-  types — `_build_reg_sim_func` handles the actual read/zero-init injection separately.
+- The `Reg[T]`/`Feedback[T]` `AnnAssign`, for either scalar or compound inner types: no
+  zero-init or cast takes its place. The rewriter collects it (`state_declarations`) and
+  leaves a `pass`, and `_build_reg_sim_func` injects the actual read/zero-init separately.
   A scalar inner type (e.g. `have: Reg[uint1_t]`) is exempt from Rule 4 (no nested `.field=`/
   `[i]=` chain to rewrite), but **is** tracked into `_declared_types` (Rule 2's dict) so a
   later bare `have = expr` reassignment in the same body is still auto-cast, exactly like a
@@ -1002,8 +1004,11 @@ function body and compiles it via `exec`. Returns `(transformed_fn_or_None, has_
 
 5. **Apply `_TypedAnnAssignRewriter`** — seeds typed parameters (Rule 6), then rewrites typed
    local, register and parameter writes, including augmented assignment (Rules 1–5 above).
-   It also runs when `SIM_RAW_INTS=True`, with `casts=False`: zero-inits and compound writes
-   (`+=` included) are still rewritten, without width casts.
+   Before it, [`_sim_nested_declarations`](#which-declarations-a-function-reaches) finds
+   the type of each declaration that the build reaches. The rewriter leaves the others as
+   they are, and collects the `Reg` and `Feedback` ones for step 7. It also runs when
+   `SIM_RAW_INTS=True`, with `casts=False`: zero-inits and compound writes (`+=` included)
+   are still rewritten, without width casts.
 
 6. **Apply `_SimLoopInstanceRewriter`** — wraps each source `for`/`while` iteration in an
    exception-safe `_sim_loop_enter`/`_sim_loop_exit` pair. The frame contains the source-loop
@@ -1014,26 +1019,9 @@ function body and compiles it via `exec`. Returns `(transformed_fn_or_None, has_
    Nested loop frames compose. The rewriter runs even for an otherwise stateless function so a
    stateful descendant reached through a pure helper gets the correct path.
 
-7. **Detect `Reg[T]`/`Feedback[T]`** — walks the (now rewritten) body in source order,
-   evaluating each `AnnAssign` annotation node against `_eval_ns` = `fn.__globals__` +
-   closure variables (the only way to detect `_RegType`/`_FeedbackType` without running the
-   hardware elaborator, since Python never stores local annotations in `fn.__annotations__`).
-   For `Reg[T]` nodes with an init expression, evaluates the init to get the
-   `__reg_init_<name>__` default.
-
-   `_eval_ns` alone can't resolve annotations that reference a **local** assigned earlier in
-   the same body — e.g. `MC = MULTI_CYCLE[32]` then `data0: Reg[my_struct_t, MC.start]`: `MC`
-   is a per-call local, not a module global or closure variable, so a bare `eval(..., _eval_ns)`
-   raises `NameError` and the register would be silently skipped (`has_state` would come back
-   `False`, leaving the same `UnboundLocalError` Rule 3 above fixes for bare
-   locals — but for the register itself). `_sim_annotation_locals` identifies the assignments
-   needed by local annotations and initializers and evaluates them in source order.
-   Step 5's `_TypedAnnAssignRewriter` and this step use the same snapshot of locals at
-   each annotation. This lets the cast on a later write use the register's actual width.
-   An assignment that needs a hardware wire usually cannot run as plain Python and is
-   skipped, like the elaborator's `const_env` / `_try_eval_const` in `PY_TO_LOGIC.py`.
-   A missing context instead defers rewriting as described under
-   [Context-dependent simulation bodies](#context-dependent-simulation-bodies).
+7. **Build the `Reg[T]`/`Feedback[T]` state** from the declarations collected in step 5.
+   For `Reg[T]` nodes with an init expression, evaluates the init, with the build-time locals
+   known at the declaration, to get the `__reg_init_<name>__` default.
 
 8. **If no Reg/Feedback/wires found and no method, typed or loop rewriter changes:** return
    `(None, False)`,
@@ -1045,6 +1033,50 @@ function body and compiles it via `exec`. Returns `(transformed_fn_or_None, has_
    (which must also expose `_make_sim_zero`/`_sim_lens_set` and the typed lens helpers alongside `_sim_cast` and the
    register/wire helpers for Rule 3/4's generated calls to resolve), and return
    `(sim_body_fn, has_state)`.
+
+### Which declarations a function reaches
+
+Python never stores local annotations in `fn.__annotations__`, so the only way to find a
+register or a local's type without running the hardware elaborator is to evaluate each
+`AnnAssign` annotation, against `_eval_ns` = `fn.__globals__` + closure variables. That
+isn't enough for:
+
+- a type that a **local** names: `MC = MULTI_CYCLE[32]` then
+  `data0: Reg[my_struct_t, MC.start]`, or `for t in TYPES:` then `word: t = x`. Missing the
+  local would skip the register silently, and leave its reads an `UnboundLocalError`;
+- a declaration that the build doesn't reach. In a compile-time `if`, each branch can declare
+  the same name with another type, and only one of them holds.
+
+`_sim_nested_declarations` therefore follows `build_time_statements`, the walk that
+elaboration's [pre-scan](PY_TO_LOGIC_DESIGN.md#pre-scan-_prescan_written_globals) also uses, through the declarations and only
+those other statements that can change a branch, a type or a register's initial value.
+A function whose ordinary locals name fixed types has nothing to follow. It returns each
+declaration's type, or None for one that isn't reached.
+
+- **What counts as constant:** an expression that reads a parameter, a declared local or a
+  wire doesn't, like in the elaborator's `_try_eval_const`. A name that a comprehension or a
+  lambda in the expression binds is its own (`names_bound_inside`). From Python 3.12 such a
+  name can be in the function's `co_varnames`.
+- **A constant that a runtime branch assigned** decides no later test, since native
+  simulation follows the condition: both branches of `if mode == 0:` count as reached. The
+  elaborator takes the last constant ([#411](issues_inventory.md#issue-411)).
+- **`@sim_input`/`@sim_output` bodies** run as Python, with `break`, `return` and `try`. A
+  test of any of their locals is a runtime one, and a `while` body is followed once. So is
+  the body of a `for` whose loop variable no declaration needs, without evaluating the
+  iterable: the scan runs at import, where a testbench's loop may not end and a call may
+  read a file or take an item from a scoreboard.
+- **A register or feedback in a loop, in a runtime branch or declared again** is a
+  `StateDeclarationError`, with the message that elaboration gives. The function that
+  `_build_reg_sim_func` returns raises it when it is called, not at import. It counts as
+  having state, so constant folding never runs the original function instead.
+- **Nothing new fails at import,** since a hardware build imports the module too, and
+  hardware can read a name that the module defines further down
+  ([#477](issues_inventory.md#issue-477)). If a test reads such a name, both branches are
+  followed, no declaration is reported, and the body's own `NameError` appears when it runs.
+- A local that gets another type in each iteration ([#425](issues_inventory.md#issue-425))
+  keeps its values uncast.
+- A missing context defers the whole rewrite
+  ([Context-dependent simulation bodies](#context-dependent-simulation-bodies)).
 
 ### Struct method calls
 
@@ -3141,7 +3173,7 @@ One trap when writing a design that will be diffed against real VHDL:
 
 - **Registers (`Reg[T]`)** — supported; functions must carry `@hw_func` (or `@MAIN`).
   `Reg[T, MULTI_CYCLE[...].start/.end]` tags are resolved even when the `MULTI_CYCLE[...]`
-  call is assigned to a local (`MC = MULTI_CYCLE[32]`) earlier in the same body (`_sim_annotation_locals`).
+  call is assigned to a local (`MC = MULTI_CYCLE[32]`) earlier in the same body (`_sim_nested_declarations`).
 - **Multi-cycle paths (`MULTI_CYCLE[...]` / `AUTO_MULTI_CYCLE(...)`)** — never modeled as settling
   time: the launch->capture logic is ready the same cycle, so only handshake timing is
   simulated. An `AUTO_MULTI_CYCLE`'s `.latency` resolves at construction (cache, else `latency=`,

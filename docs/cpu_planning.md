@@ -94,7 +94,6 @@ The user runs the hardware checks, on two boards as they are wired for StreamSoC
 | [#379](issues_inventory.md#issue-379) | After a build, native simulation runs a `@pipeline_latency` function unpipelined, when a `@MAIN` of an imported module reaches it | Matters only if the SoC's `soc()` reaches one. `make_stream_ram` is not one |
 | [#122](issues_inventory.md#issue-122) | A `ready` or clock enable into an `AUTO_PIPELINE`d function is delayed with the data, so it can't stall a result already in the pipeline | `make_pipelined_unit` holds one request and buffers a result not taken |
 | [#192](issues_inventory.md#issue-192) | A `Feedback` assigned on one arm of a runtime `if` is undriven on the other in VHDL only | Give it its idle value before the `if`s |
-| [#146](issues_inventory.md#issue-146) | Native simulation misses a `Feedback` declared inside a compile-time `if` | Declare it before the `if` |
 | [#411](issues_inventory.md#issue-411) | A local first assigned inside a runtime `if` or ternary is unknown after it | Declare it before the `if` |
 | [#454](issues_inventory.md#issue-454) | An interface function doesn't feed back a plain value used before the call that produces it | Make it an interface port, or keep it in a stage's register |
 | [#441](issues_inventory.md#issue-441) | A top-level `CORE` binding shadows a generated stream RAM callable | Bind `CORE_STYLE = param("CORE", ...)` |

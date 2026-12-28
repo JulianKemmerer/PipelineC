@@ -861,6 +861,9 @@ hardware signals. The loop body can contain hardware expressions, but the loop c
 ([#344](https://github.com/JulianKemmerer/PipelineC/discussions/344) discusses loops over
 several clock cycles).
 
+- Declare [registers](#declaration) and [feedback wires](#feedback-wires-feedbackt) before the loop:
+  in its body they are an error. An ordinary local can be declared in the body, with the
+  same type in every iteration.
 - Don't iterate a `set` or `frozenset`: its order can change between runs. Iterate
   `sorted(...)` of it instead.
 - A `while` loop unrolls at most 65,536 iterations; past that it counts as a loop that
@@ -1134,6 +1137,34 @@ def counter(increment: uint1_t) -> uint32_t:
     return count
 ```
 
+A register that only one option of a factory needs can be declared inside the compile-time
+`if` that uses it. The hardware for the other option doesn't have it:
+
+```python
+def make_tagger(count_words):
+    @hw_func
+    def tagger(data: uint32_t) -> uint32_t:
+        result: uint32_t = data
+        if count_words:
+            words: Reg[uint8_t]
+            words += 1
+            result = data + words
+        return result
+
+    return tagger
+```
+
+Declare each register once. These are errors, in native simulation and in the build:
+
+- a declaration in the body of a loop: declare an array of registers, or one register of a
+  struct, before the loop;
+- a declaration inside an `if` or `match` on a hardware value: declare the register before
+  it, and use it inside;
+- a second declaration of the same name, except in another branch of a compile-time `if`.
+
+In a `@sim_input` or `@sim_output` function, which only native simulation runs, a register
+can be declared in any `if`.
+
 ### Read / write semantics
 
 Registers use **blocking assignment** semantics, just like ordinary software variables.
@@ -1237,6 +1268,9 @@ In the generated hardware all signals are concurrent, so source order doesn't ma
 | Storage | flip-flop (persists across cycles) | none (combinational only) |
 | Initial value | zero, or its initializer | none |
 | Clock edge | yes | no |
+
+Where a `Feedback[T]` can be declared is the same as for a [register](#declaration): once,
+and not in a loop or a runtime `if`.
 
 Do not initialise a `Feedback[T]` wire at its declaration:
 
@@ -6272,7 +6306,6 @@ a feature discussion, or a reproducer.
 | Language | **A plain integer shifted left by a variable amount (`5 << n`)** | Wrong in native simulation | A literal or constant has the [smallest type that holds it](#integer-types), and a left shift keeps that width, so in hardware `5 << n` keeps 3 bits and `1 << n` keeps one. Native simulation keeps them all. Give the integer the type of the result, and the amount exactly the bits that a shift of that type takes: `uint16_t(5) << uint4_t(n)` | [#480](issues_inventory.md#issue-480), [#443](issues_inventory.md#issue-443) |
 | Language | **Other `match` patterns** | Build error | Native simulation executes Python patterns. Hardware accepts value patterns, `\|` alternatives, `_` and guards (see [Control flow](#match--ifelif-chain)). | — |
 | Language | **A local first assigned inside a runtime `if` or `match`** | Build error, or wrong hardware for constants | A name assigned in the arms of either statement, or introduced by an unannotated ternary, is unknown after it (`Unknown name`), even when every arm assigns it. When the arms assign constants, it silently holds the last arm's constant. A local bound to a plain constant before the statement (`k = 0`) silently holds a constant whatever the arms assign. Native simulation follows the condition. Declare the local with its type before the statement (`k: uint8_t = 0`) (see [Control flow](#if--else--hardware-mux)) | [#411](https://github.com/JulianKemmerer/PipelineC/issues/411) |
-| Language | **A `Reg`, a `Feedback` or a local's type name declared inside a compile-time `if` or an unrolled loop** | Wrong in native simulation | A register or feedback stops with `UnboundLocalError`. With `t = make_uint_t(W)` inside the `if`, or `for t in TYPES:`, a local `x: t = value` isn't truncated. The hardware is right. Declare registers and feedbacks, and bind type names, at the top of the function; their uses can stay inside | [#146](https://github.com/JulianKemmerer/PipelineC/issues/146) |
 | Language | **Casting to an `@enum` or an array type** | Not supported | Scalar int/uint and `char_t` casting, and compound (struct/`@interface`-half) casting via `@cast`/`register_cast`, are supported (see [Casting](#casting)). An array destination is rejected with a clear error. Any `state_t(...)` call inside a hardware function currently crashes with an internal `TypeError`; use the members (`state_t.RUN`) directly | [#362](https://github.com/JulianKemmerer/PipelineC/issues/362) |
 | Language | **Assigning or returning an array of a different length, or a plain integer, to an array or struct** | Invalid VHDL | A `uint2_t[4]` value assigned to a `uint2_t[16]` local, or returned from a function declared `-> uint2_t[16]`, is accepted. Native simulation passes the 4-element value through, and GHDL rejects the generated VHDL. Keep array lengths equal. A plain integer written to an array or struct (`x = 0`, `s.pair = 0`, `return 0`) is accepted too: the build stops while writing VHDL (`Cant support this assignment in vhdl?`), and native simulation raises a `TypeError` or `AttributeError`. For a zero, read a local declared without a value, which starts at zero | [#359](https://github.com/JulianKemmerer/PipelineC/issues/359) |
 | Language | **Arrays of `@enum` (`some_enum_t[N]`)** | Not supported | The subscript is `IntEnum` member lookup and raises `KeyError`. Wrap the enum in a `@struct` and make an array of that | [#362](https://github.com/JulianKemmerer/PipelineC/issues/362) |

@@ -74,22 +74,6 @@ def get_tests() -> list:
             expect_fail=True,
             requires=["ghdl"],
         ),
-        # Issue #146's Pypeline Feedback form: native sim misses a declaration
-        # inside a compile-time if and raises UnboundLocalError on the read.
-        Test(
-            "conditional_feedback_known_issue",
-            "known_issues",
-            [
-                PYPELINEC,
-                INST_DIR / "conditional_feedback_design.py",
-                "--sim",
-                "--comb",
-                "--run",
-                "all",
-            ],
-            needs_out_dir=True,
-            expect_fail=True,
-        ),
         # Issue #441. A design global overrides a generated module's identically
         # named callee.
         Test(
@@ -884,28 +868,6 @@ def get_tests() -> list:
                 needs_out_dir=True,
                 expect_fail=True,
                 requires=["ghdl"] if sim_args else [],
-            )
-        )
-    # Issue #146's other Pypeline forms: native sim misses a register declared
-    # inside a compile-time `if`, and the type of a local whose type name is
-    # bound there or by an unrolled loop. The hardware is right.
-    for form in ("reg", "if_type", "loop_type", "loop_struct"):
-        tests.append(
-            Test(
-                name=f"nested_declaration_{form}_known_issue",
-                category="known_issues",
-                cmd=[
-                    PYPELINEC,
-                    INST_DIR / "nested_declaration_design.py",
-                    "--sim",
-                    "--comb",
-                    "--run",
-                    "all",
-                    "-D",
-                    f"FORM={form}",
-                ],
-                needs_out_dir=True,
-                expect_fail=True,
             )
         )
     # A plain Python helper's call inside an expression, or as an annotated

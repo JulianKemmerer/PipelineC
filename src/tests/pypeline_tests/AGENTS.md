@@ -51,6 +51,8 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
 - **Run new or changed tests through the runner:** a direct run skips the category
   checks (such as the synthesis log naming the expected tool). Run directly only to
   diagnose (passing `--out_dir` outside the repo).
+- **Report the runner's last line,** `N/M tests passed`, and check M against `--list`:
+  its log names each test more than once, so counting lines gives a wrong total.
 - **Read the logs of failures:** the runner makes a fresh output root and prints each
   test's log path. Keep timeouts on unless the workload calls for an override.
 - **Fit `-j` to the machine's memory:** it doesn't limit the tool jobs one test starts,
@@ -82,7 +84,9 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   that mode, on unmodified master and with the change, since the suite runs nearly all of
   them in `strict`: `python3 src/pypeline_sim.py DESIGN.py --run all --mode raw`, or for a
   test that calls `sim_call` itself, `pypeline.SIM_RAW_INTS = True` before the design is
-  imported. Many fail in `raw` either way; one that passes only on master is a regression.
+  imported. Many fail in `raw` either way (a plain int has no bit select); one that passes
+  only on master is a regression. Compare the error that each failing design ends with too:
+  the same count of failures on both sides says nothing about those designs.
 - **Watch the category long poles:** `native_sim` includes `pdw_tb`
   (`timeout=NO_TIMEOUT_S`, ~9,000 s under load, which you may stop once the rest of the
   category passed), `unit` includes `auto_fsm_unit_test` (~360–500 s), and

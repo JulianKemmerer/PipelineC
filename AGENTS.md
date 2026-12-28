@@ -179,7 +179,8 @@ before you code it.
 - **Keep diffs small:** other work edits the same files. Format only the lines you
   change with Ruff ([ruff.toml](ruff.toml)) — pass `--config ruff.toml` without
   `--select`, which would override the config's ignores for bare Pypeline type
-  annotations (`x: uint8_t`); format a hunk of lines S to E with `--range=S-E:999` (an
+  annotations (`x: uint8_t`), and `ruff check` alone says nothing about layout;
+  format a hunk of lines S to E with `--range=S-E:999` (an
   end without a column stops before line E, and `E+1` also formats the statement starting
   there). Don't rewrap or reorder text you don't otherwise change,
   put a new list or table entry where the list's order puts it (name order, or the
@@ -190,6 +191,10 @@ before you code it.
 - **A leading underscore means private to its module:** a helper that another module, a
   library or a test imports gets a public name; rename a private one when it gains such
   a user.
+- **Know what you replace:** before you rewrite a function, list what the old one took
+  without complaint: the names it could see, the exceptions it swallowed, the statements
+  it never looked at. Run each on the old and the new code. Its tests won't show these:
+  nobody wrote one for what always worked.
 - **Retire what you replace:** delete code that can no longer run. Grep `src/`,
   `include/`, `examples/` and `docs/` for each name you retire, each function whose
   behavior you change and each issue you fix (`#N`, `issue-N`: its workaround comments

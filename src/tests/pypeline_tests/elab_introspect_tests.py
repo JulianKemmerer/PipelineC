@@ -38,6 +38,14 @@ def get_tests() -> list:
             cmd=[INST_DIR / "timing_feedback_test.py"],
         )
     )
+    # Compare state declaration diagnostics with native simulation in process.
+    tests.append(
+        Test(
+            name="state_declaration_error_test",
+            category="elab_introspect",
+            cmd=[INST_DIR / "state_declaration_error_test.py"],
+        )
+    )
     # Match and if twins have the same instances; invalid patterns identify the case.
     tests.append(
         Test(

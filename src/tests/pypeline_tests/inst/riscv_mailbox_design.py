@@ -33,7 +33,6 @@ def make_fixture_mailbox(layout, core_style):
 def make_mailbox_core(core, mem_map):
     @hw_func
     def mailbox_core(mem_map_inputs: mem_map.inputs_t) -> core.return_t:
-        # Declare feedback at function scope (#146); its assignment is unconditional.
         completed: Feedback[uint1_t]
         mem_map_inputs.tohost.completed = completed
         cpu = core(mem_map_inputs)

@@ -894,13 +894,12 @@ def make_mem_map_stream(mem_map, register_request=False, custom_input_modes=None
     ) -> mem_map_stream_out_t:
         resp: Reg[mem_map_stream_resp_t]
         resp_valid: Reg[uint1_t]
-        # Native simulation requires register declarations at function scope (#146).
-        pending: Reg[uint1_t]
-        saved_request: Reg[mem_map_req_t]
-        sampled_inputs: Reg[inputs_t]
         rv: mem_map_stream_out_t
         rv.req_if.ready = ~resp_valid
         if register_request:
+            pending: Reg[uint1_t]
+            saved_request: Reg[mem_map_req_t]
+            sampled_inputs: Reg[inputs_t]
             rv.req_if.ready = ~(resp_valid | pending)
         rv.resp_if.stream.data = resp
         rv.resp_if.stream.valid = resp_valid

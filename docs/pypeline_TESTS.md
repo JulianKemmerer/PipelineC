@@ -691,11 +691,13 @@ the same module, `Inst[make_add(3)]` or a `Wire` of a struct with a method. From
 3.14 it stops with a `RecursionError`: decorating what the factory defines evaluates the
 module's annotations again ([#469](issues_inventory.md#issue-469)).
 
-`nested_declaration_<form>_known_issue` (`known_issues`) simulates declarations nested in a
-compile-time `if` or an unrolled loop, which native simulation misses
-([#146](issues_inventory.md#issue-146)): a register (`reg`) and a struct whose type the loop
-binds (`loop_struct`) stop with an `UnboundLocalError`, and a scalar whose type name is bound
-in the `if` or by the loop (`if_type`, `loop_type`) isn't truncated. The hardware is right.
+`nested_declaration_test.py` (`native_vs_vhdl_sim`) compares native simulation and
+GHDL for declarations in compile-time branches and unrolled loops, and for types that a
+branch, a loop, a comprehension or a lambda gives. `state_declaration_error_test.py`
+(`elab_introspect`) checks that a register or feedback in a loop, in a runtime branch or
+declared twice gives the same error in both engines. It also checks what must not stop an
+import: a declaration that isn't reached, a name that the module defines further down
+(which must still elaborate), and a testbench loop, whose calls the import must not run.
 
 `live_root_default_ops_test.py` (`native_sim`) runs plain `sim_call` on ROM callers
 that contain an integer compare. It runs as a plain Python process, because

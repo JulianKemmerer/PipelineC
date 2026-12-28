@@ -43,15 +43,18 @@ wire root while `_parse_ref_toks` resolves the string into a field token. The
 native rewriters share the path-step parser and the leaf type resolver.
 
 A wire reached through a module held in a value adds a second copy of the
-elaborator's `const_env` rules (working tree based on `c71657eb`): to find
-`for m in MODULES: m.port = x` before elaborating, `_prescan_bound_statements`
+elaborator's `const_env` rules (working tree based on `057a48e7`): to find
+`for m in MODULES: m.port = x` before elaborating, `build_time_statements`
 binds loop targets, constant assignments and augmented assignments, and follows
 constant `if`, `while` and `match`, as `_elab_for`, `_elab_assign`,
 `_elab_aug_assign`, `_elab_if`, `_elab_while` and `_elab_match` do. A new way to
 bind a constant must be added to both; a miss is the error above, not a lost
-write. Native simulation reads the same forms a third way: `_ModuleWireRefs`
-decides from the AST alone which locals may hold modules, over-approximating
-where elaboration evaluates. Collecting written wires during elaboration and
+write. Native simulation finds a function's declarations with the same walk, but
+evaluates differently (`_sim_nested_declarations`): it knows a hardware local from its
+declaration, not from `env`, and doesn't trust a constant that a runtime branch
+assigned, which elaboration does (#411). It reads the module wire forms a third way:
+`_ModuleWireRefs` decides from the AST alone which locals may hold modules,
+over-approximating where elaboration evaluates. Collecting written wires during elaboration and
 declaring them afterwards would remove the copy, but the hoisted declaration
 exists so that a branch can merge a wire it writes (suggestion, not tried).
 

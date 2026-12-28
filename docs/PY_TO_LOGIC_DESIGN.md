@@ -482,7 +482,7 @@ The failure modes it prevents are worth knowing, because only the first one is l
 
 Two exemptions, both of which mirror what Python itself does with the expression:
 
-- **Names bound inside the expression** — `_names_bound_inside` collects comprehension
+- **Names bound inside the expression** — `names_bound_inside` collects comprehension
   targets and lambda args, so `[i * 3 for i in range(4)]` still folds when a hardware local
   `i` exists. That `i` is the comprehension's own.
 - **`allow_hw_shadow=True`** — passed by `_elab_ann_assign` for `stmt.annotation`. Python
@@ -1277,7 +1277,7 @@ rejects them with an `ElaborationError` naming the fix (`sorted(...)` the set fi
 A loop over `point_t._fields` binds each field name in `const_env`.
 
 The target may be a bare `Name` or a nested `Tuple`/`List` (module-level
-`_const_target_names` walks the target tree; `FuncElaborator._bind_const_target` does the
+`const_target_names` walks the target tree; `FuncElaborator._bind_const_target` does the
 per-iteration binding) — a starred target (`a, *rest = ...`) is not supported
 (`NotImplementedError`, naming the target).
 
@@ -2384,6 +2384,16 @@ Elaboration treats the annotation specially:
 `Reg` is re-exported from `pypeline` as `_RegType`; `Reg[T]` uses `__class_getitem__` to
 produce a typed register descriptor that `_elab_ann_assign` recognises.
 
+A register is declared once: in the outer body or in a branch that a compile-time `if` or
+`match` takes. For each declaration it reaches, `_elab_ann_assign` asks
+`state_declaration_error` (`pypeline.py`), which native simulation calls too, so that both
+raise the same `StateDeclarationError`. It passes whether the declaration is in an unrolled
+loop (`loop_instance_prefix`), even one that runs once, or in a runtime branch
+(`clock_enable_wires`, or `_runtime_match`, since a match's last case can need no mux), and
+the line that first bound the name (`_declaration_lines`: a parameter, a local, a constant
+or a loop variable). A declaration that a constant test skips is never reached, so each
+branch of a compile-time `if` can declare the same name.
+
 ### Register Init Values
 
 Four forms are supported for the optional initializer:
@@ -2775,14 +2785,16 @@ resolve a wire whose module only such a value picks: `for module in MODULES:
 module.port = x`, `MODULES[i].port` with `i` a loop index, `m = MODULES[0]` then
 `m.port`. When the body holds such an access (an `Attribute` naming a module wire
 whose holder the walk didn't resolve and isn't a plain global),
-`_prescan_bound_statements` scans the body again as elaboration will run it: it binds
+`build_time_statements` scans the body again as elaboration will run it: it binds
 in `const_env` what elaboration binds there (a `for` target per element of a constant
 iterable, a name assigned a constant, an augmented assignment to one), follows only the
-branch a constant `if` takes, unrolls a `while` while its condition is constant, and
-runs the cases `_prescan_match_cases` picks. A runtime `if`, a non-constant iterable
-or a `with` body is walked once. The bindings are undone before the pre-scan returns.
-The second walk repeats elaboration's `const_env` rules, so a new way for elaboration
-to bind a constant must be mirrored there.
+branch a constant `if` takes, or the arm of an assigned ternary, unrolls a `while` while its
+condition is constant, and follows the `match` cases that can run. A runtime `if`, a
+non-constant iterable or a `with` body is walked once. The bindings are undone before the
+pre-scan returns. Native simulation finds a function's declarations with the same walk
+([Which declarations a function reaches](pypeline_sim_DESIGN.md#which-declarations-a-function-reaches)). It repeats
+elaboration's `const_env` rules, so a new way for elaboration to bind a constant must be
+mirrored there.
 
 Every write site calls `_check_prescanned_write(name, target)`. A write to a wire the
 pre-scan did not find would be declared in the middle of the body, where a branch can't
@@ -6854,7 +6866,7 @@ is also bound into `const_env` (via `_bind_const_target`) under its raw Python n
 iteration, so elaboration-time `eval()` still resolves it correctly.
 
 `while` loop prefixes use only an integer iteration counter (`WHILE_<n>_`) and are always
-VHDL-safe — the same ordinal idea `_elab_for` now shares via `_MAX_LOOP_UNROLL`, the single
+VHDL-safe — the same ordinal idea `_elab_for` now shares via `MAX_LOOP_UNROLL`, the single
 constant both loop kinds check their unroll count against.
 
 Nested loops prefix left-to-right with the outermost loop first:

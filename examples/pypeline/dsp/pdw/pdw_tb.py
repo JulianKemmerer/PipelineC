@@ -1071,14 +1071,14 @@ TOTAL_CYCLES = PRE_ROLL + TOTAL_SAMPLES
 #
 # Populated by the @initial hook in section 7, not here at import time.
 # Reason: `_build_reg_sim_func`'s decoration-time introspection
-# (`_sim_annotation_locals`, see docs/pypeline_sim_DESIGN.md) speculatively
+# (`_sim_nested_declarations`, see docs/pypeline_sim_DESIGN.md) speculatively
 # `eval()`s a bare `x = f(...)` assignment found in a later @sim_output
-# function's body when a typed declaration after it reads `x`, to resolve
-# local-variable references in Reg[T]/Feedback[T] annotations and typed
-# locals. `check_packet()`'s `result = _pkt_sb.check(got_pkt)`
+# function's body when the type of a declaration after it, or a register's
+# initial value, reads `x`. It used to do so for any typed declaration that
+# reads `x`. `check_packet()`'s `result = _pkt_sb.check(got_pkt)`
 # is a fully-resolvable plain Python expression (both `_pkt_sb` and
 # `got_pkt` are ordinary already-evaluable objects, no wire dependency) --
-# so if the scoreboard were already populated at decoration time, that
+# so if the scoreboard were already populated at decoration time, such a
 # speculative eval would silently execute the real check() call as a side
 # effect, consuming one real expected entry before the simulation ever runs
 # (this is exactly what happened during development: the very first packet
