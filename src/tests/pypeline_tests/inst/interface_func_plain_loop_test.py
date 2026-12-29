@@ -163,6 +163,45 @@ def hw_func_sum(in_if: chan_if_t) -> chan_if_t:
 hw_func_sum_hw = make_hw_func_from_interface_func(hw_func_sum)
 
 
+@struct
+class delayed_t(NamedTuple):
+    last: byte_stream_t  # a plain stream: the previous cycle's input
+    count: uint8_t  # a plain scalar: the data of that stream
+
+
+# A plain `@hw_func` without `@interface` ports that returns a `@struct`.
+@hw_func
+def reg_delay_s(x: byte_stream_t) -> delayed_t:
+    prev: Reg[byte_stream_t]
+    rv: delayed_t
+    rv.last = prev
+    rv.count = prev.data
+    prev = x
+    return rv
+
+
+# A stream field of the returned `@struct` is read before the call.
+def struct_sum(in_if: chan_if_t) -> chan_if_t:
+    x = delayed.last
+    total = adder_s(in_if, x)
+    delayed = reg_delay_s(total.sum_out)
+    return total.out_if
+
+
+struct_sum_hw = make_hw_func_from_interface_func(struct_sum)
+
+
+# A scalar (not a stream) field of the returned `@struct` is read before the call.
+def scalar_sum(in_if: chan_if_t) -> chan_if_t:
+    n: uint8_t = delayed.count
+    total = adder_s(in_if, byte_stream_t(n, 1))
+    delayed = reg_delay_s(total.sum_out)
+    return total.out_if
+
+
+scalar_sum_hw = make_hw_func_from_interface_func(scalar_sum)
+
+
 # A typed plain local assigned after its use.
 def local_sum(in_if: chan_if_t) -> chan_if_t:
     total = adder(in_if, prev)
@@ -214,6 +253,14 @@ def main():
         chan_if_t.fwd_t(byte_stream_t(count, 1)), chan_if_t.fb_t(ready=1)
     )
     hw_out = hw_out_r.out_port_if.stream
+    struct_out_r = struct_sum_hw(
+        chan_if_t.fwd_t(byte_stream_t(count, 1)), chan_if_t.fb_t(ready=1)
+    )
+    struct_out = struct_out_r.out_port_if.stream
+    scalar_out_r = scalar_sum_hw(
+        chan_if_t.fwd_t(byte_stream_t(count, 1)), chan_if_t.fb_t(ready=1)
+    )
+    scalar_out = scalar_out_r.out_port_if.stream
     local_out_r = local_sum_hw(
         chan_if_t.fwd_t(byte_stream_t(count, 1)), chan_if_t.fb_t(ready=1)
     )
@@ -225,7 +272,7 @@ def main():
     sim_print(
         f"count={count} out={out.data} own={own_out.data} stmt={stmt_out.data} "
         f"expr={expr_out.data} hw={hw_out.data} local={local_out.data} "
-        f"fwd={fwd_out.data}",
+        f"fwd={fwd_out.data} struct={struct_out.data} scalar={scalar_out.data}",
         debug=True,
     )
     # out = count + the previous out.
@@ -235,6 +282,8 @@ def main():
     sim_assert(expr_out.data == out.data, f"wrong expr sum at count {count}")
     sim_assert(hw_out.data == out.data, f"wrong hw_func sum at count {count}")
     sim_assert(local_out.data == out.data, f"wrong local sum at count {count}")
+    sim_assert(struct_out.data == out.data, f"wrong struct field sum at count {count}")
+    sim_assert(scalar_out.data == out.data, f"wrong scalar field sum at count {count}")
     # b = a + the previous a + the previous b.
     sim_assert(
         fwd_out.data == own_out.data + prev_own + prev_fwd,
