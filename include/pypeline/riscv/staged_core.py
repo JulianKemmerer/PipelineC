@@ -38,8 +38,8 @@ from riscv.multi_cycle import (
     make_mapped_core,
     reg_read_req_t,
     reg_read_resp_t,
-    reg_write_if_t,
     reg_write_req_t,
+    reg_write_stream_t,
 )
 from riscv.rv32i import decode, decoded_t, imm_gen, next_pc_mux, reg_write_t, result_mux
 from riscv.stage_logic import fetch_out_t, mem_access_t, write_back_result_t
@@ -412,10 +412,10 @@ def make_rv32i_staged_core(
     )
 
     def decode_stage(
-        in_if: fetch_to_decode_if_t, reg_write_if: reg_write_if_t
+        in_if: fetch_to_decode_if_t, reg_write: reg_write_stream_t
     ) -> decode_stage_out_if_t:
         control = decode_control(in_if, rf.read_resp_if)
-        rf = register_file(control.req_if, reg_write_if)
+        rf = register_file(control.req_if, reg_write)
         return decode_stage_out_if_t(out_if=control.out_if)
 
     # Execute: the execute unit computes the result. Its pipeline and output registers
@@ -546,7 +546,7 @@ def make_rv32i_staged_core(
     class write_back_stage_out_t(NamedTuple):
         in_if: memory_to_write_back_if_t.fb_t
         next_pc_if: write_back_to_fetch_if_t.fwd_t
-        reg_write_if: reg_write_if_t.fwd_t
+        reg_write: reg_write_stream_t
         halt: uint1_t
         completed: uint1_t
         retired: uint1_t
@@ -621,10 +621,10 @@ def make_rv32i_staged_core(
         halt_request: uint1_t = inst.mem_resp.halt
         if not with_traps:
             halt_request = inst.mem_resp.halt | decoded.is_ecall | decoded.is_ebreak
-        rv.reg_write_if.stream.data = reg_write_req_t(
+        rv.reg_write.data = reg_write_req_t(
             final_write.rd, final_write.write_data
         )
-        rv.reg_write_if.stream.valid = completing & final_write.reg_write
+        rv.reg_write.valid = completing & final_write.reg_write
         rv.next_pc_if.stream.data = final_pc
         rv.next_pc_if.stream.valid = completing & ~halt_request
         if completing & halt_request:
@@ -681,7 +681,7 @@ def make_rv32i_staged_core(
         mem_map_resp: mem_map_resp_if_t.stream_t,
     ) -> staged_core_out_if_t:
         f = fetch_stage(wb.next_pc_if)
-        d = decode_stage(f.out_if, wb.reg_write_if)
+        d = decode_stage(f.out_if, wb.reg_write)
         e = execute_stage(d.out_if)
         m = memory_stage(e.out_if, mem_map_resp)
         wb = write_back_stage(m.out_if)

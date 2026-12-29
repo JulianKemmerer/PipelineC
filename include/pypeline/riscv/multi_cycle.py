@@ -21,7 +21,6 @@ from cpu.mem_map import (
     mem_map_rsp_t,
     mem_map_stream_resp_t,
 )
-from interface import interface
 from riscv.configurations import configuration_log
 from riscv.rv32i import decoded_t, execute_shared_units
 from riscv.stage_logic import make_rv32i_stage_logic
@@ -95,11 +94,8 @@ reg_read_resp_if_t = make_stream_interface(reg_read_resp_t)
 
 
 # The register file's write port. The register file takes every write, so the port has
-# no ready: an @interface with only a forward half, a plain stream. The staged core's
-# interface function feeds it back from write-back to decode like any port.
-@interface
-class reg_write_if_t(NamedTuple):
-    stream: make_stream_t(reg_write_req_t)
+# no ready: a plain stream.
+reg_write_stream_t = make_stream_t(reg_write_req_t)
 
 
 def make_register_file(read_latency, out_regs):
@@ -131,7 +127,7 @@ def make_register_file(read_latency, out_regs):
     def register_file(
         read_req_if: reg_read_req_if_t.fwd_t,
         read_resp_if: reg_read_resp_if_t.fb_t,
-        write_if: reg_write_if_t.fwd_t,
+        write: reg_write_stream_t,
     ) -> register_file_out_t:
         # The rs1 and rs2 read ports share valid and ready, so they advance
         # together.
@@ -143,7 +139,6 @@ def make_register_file(read_latency, out_regs):
         rs2_req.valid = read_req_if.stream.valid
         # The rd response only echoes the write, so it is always taken
         # and the write is always accepted.
-        write = write_if.stream
         rd_req: regs.rd.req_if_t.stream_t
         rd_req.data.addr = write.data.rd
         rd_req.data.wr_data = write.data.write_data
@@ -177,7 +172,7 @@ def make_register_file(read_latency, out_regs):
 
     register_file.read_req_if_t = reg_read_req_if_t
     register_file.read_resp_if_t = reg_read_resp_if_t
-    register_file.write_if_t = reg_write_if_t
+    register_file.write_stream_t = reg_write_stream_t
     return register_file
 
 

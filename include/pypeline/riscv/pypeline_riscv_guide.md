@@ -256,7 +256,7 @@ its response, 0 for the same cycle.
 | Execute | `make_pipelined_unit(ex_unit, ...)` | `ex_request_t`: `execute_shared_units`'s arguments | `ex_result_t`: the result, and a load's or store's address from an adder of its own | `exe_latency`, plus 1 for each enabled boundary register (`exe_input_reg` and `exe_output_reg`) |
 | Data memory | `make_data_memory` | `mem_request_t`, from `route_load_store` | `mem_map_stream_resp_t`: the word read, whether a device claimed the address, and whether it asks the core to halt | 1, plus `dmem_out_regs`, from the data RAM; a device's own |
 
-The register file also has a write port, `reg_write_if_t`, a plain stream with no ready:
+The register file also has a write port, `reg_write_stream_t`, a plain stream with no ready:
 it takes a write every cycle, and a read in that cycle sees the old value.
 
 Each unit honors ready on both ports, so it works with any producer and consumer, and
@@ -478,7 +478,7 @@ wires the ring with one line per stage:
 
 ```python
 f = fetch_stage(wb.next_pc_if)
-d = decode_stage(f.out_if, wb.reg_write_if)
+d = decode_stage(f.out_if, wb.reg_write)
 e = execute_stage(d.out_if)
 m = memory_stage(e.out_if, mem_map_resp)
 wb = write_back_stage(m.out_if)

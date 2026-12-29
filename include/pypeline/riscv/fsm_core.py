@@ -47,8 +47,8 @@ from riscv.multi_cycle import (
     make_mapped_core,
     reg_read_req_t,
     reg_read_resp_t,
-    reg_write_if_t,
     reg_write_req_t,
+    reg_write_stream_t,
 )
 from riscv.rv32i import decode, decoded_t, imm_gen, next_pc_mux, reg_write_t, result_mux
 from riscv.stage_logic import fetch_out_t, mem_access_t, write_back_result_t
@@ -152,7 +152,7 @@ def make_rv32i_fsm_core(
         # which the IMEM reads in FETCH without a PC register stage, and the register
         # write, to the register file in REG_RD.
         pc_load: Feedback[pc_stream_t]
-        rf_write: Feedback[reg_write_if_t.stream_t]
+        rf_write: Feedback[reg_write_stream_t]
         rv: riscv_fsm_out_t
 
         # What the registers hold at the start of the cycle.
@@ -224,7 +224,7 @@ def make_rv32i_fsm_core(
         rf = register_file(
             rf_read_req_if_t.fwd_t(rf_read_req),
             rf_read_resp_if_t.fb_t(ready=1),
-            reg_write_if_t.fwd_t(stream=rf_write),
+            rf_write,
         )
         # The register file accepts the request: wait in END for the values.
         if rf_read_req.xfer(rf.read_req_if):
@@ -431,7 +431,7 @@ def make_rv32i_fsm_core(
             completing = in_trap
         if not with_traps:
             halt_request = halt_request | trap_decoded.is_ecall | trap_decoded.is_ebreak
-        rf_write = reg_write_if_t.stream_t(
+        rf_write = reg_write_stream_t(
             reg_write_req_t(final_write.rd, final_write.write_data),
             completing & final_write.reg_write,
         )
