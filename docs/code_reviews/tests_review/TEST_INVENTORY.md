@@ -3585,7 +3585,6 @@ Added:
 - `ice40_wide_operator_ports_known_issue` (`known_issues`; `open_tools`; issue #446)
 - `if_branch_const_<form>_known_issue` (`known_issues`; issue #411, forms `if`, `ternary`, `rebound_const`, `rebound_one_arm` and `rebound_both_arms`)
 - `inferred_cmp_pin_known_issue` (`known_issues`; issue #445)
-- `interface_func_plain_loop_known_issue` (`known_issues`; issue #454)
 - `interface_func_twin_interface_known_issue` (`known_issues`; issue #455)
 - `intrf_assign_<form>_known_issue` (`known_issues`; issue #481, forms `module_qualified`, `module_qualified_wire` and `renamed`)
 - `invert_comparison_test_comb` (`native_vs_vhdl_sim`; issue #444)
@@ -3719,6 +3718,7 @@ Fixed and promoted out of `known_issues`:
 - `indented_func_string_<form>_known_issue` (four registrations, added after the snapshot; #421, forms `if_block`, `factory`, `docstring` and `stateful_native`), now `elab:indented_func_string_<form>` and `native_sim:indented_func_string_stateful_native` (their design was renamed to `inst/indented_func_string_test.py`)
 - `interface_array_wire_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `native_vs_vhdl_sim:interface_array_wire_test_comb` (its design was renamed to `inst/interface_array_wire_test.py`)
 - `intrf_assign_port_part_<form>_known_issue` (four registrations added after the snapshot, for #470's split, join, same-name join and computed-name forms), now `native_vs_vhdl_sim:intrf_assign_port_part_test_comb` (the design was renamed to `inst/intrf_assign_port_part_test.py`)
+- `interface_func_plain_loop_known_issue` (added after the snapshot; #454), now `native_sim:interface_func_plain_loop_test`, `elab:interface_func_plain_loop_test` and `native_vs_vhdl_sim:interface_func_plain_loop_test_comb`
 - `invert_comparison_known_issue` (added after the snapshot; #444), now `native_vs_vhdl_sim:invert_comparison_test_comb` (its design was renamed to `inst/invert_comparison_test.py`)
 - `keyword_renamed_param_<form>_known_issue` (two registrations, added after the snapshot; #423, forms `reserved` and `underscore`), now covered by `native_vs_vhdl_sim:keyword_call_test_comb` and `elab_introspect:keyword_call_error_test`
 - `later_callee_<form>_known_issue` (three registrations, added after the snapshot; #463, forms `return`, `operand` and `no_args`), now `native_vs_vhdl_sim:later_callee_<form>_comb`, plus the forms `argument`, `statement`, `local`, `keyword`, `struct_local`, `module` and `module_attr`, and `elab:later_callee_typed_local` (their design was renamed to `inst/later_callee_test.py`); the `field` form stays a known issue, of #71

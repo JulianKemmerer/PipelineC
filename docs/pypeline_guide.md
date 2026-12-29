@@ -4182,9 +4182,12 @@ hand-written module          two_series (interface func)
 
 - **Plain values pass through:** non-interface arguments and fields (configuration, keys,
   flags) are ordinary wires and may fan out, and statements that touch no interface are
-  kept as written. A plain value used before the call that produces it (a plain field of
-  a later call's result, as in `adder(in_if, delay.last)` before `delay = ...`) goes
-  through a generated `Feedback[T]` of its type, like an interface port.
+  kept as written. A plain value used before the statement that produces it goes
+  through a generated `Feedback[T]` of its type, like an interface port. That covers a
+  plain field of a later call's result (`adder(in_if, delay.last)` before `delay = ...`),
+  the same read in a plain statement (`prev: byte_stream_t = delay.last`), the result of
+  a later plain `@hw_func` call or `@struct` constructor, and a typed plain local assigned
+  after its use. A read after the producer stays a direct read.
 - **Several output ports:** return an `@interface` bundle whose fields are interfaces
   (plain fields may be mixed in, and every field must be assigned). A bare interface
   return is one port named `out_port_if`.
