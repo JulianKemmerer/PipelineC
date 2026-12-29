@@ -535,11 +535,12 @@ def get_tests() -> list:
             expect_fail=True,
         )
     )
-    # Slicing an array element reaches the scalar-as-array reference path (#362).
-    for low_first in (0, 1):
+    # A bit slice or a single bit of an array element reaches the scalar-as-array
+    # reference path (#362).
+    for form in ("high_first", "low_first", "single_bit"):
         tests.append(
             Test(
-                name=f"array_element_bit_slice_{low_first}_known_issue",
+                name=f"array_element_bit_slice_{form}_known_issue",
                 category="known_issues",
                 cmd=[
                     PYPELINEC,
@@ -547,7 +548,7 @@ def get_tests() -> list:
                     "--comb",
                     "--no_synth",
                     "-D",
-                    f"LOW_FIRST={low_first}",
+                    f"FORM={form}",
                 ],
                 needs_out_dir=True,
                 expect_fail=True,
@@ -845,6 +846,30 @@ def get_tests() -> list:
             expect_fail=True,
         )
     )
+    # Issue #488. An interface function strips the whitespace out of each call
+    # argument and return value: a string loses its spaces, `not v` becomes `notv`,
+    # and a comment inside an argument swallows the rest of it. One registration per
+    # form, since each stops the run its own way. Native sim runs the same generated
+    # source as elaboration, so it shows the bug.
+    for form in ("string", "not", "comment", "return"):
+        tests.append(
+            Test(
+                name=f"interface_func_argument_spaces_{form}_known_issue",
+                category="known_issues",
+                cmd=[
+                    PYPELINEC,
+                    INST_DIR / "interface_func_argument_spaces_design.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+            )
+        )
     # Issue #481. INTRF_ASSIGN called as pypeline.INTRF_ASSIGN or through a renamed
     # import elaborates between ports, but native simulation doesn't rewrite it.
     # Between global wires, the module-qualified call also stops elaboration.

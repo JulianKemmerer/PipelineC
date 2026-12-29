@@ -15,11 +15,13 @@ asserts that sum. A single call may also read the plain field it produces itself
 (`acc = accumulator(in_if, acc.last)`): the same Feedback carries it. The same holds
 for plain statements that read a value before its producer, for a plain `@hw_func`
 call and a typed plain local used before they are defined, and a read after the
-producer stays a direct read.
+producer stays a direct read. A name used for a plain value first and for a call's
+result later (`reuse`) is no backward read.
 """
 
 from typing import NamedTuple
 
+from interface import interface
 from interface_func import make_hw_func_from_interface_func
 from stream import make_stream_interface, make_stream_t
 
@@ -118,7 +120,7 @@ stmt_sum_hw = make_hw_func_from_interface_func(stmt_sum)
 def expr_sum(in_if: chan_if_t) -> chan_if_t:
     total = adder(in_if, delay.last)  # also read by the plain statement below
     x: uint8_t = delay.last.data
-    total2 = adder(total.out_if, byte_stream_t(x - x, 1))
+    total2 = adder(total.out_if, byte_stream_t(x + 1, 1))
     delay = delay_line(total2.out_if)
     return delay.out_if
 
@@ -213,6 +215,104 @@ def local_sum(in_if: chan_if_t) -> chan_if_t:
 local_sum_hw = make_hw_func_from_interface_func(local_sum)
 
 
+# A local declared after its use, and assigned part by part after that.
+def declared_sum(in_if: chan_if_t) -> chan_if_t:
+    total = adder(in_if, prev)
+    delay = delay_line(total.out_if)
+    prev: byte_stream_t
+    prev.data = delay.last.data
+    prev.valid = 1
+    return delay.out_if
+
+
+declared_sum_hw = make_hw_func_from_interface_func(declared_sum)
+
+
+# A type's constructor gives the type: a scalar's and a `@struct`'s.
+def ctor_sum(in_if: chan_if_t) -> chan_if_t:
+    total = adder(in_if, back)
+    delay = delay_line(total.out_if)
+    back = byte_stream_t(n, 1)
+    n = uint8_t(delay.last.data)
+    return delay.out_if
+
+
+ctor_sum_hw = make_hw_func_from_interface_func(ctor_sum)
+
+
+@hw_func
+def plus_one(x: byte_stream_t) -> byte_stream_t:
+    return byte_stream_t(x.data + 1, x.valid)
+
+
+plus_one_pipeline = AUTO_PIPELINE(plus_one)
+
+
+# An `AUTO_PIPELINE` of a plain `@hw_func`: 1 is added to each previous output.
+def pipeline_sum(in_if: chan_if_t) -> chan_if_t:
+    total = adder(in_if, back)
+    delay = delay_line(total.out_if)
+    back = plus_one_pipeline(delay.last)
+    return delay.out_if
+
+
+pipeline_sum_hw = make_hw_func_from_interface_func(pipeline_sum)
+
+
+# A port with only a forward half.
+@interface
+class tap_if_t(NamedTuple):
+    stream: byte_stream_t
+
+
+@struct
+class tapped_out_t(NamedTuple):
+    in_if: chan_if_t.fb_t
+    out_if: chan_if_t.fwd_t
+    tap_if: tap_if_t.fwd_t
+
+
+@hw_func
+def tapped(in_if: chan_if_t.fwd_t, out_if: chan_if_t.fb_t) -> tapped_out_t:
+    rv: tapped_out_t
+    INTRF_ASSIGN(rv.out_if, in_if)
+    rv.tap_if.stream = in_if.stream
+    return rv
+
+
+@hw_func
+def tap_delay(tap_if: tap_if_t.fwd_t) -> byte_stream_t:
+    prev: Reg[byte_stream_t]
+    rv: byte_stream_t = prev
+    prev = tap_if.stream
+    return rv
+
+
+# The whole result of a call with an `@interface` port. The port has no reverse
+# half, so the result holds none: it is a plain value.
+def whole_sum(in_if: chan_if_t) -> chan_if_t:
+    total = adder(in_if, last)
+    last = tap_delay(t.tap_if)
+    again: byte_stream_t = last  # a plain statement may read it too
+    total2 = adder(total.out_if, byte_stream_t(again.data - last.data, 1))
+    t = tapped(total2.out_if)
+    return t.out_if
+
+
+whole_sum_hw = make_hw_func_from_interface_func(whole_sum)
+
+
+# `n` is a plain constant until a call's result takes the name.
+def reuse(in_if: chan_if_t) -> chan_if_t:
+    n = 2
+    two: byte_stream_t = byte_stream_t(n, 1)
+    n = adder(in_if, two)
+    return n.out_if
+
+
+reuse_hw = make_hw_func_from_interface_func(reuse)
+
+
 # `a.last` is read after its producer in `b`: it stays a direct read, only
 # `c.last` (produced later) goes through a Feedback.
 def fwd_read(in_if: chan_if_t) -> chan_if_t:
@@ -233,6 +333,8 @@ def main():
     own_expected: Reg[uint8_t]
     prev_own: Reg[uint8_t]
     prev_fwd: Reg[uint8_t]
+    prev_expr: Reg[uint8_t]
+    prev_pipeline: Reg[uint8_t]
     out_r = running_sum_hw(
         chan_if_t.fwd_t(byte_stream_t(count, 1)), chan_if_t.fb_t(ready=1)
     )
@@ -269,21 +371,57 @@ def main():
         chan_if_t.fwd_t(byte_stream_t(count, 1)), chan_if_t.fb_t(ready=1)
     )
     fwd_out = fwd_out_r.out_port_if.stream
+    declared_out_r = declared_sum_hw(
+        chan_if_t.fwd_t(byte_stream_t(count, 1)), chan_if_t.fb_t(ready=1)
+    )
+    declared_out = declared_out_r.out_port_if.stream
+    ctor_out_r = ctor_sum_hw(
+        chan_if_t.fwd_t(byte_stream_t(count, 1)), chan_if_t.fb_t(ready=1)
+    )
+    ctor_out = ctor_out_r.out_port_if.stream
+    pipeline_out_r = pipeline_sum_hw(
+        chan_if_t.fwd_t(byte_stream_t(count, 1)), chan_if_t.fb_t(ready=1)
+    )
+    pipeline_out = pipeline_out_r.out_port_if.stream
+    whole_out_r = whole_sum_hw(
+        chan_if_t.fwd_t(byte_stream_t(count, 1)), chan_if_t.fb_t(ready=1)
+    )
+    whole_out = whole_out_r.out_port_if.stream
+    reuse_out_r = reuse_hw(
+        chan_if_t.fwd_t(byte_stream_t(count, 1)), chan_if_t.fb_t(ready=1)
+    )
+    reuse_out = reuse_out_r.out_port_if.stream
     sim_print(
         f"count={count} out={out.data} own={own_out.data} stmt={stmt_out.data} "
         f"expr={expr_out.data} hw={hw_out.data} local={local_out.data} "
-        f"fwd={fwd_out.data} struct={struct_out.data} scalar={scalar_out.data}",
+        f"fwd={fwd_out.data} struct={struct_out.data} scalar={scalar_out.data} "
+        f"declared={declared_out.data} ctor={ctor_out.data} "
+        f"pipeline={pipeline_out.data} whole={whole_out.data} reuse={reuse_out.data}",
         debug=True,
     )
     # out = count + the previous out.
     sim_assert(out.data == expected + count, f"wrong sum at count {count}")
     sim_assert(own_out.data == own_expected + count, f"wrong self sum at count {count}")
     sim_assert(stmt_out.data == out.data, f"wrong stmt sum at count {count}")
-    sim_assert(expr_out.data == out.data, f"wrong expr sum at count {count}")
+    # expr = count + the previous expr, twice, + 1.
+    sim_assert(
+        expr_out.data == count + prev_expr + prev_expr + 1,
+        f"wrong expr sum at count {count}",
+    )
     sim_assert(hw_out.data == out.data, f"wrong hw_func sum at count {count}")
     sim_assert(local_out.data == out.data, f"wrong local sum at count {count}")
     sim_assert(struct_out.data == out.data, f"wrong struct field sum at count {count}")
     sim_assert(scalar_out.data == out.data, f"wrong scalar field sum at count {count}")
+    sim_assert(
+        declared_out.data == out.data, f"wrong declared local sum at count {count}"
+    )
+    sim_assert(ctor_out.data == out.data, f"wrong constructor sum at count {count}")
+    sim_assert(whole_out.data == out.data, f"wrong whole result sum at count {count}")
+    sim_assert(
+        pipeline_out.data == count + prev_pipeline + 1,
+        f"wrong AUTO_PIPELINE sum at count {count}",
+    )
+    sim_assert(reuse_out.data == count + 2, f"wrong reused name at count {count}")
     # b = a + the previous a + the previous b.
     sim_assert(
         fwd_out.data == own_out.data + prev_own + prev_fwd,
@@ -293,6 +431,8 @@ def main():
     own_expected = own_out.data
     prev_own = own_out.data
     prev_fwd = fwd_out.data
+    prev_expr = expr_out.data
+    prev_pipeline = pipeline_out.data
     if count == 4:
         sim_finish()
     count = count + 1

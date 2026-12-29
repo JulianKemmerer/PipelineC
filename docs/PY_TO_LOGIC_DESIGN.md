@@ -2173,10 +2173,14 @@ This is direction-agnostic — it fires on a reverse edge (ordinary backpressure
 a feedforward edge, which is what makes FSM+datapath loops expressible (wireguard's
 `chacha20_instance` / `poly1305_mac_instance`, whose two hand-threaded `Feedback`s the pass
 now reproduces exactly).
-A plain value follows the same rule: a plain field of a call's result, the result of a plain
-`@hw_func` call or `@struct` constructor, or a typed plain local, read (in a call argument or
-a plain statement) at or before the position that produces it goes through a `Feedback[T]` of
-its own type, while a read after its producer stays direct.
+A plain value follows the same rule. `first_def` records where the body first assigns each
+local and the hardware type that statement writes for it: an annotation, a type's constructor,
+or the return type of a hardware function (`AUTO_PIPELINE` and `AUTO_FSM` wrappers included),
+whose interface ports are left out. `_FeedPlainBack` replaces a read, in a call argument or a
+plain statement, at or before that position by a `Feedback[T]` of the value's own type, and
+raises if no hardware type is written. A read after it stays direct. A call's result with no
+interface port in it is a plain value, even when the callee has an input port (one without a
+reverse half).
 
 **Keyword arguments at call sites.** Both an interface function's own body (calls compiled by
 `make_hw_func_from_interface_func`) and ordinary submodule calls elaborated directly by
@@ -2240,7 +2244,8 @@ call site — not a downstream `KeyError`.
 **Rejections.** Straight-line wiring only: `if`/`match`/`for`/`while`/`with` and conditional
 expressions raise; interfaces are point-to-point so fan-out of one interface, dangling outputs,
 input-to-output bypass, and use of an interface value outside a module call all raise with a
-specific message. A plain statement *may* read a non-interface field off a call result (a status
+specific message, and so does a plain value read before it exists whose type isn't written. A
+plain statement *may* read a non-interface field off a call result (a status
 flag, a count) — only the interface ports themselves are off limits — and every plain field of a
 return bundle must be assigned. Modules whose reverse signal is computed from state stay
 hand-written; the pass wires such modules together rather than replacing them.
@@ -2260,8 +2265,8 @@ collisions are invisible to native sim and to elaboration; only real synthesis c
 
 Tests: `inst/interface_test.py` (the primitive, on a deliberately non-stream interface),
 `inst/interface_func_test.py`, `inst/interface_func_loop_test.py`,
-`inst/interface_func_plain_loop_test.py` (plain backward edges: fields, statements, plain
-`@hw_func` calls, typed locals),
+`inst/interface_func_plain_loop_test.py` (plain backward edges: fields, whole results,
+constructors, typed locals, `AUTO_PIPELINE`),
 `inst/interface_boundary_test.py` (both style crossings + plain signals across them),
 `inst/interface_array_port_test.py` (array fan-out through the real axis broadcast),
 `inst/interface_mixing_rules_test.py` (the hard errors, plain-statement rules, factory naming).

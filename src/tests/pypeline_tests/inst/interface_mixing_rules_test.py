@@ -10,7 +10,8 @@ port and the missing side. Restoring a `_ready` naming convention was considered
 and rejected: the affix is only ever quoted in the diagnostic, never used to
 decide a connection.
 
-Also covers what a plain statement may touch, and that two instantiations of one
+Also covers what a plain statement may touch, which values read before they exist
+can't be fed back, and that two instantiations of one
 factory stay distinct (a generated module's canonical name must be a pure
 function of its inputs, factory parameters included).
 """
@@ -192,6 +193,42 @@ def test_plain_statement_may_not_touch_an_interface():
     )
 
 
+def test_plain_statement_may_not_touch_a_later_calls_interface():
+    def wiring(stream_in_if: chan_if_t) -> chan_if_t:
+        valid: uint1_t = a.stream_out_if.valid  # line 2: `a` is a later call
+        a = passthru(stream_in_if)
+        return a.stream_out_if
+
+    msg = _expect(
+        lambda: make_hw_func_from_interface_func(wiring),
+        "outside of a module call",
+    )
+    assert "statement at line 2" in msg and "a.stream_out_if" in msg, msg
+
+
+# ── a value read before it exists goes through a Feedback[T], so T must be known
+#    (interface_func_plain_loop_test.py has the forms that work) ──
+def test_untyped_local_read_early_is_rejected_by_name():
+    def wiring(stream_in_if: chan_if_t) -> tagged_ports:
+        doubled: uint8_t = tag + tag  # line 2
+        a = passthru(stream_in_if)
+        tag = a.tag  # line 4: no type written
+        return tagged_ports(stream_out_if=a.stream_out_if, tag=doubled)
+
+    msg = _expect(lambda: make_hw_func_from_interface_func(wiring), "`tag: T = ...`")
+    assert "'tag' is read at line 2, before line 4" in msg, msg
+
+
+def test_own_port_as_argument_is_rejected_by_name():
+    def wiring(stream_in_if: chan_if_t) -> chan_if_t:
+        a = passthru(a.stream_out_if)
+        b = passthru(stream_in_if)
+        return b.stream_out_if
+
+    msg = _expect(lambda: make_hw_func_from_interface_func(wiring), "it has interface ports")
+    assert "'a' is read at line 2" in msg, msg
+
+
 # ── a generated module defined inside a factory must be named for that
 #    factory's parameters, or two instantiations collide ──
 def make_bump(step):
@@ -251,5 +288,8 @@ if __name__ == "__main__":
     test_unassigned_plain_bundle_field_is_rejected()
     test_plain_statement_may_read_non_interface_fields()
     test_plain_statement_may_not_touch_an_interface()
+    test_plain_statement_may_not_touch_a_later_calls_interface()
+    test_untyped_local_read_early_is_rejected_by_name()
+    test_own_port_as_argument_is_rejected_by_name()
     test_factory_instances_are_named_apart()
     print("OK: mixing rules enforced with errors that name what to fix")

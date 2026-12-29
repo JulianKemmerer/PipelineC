@@ -24,8 +24,9 @@ needs a `Feedback[T]` iff the value's source is emitted *after* the destination
 that consumes it. That is direction-agnostic -- it inserts a feedback on a
 reverse edge (ordinary backpressure) and equally on a feedforward edge (a loop
 where a later call feeds an earlier one).
-A plain (non-interface) return field read before its call, including by the call
-that produces it, goes through a generated `Feedback[T]` of its type the same way.
+A plain (non-interface) value read before the statement that produces it, or by
+that statement itself, goes through a generated `Feedback[T]` of its type the same
+way.
 
 Call sites bind like ordinary Python (`_bind_call_args`): positional args fill
 the callee's caller-visible (feedforward) params left-to-right, keyword args bind
@@ -39,7 +40,6 @@ and PY_TO_LOGIC elaboration consume one artifact and cannot disagree.
 """
 
 import ast
-import copy
 import hashlib
 import inspect
 import linecache
@@ -50,11 +50,8 @@ import warnings as _warnings
 from pypeline import (
     Feedback,
     NamedTuple,
+    _CTypeMeta,
     _FeedbackType,
-    _InputType,
-    _OutputType,
-    _RegType,
-    _WireType,
     _array_dims_and_leaf,
     _array_elem_ctype,
     _array_len,
@@ -633,43 +630,67 @@ def make_hw_func_from_interface_func(f):
     ret_node = fdef.body[-1]
 
     calls, body_plan = [], []
-    # A plain value that may be read before it is produced goes through a
-    # Feedback[T]: name -> {"pos", "whole", "fields"} for its first definition,
-    # `pos` being its index in body_plan.
-    producers = {}
-    defined = set(param_names)
+    # Where the body first assigns each local. A plain value read before that goes
+    # through a Feedback[T]: name -> {"pos": index in body_plan, "lineno", "type":
+    # its type (None if it has ports or its type isn't written), "fields": the
+    # types of its plain fields, "ports": the names of its interface ports}.
+    first_def = {}
 
     def _plain_t(t):
-        return (
-            t is not None
-            and not is_interface(t)
-            and interface_role(t) is None
-            and not isinstance(
-                t, (_RegType, _FeedbackType, _WireType, _InputType, _OutputType)
-            )
-        )
+        """Whether `t` is a hardware type that is no half of a port."""
+        is_hw_t = isinstance(t, _CTypeMeta) or hasattr(t, "_pypeline_ctype_name")
+        return is_hw_t and _half_of(t)[0] is None
 
-    def _plain_producer(stmt, callobj):
-        """(whole, type) of a plain value `stmt` defines, or None."""
-        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-            if stmt.value is None:
-                return None
-            try:
-                t = eval(compile(ast.Expression(stmt.annotation), "<ann>", "eval"), eval_ns)
-            except (NameError, AttributeError, TypeError, SyntaxError):
-                return None
-            return t if _plain_t(t) else None
-        if callobj is None:
+    def _return_t(callobj):
+        """What a use of the hardware function `callobj` gives, or None."""
+        if getattr(callobj, "_is_auto_fsm_pragma", False):
+            return callobj.out_stream_t
+        if getattr(callobj, "_is_auto_pipeline_pragma", False):
+            callobj = callobj.func
+        try:
+            anns = resolve_signature_annotations(inspect.unwrap(callobj))
+        except QuotedTypeError:  # host Python, or an error for its own hardware use
             return None
-        if isinstance(callobj, type) and hasattr(callobj, "_fields"):
+        return anns.get("return")
+
+    def _assigned_t(stmt, callobj):
+        """The type a plain statement writes for the local it assigns, or None:
+        an annotation, a type's constructor or a hardware function's return type."""
+        if isinstance(stmt, ast.AnnAssign):
+            try:
+                return eval(ast.unparse(stmt.annotation), eval_ns)
+            except Exception:  # reported when the generated source is built
+                return None
+        if callobj is None or isinstance(callobj, type):
             return callobj
-        if getattr(callobj, "_is_hw_func", False):
-            t = resolve_signature_annotations(inspect.unwrap(callobj)).get("return")
-            return t if _plain_t(t) else None
-        return None
+        return _return_t(callobj)
+
+    def _define(name, stmt, t, ports=()):
+        if name in param_names or name in first_def:
+            return
+        t = t if _plain_t(t) else None
+        first_def[name] = {
+            "pos": len(body_plan),
+            "lineno": stmt.lineno,
+            "type": None if ports else t,
+            "fields": {
+                f: t.__annotations__[f]
+                for f in getattr(t, "_fields", ())
+                if f not in ports
+            },
+            "ports": set(ports),
+        }
+
+    def _reject_iface_uses(stmt, vals, attrs):
+        clash = _iface_uses(stmt, vals, attrs)
+        if clash:
+            raise InterfaceFuncError(
+                f"statement at line {stmt.lineno} uses interface value(s) "
+                f"{sorted(clash)} outside of a module call; interface values may "
+                "only be produced by calls and consumed as call arguments"
+            )
 
     for stmt in fdef.body[:-1]:
-        pos = len(body_plan)
         is_call_assign = (
             isinstance(stmt, ast.Assign)
             and len(stmt.targets) == 1
@@ -716,64 +737,35 @@ def make_hw_func_from_interface_func(f):
                     "args": _bind_call_args(
                         stmt.value, fwd_params, fb_params, ref, src, stmt.lineno
                     ),
-                    "pos": pos,
                     "lineno": stmt.lineno,
-                    "ret_t": resolve_signature_annotations(
-                        inspect.unwrap(callobj)
-                    ).get("return"),
                 }
             )
-            iface_vals.add(var)
-            iface_attrs[var] = set(cports)
+            ret_t = _return_t(callobj)
+            ret_ports = [f for f in cret if f in cports]
+            if ret_ports or not _plain_t(ret_t):  # else the result is a plain value
+                iface_vals.add(var)
+                iface_attrs[var] = set(cports)
+            _define(var, stmt, ret_t, ret_ports)
             body_plan.append(("call", len(calls) - 1))
-            rt = calls[-1]["ret_t"]
-            if var not in defined and hasattr(rt, "_fields"):
-                producers[var] = {
-                    "pos": pos,
-                    "whole": False,
-                    "fields": {
-                        f: rt.__annotations__[f] for f in rt._fields if f not in cports
-                    },
-                }
-            defined.add(var)
         else:
-            # a plain statement; whether it touches an interface value is checked
-            # once every call is known
-            body_plan.append(("plain", stmt, _norm_stmt(src, stmt)))
-            names = [
-                n.id
-                for n in ast.walk(stmt)
-                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
-            ]
-            val_t = _plain_producer(stmt, callobj)
-            target = (
-                stmt.target if isinstance(stmt, ast.AnnAssign) else stmt.targets[0]
-                if isinstance(stmt, ast.Assign)
-                else None
-            )
-            if (
-                val_t is not None
-                and isinstance(target, ast.Name)
-                and target.id not in defined
-            ):
-                producers[target.id] = {
-                    "pos": pos,
-                    "whole": True,
-                    "type": val_t,
-                    "fields": {
-                        f: val_t.__annotations__[f] for f in getattr(val_t, "_fields", ())
-                    },
-                }
-            defined.update(names)
+            # a plain statement: legal as long as it touches no interface value
+            _reject_iface_uses(stmt, iface_vals, iface_attrs)
+            t = _assigned_t(stmt, callobj)
+            targets = getattr(stmt, "targets", None) or [getattr(stmt, "target", None)]
+            for node in (n for tgt in targets if tgt for n in ast.walk(tgt)):
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                    _define(node.id, stmt, t)
+            body_plan.append(("plain", stmt))
 
-    for kind, *rest in body_plan:
-        clash = _iface_uses(rest[0], iface_vals, iface_attrs) if kind == "plain" else None
-        if clash:
-            raise InterfaceFuncError(
-                f"statement at line {rest[0].lineno} uses interface value(s) "
-                f"{sorted(clash)} outside of a module call; interface values may "
-                "only be produced by calls and consumed as call arguments"
-            )
+    # nor may a plain statement touch an interface value of a later call
+    for pos, (kind, stmt) in enumerate(body_plan):
+        if kind == "plain":
+            later = {
+                name: d["ports"]
+                for name, d in first_def.items()
+                if d["pos"] > pos and d["ports"]
+            }
+            _reject_iface_uses(stmt, set(later), later)
 
     # ── dataflow: producers and consumers of each feedforward value ──
     # An array output port contributes one entry per element, so each fork of a
@@ -863,17 +855,15 @@ def make_hw_func_from_interface_func(f):
             else:  # reverse value produced later than its consumer
                 fb_rev[text] = em.gensym("rev")
 
-    # A plain value read before the statement that produces it (a non-interface
-    # return field of a call, or a plain `@hw_func` / constructor / typed local) is
-    # also a backward edge: it goes through a Feedback[T] of its type.
+    # A plain value read at or before the statement that produces it is a backward
+    # edge too: the read becomes a Feedback[T] of its type.
     fb_plain = {}  # "var" or "var.field" -> (feedback var, type)
 
-    class _PlainFeedback(ast.NodeTransformer):
-        """Rewrites plain reads, at body position `pos`, of a value produced at
-        `pos` or later into its Feedback; `changed` tells whether any was."""
+    class _FeedPlainBack(ast.NodeTransformer):
+        """Replaces such reads in the statement at `pos` of body_plan."""
 
-        def __init__(self, pos):
-            self.pos = pos
+        def __init__(self, pos, lineno):
+            self.pos, self.lineno = pos, lineno
             self.changed = False
 
         def _feedback(self, key, t):
@@ -882,39 +872,76 @@ def make_hw_func_from_interface_func(f):
             self.changed = True
             return ast.Name(id=fb_plain[key][0], ctx=ast.Load())
 
+        def _backward(self, node):
+            """The definition of `node`, a name read before it exists, or None."""
+            if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)):
+                return None
+            d = first_def.get(node.id)
+            return d if d and d["pos"] >= self.pos else None
+
         def visit_AnnAssign(self, node):
             if node.value is not None:
                 node.value = self.visit(node.value)
             return node
 
+        def _visit_store(self, node):
+            # Only the indices of an assigned part (`x.f[i] = ...`) are read
+            part = node
+            while isinstance(part, (ast.Attribute, ast.Subscript)):
+                if isinstance(part, ast.Subscript):
+                    part.slice = self.visit(part.slice)
+                part = part.value
+            return node
+
+        def visit_Subscript(self, node):
+            if isinstance(node.ctx, ast.Load):
+                return self.generic_visit(node)
+            return self._visit_store(node)
+
         def visit_Attribute(self, node):
             if not isinstance(node.ctx, ast.Load):
-                return node
-            if isinstance(node.value, ast.Name):
-                rec = producers.get(node.value.id)
-                if rec and rec["pos"] >= self.pos and node.attr in rec["fields"]:
-                    return self._feedback(
-                        f"{node.value.id}.{node.attr}", rec["fields"][node.attr]
-                    )
+                return self._visit_store(node)
+            d = self._backward(node.value)
+            if d and node.attr in d["fields"]:
+                key = f"{node.value.id}.{node.attr}"
+                return self._feedback(key, d["fields"][node.attr])
             return self.generic_visit(node)
 
         def visit_Name(self, node):
-            rec = producers.get(node.id)
-            if (
-                isinstance(node.ctx, ast.Load)
-                and rec
-                and rec["whole"]
-                and rec["pos"] >= self.pos
-            ):
-                return self._feedback(node.id, producers[node.id]["type"])
-            return node
+            d = self._backward(node)
+            if d is None:
+                return node
+            if d["type"] is None:
+                why = (
+                    "it has interface ports. Read one of its plain fields"
+                    if d["ports"]
+                    else f"line {d['lineno']} writes no hardware type for it. "
+                    f"Write it as `{node.id}: T = ...`"
+                )
+                raise InterfaceFuncError(
+                    f"{node.id!r} is read at line {self.lineno}, before line "
+                    f"{d['lineno']} has produced it, and can't be fed back: {why}"
+                )
+            return self._feedback(node.id, d["type"])
 
-    for pos, (kind, *rest) in enumerate(body_plan):
-        if kind == "call":
-            for text in calls[rest[0]]["args"].values():
-                _PlainFeedback(pos).visit(ast.parse(text, mode="eval"))
-        else:
-            _PlainFeedback(pos).visit(ast.Module([copy.deepcopy(rest[0])], []))
+    def _feed_plain_back(text, pos, lineno):
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:  # reported when the generated source is built
+            return text
+        rewriter = _FeedPlainBack(pos, lineno)
+        tree = rewriter.visit(tree)
+        return ast.unparse(tree) if rewriter.changed else text
+
+    for pos, (kind, payload) in enumerate(body_plan):
+        if kind == "plain":
+            text = _norm_stmt(src, payload)
+            body_plan[pos] = (kind, _feed_plain_back(text, pos, payload.lineno))
+            continue
+        c = calls[payload]
+        for p, text in c["args"].items():
+            if text not in fb_fwd:
+                c["args"][p] = _feed_plain_back(text, pos, c["lineno"])
 
     # ── emit ──
     out_struct = em.gensym(f"{orig.__name__}{suffix}_t")
@@ -991,13 +1018,11 @@ def make_hw_func_from_interface_func(f):
     for key, (v, t) in fb_plain.items():
         body.append(f"{v}: Feedback[{em.inj(t, 't')}]")
 
-    def fwd_value(text, pos):
+    def fwd_value(text):
         if text in fb_fwd:
             paired_name, fields = fb_fwd_paired[text]
             return _ctor(paired_name, fields, fb_fwd[text])
-        tr = _PlainFeedback(pos)
-        tree = tr.visit(ast.parse(text, mode="eval"))
-        return ast.unparse(tree) if tr.changed else text
+        return text
 
     def fb_elem_value(call_idx, portname, k):
         """The reverse value driving one element of call `call_idx`'s output
@@ -1011,19 +1036,15 @@ def make_hw_func_from_interface_func(f):
             return _ctor(paired_name, fields, fb_rev[text])
         return _norm(f"{calls[cons[1]]['var']}.{cons[2]}")
 
-    for bpos, (kind, *rest) in enumerate(body_plan):
+    for kind, payload in body_plan:
         if kind == "plain":
-            stmt, stmt_src = rest
-            tr = _PlainFeedback(bpos)
-            tree = tr.visit(ast.Module([copy.deepcopy(stmt)], []))
-            body.append(ast.unparse(tree) if tr.changed else stmt_src)
+            body.append(payload)
             continue
-        payload = rest[0]
         c = calls[payload]
         pos = []
         for p in c["params"]:
             if p not in c["fb_params"]:
-                pos.append(fwd_value(c["args"][p], bpos))
+                pos.append(fwd_value(c["args"][p]))
                 continue
             port = c["ports"][p]
             if port.n is None:

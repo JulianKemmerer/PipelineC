@@ -160,7 +160,11 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   [Choose what to run](../src/tests/pypeline_tests/AGENTS.md#choose-what-to-run) says so,
   and without being asked. A pull request that lists a reachable test as not run isn't
   ready, unless [Set up the tools](../src/tests/pypeline_tests/AGENTS.md#set-up-the-tools)
-  allows it. After a review round or an update from master, rerun what that changed.
+  allows it. There is no CI: a test you didn't run hasn't run anywhere. After a review
+  round or an update from master, rerun what that changed.
+- **Fix a review point's cause, not its example.** The designs and the fix a review
+  suggests are only what the reviewer tried: list the other forms that reach the same code
+  ([general case](../AGENTS.md#bugs-find-the-general-case)) and run them, on master too.
 - **Review it yourself first,** by [Reviewing a pull request](#reviewing-a-pull-request),
   and fix what you find. Report what a reviewer would otherwise have to try: the master
   commit you tested on, the new tests failing on unmodified master, and each other form
@@ -196,7 +200,8 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   for that example alone.
 - **Give every point at once,** what blocks the merge first and small cleanups apart. Each
   blocking point has a minimal design, what it does and should do, and the cause. Try a
-  fix before you suggest it.
+  fix before you suggest it, also on forms that work on master and on ones the point
+  doesn't name: an author builds it as written, its gaps and regressions included.
 - **If it has no [introduction](#introductions),** end with a friendly request for one,
   never as a condition for merging.
 

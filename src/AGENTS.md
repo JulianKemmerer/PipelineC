@@ -111,7 +111,9 @@ the same forms and give the same errors.
   existing tests may not have, and one that also fails there is a separate bug: draft it.
   The report lists the forms you ran, so a missing one shows.
   - *Operand:* a parameter, declared local (set by its declaration, and by a later
-    assignment of the whole value), register, wire, module constant, call or
+    assignment of the whole value), register, wire, module constant, call result (of a
+    `@hw_func`, of an `AUTO_PIPELINE` or other `AUTO_*` wrapper, which may lack the marks
+    and annotations of the function it wraps, and of a type's constructor),
     instance result, unrolled loop element, omitted argument's default, factory-made
     type, and a hand-written type with the same fields. Also use each inside a larger
     expression (`(k + 1) << n`) and copied to an untyped local: code that special-cases a
@@ -120,6 +122,8 @@ the same forms and give the same errors.
     own (they take strings), so a test using only them can pass while every other array
     fails: add a wider, a one-bit and a signed element, and an array of arrays. Give a
     `uint8_t` or `char_t` array a string value too, then store an element.
+  - *Name:* one that held something else before, or does later: a plain value and then a
+    call's result.
   - *Spelling:* every one Python allows (a method called on the object or its class,
     keywords, defaults), a wrong count of arguments or targets, a misspelled name.
   - *Build-time expression* (a type, a condition, a loop's items, a register's initial

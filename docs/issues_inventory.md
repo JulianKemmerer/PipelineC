@@ -113,6 +113,7 @@ example to place the entry.
 | [#416](#issue-416) | Python | A wire that only a simulation-only `@MAIN` reads gets no port, so synthesis drops the hardware that computes it; one that only such a `@MAIN` drives stops elaboration | Yes |
 | [#456](#issue-456) | Python | Two names of one scope that become one VHDL name are accepted: locals, struct fields or global wires equal once made legal VHDL (`x`, `x_`) merge into one, and struct fields or global wires that differ only in case give invalid VHDL | Yes, GHDL |
 | [#475](#issue-475) | Python | A struct method that reads `context.clock`, used on two clocks, stops the build, or gives both clocks the first one's hardware when another method or a factory's function calls it | Yes, in the generated VHDL |
+| [#488](#issue-488) | Python | An interface function strips the spaces out of a call's arguments and return values: a string silently loses its own, `not x` becomes `notx` | Yes, native and GHDL |
 | [#318](#issue-318) | Unknown | Vivado removes logic it treats as a timing loop | No, needs Vivado |
 | [#367](#issue-367) | C | An explicit cast that narrows a signed value gives the wrong result | Yes, GHDL |
 | [#376](#issue-376) | C | A conversion between float formats wraps out-of-range values, and no timing sees its logic | Yes, GHDL |
@@ -699,6 +700,34 @@ example to place the entry.
 - **Reproduce:** `run_all.py --category known_issues -k method_context_clock -j 2` (XFAIL
   while the bug is present), one registration per form.
 - **Workaround:** use a free function that takes the struct as an argument.
+
+### Issue #488
+
+**[Interface functions drop the spaces in a call's arguments][i488]**
+
+- **Front end:** Python.
+- **Intended behavior:** an argument or a return value means what it means in Python,
+  however it is spaced, split over lines or commented.
+- **What happens** (on `19d162d0`): `make_hw_func_from_interface_func` strips the
+  whitespace out of the source text of each call argument, positional or keyword, and of
+  each return value. Native simulation and hardware run the same generated source, so
+  they agree on the wrong result:
+  - A string silently loses its spaces: `"a b"` reaches a `char_t[3]` parameter or
+    returned field as `"ab"`, so its middle character is `b`.
+  - An operator that needs a space stops with a `NameError` (`not v` becomes `notv`).
+  - A comment inside an argument written over several lines swallows the rest of it, and
+    generation stops with `'(' was never closed`.
+- **Where to look:** `_bind_call_args` and `_return_leaf_map` in
+  `include/pypeline/interface_func.py` call `_norm`, which joins the text without its
+  whitespace so that it can match port names. `ast.unparse(node)` normalizes the text
+  without changing its meaning; tried, it gives the intended values in native simulation
+  and GHDL for every form of the reproducer. It also changes the generated source
+  (`a+b` becomes `a + b`), and so the source positions in instance names.
+- **Reproduce:** `run_all.py --category known_issues -k interface_func_argument_spaces -j 2`
+  (XFAIL while the bug is present), one registration per form of
+  `inst/interface_func_argument_spaces_design.py`.
+- **Workaround:** give the value to a typed local first (`s: char_t[3] = "a b"`) and pass
+  or return the local: plain statements keep their text.
 
 ### Issue #318
 
@@ -1390,18 +1419,21 @@ example to place the entry.
   | An array of enums, `state_t[4]` | `KeyError: 4` when the module is imported | `@enum` (`src/pypeline.py:1330`) installs no `__class_getitem__`, so the subscript is `IntEnum` member lookup |
   | `@struct` on a class that does not subclass `NamedTuple` | `AttributeError: type object … has no attribute '_fields'` | `struct` (`src/pypeline.py:1305`) |
   | A string literal inside a struct constructor or a list of rows, in an annotated initializer, a whole assignment or a `return`: `rec = record_t(name="AB")` for a `char_t[4]` field, `grid: char_t[2][4] = ["AB", "CD"]` or `grid = ["AB", "CD"]`. The same constructor passed as a call argument elaborates, as does a row store `grid[1] = "CD"`. Native simulation runs every form | `NotImplementedError: Unsupported constant value: 'AB'` | `_elab_compound_init`, which `_elab_ann_assign`, `_elab_assign` and `_elab_return` call, sends the leaf expression to `_elab_expr` without its target type, so it reaches the untyped constant branch of `_elab_expr` instead of the typed `_elab_str_literal` path |
-  | A bit slice of an array element, such as `a[0][7:0]` or `a[0][0:7]` | `ValueError: substring not found` | `_try_elab_bit_slice` handles named integers and struct fields. The slice of an array element reaches the array reference path, which tries to index the scalar as an array. Copy the element into a scalar local before slicing. |
+  | A bit slice or a single bit of an array element, such as `a[0][7:0]`, `a[0][0:7]` or `a[0][0]` | `ValueError: substring not found` | `_try_elab_bit_slice` handles named integers and struct fields. The slice or bit of an array element reaches the array reference path, which tries to index the scalar as an array. Copy the element into a scalar local first. |
   | A bit store into a struct field or an array element, `s.f[3:0] = v` or `a[1][0] = v` | `ValueError: substring not found` | `FuncElaborator._try_elab_bit_slice_assign` handles a bare-name base only, so the store reaches `_emit_var_ref_assign`, which takes the bit index for an array index (newer than the baseline). Native simulation fails too: `_sim_lens_set` raises a `TypeError` naming the form for a single bit; for a slice, `_TypedAnnAssignRewriter` Rule 4 puts the slice node in its lens path, the rewritten body does not compile, and the function runs unrewritten |
   | Positional-only parameters, `def add(a: uint8_t, b: uint8_t, /)`, which native simulation runs | `ElaborationError: Unknown name 'a' in func 'add'`; for a struct method, `struct method 'move' must take 'self' first` | `FuncElaborator._setup_inputs` and the method check read `func_def.args.args` only, which leaves out `args.posonlyargs` |
   | A function annotated `-> None` with no `return`, which native simulation runs | `ElaborationError: Function '…' has return type 'None' but its return value was never wired to a driver … a 'return' statement's expression failed to elaborate`, though there is no `return` | the undriven-return check at the end of `FuncElaborator`'s body elaboration (`self._return_type is not None`) takes the `None` annotation for a return type (newer than the baseline) |
+  | In an interface function, a call's port with no reverse half (an `@interface` with no `Feedback` field) passed to a later call. The guide [writes such a value as a plain stream](pypeline_guide.md#ports-two-halves-under-one-name) ([#489][i489]) | `AttributeError: 'NoneType' object has no attribute '_fields'` | `make_hw_func_from_interface_func` (`include/pypeline/interface_func.py`) allocates a reverse `Feedback` for each port a later call takes, and reads the fields of a half that doesn't exist (newer than the baseline). Passed to an earlier call, the port is wired |
 
   Supporting a hardware bit index is a feature request of its own, [Discussion #323][d323].
 - **Reproduce:** in the issue and its comments. The string literal case has a
   [design](../src/tests/pypeline_tests/inst/char_array_compound_literal_design.py)
   registered as `known_issues:char_array_compound_literal_struct_known_issue` (a
   constructor) and `known_issues:char_array_compound_literal_grid_known_issue` (a
-  list of rows), each as a whole assignment.
-- **Workarounds:** `x[i]`: `bits: uint1_t[8] = uint_to_array_le(x, 1)`, then `bits[i]`. A bit store into a field or an element: copy it to a local, store into the local and write it back. Enums: use the members (`state_t.RUN`), and wrap an enum in a `@struct` to make an array of it. Structs: subclass `NamedTuple`. A string literal in a compound value: declare the value, then assign the literal to each field or row. `-> None`: leave the return annotation off.
+  list of rows), each as a whole assignment. The bit slices and the single bit of an
+  array element are the forms of `inst/array_element_bit_slice_design.py`
+  (`-k array_element_bit_slice`). The port with no reverse half is in #489.
+- **Workarounds:** `x[i]`: `bits: uint1_t[8] = uint_to_array_le(x, 1)`, then `bits[i]`. A bit store into a field or an element: copy it to a local, store into the local and write it back. Enums: use the members (`state_t.RUN`), and wrap an enum in a `@struct` to make an array of it. Structs: subclass `NamedTuple`. A string literal in a compound value: declare the value, then assign the literal to each field or row. `-> None`: leave the return annotation off. A port with no reverse half: make the value a plain argument and a plain field of the return struct, of type `make_stream_t(T)`; an interface function feeds it to an earlier or a later call.
 
 ### Issue #414
 
@@ -1840,6 +1872,8 @@ example to place the entry.
 [i485]: https://github.com/JulianKemmerer/PipelineC/issues/485
 [i486]: https://github.com/JulianKemmerer/PipelineC/issues/486
 [i487]: https://github.com/JulianKemmerer/PipelineC/issues/487
+[i488]: https://github.com/JulianKemmerer/PipelineC/issues/488
+[i489]: https://github.com/JulianKemmerer/PipelineC/issues/489
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

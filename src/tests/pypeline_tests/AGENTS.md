@@ -118,6 +118,11 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   tests of the changed files, its new tests, and the tests of each design that imports
   them. Skip only tests that plainly repeat each other (many programs run through the
   same unchanged block), and name the skipped ones in the report.
+- **A library that writes source** (`include/pypeline/interface_func.py`): compare the
+  source it writes for every design that uses it (`.generated_source`) with unmodified
+  master's. A design whose source is identical builds the same hardware, so its own
+  simulations and synthesis need no run, only the library's tests do. The report says how
+  many you compared.
 - **Run each test once per change,** again only if code it covers changed since
   ([Scope the design](../../../AGENTS.md#scope-the-design)). Don't run tests to time them:
   the runner prints each test's time.
@@ -152,7 +157,7 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
 - **Let the statement under test do all its work:** a design that also assigns by hand what
   the statement connects (a stream's `ready` after `INTRF_ASSIGN`) passes when the
   statement drops it. Check each result against its own expected value: `a | b | c` holds
-  while two of them are wrong.
+  while two of them are wrong, and a value that cancels out (`x - x`) isn't checked at all.
 - **Guard source the formatter would rewrite:** when a test's point is its layout (a
   docstring continued at column 0), wrap that code in `# fmt: off` / `# fmt: on` with a
   comment saying why. `ruff format` re-indents docstrings, and the test would then pass

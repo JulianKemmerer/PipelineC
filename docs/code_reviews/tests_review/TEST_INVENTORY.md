@@ -3553,7 +3553,7 @@ added since.
 
 Added:
 
-- `array_element_bit_slice_<form>_known_issue` (`known_issues`; two slice directions, #362)
+- `array_element_bit_slice_<form>_known_issue` (`known_issues`; two slice directions and a single bit, #362)
 - `auto_fsm_no_pins_test` (`synth_device_models`)
 - `bit_store_error_test` (`elab_introspect`)
 - `bit_store_test` (`native_sim`)
@@ -3586,6 +3586,7 @@ Added:
 - `ice40_wide_operator_ports_known_issue` (`known_issues`; `open_tools`; issue #446)
 - `if_branch_const_<form>_known_issue` (`known_issues`; issue #411, forms `if`, `ternary`, `rebound_const`, `rebound_one_arm` and `rebound_both_arms`)
 - `inferred_cmp_pin_known_issue` (`known_issues`; issue #445)
+- `interface_func_argument_spaces_<form>_known_issue` (`known_issues`; issue #488, forms `string`, `not`, `comment` and `return`)
 - `interface_func_twin_interface_known_issue` (`known_issues`; issue #455)
 - `intrf_assign_<form>_known_issue` (`known_issues`; issue #481, forms `module_qualified`, `module_qualified_wire` and `renamed`)
 - `invert_comparison_test_comb` (`native_vs_vhdl_sim`; issue #444)
@@ -3782,6 +3783,7 @@ Gained cases:
 - `handshake_syntax_error_test`: in both engines, a reversed part given to `INTRF_ASSIGN` the wrong way round; in elaboration, halves of an interface without a forward half
 - `interface_func_test`: two (a nested interface function whose docstring continues at column 0, and return types with a reversed interface field)
 - `interface_hw_func_pairing_error_test`: six (halves of two interfaces, halves of two same-payload interfaces pairing, one half on both sides, array ports of different dimensions, a lone half of a 2-D array port, and the `_if` naming lint on arguments, struct fields, `@interface` fields and interface function parameters)
+- `interface_mixing_rules_test`: a plain statement that touches a later call's port, and the values read before they exist that can't be fed back (#454)
 - `interface_test`: a `.stream_t` names its interface only when it is a struct, not when a scalar or array type every user shares, nor when it is a nested interface's half; the halves of reversed interfaces and arrays of them; and the errors for a port's half as a field and for `Feedback[Feedback[...]]`
 - `interface_type_error_test`: a global wire of a 2-D array of `.fwd_t`; a `Reg`, `Feedback` and local of a 2-D array of halves, a local typed by an alias of a half, a copy of a port's half (an argument, an instance's return, an unpacking) and a call returning a bare half bound to a name, next to copies of its fields that elaborate; the `_if` naming lint on global wires holding an interface
 - `later_callee_elab_test`: a module-qualified call to a context-dependent `@MAIN` already elaborated on its own clock

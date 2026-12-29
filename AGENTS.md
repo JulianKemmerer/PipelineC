@@ -201,7 +201,9 @@ before you code it.
 - **Know what you replace:** before you rewrite a function, list what the old one took
   without complaint: the names it could see, the exceptions it swallowed, the statements
   it never looked at. Run each on the old and the new code. Its tests won't show these:
-  nobody wrote one for what always worked.
+  nobody wrote one for what always worked. A check you move counts: run once at the end
+  instead of statement by statement, it also sees the names bound later, and refused a
+  design that used one of them for something else first.
 - **Retire what you replace:** delete code that can no longer run. Grep `src/`,
   `include/`, `examples/` and `docs/` for each name you retire, each function whose
   behavior you change and each issue you fix (`#N`, `issue-N`: its workaround comments
