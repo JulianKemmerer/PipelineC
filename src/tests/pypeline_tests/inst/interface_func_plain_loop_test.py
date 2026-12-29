@@ -11,7 +11,8 @@ simulation and elaboration both build it.
 
 The loop holds a register, in `delay_line`, so the hardware has no combinational
 loop: each cycle's output is the input plus the previous output, and the design
-asserts that sum.
+asserts that sum. A single call may also read the plain field it produces itself
+(`acc = accumulator(in_if, acc.last)`): the same Feedback carries it.
 """
 
 from typing import NamedTuple
@@ -70,10 +71,41 @@ def running_sum(in_if: chan_if_t) -> chan_if_t:
 running_sum_hw = make_hw_func_from_interface_func(running_sum)
 
 
+@struct
+class accumulator_out_t(NamedTuple):
+    in_if: chan_if_t.fb_t
+    out_if: chan_if_t.fwd_t
+    last: byte_stream_t  # a plain stream: the previous cycle's output
+
+
+# Adds its own previous output (`back`) to each input.
+@hw_func
+def accumulator(
+    in_if: chan_if_t.fwd_t, back: byte_stream_t, out_if: chan_if_t.fb_t
+) -> accumulator_out_t:
+    previous: Reg[byte_stream_t]
+    rv: accumulator_out_t
+    rv.in_if.ready = out_if.ready
+    rv.out_if.stream.data = in_if.stream.data + back.data
+    rv.out_if.stream.valid = in_if.stream.valid
+    rv.last = previous
+    previous = rv.out_if.stream
+    return rv
+
+
+def self_sum(in_if: chan_if_t) -> chan_if_t:
+    acc = accumulator(in_if, acc.last)  # a plain value read by its own call
+    return acc.out_if
+
+
+self_sum_hw = make_hw_func_from_interface_func(self_sum)
+
+
 @MAIN
 def main():
     count: Reg[uint8_t]
     expected: Reg[uint8_t]
+    own_expected: Reg[uint8_t]
     result = running_sum_hw(
         chan_if_t.fwd_t(byte_stream_t(count, 1)), chan_if_t.fb_t(ready=1)
     )
@@ -82,6 +114,10 @@ def main():
     # out = count + the previous out.
     sim_assert(out.data == expected + count, f"wrong sum at count {count}")
     expected = out.data
+    own = self_sum_hw(chan_if_t.fwd_t(byte_stream_t(count, 1)), chan_if_t.fb_t(ready=1))
+    own_out = own.out_port_if.stream
+    sim_assert(own_out.data == own_expected + count, f"wrong self sum at count {count}")
+    own_expected = own_out.data
     if count == 4:
         sim_finish()
     count = count + 1

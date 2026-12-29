@@ -24,6 +24,8 @@ needs a `Feedback[T]` iff the value's source is emitted *after* the destination
 that consumes it. That is direction-agnostic -- it inserts a feedback on a
 reverse edge (ordinary backpressure) and equally on a feedforward edge (a loop
 where a later call feeds an earlier one).
+A plain (non-interface) return field read before its call, including by the call
+that produces it, goes through a generated `Feedback[T]` of its type the same way.
 
 Call sites bind like ordinary Python (`_bind_call_args`): positional args fill
 the callee's caller-visible (feedforward) params left-to-right, keyword args bind
@@ -783,16 +785,17 @@ def make_hw_func_from_interface_func(f):
 
     # A plain value (a non-interface return field of a call) read by an earlier
     # call is also a backward edge: it goes through a Feedback[T] of its type.
-    call_idx = {c["var"]: i for i, c in enumerate(calls)}
+    call_pos = {c["var"]: i for i, c in enumerate(calls)}
 
     def _plain_attrs(i, text):
         for node in ast.walk(ast.parse(text, mode="eval")):
             if (
                 isinstance(node, ast.Attribute)
                 and isinstance(node.value, ast.Name)
-                and call_idx.get(node.value.id, -1) > i
-                and node.attr not in calls[call_idx[node.value.id]]["ports"]
-                and node.attr in getattr(calls[call_idx[node.value.id]]["ret_t"], "_fields", ())
+                and call_pos.get(node.value.id, -1) >= i
+                and node.attr not in calls[call_pos[node.value.id]]["ports"]
+                and node.attr
+                in getattr(calls[call_pos[node.value.id]]["ret_t"], "_fields", ())
             ):
                 yield node
 
@@ -802,7 +805,7 @@ def make_hw_func_from_interface_func(f):
             for node in _plain_attrs(i, text):
                 key = f"{node.value.id}.{node.attr}"
                 if key not in fb_plain:
-                    rt = calls[call_idx[node.value.id]]["ret_t"]
+                    rt = calls[call_pos[node.value.id]]["ret_t"]
                     fb_plain[key] = (em.gensym("plain"), rt.__annotations__[node.attr])
 
     # ── emit ──
