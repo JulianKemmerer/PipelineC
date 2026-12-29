@@ -145,7 +145,9 @@ The test inventory's newest entries are at its bottom, under
   that followed compared designs without the cut.)
 - **Verify each thing once.** The plan names each run at the step that first needs it;
   later steps rerun only the tests of what they changed, the final check reruns nothing
-  that passed since, and each run shows something no other run shows.
+  that passed since, and each run shows something no other run shows. Before you start
+  runs that take over an hour together, estimate their time from an earlier log and say
+  what their result could change. Leave out what can't change anything.
 - **Keep a handed-off plan current:** apply each decision the human makes to the plan
   text, its Deferred and follow-up lists included. A rejected option must not survive,
   even as deferred work.
@@ -259,7 +261,9 @@ Then report, in this order (a pull request description too):
    only a vendor tool (Vivado, Quartus, ...) you can't get, Google Chrome or
    `vcd2fst` is one.
 5. **What you observed:** each command with its result, never before its run finishes,
-   and whether a pass count is one complete run or reruns of failures. A run counts only
+   and whether a pass count is one complete run or reruns of failures. Copy the count
+   from the log of the run on the commit you name, and name each test that failed: 77/79
+   isn't a pass because the other two fail on the baseline too. A run counts only
    for the code it ran on: compare its start with the time of your last edit to `src/`,
    `include/` or the test, and rerun what is older. Set each category's count beside
    `--list`'s, and name what never started (a stopped runner, a full disk). Give a cause

@@ -60,7 +60,6 @@ then becomes the plan and takes over what is left here ([Phases](#phases)).
 - [Room for later](#room-for-later)
   - [AXI bursts as AXI-Stream](#axi-bursts-as-axi-stream)
 - [Fix first](#fix-first)
-  - [Code today and after each fix](#code-today-and-after-each-fix)
 - [Compiler features](#compiler-features)
   - [Code today and after each feature](#code-today-and-after-each-feature)
 - [Spikes](#spikes)
@@ -1322,15 +1321,14 @@ the AXI-Stream blocks don't expect.
 
 Each of these would otherwise shape the source of the library, a device or a host, and leave
 it to be revisited. So they land before the code that needs them, each with its own tests and
-guide text. They are in the order to work through. None is in the repository. All but #405 and
-#443 were tried together in a scratch copy of the compiler.
+guide text. They are in the order to work through. None is in the repository. CF3 and CF4
+were tried in a scratch copy of the compiler, together with the fixes that have landed since.
 
 | # | What | Without it | Size | Before |
 |---|---|---|---|---|
 | 6 | [CF3, then CF4](#compiler-features): crossings | A FIFO per stream and a `@MAIN` per clock in the design | M | the first design on two clocks |
-| 7 | [#405](issues_inventory.md#issue-405) and [#443](issues_inventory.md#issue-443): reversed bit slices, and shift amounts of any width | The FFT's `rev()` and `uint16_t(1) << s` are written another way | XS each | the FFT |
 
-[Code today and after each fix](#code-today-and-after-each-fix) shows each item.
+[Code today and after each feature](#code-today-and-after-each-feature) shows it.
 
 These known issues are not in the way. Code in the usual style doesn't meet them, and fixing
 them wouldn't change it:
@@ -1360,31 +1358,6 @@ them wouldn't change it:
 Native simulation runs a design in which a wire's writer function has two instances, and
 elaboration rejects it with a clear error. So new wiring is elaborated before a native run is
 trusted.
-
-### Code today and after each fix
-
-Code under "Today" runs on the repository's compiler. Code under "After" needs that item and
-those above it in the table ([S34](#spikes)). Item 6 is under
-[Compiler features](#code-today-and-after-each-feature).
-
-**7. [#405](issues_inventory.md#issue-405) and [#443](issues_inventory.md#issue-443):** the FFT's
-bit-reversed index and its butterfly size, with a `uint16_t` `s`. The `1` has a type in both,
-as in C: a bare `1` is one bit wide in the hardware ([#480](issues_inventory.md#issue-480)).
-
-```python
-# Today
-bits: uint1_t[LOG2_NFFT] = uint_to_array_le(j, 1)
-reversed_bits: uint1_t[LOG2_NFFT]
-for k in range(LOG2_NFFT):
-    reversed_bits[k] = bits[LOG2_NFFT - 1 - k]
-array_index: index_t = array_to_uint_le(reversed_bits)
-amount: uint4_t = s                       # the shifter's own width for a uint16_t
-m: uint16_t = uint16_t(1) << amount
-
-# After
-array_index: index_t = j[0:LOG2_NFFT - 1]
-m: uint16_t = uint16_t(1) << s
-```
 
 ## Compiler features
 
@@ -1427,7 +1400,8 @@ stream; any other part is an error that names it.
 
 ### Code today and after each feature
 
-"Today" and "After" mean the same as [for the fixes](#code-today-and-after-each-fix).
+Code under "Today" runs on the repository's compiler. Code under "After" needs these features
+([S34](#spikes)).
 
 **CF3, then CF4:** a host that only reads, on another clock than the bus. A host that also writes
 has five streams, so five FIFOs today.
@@ -1518,7 +1492,7 @@ port that crosses clocks, the shared pipeline's rate at a real clock, and
 | S31 | *Prototype:* a plain function as `device=`, with the muxes from and to two hosts inside its `AUTO_PIPELINE`, at 2 stages. One host pauses at times | All results are right in both simulators. Each host gets 96 or 97 results in the first 199 cycles, and also with `always_ready` hosts, natively |
 | S32 | A stream of `make_ndarray_fragment_t(make_kept_data_bus_t(uint8_t, 4), 1)` in a port, joined to a `make_axis_interface(4)` wire with `INTRF_ASSIGN` | The same words and last flags in both simulators, on the compiler as it is |
 | S33 | An `Inst` whose one port has a named port and an array of ports in it, each joined with `INTRF_ASSIGN`, the array's in a loop | The same values in both simulators, on the compiler as it is |
-| S34 | The code [of each fix](#code-today-and-after-each-fix) and [of each feature](#code-today-and-after-each-feature), as small designs with plain integers for the AXI and float types. "After" is on the scratch compiler, so without #405 and #443. It includes an example of CF6 | "Today" and "After" print the same values in both simulators. The crossings also pass in GHDL with two unrelated clocks: 53 words read, all right, in each of the three forms |
+| S34 | The code of each fix that has landed since and [of each feature](#code-today-and-after-each-feature), as small designs with plain integers for the AXI and float types. "After" is on the scratch compiler, so without #405 and #443. It includes an example of CF6 | "Today" and "After" print the same values in both simulators. The crossings also pass in GHDL with two unrelated clocks: 53 words read, all right, in each of the three forms |
 | S35 | The ways to join ports that the plan shows, as small designs with plain integers: a bus as an `Inst` with two hosts' wires; an `Inst` per arbiter, joined to parts of the hosts' and the device's ports; and [`power_to_ddr`](#sending-requests-and-moving-data), called with halves and as an `Inst` | The same values in both simulators, on the compiler as it is, and from both forms of `power_to_ddr` |
 | S36 | One `Wire` of an interface with nested ports and an array of ports, both halves of each used on one of two clocks. Then a leaf read on the other clock, a leaf with two drivers, and an `Inst` used on both clocks | The first builds, with no crossing in the report, and GHDL elaborates it. Each of the other three is an error that names both users |
 

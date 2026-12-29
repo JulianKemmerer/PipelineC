@@ -297,6 +297,20 @@ def test_variable_shift_amount_does_dispatch():
         )
 
 
+def test_wide_shift_fallback_clamps_before_shifting():
+    word_t = make_uint_t(32)
+
+    @hw_func
+    def shift(x: word_t, n: word_t) -> word_t:
+        return x << n
+
+    with _isolated_registry():
+        set_sim_soft_ops("none")
+        # The fallback should pass a bounded count to the integer shift.
+        # This count is representable but would otherwise allocate 512 MiB.
+        assert sim_call(shift, 1, 0xFFFFFFFF) == 0
+
+
 # ── 4. Every default soft family runs, and agrees ────────────────────────
 
 _U8 = make_uint_t(8)

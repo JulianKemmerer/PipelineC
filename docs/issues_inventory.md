@@ -102,10 +102,9 @@ example to place the entry.
 | [#410](#issue-410) | Both | A `sim_print` or `sim_assert` inside a called function is dropped from the VHDL when the call's result is unused, and printed once for two calls with the same inputs | Python yes, GHDL; C from the code |
 | [#370](#issue-370) | Python | Factory calls that differ only inside a numpy array of over 1000 elements elaborate as one function | Yes |
 | [#369](#issue-369) | Python | A top-level function that folds a `.latency` constant can keep its pass-1 VHDL in pass 2 | Yes, in-process |
-| [#405](#issue-405) | Python | A low-index-first bit slice `x[0:7]` is built as `x[7:0]`, and native simulation raises | Yes, GHDL |
-| [#480](#issue-480) | Python | A plain integer shifted left by a variable amount (`5 << n`) keeps only its own bits in hardware, and native simulation keeps them all | Yes, native and GHDL |
 | [#385](#issue-385) | Python | `scope=` operator registrations are ignored on top-level functions and leak through shared callees | Yes, in process |
 | [#436](#issue-436) | Python | A `scope=` operator registration outlives its scope function and attaches to an unrelated function that reuses its address | Yes, in process |
+| [#482](#issue-482) | Python | `not n` of an integer wider than one bit inverts its bits, so `if not n:` runs for most nonzero values; `1 < n < 6` keeps only `1 < n` | Yes, native and GHDL |
 | [#460](#issue-460) | Python | A stateful function in a ternary arm or `and`/`or` operand that Python skips advances every cycle in hardware | Yes, GHDL |
 | [#425](#issue-425) | Python | A local declared again does not start fresh, and a binding of another type is not rejected | Yes, native and GHDL |
 | [#411](#issue-411) | Python | A local first assigned inside a runtime `if` (or by a ternary) is unknown after the `if`; one bound to a constant, before the `if` or in its arms, holds one constant in hardware whatever the condition | Yes, GHDL for constants |
@@ -123,6 +122,8 @@ example to place the entry.
 | [#379](#issue-379) | Python | Native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module | Yes, in process |
 | [#444](#issue-444) | Python | `~` on a comparison of an `@enum` member, two structs or two arrays is Python's integer NOT in native simulation (-1 or -2, true in an `if`) | Yes, native and GHDL |
 | [#477](#issue-477) | Python | Native simulation runs a function with a register, typed local or loop with its module's names as they were at its definition: a name bound below it is a `NameError`, and one bound again below it keeps its old value | Yes, native and GHDL |
+| [#485](#issue-485) | Python | `~` of a plain integer (`x & ~4`) is Python's in native simulation (-5); hardware inverts only the integer's own bits (3) | Yes, native and GHDL |
+| [#486](#issue-486) | Python | Native simulation leaves a typed parameter's default a plain integer when the argument is left out, so it keeps bits the hardware drops | Yes, native |
 | [#476](#issue-476) | Python | `--mode raw` native simulation passes a string to or from a hardware function unconverted, so comparing one of its characters is silently false | Yes, native and GHDL |
 | [#356](#issue-356) | Both | String literals containing `_` produce invalid VHDL | Yes, GHDL |
 | [#357](#issue-357) | Both | A `char` register with an integer initial value: invalid VHDL in C, rejected in Python | Yes, GHDL |
@@ -139,7 +140,6 @@ example to place the entry.
 | [#442](#issue-442) | Python | Look-alike plain factory arguments (`"1"` and `1`, a list and a tuple, strings equal after sanitizing) give a factory's struct one canonical name with two identities | Yes |
 | [#358](#issue-358) | Python | `@enum` members named like a VHDL reserved word, or like a port of a function that uses them, produce invalid VHDL | Yes, GHDL |
 | [#359](#issue-359) | Python | An array of a different length, or a plain integer, written to an array or struct target is accepted and produces invalid VHDL | Yes, GHDL |
-| [#443](#issue-443) | Python | A shift by a variable amount gives invalid VHDL unless the amount has ceil(log2(width)) bits, and native simulation truncates a wider amount | Yes, GHDL |
 | [#391](#issue-391) | Python | `AUTO_PIPELINE(f, latency=2)` of a function with a variable multiply cannot realize 2 clocks | Yes |
 | [#402](#issue-402) | Python | A module-level struct or array constant used directly in a hardware function does not elaborate | Yes |
 | [#458](#issue-458) | Python | A plain Python helper called inside an expression, or as an annotated local's value, elaborates as a hardware function and stops the build | Yes |
@@ -154,6 +154,7 @@ example to place the entry.
 | [#366](#issue-366) | Python | AUTO_FSM deeply opened schedules may fail to elaborate | No, needs a long AUTO_FSM search |
 | [#175](#issue-175) | C | IO registers on functions that touch global wires break the build (Python fixed) | No |
 | [#388](#issue-388) | C | Any C float `+` or `*` stops the build at `GET_RAW_HDL_WIRES_DECL_TEXT` | Yes |
+| [#484](#issue-484) | Python | A struct field left out of the constructor is a `TypeError` in native simulation; hardware gives it 0 | Yes, native and GHDL |
 | [#398](#issue-398) | Python | No formal equivalence check of generated HDL against the source or another build (feature request) | No, from the issue |
 | [#168](#issue-168) | Both | Enum literals shared by two enum types can produce invalid VHDL | No |
 | [#365](#issue-365) | Both | `--coarse --sweep` may crash on narrow leaves | Not reproduced |
@@ -339,42 +340,6 @@ example to place the entry.
 - **Reproduce:** in the issue, or `python3 src/tests/pypeline_tests/known_issues_tests.py -k latency_constant_entity_reuse` (XFAIL while the bug is present). The reproducer elaborates twice in one process, the way pass 2 does, instead of running a sweep.
 - **Workaround:** produce the function from a factory that takes the value as an argument (`make_folds_latency(lat)`), so a changed value renames it. Factory closures that capture the value are renamed this way already, which is why `make_stream_auto_pipeline`'s FIFO sizing and AUTO_MULTI_CYCLE handshakes are not affected.
 
-### Issue #405
-
-**[a low-index-first bit slice `x[0:7]` is built as `x[7:0]`, and native simulation raises][i405]**
-
-- **Front ends:** Python. The C front end's `x(0, 7)` reverses the bits; StreamSoC's FFT `rev()` uses `v(0, 31)`.
-- **What happens:** the guide documents slices high index first (`x[7:0]`). `y: uint8_t = x[0:7]` is accepted anyway. The generated VHDL reads `x(7 downto 0)`, the bits in their original order, and native simulation stops with `ValueError: negative shift count`. Nothing says the form is unsupported. A slice assignment `x[0:7] = y` is built as `x[7:0] = y`, and native simulation raises the same error on it.
-- **Where to look:** `FuncElaborator._bit_bounds` in `src/PY_TO_LOGIC.py`, which `_try_elab_bit_slice` and `_try_elab_bit_slice_assign` share, swaps the bounds (`high, low = max(...), min(...)`). `SimVal.__getitem__` and `_sim_bit_store` in `src/pypeline.py` take `hi, lo` as written and compute a negative width. The fix reverses the bits in both layers, as C does.
-- **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t reversed_bit_slice_known_issue -j 1` (XFAIL while the bug is present; needs GHDL). `pypeline_sim_debug.py` runs `inst/reversed_bit_slice_design.py`, whose `sim_assert(y == 0x80)` also fails in GHDL.
-- **Workaround:** split into bits, reverse them and join: `bits: uint1_t[8] = uint_to_array_le(x, 1)`, then `rbits[k] = bits[7 - k]` in a `for k in range(8)` loop, then `array_to_uint_le(rbits)`. Native simulation and GHDL agree on it.
-
-### Issue #480
-
-**[A literal shifted left by a variable amount keeps only the literal's own bits in hardware, and native simulation doesn't show it](https://github.com/JulianKemmerer/PipelineC/issues/480)**
-
-- **Front end:** Python.
-- **Intended behavior:** the hardware's. The shift has the width of the integer on its left,
-  whatever the result is assigned to, so `5 << n` has 3 bits. A design that needs more casts
-  the integer, `uint16_t(5) << n`. Native simulation has to give the same.
-- **What happens** (on `f7f9cc7e`): for `m: uint16_t = 5 << n` with a `uint2_t` `n` from 0 to
-  3, native simulation gives 5, 10, 20 and 40, and GHDL gives 5, 2, 4 and 0. There is no error
-  and no warning. The same happens with a negative literal, and with any other plain Python
-  integer on the left: a module constant, a factory's argument, a loop's index, an untyped
-  local. A cast around the shift, `uint16_t(5 << n)`, doesn't help.
-- **`1 << n` is one bit wide,** so its result is 0 for every `n` but 0. With a one-bit `n` it
-  builds and does that. With a wider `n`, [#443](#issue-443) makes the VHDL invalid, so fixing
-  #443 alone turns that error into a 0 that native simulation doesn't show.
-- **Where to look:** `_infer_const_ctype` (`src/PY_TO_LOGIC.py`) gives the integer the
-  smallest type that holds it, as the guide says of
-  [literals](pypeline_guide.md#integer-types), and the shifter is made for that type. In native
-  simulation, `SimVal.__rlshift__` (`src/pypeline.py`) returns `int(o) << int(self)`, with no
-  width.
-- **Reproduce:** `run_all.py --category known_issues -k constant_left_shift -j 2` (XFAIL while
-  the bug is present; needs GHDL), one registration per form.
-- **Workaround:** give the integer the type of the result, and the amount the width that #443
-  needs: `uint16_t(5) << uint4_t(n)`.
-
 ### Issue #385
 
 **[`scope=` operator registrations are ignored on top-level functions and leak through shared callees][i385]**
@@ -404,6 +369,26 @@ example to place the entry.
 - **Where to look:** the `register_*` functions and `_push_scoped_registrations` in `src/pypeline.py`; `AUTO_COMB_OPT.prepare`; the [complexity review finding](code_reviews/complexity_review/pypeline_COMPLEXITY_REVIEW.md) and its [experiment](code_reviews/complexity_review/REVIEW_EXPERIMENTS.md#scoped-operator-identity-reuse). Fix: key by the function object (weak references, or store the scope and compare identity), then register `auto_comb_delay_opt_test.py` in `elab_introspect` again.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t scoped_registration_id_reuse_known_issue -j 1` (XFAIL while the bug is present; under a second). It asserts a collected scope leaves no entry (fails on every run) and, when the allocator reuses the address, that the new function inherits nothing. The design is `src/tests/pypeline_tests/inst/scoped_registration_id_reuse_test.py`.
 - **Workaround:** none reliable. Keeping your own scope functions alive stops their addresses being reused; the compiler's generated scopes are out of reach.
+
+### Issue #482
+
+**[`not n` and `1 < n < 6` build wrong hardware without an error][i482]**
+
+- **Front end:** Python.
+- **Intended behavior:** Python's, which native simulation gives: `not n` is one bit, true
+  only when `n` is 0, and `1 < n < 6` is `1 < n and n < 6`.
+- **What happens** (on `60242720`), with no error or warning:
+  - `not n` inverts every bit of `n`. An `if`, or a ternary's condition, then takes it as
+    true for every value but the one with all bits set, and `x: uint8_t = not n` gets the
+    inverted bits. `not` of a one-bit value, a comparison or an `and`/`or` is right.
+  - a chained comparison keeps only its first comparison: `1 < n < 6` is `1 < n`.
+- **Where to look:** `src/PY_TO_LOGIC.py`. `FuncElaborator._elab_unary` builds `not` as the
+  same bitwise NOT as `~`; `_elab_bool_op` already compares each operand with 0
+  (`wrap_neq0`). `_elab_compare` reads only the first operator and the first comparator.
+- **Reproduce:** `run_all.py --category known_issues -k logical_not_multibit -k chained_comparison -j 1`
+  (XFAIL while the bug is present), which compares native simulation with GHDL on
+  `inst/logical_not_multibit_design.py` and `inst/chained_comparison_design.py`.
+- **Workaround:** write `n == 0`, and `1 < n and n < 6`.
 
 ### Issue #460
 
@@ -944,6 +929,44 @@ example to place the entry.
 - **Workaround:** define functions and constants above the functions that use them, and
   bind each module-level name once.
 
+### Issue #485
+
+**[Native simulation inverts a plain integer as Python does, not at its hardware width][i485]**
+
+- **Front ends:** Python, native simulation only. The generated hardware is right.
+- **Intended behavior:** a plain integer has the smallest type that holds it, and `~` inverts
+  only those bits: `~4` (`0b100`) is 3 (`0b011`), extended with zeros. The C front end does
+  the same (#181).
+- **What happens** (on `60242720`): native simulation takes Python's `~4`, -5, with no error or
+  warning. With `x` a `uint8_t` of 0xF7, `x & ~4` is 0xF3 natively and 0x03 in hardware. A
+  named constant (`x & ~MASK`) does the same.
+- **Where to look:** a plain `int` never reaches `SimVal.__invert__` (`src/pypeline.py`), so
+  Python inverts it. Hardware types it with `_infer_const_ctype` and builds the NOT at that
+  width in `FuncElaborator._elab_unary` (`src/PY_TO_LOGIC.py`). Native simulation already
+  types the plain integer of `5 << n` in its source rewriter (`_sim_const_shift`). The guide
+  should also say that a mask needs a cast, since C and Python give 0xF3.
+- **Reproduce:** `run_all.py --category known_issues -t inverted_literal_known_issue -j 1`
+  (XFAIL while the bug is present; needs GHDL), which compares native simulation with GHDL on
+  `inst/inverted_literal_design.py`.
+- **Workaround:** to clear only that bit, cast the integer: `x & ~uint8_t(4)` is 0xF3 in both.
+
+### Issue #486
+
+**[Native simulation does not cast a typed parameter's default][i486]**
+
+- **Front ends:** Python, native simulation only. The generated hardware is right.
+- **Intended behavior:** a default has its parameter's type, like an argument that is passed.
+- **What happens** (on `60242720`): when a call leaves the argument out, the function gets the
+  default as a plain Python integer, with no error or warning. With `value: uint8_t = 5`,
+  `value << 7` is 640 natively and 128 in hardware.
+- **Where to look:** `_sim_type_wrap` (`src/pypeline.py`) casts the positional and keyword
+  arguments of a call, and Python fills in the omitted ones afterwards. Casting the defaults
+  once, at decoration, would add no work to each call.
+- **Reproduce:** `run_all.py --category known_issues -t typed_parameter_default_known_issue -j 1`
+  (XFAIL while the bug is present), which runs `inst/typed_parameter_default_design.py`
+  natively.
+- **Workaround:** pass the argument, or cast it in the function (`uint8_t(value)`).
+
 ### Issue #476
 
 **[`--mode raw` native simulation passes a string argument to a `char_t` array parameter unconverted](https://github.com/JulianKemmerer/PipelineC/issues/476)**
@@ -1271,38 +1294,6 @@ example to place the entry.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t compound_target_type_known_issue -j 1` (XFAIL while the bug is present). [`inst/compound_target_type_test.py`](../src/tests/pypeline_tests/inst/compound_target_type_test.py) parses each form in process and asserts an error naming the target and its type.
 - **Workaround:** keep array lengths equal. For a zero of an array or struct type, read a local declared without a value, which starts at zero for any type (`zero: pair_t`, then `s = zero`). A library factory can zero a value of the caller's type that way: `make_serializer` and `make_deserializer` zero their lanes with `zero_elem: elem_t`.
 
-### Issue #443
-
-**[A shift by a variable amount builds invalid VHDL unless the amount has ceil(log2(width)) bits][i443]**
-
-- **Front ends:** Python (the default soft shifter is Pypeline's).
-- **Intended behavior:** Python's result, as for any integer operator: the amount's
-  value, zero-extended when it is narrower than the shifter's port, and a value
-  shifted out entirely (0, or all sign bits for a negative signed value) when the
-  amount is the width or more.
-- **What happens:** the default soft shifter (`operators.soft_shift`) takes its amount
-  as `uint<ceil(log2(width))>_t`: `uint5_t` for a 32-bit value, `uint6_t` for a 33-bit
-  one. The elaborator wires the caller's amount to that port unconverted, so any other
-  amount width gives VHDL that GHDL rejects (`actual constraints don't match formal
-  ones`): a `uint32_t` shifted by a `uint8_t`, an `int33_t` by a `uint5_t`, a
-  `uint12_t` left by a `uint3_t`. Native simulation runs, but truncates a wider
-  amount: `uint32_t(0x80000000) >> uint8_t(40)` gives `0x800000` instead of 0.
-- **Where to look:** `register_left_operator` matches the left operand only and takes
-  the right operand's type from the registered function, and the call site in
-  `PY_TO_LOGIC` passes the amount as it is. A fix converts it at the call:
-  zero-extend a narrower amount, and saturate a wider one (any set bit above the
-  port's width means a shift past the end) before truncating. The soft shifter's
-  native model needs the same rule.
-- **Reproduce:** `run_all.py --category known_issues -k variable_shift_amount_width -j 3`
-  runs `variable_shift_amount_width_<form>_known_issue` for the forms `narrow_right`,
-  `wide_right` and `narrow_left` (`inst/variable_shift_amount_width_design.py` with
-  `-D FORM=`; XFAIL while the bug is present; need GHDL). `wide_right` also fails
-  natively, on the design's assertion of the shifted-out value.
-- **Fix with it:** [#480](#issue-480). The error of this issue is what stops most shifts of a
-  plain integer, such as `1 << n`, which would otherwise build and give 0.
-- **Workaround:** give the amount the port's width (`amount: uint6_t = n` for a 33-bit
-  value), and clamp a wider amount by hand first.
-
 ### Issue #391
 
 **[`AUTO_PIPELINE(f, latency=2)` of a function with a variable multiply cannot realize 2 clocks][i391]**
@@ -1406,6 +1397,7 @@ example to place the entry.
   | An array of enums, `state_t[4]` | `KeyError: 4` when the module is imported | `@enum` (`src/pypeline.py:1330`) installs no `__class_getitem__`, so the subscript is `IntEnum` member lookup |
   | `@struct` on a class that does not subclass `NamedTuple` | `AttributeError: type object … has no attribute '_fields'` | `struct` (`src/pypeline.py:1305`) |
   | A string literal inside a struct constructor or a list of rows, in an annotated initializer, a whole assignment or a `return`: `rec = record_t(name="AB")` for a `char_t[4]` field, `grid: char_t[2][4] = ["AB", "CD"]` or `grid = ["AB", "CD"]`. The same constructor passed as a call argument elaborates, as does a row store `grid[1] = "CD"`. Native simulation runs every form | `NotImplementedError: Unsupported constant value: 'AB'` | `_elab_compound_init`, which `_elab_ann_assign`, `_elab_assign` and `_elab_return` call, sends the leaf expression to `_elab_expr` without its target type, so it reaches the untyped constant branch of `_elab_expr` instead of the typed `_elab_str_literal` path |
+  | A bit slice of an array element, such as `a[0][7:0]` or `a[0][0:7]` | `ValueError: substring not found` | `_try_elab_bit_slice` handles named integers and struct fields. The slice of an array element reaches the array reference path, which tries to index the scalar as an array. Copy the element into a scalar local before slicing. |
   | A bit store into a struct field or an array element, `s.f[3:0] = v` or `a[1][0] = v` | `ValueError: substring not found` | `FuncElaborator._try_elab_bit_slice_assign` handles a bare-name base only, so the store reaches `_emit_var_ref_assign`, which takes the bit index for an array index (newer than the baseline). Native simulation fails too: `_sim_lens_set` raises a `TypeError` naming the form for a single bit; for a slice, `_TypedAnnAssignRewriter` Rule 4 puts the slice node in its lens path, the rewritten body does not compile, and the function runs unrewritten |
   | Positional-only parameters, `def add(a: uint8_t, b: uint8_t, /)`, which native simulation runs | `ElaborationError: Unknown name 'a' in func 'add'`; for a struct method, `struct method 'move' must take 'self' first` | `FuncElaborator._setup_inputs` and the method check read `func_def.args.args` only, which leaves out `args.posonlyargs` |
   | A function annotated `-> None` with no `return`, which native simulation runs | `ElaborationError: Function '…' has return type 'None' but its return value was never wired to a driver … a 'return' statement's expression failed to elaborate`, though there is no `return` | the undriven-return check at the end of `FuncElaborator`'s body elaboration (`self._return_type is not None`) takes the `None` annotation for a return type (newer than the baseline) |
@@ -1570,6 +1562,26 @@ example to place the entry.
 - **Where to look:** the final `else` of `RAW_VHDL.GET_RAW_HDL_WIRES_DECL_TEXT` (`src/RAW_VHDL.py:259`), which none of its branches reaches for this function. `LOGIC.IS_BIT_MANIP_NAME`'s float patterns (`float_[0-9]+_[0-9]+`) do not match the name.
 - **Reproduce:** the minimal `float_add.c` in the issue, built with `src/pipelinec float_add.c --comb --no_synth --out_dir out`. It has no reproducer in `known_issues_tests.py`.
 - **Workaround:** none known.
+
+### Issue #484
+
+**[Native simulation refuses a struct field left out of the constructor, and hardware gives it 0][i484]**
+
+- **Front ends:** Python, native simulation only. The generated hardware is right.
+- **Intended behavior:** the field is 0, like anything else that isn't initialized.
+- **What happens** (on `60242720`): `config_t(offset=count)`, without its `gain` field, stops
+  native simulation with
+  `TypeError: config_t.__new__() missing 1 required positional argument: 'gain'`.
+- **Where to look:** `_typed_new` in `struct()` (`src/pypeline.py`) merges the declared
+  defaults into the arguments, then calls the `NamedTuple`'s own `__new__`, which raises for a
+  field with neither. It could add a zero of the field's type there. Elaboration
+  (`FuncElaborator._elab_compound_init` in `src/PY_TO_LOGIC.py`) writes only the fields it is
+  given.
+- **Reproduce:** `run_all.py --category known_issues -t struct_field_left_out_known_issue -j 1`
+  (XFAIL while the bug is present; needs GHDL). The design is
+  `inst/struct_field_left_out_design.py`.
+- **Workaround:** pass every field, or declare the field with a default of 0
+  (`gain: uint8_t = 0`), the only default supported.
 
 ## Missing features that block designs
 
@@ -1836,7 +1848,6 @@ example to place the entry.
 [i398]: https://github.com/JulianKemmerer/PipelineC/issues/398
 [i402]: https://github.com/JulianKemmerer/PipelineC/issues/402
 [i403]: https://github.com/JulianKemmerer/PipelineC/issues/403
-[i405]: https://github.com/JulianKemmerer/PipelineC/issues/405
 [i406]: https://github.com/JulianKemmerer/PipelineC/issues/406
 [i410]: https://github.com/JulianKemmerer/PipelineC/issues/410
 [i411]: https://github.com/JulianKemmerer/PipelineC/issues/411
@@ -1847,7 +1858,6 @@ example to place the entry.
 [i439]: https://github.com/JulianKemmerer/PipelineC/issues/439
 [i441]: https://github.com/JulianKemmerer/PipelineC/issues/441
 [i442]: https://github.com/JulianKemmerer/PipelineC/issues/442
-[i443]: https://github.com/JulianKemmerer/PipelineC/issues/443
 [i444]: https://github.com/JulianKemmerer/PipelineC/issues/444
 [i445]: https://github.com/JulianKemmerer/PipelineC/issues/445
 [i446]: https://github.com/JulianKemmerer/PipelineC/issues/446
@@ -1863,6 +1873,10 @@ example to place the entry.
 [i464]: https://github.com/JulianKemmerer/PipelineC/issues/464
 [i472]: https://github.com/JulianKemmerer/PipelineC/issues/472
 [i477]: https://github.com/JulianKemmerer/PipelineC/issues/477
+[i482]: https://github.com/JulianKemmerer/PipelineC/issues/482
+[i484]: https://github.com/JulianKemmerer/PipelineC/issues/484
+[i485]: https://github.com/JulianKemmerer/PipelineC/issues/485
+[i486]: https://github.com/JulianKemmerer/PipelineC/issues/486
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

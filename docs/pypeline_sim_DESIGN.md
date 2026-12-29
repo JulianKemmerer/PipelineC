@@ -715,10 +715,10 @@ synthesizes `x = _sim_bit_store(x, key, value)` and hands it to `visit_Assign`, 
 it for a typed name. `_bit_store_key_node` makes the key: the index expression of `x[i]`, or a
 `slice(hi, lo)` call for `x[hi:lo]` (an `ast.Slice` is only legal inside a subscript). An
 extended subscript (`x[a:b, c]`) is left alone. `_sim_bit_store(base, key, value)` reads the key
-as `SimVal.__getitem__` does (an int is one bit, a slice is high index first, so `x[0:7] = v`
-raises like the read does, [#405](https://github.com/JulianKemmerer/PipelineC/issues/405)),
-truncates the value to the slice's width, and keeps the base's ctype, normalizing a signed
-result with `_sim_cast`. Elaboration accepts only a value exactly as wide as the slice
+as `SimVal.__getitem__` does. An int selects one bit, high-first slices keep their order,
+and a low-first slice reverses the selected bits before storing. The helper truncates the
+value to the slice's width, keeps the base's ctype, and normalizes a signed result with
+`_sim_cast`. Elaboration accepts only a value exactly as wide as the slice
 (`PY_TO_LOGIC._try_elab_bit_slice_assign`).
 
 An untyped local is a name that a plain `name = ...` (or a tuple/list target)
@@ -781,6 +781,25 @@ declared locals and parameters. Both native entry points use
 [`_sim_intrf_assign` and the shared planner](pypeline_DESIGN.md#interface-assignment-planner).
 An instance output whose type is unknown can be the source of a forward-only
 assignment. A source with feedback must be an input port argument or a global end.
+
+### Rule 9 — Plain integers in variable shifts
+
+When the left operand may be a plain integer and the amount depends on hardware,
+`_TypedAnnAssignRewriter.visit_BinOp` emits
+`_sim_const_shift(left, right, shift_left, constant)` for `<<` and `>>`. If the right
+operand has a hardware type, the helper gives a plain `int` or `bool` on the left its
+minimum width. It then uses ordinary shift dispatch.
+
+An `int` gets that width only if elaboration evaluates the left operand to a plain value
+too, which `_elab_constant_test` decides from the source and passes as `constant`. Native
+simulation also holds a plain `int` where the hardware has a wider typed value: an omitted
+argument's default, a value unpacked onto typed locals, or what a plain helper called
+inside an expression returns. So an expression that reads a typed name or calls such a
+helper keeps all its bits, and so does one the test doesn't recognize. An untyped local is
+a constant if every value bound to it is, and a loop's index always is.
+
+A shift amount that folds without hardware locals keeps the ordinary constant-amount path.
+Raw mode and simulation-only bodies keep Python's operators.
 
 ### `_sim_cast_deep(value, ctype)` — Typed Casting Through Arrays
 

@@ -382,6 +382,22 @@ def test_fusion_requires_recurring_closed_pairs():
     assert not transforms._pair_matches(dag, parser)
 
 
+def test_reverse_slice_constant_folds_in_fsm_graph():
+    node = {
+        "kind": "bitmanip",
+        "op": {"builtin": "__slice__", "consts": (2, 5)},
+        "operands": [["lit", -107, "int8_t"]],
+        "casts": [[]],
+        "port_types": ["int8_t"],
+        "out_type": "uint4_t",
+    }
+    folded, counts = AUTO.cleanup(
+        graph({"slice": node}, "slice"), parser_state(), "root"
+    )
+    assert counts["folded"] == 1
+    assert folded["output"] == ["lit", 0b1010, "uint4_t"]
+
+
 if __name__ == "__main__":
     from _test_main import run_module_tests
 

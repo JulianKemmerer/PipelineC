@@ -509,63 +509,105 @@ def get_tests() -> list:
             expect_fail=True,
         )
     )
-    # x[0:7] (low index first) is accepted: the VHDL reads x(7 downto 0),
-    # unreversed, and native sim raises "negative shift count". The cycle diff
-    # fails while native sim raises and GHDL's sim_assert (y == 0x80) fails;
-    # it passes once both reverse. Issue #405.
+    # Slicing an array element reaches the scalar-as-array reference path (#362).
+    for low_first in (0, 1):
+        tests.append(
+            Test(
+                name=f"array_element_bit_slice_{low_first}_known_issue",
+                category="known_issues",
+                cmd=[
+                    PYPELINEC,
+                    INST_DIR / "array_element_bit_slice_design.py",
+                    "--comb",
+                    "--no_synth",
+                    "-D",
+                    f"LOW_FIRST={low_first}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+            )
+        )
+    # Native `not` is logical, but VHDL complements all bits of a multi-bit value,
+    # so `if not value:` runs its body for a nonzero value too. One registration
+    # per form, since each stops at its sim_assert. Issue #482.
+    for form in ("value", "condition"):
+        tests.append(
+            Test(
+                name=f"logical_not_multibit_{form}_known_issue",
+                category="known_issues",
+                cmd=[
+                    PYPELINE_SIM_DEBUG,
+                    INST_DIR / "logical_not_multibit_design.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+                requires=["ghdl"],
+            )
+        )
+    # Hardware keeps only the first comparison of `1 < value < 6`. Issue #482.
     tests.append(
         Test(
-            name="reversed_bit_slice_known_issue",
+            name="chained_comparison_known_issue",
             category="known_issues",
-            cmd=[PYPELINE_SIM_DEBUG, INST_DIR / "reversed_bit_slice_design.py",
-                 "--sim", "--comb", "--run", "all"],
+            cmd=[
+                PYPELINE_SIM_DEBUG,
+                INST_DIR / "chained_comparison_design.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+            ],
             needs_out_dir=True,
             expect_fail=True,
             requires=["ghdl"],
         )
     )
-    # A shift by a variable amount whose width is not ceil(log2(width)) of the
-    # shifted value: the soft shifter's amount port takes that width, the
-    # caller's amount is wired to it unconverted, and GHDL rejects the VHDL
-    # ("actual constraints don't match formal ones"). Native simulation gives
-    # Python's results for the narrow amounts, and shifts by the wide amount's
-    # low bits. One registration per form, since GHDL stops at the first: an
-    # int33_t by a uint5_t, a uint32_t by a uint8_t (by 40, past the width)
-    # and a uint12_t left by a uint3_t. Needs GHDL. Issue #443.
-    for form in ("narrow_right", "wide_right", "narrow_left"):
+    # Hardware inverts a plain integer in the smallest type that holds it (`~4` is
+    # 3), and native simulation as Python does (-5), so `x & ~4` differs (#485). And
+    # a struct field left out of the constructor is 0 in hardware, and a TypeError
+    # in native simulation (#484). The hardware is right in both.
+    for name in ("inverted_literal", "struct_field_left_out"):
         tests.append(
             Test(
-                name=f"variable_shift_amount_width_{form}_known_issue",
+                name=f"{name}_known_issue",
                 category="known_issues",
                 cmd=[
                     PYPELINE_SIM_DEBUG,
-                    INST_DIR / "variable_shift_amount_width_design.py",
-                    "--sim", "--comb", "--run", "all", "-D", f"FORM={form}",
+                    INST_DIR / f"{name}_design.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
                 ],
                 needs_out_dir=True,
                 expect_fail=True,
                 requires=["ghdl"],
             )
         )
-    # Issue #480. A plain Python integer shifted left by a variable amount has
-    # the smallest type that holds it in hardware, so the bits that move past
-    # it are lost, and native simulation keeps them. The amounts have the width
-    # the shifter takes, so issue #443 doesn't stop the build. Needs GHDL.
-    for form in ("literal", "constant"):
-        tests.append(
-            Test(
-                name=f"constant_left_shift_{form}_known_issue",
-                category="known_issues",
-                cmd=[
-                    PYPELINE_SIM_DEBUG,
-                    INST_DIR / "constant_left_shift_design.py",
-                    "--sim", "--comb", "--run", "all", "-D", f"FORM={form}",
-                ],
-                needs_out_dir=True,
-                expect_fail=True,
-                requires=["ghdl"],
-            )
+    # An omitted typed parameter takes Python's untyped default in native simulation.
+    # Issue #486.
+    tests.append(
+        Test(
+            name="typed_parameter_default_known_issue",
+            category="known_issues",
+            cmd=[
+                PYPELINEC,
+                INST_DIR / "typed_parameter_default_design.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+            ],
+            needs_out_dir=True,
+            expect_fail=True,
         )
+    )
     # `==` on an @enum member, a struct or an array is that Python type's own
     # and returns a bool in native simulation, so `~` of such a comparison is
     # -1 or -2 instead of a one-bit NOT: true in an `if`. The native/GHDL

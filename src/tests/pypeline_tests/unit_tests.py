@@ -235,11 +235,26 @@ def get_tests() -> list:
             cmd=[INST_DIR / "generated_naming_test.py"],
         )
     )
+    # A nonzero field default is refused by @struct and @interface.
+    tests.append(
+        Test(
+            name="struct_field_default_error_test",
+            category="unit",
+            cmd=[INST_DIR / "struct_field_default_error_test.py"],
+        )
+    )
     # Native-sim vs. elaboration operator parity: the unary-negate widening
     # rule, matcher ("generic") registrations actually reaching sim, the
     # constant-vs-variable shift split that keeps a registered barrel shifter
     # from recursing, and the scoped-registration leak. Pure in-process
     # registry/SimVal work -- no design build.
+    tests.append(
+        Test(
+            name="shift_amount_error_test",
+            category="unit",
+            cmd=[INST_DIR / "shift_amount_error_test.py"],
+        )
+    )
     tests.append(
         Test(
             name="sim_elab_operator_parity_test",

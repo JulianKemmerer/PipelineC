@@ -670,6 +670,12 @@ name that factory's own variables, and those of a function enclosing the factory
 that function is still running. A field type written as a string is a
 [`QuotedTypeError`](#annotations-that-are-strings).
 
+**Then field defaults are checked.** `check_field_defaults(cls, decorator)`, which
+`@interface` calls too, raises a `TypeError` for a default other than 0. Elaboration gives
+a field left out of a constructor 0 and never reads `_field_defaults`, except when the whole
+struct is a constant built by Python. Supporting other defaults means reading them where
+elaboration builds the struct.
+
 **1. Stamps logical type identity and source metadata.** `_pypeline_ctype_name`
 is the backend's C type key, derived from the class name, field types, and captured
 factory arguments in declaration order. It does not depend on the Python alias at a
@@ -746,7 +752,8 @@ for float32) so `concat(x_hidden, left.man)` can infer field widths without bein
 `_typed_new` first normalizes positional args to keyword args by zipping them against
 `klass._fields`, then updates with any explicit keyword args — supporting positional-only,
 keyword-only, and mixed positional+keyword struct construction identically (mirroring
-Python's own `NamedTuple.__new__` semantics). Two code paths:
+Python's own `NamedTuple.__new__` semantics). It then adds the defaults of the fields left
+out, so they are typed like passed values. Two code paths:
 
 - **Normal sim mode** (`SIM_RAW_INTS=False`): scalar fields are cast via `_sim_cast(v, ftype)`
   — mask/sign-extend to the field's declared bit width, exactly like a hardware-typed
@@ -2804,7 +2811,9 @@ v[hi:lo]  # extract bits hi down to lo inclusive → int
 ```
 
 Python's `int` has no `__getitem__`; `SimVal` adds it to match hardware bit-slice syntax.
-High index first, matching Verilog/VHDL convention.
+The first bound supplies the most significant result bit, so a low-first
+`v[lo:hi]` reverses the selected bits. `SimVal` and `_RawField` share
+`_sim_bit_slice` for reads. Low-first reads and stores share `_reverse_low_bits`.
 
 The result is typed by the `uintN_t` of the slice width, which `hex()` reads to pad to
 the width. `_sim_uint_t` looks the type up by width (`_SIM_UINT_T`: the module's own
@@ -2865,6 +2874,17 @@ Three built-in paths carry hardware type rules that are easy to get wrong, and w
   `SimVal`. Without it, a registered barrel shifter recurses forever — its own body shifts
   by a constant (`operators/soft_shift.py`: `result << (1 << i)`) — and takes `DIV`/`MOD`
   down with it, since the divider shifts internally.
+
+For variable amounts, `shift_operator_impl` is shared with elaboration. An exact
+amount type keeps the registered function, including an explicitly signed port.
+A narrower unsigned amount also keeps the function because the call zero-extends
+it. For a wider amount, `_make_wide_amount_shift` calls the function with the low
+bits and selects a full-width shift when any upper bit is set. An unsigned amount
+that requires this adapter is rejected if the implementation's amount port cannot
+represent every shift below the width of the value. The registered function owns its adapters.
+Both engines reject a signed amount without an exact match and suggest an unsigned
+cast. Native simulation with dispatch disabled clamps the amount to the value's
+width before using the Python shift.
 
 Before the soft-operator-library work, `<`/`<=`/`>`/`>=` fell straight through to `int`'s own
 comparison (silently never consulting the registry, matching `_elab_compare`'s gap at the

@@ -4442,14 +4442,15 @@ r_hi: uint4_t     = sig.pos.x[7:4]   # struct field access — also supported
 
 `_bit_bounds` resolves the subscript for reads and stores alike: `x[i]` and `x[hi:lo]` with
 constant bounds (`_try_resolve_int_constant`), and `x[S]` with `S` a constant
-`slice(hi, lo)`. It takes the bounds high first whichever order they are written in, so
-`x[0:7]` is built as `x[7:0]` ([#405](https://github.com/JulianKemmerer/PipelineC/issues/405)),
-and it checks them against the base's width. A non-slice index that does not fold to a
+`slice(hi, lo)`. It checks both bounds against the base's width and preserves their written
+order. A low-first subscript such as `x[0:7]` reads the same bits as `x[7:0]` in reverse order.
+A non-slice index that does not fold to a
 constant (a hardware value) returns `None`.
 Both bare names (`x[hi:lo]`) and attribute-chain expressions (`s.field[hi:lo]`) are handled
 by `_try_elab_bit_slice`: the base's wire and scalar type come first (an attribute chain is
-elaborated for them), then the slice submodule is emitted, `<type>_<hi>_<lo>`
-(`uint32_15_0`). `_bit_base_key` finds a bare name in `_elab_name`'s order: in `env` under
+elaborated for them), then `_emit_bit_slice` emits `<type>_<first>_<last>`
+(`uint32_15_0` or `uint32_0_15`) and returns an unsigned wire with width
+`abs(first - last) + 1`. `_bit_base_key` finds a bare name in `_elab_name`'s order: in `env` under
 its sanitized name, then, unless it is an elaboration constant, as a global wire through
 `_resolve_global_wire`, whose key is module-prefixed in an imported module. A wire the
 function only reads has no `env` entry before its first read, so its type comes from
@@ -4469,6 +4470,8 @@ x[3] = b      # write bit 3 of x with the uint1_t b
 `_try_elab_bit_slice_assign`, called from `_elab_assign` for a subscript target, creates a
 new alias wire for `x` via a `bit_assign` instance, `<type>_<rhs_type>_<lo>`
 (`uint32_uint16_0`), that takes the old `x` wire and `y` and produces an updated value.
+A low-first store first calls `_emit_bit_slice` to reverse `y`, then writes it starting
+at the lower index.
 `x` is a bare name that `_bit_base_key` finds in `env`: a local, a parameter, a register,
 or a global wire the function writes, which `_declare_global_write_wire` puts in `env`
 under its registry key before the body is elaborated. A single bit is a one-bit slice, so
@@ -5250,22 +5253,23 @@ adder can't be registered per concrete width.
 
 ### Binary operator lookup in `_elab_binop`
 
-For shift operators (`SL`/`SR`) the elaborator first tries a constant-amount fast path
-(`CONST_SL_<n>_<type>`). If the amount is a runtime signal:
+For shift operators (`SL`/`SR`), a non-negative constant amount uses the built-in
+`CONST_SL_<n>_<type>` or `CONST_SR_<n>_<type>`. A negative constant amount raises an
+`ElaborationError`. A variable shift of a plain negative constant uses the minimum
+signed width of the constant, before the ordinary expression path would widen its negation.
 
-```
-1. lhs_wire, l_type = _elab_expr(left)
-   rhs_wire, r_type = _elab_expr(right)
-2. Exact match:  _operator_registry.get((op, l_type, r_type))
-3. Left match:   _left_operator_registry.get((op, l_type))
-4. If found: resolve impl (string → module_globals lookup, callable → _elaborate_live_func)
-            emit submodule instance
-5. If not found for a shift: raise NotImplementedError
-```
+For a variable amount, `_elab_binop` looks up the implementation by the exact type pair,
+including generic matches, then by the left type alone. The shared
+[`shift_operator_impl`](pypeline_DESIGN.md#operator-dispatch) validates the amount and
+selects an adapter if the registered amount port is narrower. A shift without an
+implementation has no inferred lowering and raises `NotImplementedError`.
 
 For **all other binary operators** the same exact/left-match lookup runs after the operands
 are elaborated. This enables `+` on struct types (e.g. `float32_t + float32_t`) to dispatch
-to a registered implementation before falling through to the arithmetic built-in path:
+to a registered implementation before falling through to the arithmetic built-in path.
+`_elab_registered_binary_operator` is shared by shifts, the general binary path and
+comparisons. It declares the connections at the callee's formal port types so the
+VHDL writer converts the actual operands as it does for ordinary calls.
 
 ```python
 float_add_32 = make_float_adder(float32_t)

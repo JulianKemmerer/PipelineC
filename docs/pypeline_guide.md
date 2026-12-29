@@ -1294,16 +1294,19 @@ bit: uint1_t = x[15]      # extract bit 15 of x
 ### Bit-slice read
 
 ```python
-lo: uint16_t = x[15:0]    # bits 15 down to 0  (high index first, like hardware)
+lo: uint16_t = x[15:0]    # bits 15 down to 0
 hi: uint4_t  = x[7:4]     # bits 7 down to 4
+rev: uint8_t = x[0:7]     # same eight bits, reversed (bit 0 becomes bit 7)
 ```
 
-Slice bounds must be compile-time constants.
+Slice bounds are inclusive compile-time constants. The first index supplies the most
+significant result bit. A constant `slice(0, 7)` is equivalent to writing `0:7` in the subscript.
 
 ### Bit-slice assignment
 
 ```python
 x[7:0] = y    # overwrite bits [7:0] of x with y; other bits unchanged
+x[0:7] = y    # reverse y as it is stored (its bit 7 goes to x's bit 0)
 x[0] = b      # overwrite bit 0 of x with the uint1_t b
 ```
 
@@ -1396,6 +1399,7 @@ except subtraction of two unsigned operands, which wraps:
 | `a + b`, signed `a - b` | `max(width(a), width(b)) + 1` |
 | `a - b`, both operands unsigned | `max(width(a), width(b))` (wraps) |
 | `a * b` | `width(a) + width(b)` |
+| `a << b`, `a >> b` | `width(a)` |
 | Other integer binary operations | `max(width(a), width(b))` |
 | `-a` | `width(a) + 1`, signed |
 
@@ -1409,6 +1413,19 @@ add a carry bit—their result uses the promoted maximum width—and comparisons
 An unsigned subtraction wraps before any wider destination sees it. With `uint8_t`
 operands, `d: int16_t = a - b` gives `254` for `3 - 5`, not `-2`. Cast one operand to a
 signed type first to keep the sign: `d: int16_t = int9_t(a) - b` gives `-2`.
+
+#### Shifts
+
+A shift preserves the left operand's width and signedness. The amount may be an
+unsigned integer of any width. An amount at least as large as the left operand's
+width shifts out every bit. A signed right shift fills with copies of the sign bit.
+Cast a signed amount to an unsigned type to use the standard shifter. A custom
+shifter can explicitly declare a signed amount port of the same type.
+
+The destination does not set the shift width. With a signal `n`, `5 << n` shifts
+a three-bit value and `1 << n` shifts a one-bit value. Use `uint16_t(1) << n`
+to generate a 16-bit mask. When both operands are plain Python constants, the
+expression is evaluated during elaboration as ordinary Python arithmetic.
 
 ### Casting
 
@@ -1473,6 +1490,11 @@ class point_t(NamedTuple):
 
 The `@struct` decorator makes `point_t` usable as an array element type
 (`point_t[10]`) and enables field-wise wrapping during simulation.
+
+Pass every field to the constructor. A field may declare a default of 0
+(`pad: uint8_t = 0`) and then be left out. Any other default is an error, in an
+`@interface` too: hardware gives a field left out 0
+([limitations](#limitations--not-yet-supported)).
 
 Access fields with the usual dot notation:
 
@@ -6369,7 +6391,6 @@ a feature discussion, or a reproducer.
 | Language | **Starred unpack targets** | Not supported | Nested unpacking is supported for compile-time values; hardware-valued unpacking must be flat and use a literal tuple/list RHS | [#345](https://github.com/JulianKemmerer/PipelineC/discussions/345) |
 | Language | **Iterating a `set`/`frozenset` in a `for` loop** | Not supported | Its order can change from run to run; iterate `sorted(...)` of it. Other iterables are fine | — |
 | Language | **Bit index from a hardware signal (`x[i]`)** | Not supported | Bit positions must be compile-time constants. A hardware index currently crashes the elaborator with `ValueError: substring not found` instead of a clear error. Split the value into bits first, `bits: uint1_t[32] = uint_to_array_le(x, 1)`, then index `bits[i]` (see [Built-in bit helpers](#built-in-bit-helpers)) | [#362](https://github.com/JulianKemmerer/PipelineC/issues/362), [#323](https://github.com/JulianKemmerer/PipelineC/discussions/323) |
-| Language | **A plain integer shifted left by a variable amount (`5 << n`)** | Wrong in native simulation | A literal or constant has the [smallest type that holds it](#integer-types), and a left shift keeps that width, so in hardware `5 << n` keeps 3 bits and `1 << n` keeps one. Native simulation keeps them all. Give the integer the type of the result, and the amount exactly the bits that a shift of that type takes: `uint16_t(5) << uint4_t(n)` | [#480](issues_inventory.md#issue-480), [#443](issues_inventory.md#issue-443) |
 | Language | **Other `match` patterns** | Build error | Native simulation executes Python patterns. Hardware accepts value patterns, `\|` alternatives, `_` and guards (see [Control flow](#match--ifelif-chain)). | — |
 | Language | **A local first assigned inside a runtime `if` or `match`** | Build error, or wrong hardware for constants | A name assigned in the arms of either statement, or introduced by an unannotated ternary, is unknown after it (`Unknown name`), even when every arm assigns it. When the arms assign constants, it silently holds the last arm's constant. A local bound to a plain constant before the statement (`k = 0`) silently holds a constant whatever the arms assign. Native simulation follows the condition. Declare the local with its type before the statement (`k: uint8_t = 0`) (see [Control flow](#if--else--hardware-mux)) | [#411](https://github.com/JulianKemmerer/PipelineC/issues/411) |
 | Language | **Casting to an `@enum` or an array type** | Not supported | Scalar int/uint and `char_t` casting, and compound (struct/`@interface`-half) casting via `@cast`/`register_cast`, are supported (see [Casting](#casting)). An array destination is rejected with a clear error. Any `state_t(...)` call inside a hardware function currently crashes with an internal `TypeError`; use the members (`state_t.RUN`) directly | [#362](https://github.com/JulianKemmerer/PipelineC/issues/362) |
@@ -6380,6 +6401,7 @@ a feature discussion, or a reproducer.
 | Language | **An initializer on a `Reg[T]` whose element type is `char_t`** | Not supported | Rejected with a clear error; a zero-initialized char register works (see [Char arrays](#char-arrays-strings)) | [#357](https://github.com/JulianKemmerer/PipelineC/issues/357) |
 | Language | **A string literal inside a struct constructor or a list of rows** | Build error | `rec = record_t(name="ab")` or `grid = ["ab", "cd"]`, also as an annotated initializer or in a `return`, stops elaboration with `Unsupported constant value`; native simulation runs it. The constructor works as a call argument. Declare the value, then assign the literal to each field or row (see [Char arrays](#char-arrays-strings)) | [#362](issues_inventory.md#issue-362) |
 | Language | **`sim_print` of a whole multidimensional `char_t` array** | Invalid VHDL | `{grid}` for a `char_t[2][4]` builds, and native simulation prints the list of rows, but GHDL rejects the generated print. Interpolate one row at a time, `{grid[0]}` | [Reproducer](../src/tests/pypeline_tests/inst/sim_print_char_array_grid_design.py) |
+| Language | **A struct or `@interface` field default other than 0** | Not supported | `gain: uint8_t = 5` is an error where the struct is declared, since hardware gives a field left out of the constructor 0. Pass the value where the struct is built, for example in a function that returns it | — |
 | Language | **Float literals as hardware values** | Not supported | Use `float_t.as_const(value)` at elaboration time | [#345](https://github.com/JulianKemmerer/PipelineC/discussions/345) |
 | Language | **Global wires through `from module import ...`** | Not supported | `from module import *` and `from module import name` work for functions, types and constants. A `Wire[T]` has no Python value to import, so use `import module` and `module.w` (see [Calling functions across files](#calling-functions-across-files)) | — |
 | Language | **Initializers on `Wire[T]` / `Input[T]` / `Output[T]`** | Not allowed | Assign inside `@MAIN` instead | — |

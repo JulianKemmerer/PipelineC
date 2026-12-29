@@ -4800,11 +4800,10 @@ class FuncElaborator:
         return self._resolve_global_wire(python_name)
 
     def _bit_bounds(self, slc, base_desc, base_type, what):
-        """(high, low) of the bit select or bit slice subscript slc on an integer
-        of type base_type: x[i], x[hi:lo], or x[S] where S is a constant
-        slice(hi, lo). The bounds must be compile-time constants. They are taken
-        high first whichever order they are written in, so x[0:7] is x[7:0]
-        (#405). Returns None for a non-slice index that does not fold to a
+        """(first, last) of the bit select or bit slice subscript slc on an integer
+        of type base_type: x[i], x[first:last], or x[S] where S is a constant
+        slice(first, last). Compile-time bounds keep their written order.
+        Returns None for a non-slice index that does not fold to a
         constant (an index read from a hardware value); the caller decides what
         that means. Raises ElaborationError for a slice with a missing or
         non-constant bound, and for a bit outside base_type. what names the
@@ -4816,9 +4815,9 @@ class FuncElaborator:
                 raise ElaborationError(
                     f"{what} on '{base_desc}' requires both bounds: e.g. x[15:0]"
                 )
-            high_val = self._try_resolve_int_constant(slc.lower)
-            low_val = self._try_resolve_int_constant(slc.upper)
-            if high_val is None or low_val is None:
+            first = self._try_resolve_int_constant(slc.lower)
+            last = self._try_resolve_int_constant(slc.upper)
+            if first is None or last is None:
                 raise ElaborationError(
                     f"{what} bounds on '{base_desc}' must be compile-time constants"
                 )
@@ -4826,7 +4825,7 @@ class FuncElaborator:
             # x[i]: one bit, i a literal or a const_env/globals name or expression
             bit_val = self._try_resolve_int_constant(slc)
             if bit_val is not None:
-                high_val = low_val = bit_val
+                first = last = bit_val
             else:
                 # A slice object in const_env, e.g. S = slice(hi, lo); x[S]
                 slice_val = self._try_eval_const(slc)
@@ -4836,14 +4835,13 @@ class FuncElaborator:
                     raise ElaborationError(
                         f"{what} on '{base_desc}' requires both bounds: e.g. slice(hi, lo)"
                     )
-                high_val, low_val = int(slice_val.start), int(slice_val.stop)
-        high, low = max(high_val, low_val), min(high_val, low_val)
+                first, last = int(slice_val.start), int(slice_val.stop)
         _, width = _ctype_info(base_type)
-        if low < 0 or high >= width:
+        if min(first, last) < 0 or max(first, last) >= width:
             raise ElaborationError(
-                f"{what} [{high}:{low}] out of range for {base_type} (width={width})"
+                f"{what} [{first}:{last}] out of range for {base_type} (width={width})"
             )
-        return high, low
+        return first, last
 
     def _try_elab_bit_slice(self, expr):
         """Attempt to elaborate x[bit] or x[high:low] as a bit-select/slice submodule.
@@ -4887,15 +4885,18 @@ class FuncElaborator:
         bounds = self._bit_bounds(expr.slice, base_desc, base_type, "Bit slice")
         if bounds is None:
             return None  # x[i] with a hardware i: not a bit select (#362)
-        high, low = bounds
+        return self._emit_bit_slice(base_wire, base_type, *bounds, expr)
 
+    def _emit_bit_slice(self, base_wire, base_type, first, last, expr):
         prefix = base_type.replace("_t", "")
-        func_name = f"{prefix}_{high}_{low}"
-        out_type = f"uint{high - low + 1}_t"
+        func_name = f"{prefix}_{first}_{last}"
+        out_type = f"uint{abs(first - last) + 1}_t"
         _register_bit_manip_logic(
             func_name, ["x"], [base_type], out_type, self.parser_state
         )
-        _record_bit_manip_render(self.parser_state, func_name, "__slice__", (high, low))
+        _record_bit_manip_render(
+            self.parser_state, func_name, "__slice__", (first, last)
+        )
 
         inst = self._inst(func_name, expr)
         port_return = _port_wire(inst, LOGIC.RETURN_WIRE_NAME)
@@ -4993,8 +4994,8 @@ class FuncElaborator:
                 f"'bits: uint1_t[{base_w}] = uint_to_array_le({base_node.id}, 1)', "
                 f"'bits[{idx}] = ...', then '{base_node.id} = array_to_uint_le(bits)'"
             )
-        high, low = bounds
-        expected_rhs_w = high - low + 1
+        first, last = bounds
+        expected_rhs_w = abs(first - last) + 1
         if not _ctype_is_int(rhs_type):
             raise ElaborationError(
                 f"Bit-slice assign RHS must be an integer type, got {rhs_type!r}"
@@ -5002,9 +5003,14 @@ class FuncElaborator:
         _, rhs_w = _ctype_info(rhs_type)
         if rhs_w != expected_rhs_w:
             raise ElaborationError(
-                f"Bit-slice assign [{high}:{low}] expects {expected_rhs_w}-bit RHS, "
+                f"Bit-slice assign [{first}:{last}] expects {expected_rhs_w}-bit RHS, "
                 f"got {rhs_type!r} ({rhs_w} bits)"
             )
+        if first < last:
+            rhs_wire, rhs_type = self._emit_bit_slice(
+                rhs_wire, rhs_type, 0, rhs_w - 1, target
+            )
+        low = min(first, last)
 
         base_prefix = base_type.replace("_t", "")
         rhs_prefix = rhs_type.replace("_t", "")
@@ -5428,11 +5434,13 @@ class FuncElaborator:
 
         op_name = BIN_OP_MAP[type(expr.op)]
 
-        # Shift ops: constant amount -> CONST_SL/SR_<n>_<type> built-in;
-        # variable amount is not yet supported.
+        # Constant shifts use CONST_SL/SR_<n>_<type>; variable shifts use a
+        # registered implementation.
         if op_name in (LOGIC.BIN_OP_SL_NAME, LOGIC.BIN_OP_SR_NAME):
             amount = self._try_resolve_int_constant(expr.right)
             if amount is not None:
+                if amount < 0:
+                    raise ElaborationError("negative shift count", expr)
                 left_wire, l_type = self._elab_expr(expr.left)
                 amount_str = str(amount)
                 func_base_name = f"{LOGIC.CONST_PREFIX}{op_name}_{amount_str}"
@@ -5454,7 +5462,18 @@ class FuncElaborator:
                 # Variable shift — look up user-registered operator implementation.
                 import pypeline as _pypeline
 
-                left_wire, l_type = self._elab_expr(expr.left)
+                # A plain negative constant has its minimum signed width,
+                # rather than the widened type of a hardware negation.
+                left = expr.left
+                literal = (
+                    self._try_eval_const(left)
+                    if isinstance(left, ast.UnaryOp) and isinstance(left.op, ast.USub)
+                    else None
+                )
+                if type(literal) is int:
+                    left_wire, l_type = self._elab_python_value(literal, left)
+                else:
+                    left_wire, l_type = self._elab_expr(left)
                 right_wire, r_type = self._elab_expr(expr.right)
                 key = (op_name, l_type, r_type)
                 impl_name = _pypeline._operator_registry.get(key)
@@ -5467,6 +5486,12 @@ class FuncElaborator:
                         impl_name = _pypeline._resolve_generic_left_operator(op_name, l_type)
                 if impl_name is _pypeline.INFERRED:
                     impl_name = None
+                try:
+                    impl_name = _pypeline.shift_operator_impl(
+                        op_name, impl_name, l_type, r_type
+                    )
+                except TypeError as exc:
+                    raise ElaborationError(str(exc), expr) from exc
                 if impl_name is None:
                     raise NotImplementedError(
                         f"Variable shift ({l_type} {op_name} {r_type}) has no registered"
@@ -5475,28 +5500,9 @@ class FuncElaborator:
                         f" {r_type}, 'func_name') in your design file."
                         f" (at {_loc_str(self.src_file, expr)})"
                     )
-                callee_def = self._resolve_registered_impl(impl_name, expr)
-                self._record_operator_impl(callee_def, op_name)
-                inst = self._inst(
-                    impl_name if isinstance(impl_name, str) else impl_name.__name__,
-                    expr,
+                return self._elab_registered_binary_operator(
+                    op_name, impl_name, left_wire, right_wire, expr
                 )
-                ret_type = callee_def.wire_to_c_type[LOGIC.RETURN_WIRE_NAME]
-                port_return = _port_wire(inst, LOGIC.RETURN_WIRE_NAME)
-                input_ports = list(
-                    zip(callee_def.inputs, [left_wire, right_wire], [l_type, r_type])
-                )
-                _add_submodule_instance(
-                    self.logic,
-                    inst,
-                    callee_def.func_name,  # canonical name, not registered alias
-                    input_ports,
-                    port_return,
-                    ret_type,
-                    expr,
-                    self.src_file,
-                )
-                return port_return, ret_type
 
         left_wire, l_type = self._elab_expr(expr.left)
         right_wire, r_type = self._elab_expr(expr.right)
@@ -5514,24 +5520,9 @@ class FuncElaborator:
         if _gen_impl is _pypeline.INFERRED:
             _gen_impl = None
         if _gen_impl is not None:
-            _callee = self._resolve_registered_impl(_gen_impl, expr)
-            self._record_operator_impl(_callee, op_name)
-            _inst = self._inst(
-                _gen_impl if isinstance(_gen_impl, str) else _gen_impl.__name__, expr
+            return self._elab_registered_binary_operator(
+                op_name, _gen_impl, left_wire, right_wire, expr
             )
-            _ret_type = _callee.wire_to_c_type[LOGIC.RETURN_WIRE_NAME]
-            _port_ret = _port_wire(_inst, LOGIC.RETURN_WIRE_NAME)
-            _add_submodule_instance(
-                self.logic,
-                _inst,
-                _callee.func_name,
-                list(zip(_callee.inputs, [left_wire, right_wire], [l_type, r_type])),
-                _port_ret,
-                _ret_type,
-                expr,
-                self.src_file,
-            )
-            return _port_ret, _ret_type
 
         if op_name in _ARITH_OPS and _ctype_is_int(l_type) and _ctype_is_int(r_type):
             # Arithmetic ops: sign-promote inputs, compute full-precision output type.
@@ -5585,24 +5576,9 @@ class FuncElaborator:
         if _gen_impl is _pypeline.INFERRED:
             _gen_impl = None
         if _gen_impl is not None:
-            _callee = self._resolve_registered_impl(_gen_impl, expr)
-            self._record_operator_impl(_callee, op_name)
-            _inst = self._inst(
-                _gen_impl if isinstance(_gen_impl, str) else _gen_impl.__name__, expr
+            return self._elab_registered_binary_operator(
+                op_name, _gen_impl, left_wire, right_wire, expr
             )
-            _ret_type = _callee.wire_to_c_type[LOGIC.RETURN_WIRE_NAME]
-            _port_ret = _port_wire(_inst, LOGIC.RETURN_WIRE_NAME)
-            _add_submodule_instance(
-                self.logic,
-                _inst,
-                _callee.func_name,
-                list(zip(_callee.inputs, [left_wire, right_wire], [l_type, r_type])),
-                _port_ret,
-                _ret_type,
-                expr,
-                self.src_file,
-            )
-            return _port_ret, _ret_type
 
         # Sign-promote so the VHDL backend compares matching-sign types.
         if _ctype_is_int(l_type) and _ctype_is_int(r_type):
@@ -6898,6 +6874,28 @@ class FuncElaborator:
         self.parser_state.pypeline_operator_impl_ops.setdefault(
             callee.func_name, set()
         ).add(op_name)
+
+    def _elab_registered_binary_operator(self, op, impl, left, right, expr):
+        callee = self._resolve_registered_impl(impl, expr)
+        self._record_operator_impl(callee, op)
+        ports = [
+            (name, wire, callee.wire_to_c_type[name])
+            for name, wire in zip(callee.inputs, (left, right))
+        ]
+        inst = self._inst(impl.__name__, expr)
+        ret_type = callee.wire_to_c_type[LOGIC.RETURN_WIRE_NAME]
+        port_return = _port_wire(inst, LOGIC.RETURN_WIRE_NAME)
+        _add_submodule_instance(
+            self.logic,
+            inst,
+            callee.func_name,
+            ports,
+            port_return,
+            ret_type,
+            expr,
+            self.src_file,
+        )
+        return port_return, ret_type
 
     def _resolve_registered_impl(self, func, expr):
         """Resolve a registered operator impl callable to a Logic().

@@ -1202,7 +1202,7 @@ class SimVal(int):
         return obj
 
     def __getitem__(self, key):
-        """Bit slice: x[bit] → uint1 value, x[hi:lo] → (hi-lo+1)-bit value.
+        """Bit slice: x[bit] → uint1 value, x[a:b] → (abs(a-b)+1)-bit value.
 
         The slice result carries a uintN_t ctype sized to the slice width (not the
         original operand's ctype) -- this is what lets hex(x[hi:lo]) know how many
@@ -1210,9 +1210,9 @@ class SimVal(int):
         """
         if isinstance(key, int):
             return SimVal((int(self) >> key) & 1, _sim_uint_t(1))
-        hi, lo = key.start, key.stop  # hardware convention: x[hi:lo]
-        width = hi - lo + 1
-        return SimVal((int(self) >> lo) & ((1 << width) - 1), _sim_uint_t(width))
+        first, last = key.start, key.stop
+        width = abs(first - last) + 1
+        return SimVal(_sim_bit_slice(int(self), first, last, width), _sim_uint_t(width))
 
     def _dispatch_unary(self, op_name, fallback):
         if self._ctype is not None:
@@ -1277,16 +1277,29 @@ class SimVal(int):
             rc = other._ctype if type(other) is SimVal else None
             r_str = _ctype_str(rc) if rc else None
             fn = None
-            if r_str:
-                fn = _operator_registry.get((op_name, l_str, r_str))
-                if fn is None:
-                    fn = _resolve_generic_operator(op_name, l_str, r_str)
-            if fn is None or fn is INFERRED:
-                fn = _left_operator_registry.get((op_name, l_str))
-                if fn is None:
-                    fn = _resolve_generic_left_operator(op_name, l_str)
+            if op_name in _registered_binary_op_names:
+                if r_str:
+                    fn = _operator_registry.get((op_name, l_str, r_str))
+                    if fn is None:
+                        fn = _resolve_generic_operator(op_name, l_str, r_str)
+                if fn is None or fn is INFERRED:
+                    fn = _left_operator_registry.get((op_name, l_str))
+                    if fn is None:
+                        fn = _resolve_generic_left_operator(op_name, l_str)
             if fn is INFERRED:
                 fn = None
+            if op_name in ("SL", "SR"):
+                fn = shift_operator_impl(op_name, fn, l_str, r_str)
+                if fn is None:
+                    amount = min(int(other), len(self._ctype))
+                    if op_name == "SR":
+                        return _sim_val_make(int(self) >> amount, self._ctype)
+                    v = int(self) << amount
+                    return (
+                        _sim_cast(v, self._ctype)
+                        if SIM_STRICT_ARITH
+                        else _sim_val_make(v, self._ctype)
+                    )
             if callable(fn):
                 result = fn(self, other)
                 if type(result) is not SimVal or result._ctype is None:
@@ -1296,9 +1309,7 @@ class SimVal(int):
                     if ret_t is not None:
                         return _sim_cast(result, ret_t)
                 return result
-            # No registered operator. For shifts: PY_TO_LOGIC output type = left operand
-            # type (constant-shift built-in keeps l_type). Preserve ctype so downstream
-            # arithmetic can apply the correct unsigned/signed wrapping.
+            # Unregistered division and modulo retain the dividend type.
             if preserve_ctype:
                 return _sim_cast(fallback_int, self._ctype)
         if type(fallback_int) is SimVal:
@@ -1316,31 +1327,29 @@ class SimVal(int):
     # An untyped SimVal counts as a constant here: a hardware shift amount is
     # always a typed wire.
     def __rshift__(self, o):
-        v = int(self) >> int(o)
-        if SIM_RAW_INTS:
-            return v
-        if self._ctype is None:
-            return SimVal(v)
         if (
-            "SR" in _registered_binary_op_names
+            not SIM_RAW_INTS
+            and self._ctype is not None
             and type(o) is SimVal
             and o._ctype is not None
         ):
-            return self._dispatch_binary("SR", o, v, preserve_ctype=True)
-        return _sim_val_make(v, self._ctype)
+            return self._dispatch_binary("SR", o, None)
+        v = int(self) >> int(o)
+        return v if SIM_RAW_INTS else _sim_val_make(v, self._ctype)
 
     def __lshift__(self, o):
+        if (
+            not SIM_RAW_INTS
+            and self._ctype is not None
+            and type(o) is SimVal
+            and o._ctype is not None
+        ):
+            return self._dispatch_binary("SL", o, None)
         v = int(self) << int(o)
         if SIM_RAW_INTS:
             return v
         if self._ctype is None:
             return SimVal(v)
-        if (
-            "SL" in _registered_binary_op_names
-            and type(o) is SimVal
-            and o._ctype is not None
-        ):
-            return self._dispatch_binary("SL", o, v, preserve_ctype=True)
         if SIM_STRICT_ARITH:
             try:
                 mask, sign_bit, is_signed = _sim_cast_param_cache[self._ctype]
@@ -1681,8 +1690,8 @@ class _RawField(int):
         v = int(self)
         if isinstance(key, int):
             return (v >> key) & 1
-        hi, lo = key.start, key.stop  # hardware convention: x[hi:lo]
-        return (v >> lo) & ((1 << (hi - lo + 1)) - 1)
+        first, last = key.start, key.stop
+        return _sim_bit_slice(v, first, last, abs(first - last) + 1)
 
 
 # Pre-bind low-level constructors so _sim_cast and arithmetic ops can create SimVals
@@ -2259,6 +2268,29 @@ def resolve_field_annotations(cls, frame, decorator):
         )
 
 
+def _is_zero_default(value):
+    """True for a field default that is the 0 hardware gives a field left out."""
+    if isinstance(value, str):
+        return not value.strip("\0")
+    if isinstance(value, (list, tuple)):  # an array or a struct
+        return all(_is_zero_default(v) for v in value)
+    return isinstance(value, (int, float)) and value == 0
+
+
+def check_field_defaults(cls, decorator):
+    """Refuse a field default other than 0 in the NamedTuple `cls`: hardware
+    gives a field left out of the constructor 0, whatever its default.
+    `decorator` is the name for the error message."""
+    for field, default in cls._field_defaults.items():
+        if not _is_zero_default(default):
+            raise TypeError(
+                f"{decorator} {cls.__name__!r} field {field!r} has the default "
+                f"{default!r}: a field left out of the constructor is 0 in "
+                "hardware, so no other default is supported yet. Pass the value "
+                "where the struct is built"
+            )
+
+
 def resolve_signature_annotations(fn, frame=None, owner=None):
     """The parameter and return types of `fn`, after replacing those that
     `from __future__ import annotations` keeps as strings with the types they
@@ -2444,6 +2476,7 @@ def _struct(cls, name, frame):
     if name is not None:
         _check_user_name(name, "@struct")
     resolve_field_annotations(cls, frame, "@struct")
+    check_field_defaults(cls, "@struct")
     cls.__class_getitem__ = classmethod(_struct_class_getitem)
 
     # Instance methods are hardware functions with an implicit receiver. Keep
@@ -2543,6 +2576,7 @@ def _struct(cls, name, frame):
     # simulation without requiring a separate constructor. SimVal subclasses int, so
     # the hardware elaborator sees plain integers and is unaffected.
     _orig_new = cls.__new__
+    field_defaults = cls._field_defaults
 
     def _typed_new(klass, *args, **kwargs):
         # NOTE: cast dispatch (T(x) where x's ctype has a registered cast into
@@ -2560,6 +2594,9 @@ def _struct(cls, name, frame):
             positional = dict(zip(klass._fields, args))
             positional.update(kwargs)
             kwargs = positional
+        if field_defaults:
+            # A default is typed like a passed value, or `~` of it has no width.
+            kwargs = {**field_defaults, **kwargs}
         typed = {}
         if SIM_RAW_INTS:
             for fname, v in kwargs.items():
@@ -5810,6 +5847,84 @@ def _resolve_generic_left_operator(op, l_str):
     if impl is not None and impl is not INFERRED and not transient:
         _left_operator_registry[key] = impl
     return impl
+
+
+def shift_operator_impl(op, impl, value_t, amount_t):
+    """Select a variable-shift implementation for the two operand C type names.
+
+    An ordinary call zero-extends a narrow unsigned amount. An adapter handles
+    excess high bits before they could be discarded by the shifter's port.
+    With no implementation, native simulation can still use its integer fallback.
+    """
+    if impl is not None and not callable(impl):
+        return impl  # The elaborator reports invalid registered names.
+    if impl is not None:
+        key = (op, value_t, amount_t)
+        adapters = getattr(impl, "_pypeline_shift_adapters", None)
+        if adapters is None:
+            adapters = impl._pypeline_shift_adapters = {}
+        if key in adapters:
+            return adapters[key]
+        signature = _inspect.signature(impl)
+        port_t = list(signature.parameters.values())[1].annotation
+        if _ctype_str(port_t) == amount_t:
+            adapters[key] = impl
+            return impl
+    amount_signed, amount_width = _ctype_info(amount_t)
+    if amount_signed:
+        shift = "<<" if op == "SL" else ">>"
+        raise TypeError(
+            f"Shift {shift} amount has signed type {amount_t}. "
+            "Cast it to an unsigned integer type."
+        )
+    if impl is None:
+        return None
+
+    port_signed, port_width = _ctype_info(_ctype_str(port_t))
+    port_bits = port_width - port_signed
+    if amount_width <= port_bits:
+        adapters[key] = impl
+        return impl
+    _, value_width = _ctype_info(value_t)
+    if (1 << port_bits) < value_width:
+        raise TypeError(
+            f"Shift implementation {impl.__name__!r} has an amount port of type "
+            f"{port_t} that cannot represent all shifts of {value_t}. "
+            f"Cast the amount to {port_t} or register a shifter "
+            "with a wider amount port."
+        )
+    adapters[key] = _make_wide_amount_shift(
+        op,
+        impl,
+        _reconstruct_int_ctype(value_t),
+        _reconstruct_int_ctype(amount_t),
+        port_t,
+        port_bits,
+        signature.return_annotation,
+    )
+    return adapters[key]
+
+
+def _make_wide_amount_shift(op, impl, value_t, amount_t, port_t, port_bits, return_t):
+    """Call the shifter with its low amount bits and select the fill on overflow."""
+    value_width = len(value_t)
+    amount_high = len(amount_t) - 1
+    left = op == "SL"
+
+    @hw_func
+    def wide_amount_shift(value: value_t, amount: amount_t) -> return_t:
+        low: port_t = 0
+        if port_bits:
+            low = amount[port_bits - 1 : 0]
+        shifted: return_t = impl(value, low)
+        if amount[amount_high:port_bits] != 0:
+            if left:
+                shifted = 0
+            else:
+                shifted = value >> value_width
+        return shifted
+
+    return wide_amount_shift
 
 
 def _resolve_generic_unary_operator(op, t_str):
@@ -10648,6 +10763,35 @@ def INTRF_ASSIGN(dst, src):
 SimVal.__iter__ = None
 
 
+def _reverse_low_bits(value, width):
+    """Reverse exactly width low bits, including for a signed value."""
+    result = 0
+    for _ in range(width):
+        result = (result << 1) | (value & 1)
+        value >>= 1
+    return result
+
+
+def _sim_bit_slice(value, first, last, width):
+    bits = value >> min(first, last)
+    if first < last:
+        return _reverse_low_bits(bits, width)
+    return bits & ((1 << width) - 1)
+
+
+def _sim_const_shift(left, right, shift_left, constant):
+    """Give a plain integer operand the same width as elaboration. constant says
+    that elaboration evaluates the left operand too (_elab_constant_test). A
+    bool is one bit in hardware whatever it was computed from."""
+    if (
+        (type(left) is bool or (constant and type(left) is int))
+        and type(right) is SimVal
+        and right._ctype is not None
+    ):
+        left = _sim_cast(left, _reconstruct_int_ctype(_infer_literal_ctype(int(left))))
+    return left << right if shift_left else left >> right
+
+
 def _sim_bit_store(base, key, value, copy=True):
     """Return base with the bits key selects replaced by value: native
     simulation's `x[hi:lo] = v` and `x[i] = v` on an integer, which
@@ -10655,9 +10799,10 @@ def _sim_bit_store(base, key, value, copy=True):
     `x = _sim_bit_store(x, key, v)`, since a SimVal is an immutable int.
 
     key is what the subscript evaluates to, read as SimVal.__getitem__ reads it:
-    an int selects one bit, a slice is x[hi:lo], high index first. value is
-    truncated to the slice's width, the result keeps base's ctype, and a signed
-    result is normalized by _sim_cast. Elaboration builds the same store
+    an int selects one bit; high-first slices keep their order, and low-first
+    slices reverse their bits. The value is truncated to the slice's width,
+    the result keeps base's ctype, and a signed result is normalized by _sim_cast.
+    Elaboration builds the same store
     (PY_TO_LOGIC._try_elab_bit_slice_assign), and accepts only a value exactly
     as wide as the slice.
 
@@ -10669,12 +10814,17 @@ def _sim_bit_store(base, key, value, copy=True):
             base[key] = value
             return base
         return _sim_local_store(base, [(False, key)], value)
+    value = int(value)
     if isinstance(key, slice):
-        hi, lo = key.start, key.stop
+        first, last = key.start, key.stop
+        width = abs(first - last) + 1
+        lo = min(first, last)
+        if first < last:
+            value = _reverse_low_bits(value, width)
     else:
-        hi = lo = key
-    mask = ((1 << (hi - lo + 1)) - 1) << lo
-    result = (int(base) & ~mask) | ((int(value) << lo) & mask)
+        lo, width = key, 1
+    mask = ((1 << width) - 1) << lo
+    result = (int(base) & ~mask) | ((value << lo) & mask)
     ctype = getattr(base, "_ctype", None)
     if ctype is None:
         return SimVal(result)
@@ -12565,6 +12715,105 @@ _AUG_OPERATOR_NAMES = {
 }
 
 
+def _elab_constant_test(func_def, local_names, eval_ns):
+    """Return a test of whether elaboration evaluates an expression of func_def to
+    a plain Python value, whose hardware type is then the smallest that holds it.
+
+    Native simulation can hold a plain int where the hardware has a wider typed
+    value: an omitted argument's default, a value unpacked onto typed locals, or
+    what a plain helper called inside an expression returns. An expression that
+    reads a typed name or calls such a helper therefore isn't a constant. An
+    untyped local is one if every value bound to it is, and a loop's index
+    always is, since elaboration unrolls loops. Whatever isn't recognized is
+    not a constant, so that its value keeps all its bits."""
+    args = func_def.args
+    typed = {a.arg for a in args.posonlyargs + args.args + args.kwonlyargs}
+    bound = {}  # untyped local -> the expressions bound to it or stored into it
+
+    def bind(target, value):
+        if isinstance(target, (_ast.Tuple, _ast.List)):
+            values = [value] * len(target.elts)
+            if (
+                isinstance(value, (_ast.Tuple, _ast.List))
+                and len(value.elts) == len(target.elts)
+                and not any(isinstance(e, _ast.Starred) for e in target.elts)
+            ):
+                values = value.elts
+            for elt, elt_value in zip(target.elts, values):
+                bind(elt, elt_value)
+            return
+        while isinstance(target, (_ast.Attribute, _ast.Subscript, _ast.Starred)):
+            target = target.value
+        if isinstance(target, _ast.Name):
+            bound.setdefault(target.id, []).append(value)
+
+    for node in _iter_body_nodes(func_def):
+        if isinstance(node, _ast.AnnAssign) and isinstance(node.target, _ast.Name):
+            typed.add(node.target.id)
+        elif isinstance(node, _ast.Assign):
+            for target in node.targets:
+                bind(target, node.value)
+        elif isinstance(node, _ast.AugAssign):
+            bind(node.target, node.value)
+        elif isinstance(node, (_ast.For, _ast.comprehension)):
+            bind(node.target, _ast.Constant(0))
+    constants = set(bound) - typed
+
+    def is_constant(expr, bound_value=False):
+        if isinstance(expr, _ast.Constant):
+            return True
+        if isinstance(expr, _ast.Name):
+            if expr.id in local_names or expr.id in bound:
+                return expr.id in constants
+            return expr.id in eval_ns or hasattr(_builtins, expr.id)
+        if isinstance(expr, _ast.Call):
+            builtin = (
+                isinstance(expr.func, _ast.Name)
+                and expr.func.id not in eval_ns
+                and hasattr(_builtins, expr.func.id)
+            )
+            if builtin and expr.func.id == "len":
+                return True
+            # Elaboration runs a plain helper whose result an untyped local
+            # holds, and builds hardware for one inside an expression.
+            if not (builtin or bound_value):
+                return False
+            parts = [expr.func, *expr.args, *(k.value for k in expr.keywords)]
+        elif isinstance(expr, _ast.IfExp):
+            parts = [expr.body, expr.orelse]
+        elif isinstance(expr, (_ast.ListComp, _ast.GeneratorExp)):
+            parts = [expr.elt, *(g.iter for g in expr.generators)]
+        elif isinstance(
+            expr,
+            (
+                _ast.UnaryOp,
+                _ast.BinOp,
+                _ast.BoolOp,
+                _ast.Compare,
+                _ast.Attribute,
+                _ast.Subscript,
+                _ast.Slice,
+                _ast.Tuple,
+                _ast.List,
+                _ast.Dict,
+            ),
+        ):
+            parts = [e for e in _ast.iter_child_nodes(expr) if isinstance(e, _ast.expr)]
+        else:
+            return False
+        return all(is_constant(part) for part in parts)
+
+    while True:
+        changed = {
+            name
+            for name in constants
+            if not all(is_constant(value, True) for value in bound[name])
+        }
+        if not changed:
+            return is_constant
+        constants -= changed
+
+
 class _TypedAnnAssignRewriter(_ast.NodeTransformer):
     """Rewrites typed assignments to call _sim_cast, mirroring hardware truncation.
 
@@ -12624,16 +12873,29 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
     8. `var[name] = expr` uses the rule-4 lens write on a tracked
        compound target. Resolve the type from the executed path when the
        name is a Python expression (for example, a loop variable).
+    9. A plain integer shifted by a typed amount has its minimum hardware width.
+       In hardware bodies, resolve that case at runtime through _sim_const_shift,
+       which is told whether the left operand is a constant in elaboration too
+       (_elab_constant_test).
     """
 
     def __init__(
-        self, eval_ns, ann_ctypes_out, declarations, casts=True, sim_only=False
+        self,
+        eval_ns,
+        ann_ctypes_out,
+        declarations,
+        local_names,
+        casts=True,
+        sim_only=False,
     ):
         self._casts = casts  # False in raw mode: zero-inits and writes only
         self._eval_ns = eval_ns
         self._sim_only = sim_only
         self._declarations = declarations
         self.state_declarations = []  # (AnnAssign, _SimDeclaration) of each state
+        self._local_names = local_names
+        self._function_depth = 0
+        self._is_elab_constant = None  # rule 9's test for the function being built
         self._ann_ctypes_out = ann_ctypes_out  # filled in-place: key → ctype_obj
         self._ann_serial = _itertools.count()
         self._sig_anns = {}
@@ -12655,11 +12917,62 @@ class _TypedAnnAssignRewriter(_ast.NodeTransformer):
         binds."""
         saved = self._untyped_locals, self._not_locals
         self._untyped_locals, self._not_locals = set(), set()
+        self._function_depth += 1
+        if self._function_depth == 1 and any(
+            isinstance(n, (_ast.LShift, _ast.RShift)) for n in _ast.walk(node)
+        ):
+            self._is_elab_constant = _elab_constant_test(
+                node, self._local_names, self._eval_ns
+            )
         self.generic_visit(node)
+        self._function_depth -= 1
         self._untyped_locals, self._not_locals = saved
         return node
 
     visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_BinOp(self, node):
+        if (
+            not self._casts
+            or self._sim_only
+            or self._function_depth != 1
+            or not isinstance(node.op, (_ast.LShift, _ast.RShift))
+            or (
+                isinstance(node.left, _ast.Name)
+                and node.left.id in self._declared_types
+            )
+        ):
+            return self.generic_visit(node)
+        left, right = node.left, node.right
+        if not any(
+            isinstance(ref, _ast.Name) and ref.id in self._local_names
+            for ref in _ast.walk(right)
+        ):
+            try:
+                with _ConstFolding():
+                    value = eval(
+                        compile(_ast.Expression(right), "<shift amount>", "eval"),
+                        self._eval_ns,
+                    )
+                if isinstance(value, int):
+                    return self.generic_visit(node)
+            except Exception:
+                pass
+        self.modified = True
+        constant = self._is_elab_constant(left)
+        return _ast.copy_location(
+            _ast.Call(
+                func=_ast.Name(id="_sim_const_shift", ctx=_ast.Load()),
+                args=[
+                    self.visit(left),
+                    self.visit(right),
+                    _ast.Constant(isinstance(node.op, _ast.LShift)),
+                    _ast.Constant(constant),
+                ],
+                keywords=[],
+            ),
+            node,
+        )
 
     def visit_Global(self, node):
         """A `global`/`nonlocal` name assigned in the function is not a local:
@@ -14218,6 +14531,7 @@ def _build_reg_sim_func(fn):
         _eval_ns,
         ann_ctypes_out,
         declarations,
+        set(orig_fn.__code__.co_varnames) | set(orig_fn.__code__.co_cellvars),
         casts=not SIM_RAW_INTS,
         sim_only=sim_only,
     )
@@ -14527,6 +14841,7 @@ def _build_reg_sim_func(fn):
         _sim_typed_lens_set=_sim_typed_lens_set,
         _sim_wire_typed_lens_write=_sim_wire_typed_lens_write,
         _sim_bit_store=_sim_bit_store,
+        _sim_const_shift=_sim_const_shift,
         _sim_local_store=_sim_local_store,
         _sim_current_inst_path=_sim_current_inst_path,
         _sim_loop_enter=_sim_loop_enter,

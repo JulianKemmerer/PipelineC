@@ -3553,15 +3553,16 @@ added since.
 
 Added:
 
+- `array_element_bit_slice_<form>_known_issue` (`known_issues`; two slice directions, #362)
 - `auto_fsm_no_pins_test` (`synth_device_models`)
 - `bit_store_error_test` (`elab_introspect`)
 - `bit_store_test` (`native_sim`)
 - `bit_store_test_comb` (`native_vs_vhdl_sim`)
 - `c_inst_array_order_known_issue` (`known_issues`)
 - `canonical_callable_struct` (`elab`)
+- `chained_comparison_known_issue` (`known_issues`; issue #482)
 - `compound_target_type_known_issue` (`known_issues`)
 - `conditional_global_decl_test` (`elab_introspect`)
-- `constant_left_shift_<form>_known_issue` (`known_issues`; issue #480, forms `literal` and `constant`)
 - `context_elab_test` (`elab_introspect`)
 - `context_sim_pins_build_test` (`build_report_device_models`)
 - `context_sim_test_comb` (`native_vs_vhdl_sim`)
@@ -3590,6 +3591,7 @@ Added:
 - `intrf_assign_<form>_known_issue` (`known_issues`; issue #481, forms `module_qualified`, `module_qualified_wire` and `renamed`)
 - `invert_comparison_test_comb` (`native_vs_vhdl_sim`; issue #444)
 - `invert_enum_struct_array_comparison_known_issue` (`known_issues`; issue #444)
+- `inverted_literal_known_issue` (`known_issues`; issue #485)
 - `keyword_call_error_test` (`elab_introspect`)
 - `keyword_call_test_comb` (`native_vs_vhdl_sim`)
 - `later_callee_elab_test` (`elab_introspect`; #463)
@@ -3600,6 +3602,7 @@ Added:
 - `local_one_type_<form>_known_issue` (`known_issues`; forms `fresh_struct` and `wider_value`)
 - `local_one_type_errors_known_issue` (`known_issues`)
 - `local_scalar_zero_test_comb` (`native_vs_vhdl_sim`)
+- `logical_not_multibit_<form>_known_issue` (`known_issues`; issue #482, forms `value` and `condition`)
 - `mem_map_registered_stream_synth_top` (`synth_device_models`)
 - `mem_map_stream_synth_top` (`synth_device_models`)
 - `method_context_clock_<form>_known_issue` (`known_issues`; issue #475, forms `read`, `write`, `helper`, `func`, `method` and `factory`)
@@ -3619,7 +3622,6 @@ Added:
 - `quoted_type_error_test` (`elab_introspect`; #461)
 - `raw_mode_compound_local_test` (`native_sim`; #415)
 - `raw_mode_string_arg_known_issue` (`known_issues`; issue #476)
-- `reversed_bit_slice_known_issue` (`known_issues`)
 - `reversed_interface_loose_test` (`native_sim`)
 - `reversed_interface_raw_test` (`native_sim`)
 - `reversed_interface_test_comb` (`native_vs_vhdl_sim`)
@@ -3665,6 +3667,8 @@ Added:
 - `runner_selection_test` (`unit`; repeated `-t` and `-k`, `--list` marking tests that would skip for a missing tool)
 - `scoped_registration_id_reuse_known_issue` (`known_issues`; #436)
 - `separate_input_ports_<form>_known_issue` (`known_issues`; issue #479, forms `elaborate` and `convert`)
+- `shift_amount_error_test` (`unit`)
+- `shift_postponed_annotations_test_comb` (`native_vs_vhdl_sim`)
 - `sim_assert_fail_print_test` (`build_report_device_models`)
 - `sim_finish_print_test_comb` (`native_vs_vhdl_sim`)
 - `sim_input_cache_key_known_issue` (`known_issues`)
@@ -3680,6 +3684,9 @@ Added:
 - `stateless_caller_sim_state_loose_test` (`native_sim`)
 - `stateless_caller_sim_state_raw_test` (`native_sim`)
 - `stateless_caller_sim_state_test_comb` (`native_vs_vhdl_sim`)
+- `struct_field_default_error_test` (`unit`)
+- `struct_field_default_test_comb` (`native_vs_vhdl_sim`)
+- `struct_field_left_out_known_issue` (`known_issues`; issue #484)
 - `struct_method_error_test` (`elab_introspect`)
 - `struct_method_test` (`native_sim`)
 - `struct_method_test_comb` (`native_vs_vhdl_sim`)
@@ -3694,12 +3701,12 @@ Added:
 - `top_global_shadows_library_known_issue` (`known_issues`)
 - `top_global_shadows_module_<form>_known_issue` (`known_issues`; issue #441, forms `constant`, `callee`, `context`, `method` and `main`)
 - `top_level_reader_order_test` (`build_report_device_models`)
+- `typed_parameter_default_known_issue` (`known_issues`; issue #486)
 - `untimed_clock_known_issue` (`known_issues`; a clock with a goal that got no timing result is missing from the verdict)
 - `untyped_compound_store_forms_test` (`native_sim`)
 - `untyped_compound_store_test` (`native_sim`)
 - `untyped_compound_store_test_comb` (`native_vs_vhdl_sim`)
 - `var_ref_struct_elem_test_comb` (`native_vs_vhdl_sim`)
-- `variable_shift_amount_width_<form>_known_issue` (`known_issues`; forms `narrow_right`, `wide_right` and `narrow_left`; issue #443)
 - `verilator_run_all_known_issue` (`known_issues`)
 - `vhdl_name_collision_<form>_known_issue` (`known_issues`; issue #456, forms `case_fields`, `case_wires`, `sanitized_locals`, `sanitized_fields` and `sanitized_wires`)
 - `whole_port_argument_<form>_known_issue` (`known_issues`; issue #478, a `Wire[if_t]` as a port's argument, forms `unused_result` and `by_leaf`)
@@ -3710,6 +3717,7 @@ Fixed and promoted out of `known_issues`:
 - `class_qualified_method_<form>_known_issue` (added after the snapshot; #465, forms `read` and `write`), now cases in `native_vs_vhdl_sim:struct_method_test_comb` (queries) and `elab_introspect:struct_method_error_test` (the rejected write)
 - `canonical_callable_struct_known_issue` (added after the snapshot; #437), now `elab:canonical_callable_struct`, whose design also elaborates an `@interface` form
 - `conditional_feedback_known_issue` and `nested_declaration_<form>_known_issue` (added after the snapshot; the Pypeline forms of #146), now cases in `native_vs_vhdl_sim:nested_declaration_test_comb`; the declarations that are errors are in `elab_introspect:state_declaration_error_test`
+- `constant_left_shift_<form>_known_issue` (two forms), now `native_vs_vhdl_sim:constant_left_shift_test_comb`
 - `factory_in_own_module_annotation_<form>_known_issue` (added after the snapshot; #469, forms `hw_func` and `struct_method`), now `native_vs_vhdl_sim:factory_in_own_module_annotation_<form>_comb` (their design was renamed to `inst/factory_in_own_module_annotation_test.py`)
 - `factory_module_closure_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `unit:factory_module_closure_test`
 - `global_wire_bit_select_<form>_known_issue` (four registrations, added after the snapshot; forms `imported_bit`, `imported_slice`, `imported_store` and `top_first_read`), now the one `native_vs_vhdl_sim:global_wire_bit_select_test_comb` (their design was renamed to `inst/global_wire_bit_select_test.py` and runs every form in one build)
@@ -3736,11 +3744,13 @@ Fixed and promoted out of `known_issues`:
 - `quoted_struct_annotation_known_issue` (added after the snapshot; #461), now `elab_introspect:quoted_type_error_test`: a quoted type is an error, so the test asserts the message for each place a type goes (its design, `inst/quoted_struct_annotation_design.py`, is removed)
 - `raw_mode_compound_local_known_issue` (added after the snapshot; #415), now `native_sim:raw_mode_compound_local_test`; `native_sim:stateless_caller_sim_state_raw_test` runs `make_stream_fifo` in raw mode
 - `reserved_module_name_<form>_known_issue` (two registrations, added after the snapshot, shared-bus spike reproducers), now `native_vs_vhdl_sim:reserved_module_name_<form>_comb` (their design was renamed to `inst/reserved_module_name_test.py`)
+- `reversed_bit_slice_known_issue`, now `native_vs_vhdl_sim:reversed_bit_slice_test_comb`
 - `sim_control_hyphen_known_issue` (added after the snapshot; #440), now `native_vs_vhdl_sim:_sim-control_test_comb` (its design was renamed to `inst/_sim-control_test.py`)
 - `sim_finish_debug_print_race_test` (its row says where)
 - `stateless_caller_sim_state_known_issue` (its row says where; its design was renamed to `inst/stateless_caller_sim_state_test.py`)
 - `struct_signed_prefix_known_issue` (its row says where; its design was renamed to `inst/struct_signed_prefix_test.py`)
 - `top_level_reader_order_known_issue` (its row says where)
+- `variable_shift_amount_width_<form>_known_issue` (three forms), now `native_vs_vhdl_sim:variable_shift_amount_width_test_comb`
 - `vivado_unconstrained_main_path_<form>_known_issue` (two registrations, added after the snapshot; #420, forms `async_wire` and `mmcm`), now `synth_vivado:vivado_unconstrained_main_path_<form>_test` (their design was renamed to `inst/vivado_unconstrained_main_path_test.py`)
 
 Moved to another category:
@@ -3751,9 +3761,11 @@ Moved to another category:
 Gained cases:
 
 - `auto_fsm_attribution_test`: ordered steps with no Vivado `delay_type` place no scheduler boundary
+- `auto_fsm_transforms_test`: constant folding of a low-first bit slice
 - `auto_pipeline_ram_test`: the memory contract with interleaved ports `("r", "w", "r")`, whose two readers share one array argument
 - `built_hardware_current_test` checks that `--timing_compare` leaves a build up to date, and simulation-mode changes with and without a hardware read of `context.is_sim`
 - `built_hardware_sim_test` checks the recorded target and separate hardware and testbench simulation modes in its sky130 replay
+- `call_arg_width_test_comb`: registered binary and comparison operators with a narrower operand than the formal port
 - `cocotb_verdict_test`: a `sim_assert` failing on the `sim_finish()` cycle
 - `device_models_sta_test`: the abc script (`-fast` or plain) selecting model versions and recipe, structured path attachment and verified mapped aliases, and no planner decomposition from a report that has a separate routing delay
 - `diagram_render_test`: its feedback-data case draws the wires `diagram_test`'s second and third new cases add
@@ -3777,7 +3789,7 @@ Gained cases:
 - `openxc7_unit_test`: `PATH` vs `OSS_CAD_SUITE` resolution precedence and `PYPELINEC_YOSYS_GHDL_PLUGIN` fallback to `-m ghdl`; `GHDL_PREFIX` for OSS CAD Suite's and Debian's GHDL library layouts, endpoint cells and pins, cross-domain reports, final publication and cache provenance; the register names and arrivals added to nextpnr's log, and the report options asked only of a nextpnr that has them
 - `postponed_signature_annotations_test_comb`: two global instances whose declarations call the module's own factories
 - `ram_test`: named RAM role mappings, repeated-kind arrays, interleaved physical port ordering, model keyword binding and hardware (signal, loop parameter and predefined VHDL) and metadata name conflicts; init contents kept out of the name descriptions of all four RAM factories; forced block RAM/ROM VHDL styles and latency validation
-- `raw_mode_compound_local_test`: unpacking onto struct fields and the port form of `INTRF_ASSIGN` (#415); a method receiver written once per store; a string value of a character or byte array; a runtime-named field store and a typed scalar left uncast
+- `raw_mode_compound_local_test`: unpacking onto struct fields and the port form of `INTRF_ASSIGN` (#415); a method receiver written once per store; a string value of a character or byte array; a runtime-named field store, a typed scalar left uncast and a low-first raw field read
 - `reset_sim_timeline_test`: the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset
 - `reset_sweep_path_test`: one case
 - `riscv_configurations_test`: write-back and `other`-only execute registers: cycle counts, round trips and stage limits, PC register and bypass notation, and execute input notation and limits
@@ -3792,6 +3804,7 @@ Gained cases:
 - `self_check_auto_pipeline_ram_test`: two repeated read streams connected through one array port
 - `self_check_global_inst_test` (both registrations): an instance whose interface port nests interfaces
 - `self_check_ram_test`: VHDL spelling of raw and stream roles
+- `sim_elab_operator_parity_test`: a wide shift amount with soft operators disabled
 - `sim_print_test` (`native_sim`): one case
 - `src_module_import_test`: two (`SYN_TOOL is None` cache helpers returning `None`, and default `--comb` fallback without `pyrtl` or synthesis tools installed)
 - `stream_ram_test`: repeated read request/response interface arrays and forced-block ROM factory/cache identity

@@ -85,6 +85,7 @@ from pypeline import (
     _array_elem_ctype,
     _map_array_leaf,
     capture_factory_args,
+    check_field_defaults,
     encode_param_value,
     _struct_class_getitem,
     _describe,
@@ -293,6 +294,7 @@ def interface(cls):
     if not cls._fields:
         raise InterfaceError(f"@interface {_tname(cls)!r} has no fields")
     resolve_field_annotations(cls, _sys._getframe(1), "@interface")
+    check_field_defaults(cls, "@interface")
     # A field holding an interface or a port half (in a Feedback[...], an
     # array at any depth, or both) is named like a port. The halves and the
     # .wire_t derived below take their field names from here, so they lint

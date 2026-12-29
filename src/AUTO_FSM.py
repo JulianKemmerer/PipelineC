@@ -407,7 +407,8 @@ def _measured_entities(parser_state, entities, previous_measured):
 # disagree for any shift amount at or above the operand width -- an
 # out-of-range shift zeroes on the built-in and wraps on the barrel. Arity and
 # return type match, so _open_target's checks would NOT catch the difference.
-# Wiring these up needs an adapter that saturates the amount first.
+# shift_operator_impl supplies this adapter for operator calls. Opening a
+# built-in here would need to apply it too.
 
 
 def _openable(parser_state, entity, logic):

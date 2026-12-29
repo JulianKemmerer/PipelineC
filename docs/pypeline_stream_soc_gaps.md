@@ -508,8 +508,6 @@ doesn't work around them.
 
 | Item | Status | Workaround |
 |---|---|---|
-| Reversed bit slice `x[0:7]`, which FFT `rev()` uses in C as `v(0, 31)` | **Bug ([#405](https://github.com/JulianKemmerer/PipelineC/issues/405)):** hardware silently emits `x(7 downto 0)`, not reversed; native simulation raises `ValueError: negative shift count` | Split to bits with `uint_to_array_le`, reverse them in a loop, rejoin with `array_to_uint_le` (native simulation and GHDL agree). A `bit_reverse()` helper would be better |
-| Shift by an amount wider than needed, which the FFT uses in C as `(uint16_t)1 << s` with a 16 bit `s` | **Bug ([#443](https://github.com/JulianKemmerer/PipelineC/issues/443)):** the VHDL is invalid unless the amount has ceil(log2(width)) bits, and native simulation truncates a wider one | Cast the amount to that many bits. Keep the type on the `1`: a plain `1 << s` is one bit wide in hardware ([#480](https://github.com/JulianKemmerer/PipelineC/issues/480)) |
 | `limited_while(cond, i, N)` loops with a hardware condition (`fixed_sqrt`) | Not supported, as documented | `for i in range(N):` with an exit flag |
 
 ## Suggested order of work

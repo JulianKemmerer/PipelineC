@@ -45,6 +45,7 @@ category per synthesis tool -- one pair for every backend `pypelinec` can select
 - [Factory-made MAIN coverage](#factory-made-main-coverage)
 - [Match statement coverage](#match-statement-coverage)
 - [Augmented assignment coverage](#augmented-assignment-coverage)
+- [Bit slices and shifts coverage](#bit-slices-and-shifts-coverage)
 - [`@wires` contract coverage](#wires-contract-coverage)
 - [Wiring-only leaf coverage](#wiring-only-leaf-coverage)
 - [Conditional import coverage](#conditional-import-coverage)
@@ -723,25 +724,6 @@ See [Default replacements for C-generated operators](pypeline_DESIGN.md#default-
 `uint32_t`. Comparisons have no inferred lowering, so the build stops at
 `PYPELINE_NO_SW_LIB_GUARD`. It passes once the build succeeds. Tracked as
 [#445](issues_inventory.md#issue-445).
-
-**Known issue: a variable shift amount of another width.**
-`variable_shift_amount_width_design.py` (known_issues, needs GHDL; one registration per
-`-D FORM`, `variable_shift_amount_width_<form>_known_issue`) shifts by a variable amount
-whose width differs from the default soft shifter's `ceil(log2(width))`-bit amount port:
-an `int33_t` by a `uint5_t` (`narrow_right`), a `uint32_t` by a `uint8_t` of 40
-(`wide_right`) and a `uint12_t` left by a `uint3_t` (`narrow_left`). GHDL rejects each
-one's VHDL, and native simulation shifts the wide form by the amount's low bits. Each
-asserts Python's result, so each passes once both simulators agree with it. Tracked as
-[#443](issues_inventory.md#issue-443).
-
-**Known issue: a plain integer shifted left by a variable amount.**
-`constant_left_shift_design.py` (known_issues, needs GHDL; one registration per `-D FORM`,
-`constant_left_shift_<form>_known_issue`) prints `5 << amount` and `-4 << amount` (`literal`),
-and the same shift of a module constant, a factory's argument, a loop's index and an untyped
-local (`constant`). The hardware keeps only the integer's own bits, and native simulation
-keeps them all, so the comparison of the two fails. The amounts have the width that the
-shifter takes, so the build doesn't stop on #443. Tracked as
-[#480](issues_inventory.md#issue-480).
 
 **Known issue: a wire-only `@pipeline_latency` body.**
 `pipeline_latency_wire_body_design.py` (known_issues) declares `@pipeline_latency(1)`
@@ -1762,6 +1744,24 @@ The `@MAIN` covers the same shapes on registers (scalar, signed, array element, 
 field, variable-index nested path) and asserts that augmented and plain forms agree every
 cycle. Every direct case except the typed-local copy fails on the tree before the fix.
 
+## Bit slices and shifts coverage
+
+| Test | Category | Coverage |
+|---|---|---|
+| `array_element_bit_slice_<form>_known_issue` | `known_issues` | High-first and low-first bit slices of an array element both fail elaboration ([#362](issues_inventory.md#issue-362)). |
+| `chained_comparison_known_issue` | `known_issues` | A chained comparison (`1 < n < 6`) keeps only its first comparison in hardware ([#482](issues_inventory.md#issue-482)). |
+| `constant_left_shift_test_comb` | `native_vs_vhdl_sim` | Minimum-width literals, constants, booleans, loop indices and untyped locals in both shift directions. Includes chained shifts, constant expressions and amounts from a wire, a field and a call. Values that native simulation holds as plain integers and hardware types keep their bits: a typed default (alone, in an expression and copied to a local), a plain helper's result and unpacked typed locals. |
+| `inverted_literal_known_issue` | `known_issues` | `~` of a plain integer (`x & ~4`) has the integer's own width in hardware and Python's value in native simulation ([#485](issues_inventory.md#issue-485)). |
+| `logical_not_multibit_<form>_known_issue` | `known_issues` | Native logical `not` of a nonzero multi-bit integer differs from generated hardware, as a `value` and as an `if` `condition` ([#482](issues_inventory.md#issue-482)). |
+| `reversed_bit_slice_test_comb` | `native_vs_vhdl_sim` | Low-first reads and stores, constant slice objects, factory bounds, signed fields and locals, parameters, registers and global wires. |
+| `shift_amount_error_test` | `unit` | Negative constant, signed variable and too-narrow implementation port errors in both engines, alongside the accepted casts and an exact signed registration. |
+| `shift_postponed_annotations_test_comb` | `native_vs_vhdl_sim` | Registered top-level and factory shifters with postponed annotations receive a wider unsigned amount. |
+| `struct_field_default_error_test` | `unit` | `@struct` and `@interface` refuse a field default other than 0 (integers, enums, arrays, strings, structs, `Feedback` fields) and accept each form of 0. |
+| `struct_field_default_test_comb` | `native_vs_vhdl_sim` | A field left at its default of 0 has the field's type, so `~` of it has the field's width: scalar and array fields, beside hardware values and constants. |
+| `struct_field_left_out_known_issue` | `known_issues` | A struct field with no default left out of its constructor is 0 in hardware and a `TypeError` in native simulation ([#484](issues_inventory.md#issue-484)). |
+| `typed_parameter_default_known_issue` | `known_issues` | Native simulation's omitted integer default misses a port-width cast before `value << 7` ([#486](issues_inventory.md#issue-486)). |
+| `variable_shift_amount_width_test_comb` | `native_vs_vhdl_sim` | All amounts of narrower, exact and wider widths for signed and unsigned 1-, 3-, 12-, 32- and 33-bit values, including augmented assignments and a custom shifter. The expected bits come from Python integer arithmetic. |
+
 ## `@wires` contract coverage
 
 `wires_contract_test.py` (`elab_introspect`) parses small temp designs in-process. It
@@ -2100,7 +2100,8 @@ VHDL generator and one simulation model. Coverage:
   type differs from the parameter's: a uint9 expression into `uint16_t`, sign extension, a
   truncation into a narrower parameter, uint into int, and keyword-bound arguments. The call's
   port wire used to take the argument's type, and GHDL rejected the port map
-  (`actual constraints don't match formal ones`).
+  (`actual constraints don't match formal ones`). Registered binary and comparison
+  operators also pass a narrower operand to a wider formal port.
 - **`pyrtl_no_timing_paths_build_report_test.py`** (`build_report_pyrtl`): the no-output
   `no_outputs_design.py` must FAIL its pipelined build, and fail with the PYRTL no-timing-paths
   error text (naming `@wires` as the intentional-wiring escape). The old

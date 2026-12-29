@@ -258,8 +258,8 @@ def _constant_result(node, values, parser_state):
             ]
             builtin = node["op"]["builtin"]
             if builtin == "__slice__":
-                high, low = node["op"]["consts"]
-                result = (values[0] >> low) & ((1 << (high - low + 1)) - 1)
+                first, last = node["op"]["consts"]
+                result = args[0][first:last]
             elif builtin in pypeline.BIT_MANIP_FUNC_NAMES:
                 result = getattr(pypeline, builtin)(*args, *node["op"]["consts"])
             else:

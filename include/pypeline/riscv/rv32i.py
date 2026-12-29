@@ -401,15 +401,8 @@ def execute(
 
 @hw_func
 def reverse_bits(x: uint32_t) -> uint32_t:
-    """x with its bit order reversed: bit 0 moves to bit 31 and bit 31 to bit 0.
-
-    The slice x[0:31] would say this, but it builds as x[31:0] (#405).
-    """
-    bits: uint1_t[32] = uint_to_array_le(x, 1)
-    reversed_bits: uint1_t[32]
-    for i in range(32):
-        reversed_bits[i] = bits[31 - i]
-    return array_to_uint_le(reversed_bits)
+    """x with its bit order reversed: bit 0 moves to bit 31 and bit 31 to bit 0."""
+    return x[0:31]
 
 
 @hw_func
@@ -464,8 +457,8 @@ def execute_shared_units(
 
     # The shifter shifts right by the low five bits of SrcB. SRA and SRAI shift
     # in copies of rs1's sign bit, and a left shift reverses the bits on the
-    # way in and on the way out. The amount has the 33-bit shifter's six bits (#443).
-    shamt: uint6_t = src_b[4:0]
+    # way in and on the way out.
+    shamt: uint5_t = src_b[4:0]
     shift_left: uint1_t = decoded.funct3 == enc.FUNCT3_SLL
     reversed_rs1 = reverse_bits(read_data1)
     shift_in: uint32_t = read_data1

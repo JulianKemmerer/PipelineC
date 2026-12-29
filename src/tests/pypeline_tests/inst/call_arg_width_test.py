@@ -21,10 +21,13 @@ from pypeline import (
     hw_func,
     int8_t,
     int16_t,
+    register_left_operator,
     sim_assert,
     sim_finish,
     sim_print,
     uint1_t,
+    uint2_t,
+    uint4_t,
     uint8_t,
     uint16_t,
 )
@@ -50,6 +53,20 @@ def add_u16(a: uint16_t, b: uint16_t) -> uint16_t:
     return a + b
 
 
+@hw_func
+def add_u4(a: uint4_t, b: uint8_t) -> uint8_t:
+    return uint8_t(a) + b
+
+
+@hw_func
+def less_u4(a: uint4_t, b: uint8_t) -> uint1_t:
+    return uint8_t(a) < b
+
+
+register_left_operator("PLUS", uint4_t, add_u4)
+register_left_operator("LT", uint4_t, less_u4)
+
+
 @MAIN
 def call_arg_width_test() -> uint16_t:
     c: Reg[uint8_t]
@@ -68,6 +85,14 @@ def call_arg_width_test() -> uint16_t:
     truncated: uint8_t = pass_u8(big)
     # Unsigned local into a signed parameter
     unsigned_to_signed: int16_t = pass_i16(c)
+    # A left-registered operator has the same formal-port conversion as a call.
+    operand: uint4_t = c
+    amount: uint2_t = c
+    operator_sum: uint8_t = operand + amount
+    operator_less: uint1_t = operand < amount
+    sim_assert(
+        operator_sum == c + amount and operator_less == 0, "registered operator ports"
+    )
     # Keyword-bound narrower arguments
     summed: uint16_t = add_u16(b=c, a=c + 1000)
     # Signed oracles computed without any call (c - 5 alone is unsigned
@@ -83,7 +108,7 @@ def call_arg_width_test() -> uint16_t:
         sim_assert(summed == c + c + 1000, "keyword arguments")
         sim_print(
             f"c={c} widened={widened} extended={extended} truncated={truncated} "
-            f"u2s={unsigned_to_signed} summed={summed}",
+            f"u2s={unsigned_to_signed} summed={summed} operators={operator_sum},{operator_less}",
             debug=True,
         )
     if c == 11:

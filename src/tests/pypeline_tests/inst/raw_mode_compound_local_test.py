@@ -273,6 +273,16 @@ def test_scalar_local_is_not_cast():
     assert (type(r), r) == (int, 300), r
 
 
+@hw_func
+def raw_reversed_slice(x: uint8_t) -> uint8_t:
+    o: pair_t = pair_t(lo=x, hi=0)
+    return o.lo[0:7]
+
+
+def test_raw_field_reverses_low_first_slice():
+    assert sim_call(raw_reversed_slice, 0x12) == 0x48
+
+
 if __name__ == "__main__":
     from _test_main import run_module_tests
 

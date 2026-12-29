@@ -92,12 +92,15 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
 
 - **A change to `loose` or `raw` native simulation** (any change to
   `_TypedAnnAssignRewriter`, which `raw` runs too) also runs the `native_sim` designs in
-  that mode, on unmodified master and with the change, since the suite runs nearly all of
-  them in `strict`: `python3 src/pypeline_sim.py DESIGN.py --run all --mode raw`, or for a
+  that mode, since the suite runs nearly all of them in `strict`:
+  `python3 src/pypeline_sim.py DESIGN.py --run all --mode raw`, or for a
   test that calls `sim_call` itself, `pypeline.SIM_RAW_INTS = True` before the design is
-  imported. Many fail in `raw` either way (a plain int has no bit select); one that passes
-  only on master is a regression. Compare the error that each failing design ends with too:
-  the same count of failures on both sides says nothing about those designs.
+  imported. Run them with the change first, then on unmodified master only those that
+  failed: one that passes there is a regression. Many fail on both (in `raw`, a plain int
+  has no bit select), so compare the error each ends with too: the same count of failures
+  on both sides says nothing about those designs. Limit each test to 300 s and leave out
+  `pdw_tb`. In `loose`, also leave out all but a few of the RISC-V `p_*` programs: they run
+  to their cycle limit (about 4 minutes each) with or without a change.
 - **Watch the category long poles:** `native_sim` includes `pdw_tb`
   (`timeout=NO_TIMEOUT_S`, ~9,000 s under load, which you may stop once the rest of the
   category passed), `unit` includes `auto_fsm_unit_test` (~360–500 s), and

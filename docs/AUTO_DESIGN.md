@@ -224,6 +224,8 @@ calibrated, is in [`AUTO_FSM_DESIGN.md`](AUTO_FSM_DESIGN.md#38-consuming-real-sk
   module with a `linecache` entry, so the elaborator's `inspect.getsource`
   works on it.
 - `_render_op` renders one decoded operation as an expression.
+- Constant folding evaluates decoded slices using the native `SimVal` subscript,
+  so low-first bounds reverse the bits in both the folded and the emitted result.
 - **`_GraphCodegen`** renders DAG nodes without any scheduler: operand cast
   chains (`_render_operand`, `_cast_local`), glue (`_render_glue`), compound
   assembly (`_render_assemble`) and constants (`_render_const`). A subclass

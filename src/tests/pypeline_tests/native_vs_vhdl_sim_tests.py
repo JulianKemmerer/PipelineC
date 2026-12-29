@@ -43,6 +43,15 @@ from riscv.configurations import TABLES
 # selects the full-build pipelined compare (pypeline_sim_debug.py builds once
 # then runs native + VHDL concurrently, each in its own copy of the warm build).
 COMB_TEST_FILES = [
+    # Reversed scalar slices and stores, including a register and a global wire.
+    ("reversed_bit_slice_test.py", INST_DIR, []),
+    ("shift_postponed_annotations_test.py", INST_DIR, []),
+    # Minimum-width constants on the left of a variable shift.
+    ("constant_left_shift_test.py", INST_DIR, []),
+    # All amounts at several widths, against independent Python answers.
+    ("variable_shift_amount_width_test.py", INST_DIR, []),
+    # A struct field left at its default of 0 keeps the field's width.
+    ("struct_field_default_test.py", INST_DIR, []),
     # Boolean literals, parameters, initializers and the simulation flag (#412).
     ("bool_constant_test.py", INST_DIR, []),
     # A Python helper called from hardware sees the active clock and sim mode.

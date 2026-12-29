@@ -1737,8 +1737,9 @@ multiply is refused rather than opened.
 Shifts are absent even though `operators/soft_shift.py` ships barrel shifters:
 the built-in takes its amount at the operand's own width while the barrel takes
 exactly `log2(width)` amount bits, so the two disagree for any amount at or
-above the operand width. Wiring them up needs an adapter that saturates the
-amount first.
+above the operand width. Opening such a built-in would need to apply
+[`shift_operator_impl`](pypeline_DESIGN.md#operator-dispatch), which supplies
+the saturating adapter to ordinary Pypeline operator calls.
 
 ---
 

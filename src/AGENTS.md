@@ -76,6 +76,11 @@ the same forms and give the same errors.
   instance's result has no declared type) is resolved at run time by a helper the
   rewritten code calls. Raw mode (`SIM_RAW_INTS`) runs `_TypedAnnAssignRewriter` without
   its casts: a lowering added there must also work on uncast values.
+- **A plain `int` in native simulation doesn't mean a constant in hardware.** Native
+  simulation also holds one where the hardware has a typed value: an omitted argument's
+  default, a value unpacked onto typed locals, what a plain helper returns. So don't take a
+  width from an `int`'s value unless the source shows that elaboration has a constant
+  there too (`_elab_constant_test`).
 - **Take a parameter's type from the function's `__annotations__`,** never by evaluating
   the annotation's AST: a factory's function has no closure cell for a name that only
   its signature uses, so the lookup fails there and works in every module-level test.
@@ -107,8 +112,10 @@ the same forms and give the same errors.
   The report lists the forms you ran, so a missing one shows.
   - *Operand:* a parameter, declared local (set by its declaration, and by a later
     assignment of the whole value), register, wire, module constant, call or
-    instance result, unrolled loop element, factory-made type, and a hand-written type
-    with the same fields.
+    instance result, unrolled loop element, omitted argument's default, factory-made
+    type, and a hand-written type with the same fields. Also use each inside a larger
+    expression (`(k + 1) << n`) and copied to an untyped local: code that special-cases a
+    bare name misses both.
   - *Element type:* not only `uint8_t`. `uint8_t` and `char_t` arrays have code of their
     own (they take strings), so a test using only them can pass while every other array
     fails: add a wider, a one-bit and a signed element, and an array of arrays. Give a
