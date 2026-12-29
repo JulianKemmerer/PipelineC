@@ -96,8 +96,7 @@ reg_read_resp_if_t = make_stream_interface(reg_read_resp_t)
 
 # The register file's write port. The register file takes every write, so the port has
 # no ready: an @interface with only a forward half, a plain stream. The staged core's
-# interface function feeds it back from write-back to decode like any port, which it
-# doesn't do for a plain value (#454).
+# interface function feeds it back from write-back to decode like any port.
 @interface
 class reg_write_if_t(NamedTuple):
     stream: make_stream_t(reg_write_req_t)

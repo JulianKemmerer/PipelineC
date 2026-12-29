@@ -1342,9 +1342,8 @@ them wouldn't change it:
 - [#441](issues_inventory.md#issue-441): a name bound in the top design replaces the same name
   in a function that a factory made. The library's names are ones a design is unlikely to
   bind, and it has no generated source, which is exposed in the same way.
-- [#455](issues_inventory.md#issue-455) and [#454](issues_inventory.md#issue-454): interface
-  functions with two objects for one stream type, or a plain value fed back. The stream
-  library's blocks join as they are.
+- [#455](issues_inventory.md#issue-455): interface functions with two objects for one
+  stream type. The stream library's blocks join as they are.
 - [#475](issues_inventory.md#issue-475): a struct method that reads `context.clock`, used on
   two clocks. `.xfer()` doesn't read it.
 - [#477](issues_inventory.md#issue-477): native simulation doesn't see a name that is bound

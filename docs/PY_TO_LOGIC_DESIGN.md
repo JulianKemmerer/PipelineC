@@ -2173,6 +2173,10 @@ This is direction-agnostic — it fires on a reverse edge (ordinary backpressure
 a feedforward edge, which is what makes FSM+datapath loops expressible (wireguard's
 `chacha20_instance` / `poly1305_mac_instance`, whose two hand-threaded `Feedback`s the pass
 now reproduces exactly).
+A plain value follows the same rule: a plain field of a call's result, the result of a plain
+`@hw_func` call or `@struct` constructor, or a typed plain local, read (in a call argument or
+a plain statement) at or before the position that produces it goes through a `Feedback[T]` of
+its own type, while a read after its producer stays direct.
 
 **Keyword arguments at call sites.** Both an interface function's own body (calls compiled by
 `make_hw_func_from_interface_func`) and ordinary submodule calls elaborated directly by
@@ -2256,6 +2260,8 @@ collisions are invisible to native sim and to elaboration; only real synthesis c
 
 Tests: `inst/interface_test.py` (the primitive, on a deliberately non-stream interface),
 `inst/interface_func_test.py`, `inst/interface_func_loop_test.py`,
+`inst/interface_func_plain_loop_test.py` (plain backward edges: fields, statements, plain
+`@hw_func` calls, typed locals),
 `inst/interface_boundary_test.py` (both style crossings + plain signals across them),
 `inst/interface_array_port_test.py` (array fan-out through the real axis broadcast),
 `inst/interface_mixing_rules_test.py` (the hard errors, plain-statement rules, factory naming).

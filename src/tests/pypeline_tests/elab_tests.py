@@ -88,6 +88,21 @@ def get_tests() -> list:
             needs_out_dir=True,
         )
     )
+    # An interface function's plain value used before the call that produces it
+    # elaborates through a generated Feedback (issue #454).
+    tests.append(
+        Test(
+            name="interface_func_plain_loop_test",
+            category="elab",
+            cmd=[
+                PYPELINEC,
+                INST_DIR / "interface_func_plain_loop_test.py",
+                "--comb",
+                "--no_synth",
+            ],
+            needs_out_dir=True,
+        )
+    )
     # A struct declared under `from __future__ import annotations`, as a MAIN's
     # parameter, with arithmetic on a field (issue #462).
     tests.append(

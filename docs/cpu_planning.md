@@ -95,7 +95,6 @@ The user runs the hardware checks, on two boards as they are wired for StreamSoC
 | [#122](issues_inventory.md#issue-122) | A `ready` or clock enable into an `AUTO_PIPELINE`d function is delayed with the data, so it can't stall a result already in the pipeline | `make_pipelined_unit` holds one request and buffers a result not taken |
 | [#192](issues_inventory.md#issue-192) | A `Feedback` assigned on one arm of a runtime `if` is undriven on the other in VHDL only | Give it its idle value before the `if`s |
 | [#411](issues_inventory.md#issue-411) | A local first assigned inside a runtime `if` or ternary is unknown after it | Declare it before the `if` |
-| [#454](issues_inventory.md#issue-454) | An interface function doesn't feed back a plain value used before the call that produces it | Make it an interface port, or keep it in a stage's register |
 | [#441](issues_inventory.md#issue-441) | A top-level `CORE` binding shadows a generated stream RAM callable | Bind `CORE_STYLE = param("CORE", ...)` |
 | [#425](issues_inventory.md#issue-425) | Reusing a local for another struct type is not reliably rejected | Give each type its own local or field |
 | [#402](issues_inventory.md#issue-402) | A struct constant from a module-level table does not elaborate | A typed local, `k: ctrl_t = ctrl`. Fix it before the table decoder in the [guide's future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work) |

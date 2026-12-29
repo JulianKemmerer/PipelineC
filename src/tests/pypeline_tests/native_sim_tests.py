@@ -301,6 +301,24 @@ def get_tests() -> list:
             requires=["vcd2fst", "fst2vcd"],
         )
     )
+    # An interface function feeds back a plain value used before the call that
+    # produces it: the running sum it gives (issue #454). The elab test of the
+    # same name runs the elaboration form.
+    tests.append(
+        Test(
+            name="interface_func_plain_loop_test",
+            category="native_sim",
+            cmd=[
+                PYPELINEC,
+                INST_DIR / "interface_func_plain_loop_test.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+            ],
+            needs_out_dir=True,
+        )
+    )
     tests.append(
         Test(
             name="sim_model_convergence_test",
