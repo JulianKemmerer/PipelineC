@@ -4182,10 +4182,9 @@ hand-written module          two_series (interface func)
 
 - **Plain values pass through:** non-interface arguments and fields (configuration, keys,
   flags) are ordinary wires and may fan out, and statements that touch no interface are
-  kept as written. A plain value used before the call that produces it isn't fed back
-  yet ([#454](issues_inventory.md#issue-454)): the generated function
-  reads it before it exists. Make it a port instead, an `@interface` whose one field is
-  a plain stream, such as `stream: make_stream_t(T)`.
+  kept as written. A plain value used before the call that produces it (a plain field of
+  a later call's result, as in `adder(in_if, delay.last)` before `delay = ...`) goes
+  through a generated `Feedback[T]` of its type, like an interface port.
 - **Several output ports:** return an `@interface` bundle whose fields are interfaces
   (plain fields may be mixed in, and every field must be assigned). A bare interface
   return is one port named `out_port_if`.

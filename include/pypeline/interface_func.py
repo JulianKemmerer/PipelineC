@@ -674,6 +674,9 @@ def make_hw_func_from_interface_func(f):
                         stmt.value, fwd_params, fb_params, ref, src, stmt.lineno
                     ),
                     "lineno": stmt.lineno,
+                    "ret_t": resolve_signature_annotations(
+                        inspect.unwrap(callobj)
+                    ).get("return"),
                 }
             )
             iface_vals.add(var)
@@ -778,6 +781,30 @@ def make_hw_func_from_interface_func(f):
             else:  # reverse value produced later than its consumer
                 fb_rev[text] = em.gensym("rev")
 
+    # A plain value (a non-interface return field of a call) read by an earlier
+    # call is also a backward edge: it goes through a Feedback[T] of its type.
+    call_idx = {c["var"]: i for i, c in enumerate(calls)}
+
+    def _plain_attrs(i, text):
+        for node in ast.walk(ast.parse(text, mode="eval")):
+            if (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and call_idx.get(node.value.id, -1) > i
+                and node.attr not in calls[call_idx[node.value.id]]["ports"]
+                and node.attr in getattr(calls[call_idx[node.value.id]]["ret_t"], "_fields", ())
+            ):
+                yield node
+
+    fb_plain = {}  # "var.field" -> (feedback var, type)
+    for i, c in enumerate(calls):
+        for text in c["args"].values():
+            for node in _plain_attrs(i, text):
+                key = f"{node.value.id}.{node.attr}"
+                if key not in fb_plain:
+                    rt = calls[call_idx[node.value.id]]["ret_t"]
+                    fb_plain[key] = (em.gensym("plain"), rt.__annotations__[node.attr])
+
     # ── emit ──
     out_struct = em.gensym(f"{orig.__name__}{suffix}_t")
     fields = []
@@ -850,10 +877,24 @@ def make_hw_func_from_interface_func(f):
         fb_rev_paired[text] = (em.inj(port.elem_fb_t, "t"), port.elem_fb_t._fields)
         body.append(f"{v}: Feedback[{plain_name}]")
 
-    def fwd_value(text):
+    for key, (v, t) in fb_plain.items():
+        body.append(f"{v}: Feedback[{em.inj(t, 't')}]")
+
+    class _PlainFeedback(ast.NodeTransformer):
+        def visit_Attribute(self, node):
+            if isinstance(node.value, ast.Name):
+                hit = fb_plain.get(f"{node.value.id}.{node.attr}")
+                if hit is not None:
+                    return ast.Name(id=hit[0], ctx=ast.Load())
+            return self.generic_visit(node)
+
+    def fwd_value(text, i):
         if text in fb_fwd:
             paired_name, fields = fb_fwd_paired[text]
             return _ctor(paired_name, fields, fb_fwd[text])
+        if any(True for _ in _plain_attrs(i, text)):
+            tree = _PlainFeedback().visit(ast.parse(text, mode="eval"))
+            return ast.unparse(tree)
         return text
 
     def fb_elem_value(call_idx, portname, k):
@@ -876,7 +917,7 @@ def make_hw_func_from_interface_func(f):
         pos = []
         for p in c["params"]:
             if p not in c["fb_params"]:
-                pos.append(fwd_value(c["args"][p]))
+                pos.append(fwd_value(c["args"][p], payload))
                 continue
             port = c["ports"][p]
             if port.n is None:
@@ -896,6 +937,8 @@ def make_hw_func_from_interface_func(f):
     # value that produced it (field-by-field -- the two are structurally
     # identical but distinct ctypes, so a whole-value assignment would not
     # type-check).
+    for key, (v, _) in fb_plain.items():
+        body.append(f"{v} = {key}")
     for text, v in fb_fwd.items():
         _, fields = fb_fwd_paired[text]
         for fn in fields:

@@ -763,26 +763,6 @@ def get_tests() -> list:
             expect_fail=True,
         )
     )
-    # An interface function copies a plain argument unchanged, so a plain value
-    # used before the call that produces it is read before it exists: native
-    # simulation stops with an UnboundLocalError. The design asserts the running
-    # sum that feeding the value back gives. Issue #454.
-    tests.append(
-        Test(
-            "interface_func_plain_loop_known_issue",
-            "known_issues",
-            [
-                PYPELINEC,
-                INST_DIR / "interface_func_plain_loop_design.py",
-                "--sim",
-                "--comb",
-                "--run",
-                "all",
-            ],
-            needs_out_dir=True,
-            expect_fail=True,
-        )
-    )
     # A module whose port halves come from two make_stream_interface(T) calls
     # with one T pairs at decoration and in Inst[f] (by type name), but an
     # interface function instantiating it rejects it ("mixes two different

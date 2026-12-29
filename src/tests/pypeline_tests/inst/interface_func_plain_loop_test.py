@@ -1,19 +1,17 @@
 # pyright: reportInvalidTypeForm=none
 # pyright: reportUndefinedVariable=none
-"""Known issue: an interface function doesn't feed back a plain value used before the
-call that produces it.
+"""An interface function feeds back a plain value used before the call that
+produces it.
 
 The wiring rule (docs/pypeline_guide.md, "Interface functions: write feedforward, get
 the reverse wired") carries every value used before its source through a generated
-Feedback[T]. make_hw_func_from_interface_func does that for interface ports, but it
-copies a plain argument's text unchanged: here `adder(in_if, delay.last)` comes before
-`delay = ...`. The build succeeds, and the generated function fails where it is
-first used: native simulation stops with an UnboundLocalError on `delay`, and
-elaboration with "Unknown reference base 'delay'".
+Feedback[T]. Here `adder(in_if, delay.last)` comes before `delay = ...`: the plain
+`delay.last` goes through a Feedback of its type, like an interface port, so native
+simulation and elaboration both build it.
 
-The loop holds a register, in `delay_line`, so the intended hardware has no
-combinational loop: each cycle's output is the input plus the previous output, and
-the design asserts that sum. Once the value is fed back, the run passes.
+The loop holds a register, in `delay_line`, so the hardware has no combinational
+loop: each cycle's output is the input plus the previous output, and the design
+asserts that sum.
 """
 
 from typing import NamedTuple
