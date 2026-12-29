@@ -1190,7 +1190,7 @@ to module-level `Wire[T]`/`Input[T]`/`Output[T]` names to call the sim wire stat
 | `wire[hi:lo] = expr` / `wire[i] = expr` on a scalar integer wire (incl. `module_alias.wire[hi:lo]`) | `_sim_wire_bit_store('wire', slice(hi, lo) or i, expr)` (Expr stmt, a whole-wire write) |
 | `wire += expr` (AugAssign, whole-wire) | `_sim_wire_write('wire', _sim_cast_deep(_sim_wire_read('wire') + expr, <wire ctype>))` |
 | `wire.field += expr` (AugAssign, field/index) | `_sim_wire_lens_write('wire', [path...], _sim_cast_deep(_sim_wire_lens_read('wire', [path...]) + expr, <leaf ctype>))` |
-| `INTRF_ASSIGN(dst, src)` with a global wire, `Inst` port or `Fifo[T]` end | `_sim_intrf_assign` plans the leaf assigns ([shared planner](pypeline_DESIGN.md#interface-assignment-planner)), and each becomes the wire store above. A leaf stored into a local is left to the typed pass. `_intrf_type` types a wire by its path, a parameter by the function's evaluated signature and a local by its annotation |
+| `INTRF_ASSIGN(dst, src)` with a global wire, `Inst` port or `Fifo[T]` end | `_sim_intrf_assign` plans the leaf assigns ([shared planner](pypeline_DESIGN.md#interface-assignment-planner)), including nested `Feedback[...]` direction flips, and each becomes the wire store above. A leaf stored into a local is left to the typed pass. `_intrf_type` types a wire by its path, a parameter by the function's evaluated signature and a local by its annotation |
 
 **Every write is cast to the type it stores into** (`_cast_to_wire_type`): the wire's type for
 a whole-wire write, the leaf type for a field/index write. A named field expression

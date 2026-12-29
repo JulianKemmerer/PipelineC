@@ -180,7 +180,12 @@ temporary. `op` lists the op names dispatched to the callee
   inside a listed field, else the role of the first type on the way with a role
   of its own (a half, a copy of one, a stream), else the leaf's, so
   `nest_link_if.chan_if.ready` of a `Wire` of an interface nesting a stream is
-  `fb` and `nest_link_if.chan_if.data` is not.
+  `fb` and `nest_link_if.chan_if.data` is not. A reversed field
+  (`Feedback[chan_if_t]`) holds the same `.wire_t`, so its links have the same
+  roles: the response's data is forward and its `ready` feedback. In a port's
+  half the role is the whole half's: a device's `.fb_t` output is `fb` although
+  a reversed part in it carries response data, so the default function view
+  leaves that data out, as it does a stream written out as `Feedback[T]` fields.
 
   A half is recognized by its description (`pypeline_name_descriptions`, kind
   `interface_fwd` / `interface_fb`). A generated interface function types each

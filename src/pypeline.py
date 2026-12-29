@@ -11593,7 +11593,7 @@ def interface_leaves(iface):
         if getattr(leaf, "_pypeline_is_interface", False):
             for indices in _itertools.product(*(range(size) for size in dims)):
                 for path, reverse in interface_leaves(leaf):
-                    yield (field, *indices, *path), reverse
+                    yield (field, *indices, *path), reverse != feedback
         else:
             yield (field,), feedback
 
@@ -11689,9 +11689,23 @@ def intrf_assign_pairs(dst, src, type_of, params, *, is_wire=None):
         or cd not in (None, "fwd", "wire")
         or cs not in (None, "fwd", "wire")
     ):
+        hints = []
+        for expr, ctype, kind in ((dst, td, cd), (src, ts, cs)):
+            if kind != "fb":
+                continue
+            # A port's two halves are on opposite sides of the signature.
+            base = _intrf_ref_path(expr)[0]
+            if ctype._pypeline_interface.fwd_t is None:
+                hint = "of an interface without a forward half: assign it with ="
+            elif isinstance(base, _ast.Name) and base.id in params:
+                hint = "whose forward half is in the return struct and can only be dst"
+            else:
+                hint = "whose forward half is an argument and can only be src"
+            hints.append(f"; {_ast.unparse(expr)!r} is a feedback half {hint}")
         raise IntrfAssignError(
             "INTRF_ASSIGN(dst, src) expects forward halves or Wire[if_t]s, "
             f"got {_ctype_str(td)!r} ({cd}) and {_ctype_str(ts)!r} ({cs})"
+            + "".join(hints)
         )
     if (
         iface_d is not None

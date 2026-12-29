@@ -34,7 +34,7 @@ REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO / "src"), str(REPO / "include" / "pypeline")]
 
 from pypeline import *
-from pypeline import _wire_ann_inner_ctype
+from pypeline import _wire_ann_inner_ctype, interface_leaves
 from interface import interface
 from stream import make_stream_interface
 
@@ -55,6 +55,11 @@ class bus_if_t(NamedTuple):
     wr_req_if: req_if_t
     rd_if: rsp_if_t
     chans_if: req_if_t[2]
+
+
+@interface
+class reverse_req_if_t(NamedTuple):
+    req_if: Feedback[req_if_t]
 
 
 # 2-D array fields: one of interfaces, one plain.
@@ -97,6 +102,30 @@ def main():
         "bus_if_t.wire_t.chans_if",
         str(wire["chans_if"]),
         str(req_if_t.wire_t[2]),
+    )
+    _check(
+        failures,
+        "reverse_req_if_t.fwd_t.req_if",
+        str(reverse_req_if_t.fwd_t.__annotations__["req_if"]),
+        str(req_if_t.fb_t),
+    )
+    _check(
+        failures,
+        "reverse_req_if_t.fb_t.req_if",
+        str(reverse_req_if_t.fb_t.__annotations__["req_if"]),
+        str(req_if_t.fwd_t),
+    )
+    _check(
+        failures,
+        "reverse_req_if_t.wire_t.req_if",
+        str(reverse_req_if_t.wire_t.__annotations__["req_if"]),
+        str(req_if_t.wire_t),
+    )
+    _check(
+        failures,
+        "reverse_req_if_t leaf directions",
+        list(interface_leaves(reverse_req_if_t)),
+        [(("req_if", "stream"), True), (("req_if", "ready"), False)],
     )
 
     # 2-D fields keep their dimensions in every derived struct

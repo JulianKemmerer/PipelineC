@@ -46,6 +46,10 @@ field in both directions: `Feedback[T]` fields unwrapped, and a nested
 interface field (or an array of them) holding that interface's own `.wire_t`
 (`_derive_wire`).
 
+A `Feedback[SomeInterface]` field is the nested interface the other way round:
+`.fwd_t` holds its feedback half and `.fb_t` its forward half. The wire is the
+same either way. Inside another reversed interface it runs forward again.
+
 `.fwd_t`/`.fb_t`/`.wire_t` are memoized per interface and named
 deterministically from the interface's own name and factory parameters, so
 repeated derivation yields identical definitions (canonical-name
@@ -165,11 +169,26 @@ def _split_field(ann, where):
     Either may be None (the field contributes nothing in that direction). An
     array field splits its element and keeps its dimensions in order: a
     `req_if_t[2][3]` field gives `req_if_t.fwd_t[2][3]` and
-    `req_if_t.fb_t[2][3]`, and a plain `uint8_t[2][3]` field stays itself."""
+    `req_if_t.fb_t[2][3]`, and a plain `uint8_t[2][3]` field stays itself.
+    `Feedback[T]` swaps the two halves of `T`, which can be an interface or an
+    array of them."""
     if isinstance(ann, _FeedbackType):
-        return (None, ann.inner_ctype)
+        inner = ann.inner_ctype
+        if isinstance(inner, _FeedbackType):
+            raise InterfaceError(
+                f"{where} nests Feedback[...] inside Feedback[...]; use only one "
+                "Feedback[...] direction marker"
+            )
+        fwd, fb = _split_field(inner, where)
+        return (fb, fwd)
     if is_interface(ann):
         return (ann.fwd_t, ann.fb_t)
+    if getattr(ann, "_pypeline_interface_role", None) is not None:
+        iface_name = _tname(interface_of(ann))
+        raise InterfaceError(
+            f"{where} holds interface port half {_tname(ann)!r}; use "
+            f"{iface_name} or Feedback[{iface_name}] instead"
+        )
     dims, leaf = _array_dims_and_leaf(ann)
     if dims:
         f, b = _split_field(leaf, where)
@@ -193,7 +212,7 @@ def _derive(iface, role, params):
     where = f"@interface {iface._pypeline_iface_canonical}"
     fields = []
     for fname in iface._fields:
-        f, b = _split_field(iface.__annotations__[fname], where)
+        f, b = _split_field(iface.__annotations__[fname], f"{where} field {fname!r}")
         chosen = f if role == FWD else b
         if chosen is not None:
             fields.append((fname, chosen))
@@ -219,7 +238,7 @@ def _wire_field(ann):
     an array of interfaces the same-shaped array of `.wire_t` (both halves of
     each), and any other field stays itself."""
     if isinstance(ann, _FeedbackType):
-        return ann.inner_ctype
+        ann = ann.inner_ctype
     return _map_array_leaf(ann, lambda t: t.wire_t if is_interface(t) else t)
 
 
@@ -320,8 +339,13 @@ def interface(cls):
     # for it too. It gets no _pypeline_interface_role: it is a plain type, not
     # one half of a port. A scalar or array `stream` field is left unstamped:
     # that type is one object for every user (`uint8_t[4] is uint8_t[4]`), so a
-    # stamp would tie them all to this interface.
-    if cls.stream_t is not None and hasattr(cls.stream_t, "_fields"):
+    # stamp would tie them all to this interface. So is a `stream` field that
+    # nests an interface: its half names that interface, which ports pair by.
+    if (
+        cls.stream_t is not None
+        and hasattr(cls.stream_t, "_fields")
+        and getattr(cls.stream_t, "_pypeline_interface_role", None) is None
+    ):
         cls.stream_t._pypeline_interface = cls
     cls.wire_t = _derive_wire(cls, params)
     # @struct gives stream_t the handshake methods; the halves and the wire

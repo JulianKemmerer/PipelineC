@@ -134,13 +134,23 @@ def test_sideband_and_feedback_ports_are_left_out():
 
 
 def test_feedback_data_is_left_out():
-    for view in ("link_tx_main", "link_rx_main", "nest_tx_main", "nest_rx_main"):
+    for view in (
+        "link_tx_main",
+        "link_rx_main",
+        "nest_tx_main",
+        "nest_rx_main",
+        "reverse_nest_device_main",
+        "reverse_nest_host_main",
+    ):
         wires = _drawn(view)["wires"]
         assert not [w for w in wires if "ready" in w], (view, wires)
     # A field nesting an interface is no feedback field: its forward data is drawn
     assert "nest_link_if.chan_if.data" in _drawn("nest_rx_main")["wires"], _drawn(
         "nest_rx_main"
     )
+    # Nor is one nesting an interface in Feedback[...], which reverses it
+    drawn = _drawn("reverse_nest_host_main")
+    assert "reverse_nest_link_if.chan_if.data" in drawn["wires"], drawn
     # link_rx_main only writes ready: its write stub goes with it
     assert _drawn("link_rx_main")["blocks"].count("link_if") == 1, _drawn(
         "link_rx_main"

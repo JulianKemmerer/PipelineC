@@ -3140,8 +3140,16 @@ It compares the interfaces by both halves' C type names via `_same_interface`,
 so separate calls to one type factory can pair. For two port halves it assigns
 a whole selected half in each direction. If either end is a global wire,
 instance port or FIFO end, `interface_leaves` expands nested interfaces and
-their arrays into field/index paths tagged with their direction. Arrays of
-ordinary payload fields remain leaf assignments.
+their arrays into field/index paths tagged with their direction. A
+`Feedback[SomeInterface]` field flips the direction of every leaf inside it, so
+one inside another runs forward again. Arrays of ordinary payload fields remain
+leaf assignments.
+
+Two port halves need no rule of their own for a reversed part. `dst` is a return
+field that holds a forward half and `src` an argument that holds one, and a
+reversed part's forward half is on the other side of the signature from its
+port's: `host_if.data_if` for a host, `o.host_if.data_if` for a device. An
+operand that is a feedback half is an error that says where the forward half is.
 
 A destination port path `o.out_if.part_if[i]` has its feedback at
 `out_if.part_if[i]`. A source port path `in_if.part_if[j]` gets its feedback at

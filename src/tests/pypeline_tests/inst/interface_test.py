@@ -8,7 +8,7 @@ nesting/arrays, mixed plain+interface bundles, memoized determinism, the
 explicit hand-written hw_func split-struct
 form (elaborated + native-simulated), and every declaration error.
 """
-import sys, os
+import sys, os, warnings
 
 sys.path.insert(
     0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
@@ -101,6 +101,38 @@ def test_nested_and_mixed_bundle():
     assert outer_if_t.fwd_t.__annotations__["side_if"] is bus_if_t.fwd_t
     assert outer_if_t.fb_t.__annotations__["side_if"] is bus_if_t.fb_t
     assert outer_if_t.fwd_t.__annotations__["tag"] is uint8_t
+
+
+@interface
+class reverse_bundle_if_t(NamedTuple):
+    channel_if: Feedback[bus_if_t]
+    lanes_if: Feedback[bus_if_t[2]]
+
+
+def test_feedback_reverses_nested_interfaces_and_arrays():
+    assert reverse_bundle_if_t.fwd_t.__annotations__["channel_if"] is bus_if_t.fb_t
+    assert reverse_bundle_if_t.fb_t.__annotations__["channel_if"] is bus_if_t.fwd_t
+    assert reverse_bundle_if_t.fwd_t.__annotations__["lanes_if"] is bus_if_t.fb_t[2]
+    assert reverse_bundle_if_t.fb_t.__annotations__["lanes_if"] is bus_if_t.fwd_t[2]
+    try:
+        Feedback[bus_if_t][2]
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("the array dimension must be inside Feedback[...]")
+
+
+def test_nested_stream_half_keeps_its_interface_link():
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+
+        @interface
+        class nested_stream_if_t(NamedTuple):
+            stream: bus_if_t
+
+    assert nested_stream_if_t.stream_t is bus_if_t.fwd_t
+    assert interface_of(nested_stream_if_t.stream_t) is bus_if_t
+    assert interface_role(nested_stream_if_t.stream_t) == FWD
 
 
 # ── one-directional interfaces ──
@@ -236,6 +268,21 @@ def test_interface_declaration_errors():
         InterfaceError,
         "only allowed in an @interface",
     )
+    for name, annotation in (
+        ("half_if_t", bus_if_t.fwd_t),
+        ("feedback_half_if_t", Feedback[bus_if_t.fb_t]),
+        ("half_array_if_t", bus_if_t.fwd_t[2]),
+    ):
+        _expect(
+            _iface_from(name, {"port_if": annotation}),
+            InterfaceError,
+            "use bus_if_t or Feedback[bus_if_t] instead",
+        )
+    _expect(
+        _iface_from("double_feedback_if_t", {"value": Feedback[Feedback[uint1_t]]}),
+        InterfaceError,
+        "nests Feedback[...] inside Feedback[...]",
+    )
     _expect(_iface_from("c_if_t", {}), InterfaceError, "has no fields")
     _expect(
         lambda: interface(type("d_if_t", (object,), {})),
@@ -255,6 +302,8 @@ if __name__ == "__main__":
     test_derived_types_split_by_direction()
     test_derivation_is_memoized_and_deterministic()
     test_nested_and_mixed_bundle()
+    test_feedback_reverses_nested_interfaces_and_arrays()
+    test_nested_stream_half_keeps_its_interface_link()
     test_one_directional_interfaces()
     test_stream_t_names_its_interface_only_when_a_struct()
     test_explicit_split_struct_hw_func_simulates()

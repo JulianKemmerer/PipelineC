@@ -199,6 +199,8 @@ def get_tests() -> list:
         # One state per instance that only a stateless caller tells apart
         # (issue #382).
         ("stateless_caller_sim_state", ("loose", "raw")),
+        # `Feedback[X_if_t]` parts of ports, wires, instances and FIFO ends.
+        ("reversed_interface", ("loose", "raw")),
     ):
         for mode in modes:
             tests.append(

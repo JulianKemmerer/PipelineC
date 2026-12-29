@@ -47,6 +47,8 @@ import warnings as _warnings
 from pypeline import (
     Feedback,
     NamedTuple,
+    _FeedbackType,
+    _array_dims_and_leaf,
     _array_elem_ctype,
     _array_len,
     capture_factory_args,
@@ -449,17 +451,38 @@ def _factory_suffix(orig):
     return collapse_overflow_name(suffix, "", _MAX_SUFFIX_LEN)
 
 
+def _is_reversed_interface(ann):
+    """Whether a field is `Feedback[...]` around an interface or an array of them."""
+    return isinstance(ann, _FeedbackType) and is_interface(
+        _array_dims_and_leaf(ann.inner_ctype)[1]
+    )
+
+
 def _own_output_ports(ret_type):
     """Output ports declared by an interface function's return annotation.
 
     A return interface whose fields include at least one interface is a *bundle*
     (one port per interface field, plain fields ride along as feedforward); one
-    with no interface fields is a single port named `out`.
+    with no interface fields is a single port named `out`. A reversed interface
+    field is refused: a bundle's fields are output ports, and that one would be
+    an input.
     """
     if not is_interface(ret_type):
         raise InterfaceFuncError(
             "an interface function must return an @interface (a single port, or a "
             "bundle whose fields are interfaces)"
+        )
+    reversed_fields = [
+        f
+        for f in ret_type._fields
+        if _is_reversed_interface(ret_type.__annotations__[f])
+    ]
+    if reversed_fields:
+        raise InterfaceFuncError(
+            f"return type {ret_type.__name__!r} has reversed interface fields "
+            f"{reversed_fields}, which would be inputs. Make each one a parameter; "
+            f"to return a whole {ret_type.__name__!r} port, return an @interface "
+            "with a field of that type"
         )
     iface_fields = [
         f for f in ret_type._fields if is_interface(ret_type.__annotations__[f])

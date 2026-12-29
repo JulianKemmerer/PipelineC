@@ -61,8 +61,11 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   its log names each test more than once, so counting lines gives a wrong total.
 - **Read the logs of failures:** the runner makes a fresh output root and prints each
   test's log path. Keep timeouts on unless the workload calls for an override.
-- **Don't move the output root to a deeper directory:** each test's `TMPDIR` is inside
-  it, and Chrome aborts with -6 when that path is longer than about 65 characters.
+- **Keep the runner's own output root:** it is outside the repo already. If a sandbox can't
+  write there, give the runner a short real directory in `TMPDIR`. Each test's own
+  `TMPDIR` is inside the root: Chrome aborts with -6 when that path is longer than about
+  65 characters, and one that goes through a symlink fails the tests that compare paths
+  (`double_parse_file_test`), whatever tree they test.
 - **Fit `-j` to the machine's memory:** it doesn't limit the tool jobs one test starts,
   and each can take gigabytes. Check free memory first, and run vendor-tool tests at
   `-j 1`.
@@ -138,7 +141,15 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   checks only that entity references resolve. Don't copy the nearest test's plumbing
   without checking what it proves.
 - **Prove the test catches the bug:** revert the fix by hand, see it fail, restore. The
-  exact construction often decides whether the buggy path is reached.
+  exact construction often decides whether the buggy path is reached. For a feature, run
+  each new case on the unmodified tree: one that passes there tests what already worked.
+- **Test the use the task was written for,** in its own shape (its example's instance, FIFO
+  and direction), and each form its text names. Building blocks tested one by one don't
+  show it.
+- **Let the statement under test do all its work:** a design that also assigns by hand what
+  the statement connects (a stream's `ready` after `INTRF_ASSIGN`) passes when the
+  statement drops it. Check each result against its own expected value: `a | b | c` holds
+  while two of them are wrong.
 - **Guard source the formatter would rewrite:** when a test's point is its layout (a
   docstring continued at column 0), wrap that code in `# fmt: off` / `# fmt: on` with a
   comment saying why. `ruff format` re-indents docstrings, and the test would then pass

@@ -401,7 +401,8 @@ class ddr_host_if_t(NamedTuple):
 
 `axi_write_req_if_t` is `make_stream_interface(axi_write_req_t)`, and so on, so each of
 the five has `.stream.data`, `.stream.valid`, `.ready` and `.xfer()`. `Feedback[...]`
-around a whole interface is [CF1](#compiler-features), which lands before the library.
+around a whole interface is
+[a reversed interface](pypeline_guide.md#reversed-interfaces-feedbackx_if_t).
 
 ### Which way things run
 
@@ -482,7 +483,7 @@ All of these join with one line, on one clock or across two:
 | One part of a port to one part of another, on global wires: a host's, `ddr.hosts_if.cpu_if`, or a numbered host's, `ddr.hosts_if.tile_if[2]` | works today |
 | The same inside a `@hw_func`, or with a part's name computed in a loop | works today |
 | A whole port as an argument of a function called in a `@MAIN` | CF6: today both halves are connected leaf by leaf |
-| A response stream to a `Fifo[T]` end | CF1: a reversed stream written out by hand is another type |
+| A response stream to a `Fifo[T]` end | works today |
 | A whole host port to a FIFO | CF3, `Fifo[X_if_t]` |
 | A bus port used on another clock | CF4: the same code, with FIFOs implied |
 
@@ -1312,12 +1313,11 @@ guide text. They are in the order to work through. None is in the repository. Al
 
 | # | What | Without it | Size | Before |
 |---|---|---|---|---|
-| 4 | [CF1](#compiler-features): a reversed interface as a part of another | The library writes each response stream out by hand, with a type that joins no other | S | the bus |
 | 5 | [CF6](#compiler-features): a whole port as an argument of a function | A `@MAIN` connects each of a bus's streams twice, once per direction, or the design uses a global `Inst` where a local call would do. Today the form is accepted and connects nothing ([#478](issues_inventory.md#issue-478)) | S to M | the bus |
 | 6 | [CF3, then CF4](#compiler-features): crossings | A FIFO per stream and a `@MAIN` per clock in the design | M | the first design on two clocks |
 | 7 | [#405](issues_inventory.md#issue-405) and [#443](issues_inventory.md#issue-443): reversed bit slices, and shift amounts of any width | The FFT's `rev()` and `uint16_t(1) << s` are written another way | XS each | the FFT |
 
-CF1 and CF6 reuse `interface_leaves` from the [interface assignment planner](pypeline_DESIGN.md#interface-assignment-planner).
+CF6 uses `interface_leaves` from the [interface assignment planner](pypeline_DESIGN.md#interface-assignment-planner).
 [Code today and after each fix](#code-today-and-after-each-fix) shows each item.
 
 These known issues are not in the way. Code in the usual style doesn't meet them, and fixing
@@ -1352,7 +1352,7 @@ trusted.
 ### Code today and after each fix
 
 Code under "Today" runs on the repository's compiler. Code under "After" needs that item and
-those above it in the table ([S34](#spikes)). Items 4 to 6 are under
+those above it in the table ([S34](#spikes)). Items 5 and 6 are under
 [Compiler features](#code-today-and-after-each-feature).
 
 **7. [#405](issues_inventory.md#issue-405) and [#443](issues_inventory.md#issue-443):** the FFT's
@@ -1382,13 +1382,12 @@ stream; any other part is an error that names it.
 
 | # | Feature | What it removes | Where | Size |
 |---|---|---|---|---|
-| CF1 | `Feedback[X_if_t]` as an interface field: a nested interface the other way round | The library's own reversed stream type, and the tuple form for responses | `_split_field` in [`interface.py`](../include/pypeline/interface.py), and `interface_leaves` in `pypeline.py`, which both engines' `INTRF_ASSIGN` uses | S |
 | CF3 | `Fifo[X_if_t]`: a FIFO per stream of an interface | A declaration and a line per stream in hand-made crossings | `_FifoType` and `_make_global_fifo_async_parts` in `pypeline.py`, `GlobalFifoDecl._realize_async` in `PY_TO_LOGIC.py`, and a one-clock `make_interface_fifo` in the stream library | S to M |
 | CF4 | `Inst` ports that cross clocks | The FIFOs and the `@MAIN` per clock: moving a host to another clock changes only that clock | A `GlobalInstDecl` for modules with a `split` that, like `GlobalFifoDecl`, adds its `@MAIN`s after clock assignment (`_add_late_mains`), one per part, with CF3's crossings between them | M |
 | CF6 | A whole port as an argument: `Wire[X_if_t]`, a part of one, or `X_if_t(a_if=..., b_if=...)` built from these. The call connects both halves | Global instances and per-leaf wiring where a `@MAIN` calls a module | `_elab_call` and the scan for written wires in `PY_TO_LOGIC.py`, `_GlobalWireRewriter` in `pypeline.py` | S to M |
 
-- **CF1 comes first.** CF3 and CF4 tell by it which of a port's streams run from the device
-  to the host.
+- **CF3 and CF4 go by `Feedback[...]`:** it tells them which of a port's streams run from the
+  device to the host.
 - **CF4 is opt-in.** `make_bus` gives its module two attributes: `clock_port`, the port whose
   clock the bus takes (or `clock`, with the device inside), and `split`. Once clocks
   are assigned, the compiler passes `split` the hosts used on each other clock, which are parts
@@ -1425,52 +1424,20 @@ stream; any other part is an error that names it.
 
 "Today" and "After" mean the same as [for the fixes](#code-today-and-after-each-fix).
 
-**CF1:** a host's port whose responses go to a FIFO, `words: Fifo[axi_read_data_t]`.
-
-```python
-# Today: a type of its own for a response stream, which joins no other stream
-@interface
-class read_data_if_t(NamedTuple):
-    stream: Feedback[make_stream_t(axi_read_data_t)]
-    ready:  uint1_t
-
-@interface
-class host_read_if_t(NamedTuple):
-    req_if:  axi_read_req_if_t
-    data_if: read_data_if_t
-
-# ... in the host's @MAIN
-words.wr.stream = ddr_if.data_if.stream
-ddr_if.data_if.ready = words.wr.ready
-if ddr_if.data_if.stream.xfer(ddr_if.data_if.ready):
-    ...
-
-# After
-@interface
-class host_read_if_t(NamedTuple):
-    req_if:  axi_read_req_if_t
-    data_if: Feedback[axi_read_data_if_t]
-
-# ... in the host's @MAIN
-INTRF_ASSIGN(words.wr, ddr_if.data_if)
-if ddr_if.data_if.xfer():
-    ...
-```
-
 **CF6:** two hosts of a bus that a `@MAIN` calls.
 
 ```python
-# Today: every stream twice, once per direction. y_if_t is a response type as in CF1
+# Today: every stream twice, once per direction. y_if_t is a response stream interface
 @MAIN(cpu_clk)
 def shared_sqrt():
     o = sqrt_bus(hosts_if=sqrt_bus.hosts_if_t.fwd_t(
         power_if=host_calc_if_t.fwd_t(
             x_if=x_if_t.fwd_t(stream=power.sqrt_if.x_if.stream),
-            y_if=y_if_t.fwd_t(ready=power.sqrt_if.y_if.ready),
+            y_if=y_if_t.fb_t(ready=power.sqrt_if.y_if.ready),
         ),
         gpu_if=host_calc_if_t.fwd_t(
             x_if=x_if_t.fwd_t(stream=gpu.sqrt_if.x_if.stream),
-            y_if=y_if_t.fwd_t(ready=gpu.sqrt_if.y_if.ready),
+            y_if=y_if_t.fb_t(ready=gpu.sqrt_if.y_if.ready),
         ),
     ))
     power.sqrt_if.x_if.ready = o.hosts_if.power_if.x_if.ready
@@ -1491,6 +1458,11 @@ host.
 has five streams, so five FIFOs today.
 
 ```python
+@interface
+class host_read_if_t(NamedTuple):
+    req_if:  axi_read_req_if_t
+    data_if: Feedback[axi_read_data_if_t]
+
 # Today: a FIFO for each stream, and a @MAIN on each clock
 cpu_req:  Fifo[axi_read_req_t] = global_fifo(16)
 cpu_data: Fifo[axi_read_data_t] = global_fifo(16)
@@ -1498,14 +1470,12 @@ cpu_data: Fifo[axi_read_data_t] = global_fifo(16)
 @MAIN(cpu_clk)
 def cpu_side():
     INTRF_ASSIGN(cpu_req.wr, cpu.ddr_if.req_if)
-    cpu.ddr_if.data_if.stream = cpu_data.rd.stream
-    cpu_data.rd.ready = cpu.ddr_if.data_if.ready
+    INTRF_ASSIGN(cpu.ddr_if.data_if, cpu_data.rd)
 
 @MAIN(ui_clk)
 def ddr_side():
     INTRF_ASSIGN(ddr.hosts_if.cpu_if.req_if, cpu_req.rd)
-    cpu_data.wr.stream = ddr.hosts_if.cpu_if.data_if.stream
-    ddr.hosts_if.cpu_if.data_if.ready = cpu_data.wr.ready
+    INTRF_ASSIGN(cpu_data.wr, ddr.hosts_if.cpu_if.data_if)
 
 # After CF3: a FIFO for each port
 cpu_ddr: Fifo[host_read_if_t] = global_fifo(16)
@@ -1531,7 +1501,8 @@ S21 to S27 on `5becb04e`, S28 to S33 on `613accad`, S34 on `f7f9cc7e`. "Both sim
 and the generated cocotb testbench in GHDL. "Four clocks" and "three clocks" are the same
 source with unrelated clocks, built with `--no_synth` and run in GHDL from a hand-written
 testbench. *Prototype* marks a run on the scratch compiler. S1 to S8 used an earlier arbiter,
-which held a host until its transfer was done.
+which held a host until its transfer was done. *CF1* is `Feedback[X_if_t]` as an interface
+field, which the repository's compiler has had since.
 
 Not tried yet: CF4 with several hosts as parts of one port (its prototype had a port for each host),
 `buffer=`, `dev_buffer=` and `domain=` as options of `make_bus`, the default `max_in_flight` of a
@@ -1587,9 +1558,8 @@ later one to remove.
                                          StreamSoC's plan: its hosts <----------+
 ```
 
-1. **The language first:** rows 4 and 5 of [Fix first](#fix-first), in that order. The
-   known-issue tests become ordinary ones. CF1 and CF6 are tested with an interface that isn't a
-   stream, too.
+1. **The language first:** row 5 of [Fix first](#fix-first). The known-issue tests become
+   ordinary ones. CF6 is tested with an interface that isn't a stream, too.
 2. **The bus on one clock, and the memory test on a block RAM.**
    - `include/pypeline/shared_bus/`: the types, `make_arbiter`, `make_host_buffer`,
      `make_bus` with [each form of `device=`](#inside-or-outside) and with `domain=` on one

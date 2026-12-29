@@ -307,7 +307,7 @@ def test_port_names_without_if_warn():
         class outer_if_t(NamedTuple):
             inner: byte_if_t
             chans: byte_if_t[2][2]
-            back: Feedback[byte_if_t.fb_t]
+            back: Feedback[byte_if_t]
             plain_if: byte_if_t
 
         @interface

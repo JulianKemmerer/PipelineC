@@ -19,6 +19,8 @@ interface itself (its wire_t), ready flowing back; nest_tx_main and
 nest_rx_main share a Wire of an interface whose field nests it (nest_link_if.chan_if),
 the nested ready flowing back from nest_sink, whose port holds both halves of
 that interface (so the page describes its .fb_t, which holds chan_if too);
+reverse_nest_link_if.chan_if is that interface in Feedback[...], a response from
+reverse_nest_device_main to reverse_nest_host_main, whose ready flows back;
 pair_tx_main and
 pair_rx_main each write one field of a plain struct Wire and read the other.
 pins_main, an I/O @wires MAIN, packs Input pins into one stream wire and
@@ -66,6 +68,11 @@ class chan_if_t(NamedTuple):
 @interface
 class nest_if_t(NamedTuple):
     chan_if: chan_if_t
+
+
+@interface
+class reverse_nest_if_t(NamedTuple):
+    chan_if: Feedback[chan_if_t]
 
 
 @struct
@@ -279,6 +286,25 @@ def nest_rx_main() -> uint16_t:
     )
     nest_link_if.chan_if.ready = s.nest_if.chan_if.ready
     return s.data + 1
+
+
+reverse_nest_link_if: Wire[reverse_nest_if_t]  # device -> host, .chan_if.ready back
+
+
+@MAIN
+def reverse_nest_device_main() -> uint1_t:
+    reverse_nest_link_if.chan_if.data = 19
+    reverse_nest_link_if.chan_if.valid = 1
+    return reverse_nest_link_if.chan_if.ready
+
+
+@MAIN
+def reverse_nest_host_main() -> uint16_t:
+    reverse_nest_link_if.chan_if.ready = 1
+    word: uint16_t = 0
+    if reverse_nest_link_if.chan_if.valid:
+        word = reverse_nest_link_if.chan_if.data
+    return word
 
 
 pair_link: Wire[pair_t]  # pair_tx_main writes first, pair_rx_main second

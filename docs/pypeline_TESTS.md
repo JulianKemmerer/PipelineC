@@ -1302,7 +1302,8 @@ The remaining global wire tests:
   the signals it records).
   `handshake_syntax_error_test` (`elab_introspect`) checks each form's errors in
   elaboration and in native simulation, by exception type and message, in pairs of
-  functions by form (`hs_*`, `INTRF_ASSIGN`, unpacking).
+  functions by form (`hs_*`, `INTRF_ASSIGN`, unpacking). For a feedback half given to
+  `INTRF_ASSIGN`, a reversed part among them, the message says where the forward half is.
   `intrf_assign_port_part_test_comb` (`native_vs_vhdl_sim`) checks both directions
   when splitting or joining port parts, including a part whose name matches an
   input, arrays with hardware indices, computed field names, global ends, a factory's
@@ -1325,6 +1326,19 @@ The remaining global wire tests:
   interfaces, that 2-D array fields (of interfaces and plain) keep their dimensions in
   order in `.fwd_t`, `.fb_t` and `.wire_t`, that `Wire[req_if_t[2][3]]` means
   `Wire[req_if_t.wire_t[2][3]]`, and that a stream interface's `.wire_t` is unchanged.
+  A `Feedback[req_if_t]` field swaps the nested halves in the outer halves, while its
+  `.wire_t` still contains both nested halves.
+- `reversed_interface_test_comb` (`native_vs_vhdl_sim`, needs GHDL) runs
+  [`inst/reversed_interface_test.py`](../src/tests/pypeline_tests/inst/reversed_interface_test.py),
+  which joins `Feedback[X_if_t]` parts and asserts what arrives at both ends: from a global
+  instance's port to a FIFO whose backpressure stops the instance, with every word counted;
+  on wires, for streams, for an interface with credits and no valid/ready, for arrays with
+  a hardware index, inside another reversed interface, and for interfaces with reversed
+  parts only or one direction only; and between port halves, for a host, a device, a whole
+  port, a wire, two calls of one interface factory and an interface function. It also
+  checks the four handshake methods on a reversed part.
+  `reversed_interface_loose_test` and `reversed_interface_raw_test` (`native_sim`) run it
+  in those native modes.
 - `global_wire_bit_select_test_comb` (`native_vs_vhdl_sim`, needs GHDL) is the cycle
   diff of
   [`inst/global_wire_bit_select_test.py`](../src/tests/pypeline_tests/inst/global_wire_bit_select_test.py):
@@ -1370,7 +1384,8 @@ The remaining global wire tests:
   `_make` and `_replace` raise `NamedTuple`'s own errors, and a field write
   (`_sim_lens_set`) does not rebuild the other fields.
 - `struct_postponed_annotations_test` (`native_sim`): `@struct` and `@interface` field
-  types postponed by `from __future__ import annotations` (#462). A design runs in native
+  types postponed by `from __future__ import annotations` (#462), including nested
+  interfaces wrapped in `Feedback[...]`. A design runs in native
   simulation and elaborates with `--no_synth`. In process, the fields have the types they
   name, a factory's struct uses the factory's argument, and an unknown name raises a
   `NameError` that names the field. A MAIN that takes such a struct also simulates, and
@@ -1487,7 +1502,7 @@ constants of a function writing two compound wires:
 | Test | Category | What it covers |
 |---|---|---|
 | `global_inst_api_unit_test` | `unit` | `Inst[f]`'s ports and wire type: plain arguments and `out` (scalar and struct), interface ports as one `wire_t` field, a port bundle with a plain field, a one-directional interface port, a port whose halves come from two `make_stream_interface` calls with one payload, an `AUTO_PIPELINE` tag; one wire type per hardware and distinct names for two factory calls. Errors: `Inst[a, b]`, a non-hw_func, a `@MAIN`, no ports, an array of interface halves, an argument `out`, a field sharing an argument's name. The MAIN generator's source and its names avoiding the module's; an initializer; native sim's MAIN names; `MAIN()` checking a user's `name=` while `_register_main` takes an instance's long name verbatim |
-| `global_inst_elab_test` | `elab_introspect` | the `<key>_INST` MAIN: a bare MAIN that clock inference gives a user's rate, with bare users taking it through the instance; protected name; `"global instance"` in `func_no_added_latency`; its access records (`out` recorded as `out_v`); an unused instance stays bare; handshake users of a skid buffer instance; an imported module's instance; a constrained `AUTO_PIPELINE` call site inside an instance is validated. Errors: driving an output, users on two rates, an initializer, `Inst[f]` in a function, `AUTO_PIPELINE` of a handshake user, a function already named `adder_INST` |
+| `global_inst_elab_test` | `elab_introspect` | the `<key>_INST` MAIN: a bare MAIN that clock inference gives a user's rate, with bare users taking it through the instance; protected name; `"global instance"` in `func_no_added_latency`; its access records (`out` recorded as `out_v`); an unused instance stays bare; handshake users of a skid buffer instance; an imported module's instance; a constrained `AUTO_PIPELINE` call site inside an instance is validated. Errors: driving an output, users on two rates, an initializer, `Inst[f]` in a function, `AUTO_PIPELINE` of a handshake user, a function already named `adder_INST`, and a reversed part of an instance's port joined the wrong way round (as `INTRF_ASSIGN`'s `dst`, and to a FIFO's read end) |
 | `global_inst_sim_test` | `native_sim` | a combinational instance driven from two `@MAIN`s and read by two; two instances of one `Reg` counter keep their own state; a skid buffer instance under backpressure; `Inst[AUTO_PIPELINE(f, latency=2)]` delays by two; an imported module's instance (`global_inst_sim_sub_design.py`) |
 | `self_check_global_inst_test` | `native_vs_vhdl_sim` (`--comb`), `synth_device_models` (`--comb`) | those shapes plus a `make_ram` instance (a `pipeline_latency` function inside an instance's MAIN) and an instance whose interface port nests a stream interface and an array of two (a MAIN drives the forward leaves, the instance the readies): native sim and GHDL match cycle by cycle, and sky130 synthesizes it |
 | `global_inst_path_unit_test` | `unit` | the sweep's view of instance MAINs: a path inside one goes to it alone; a path out of a stateful instance to the user `@MAIN`; a path into an `AUTO_PIPELINE` instance to both; paths without register names leave out only the stateful instance; `WHY_NOT_SLICEABLE`; the `TIMING NOT MET` line names `global instance cnt [...]` |
@@ -2120,7 +2135,7 @@ VHDL generator and one simulation model. Coverage:
 
 | Test | Category | What it covers |
 |---|---|---|
-| `interface_func_test` | `native_sim`, `synth_device_models` | Generated wiring against hand-written twins: a chain, bundles of several ports, a reverse direction with several fields, plain values, and plain streams (an interface's `.stream_t` as a parameter, an array parameter, a return field and a bundle field, in nested interface functions); composition, keyword and mixed call sites; ports found by structure, not by name; the rejected forms; a nested interface function whose docstring continues at column 0 keeps it in the generated source |
+| `interface_func_test` | `native_sim`, `synth_device_models` | Generated wiring against hand-written twins: a chain, bundles of several ports, a reverse direction with several fields, plain values, and plain streams (an interface's `.stream_t` as a parameter, an array parameter, a return field and a bundle field, in nested interface functions); composition, keyword and mixed call sites; ports found by structure, not by name; the rejected forms, a return type with a reversed interface field among them; a nested interface function whose docstring continues at column 0 keeps it in the generated source |
 | `interface_func_loop_test` | `native_sim`, `synth_device_models` | A loop where a later call feeds an earlier one: one generated `Feedback` carries the forward value back, one the reverse, and the result matches a hand-written twin |
 | `interface_func_plain_loop_known_issue` | `known_issues` | Native simulation of a plain value used before the call that produces it, which the generated function reads before it exists (an `UnboundLocalError`). The design asserts the running sum that feeding the value back gives ([#454](issues_inventory.md#issue-454)) |
 | `interface_func_twin_interface_known_issue` | `known_issues` | A module whose port halves come from two `make_stream_interface` calls with one payload type, which decoration and `Inst[f]` pair and an interface function rejects. The test asserts one rule: rejected where it is declared, or composed and simulated ([#455](issues_inventory.md#issue-455)) |

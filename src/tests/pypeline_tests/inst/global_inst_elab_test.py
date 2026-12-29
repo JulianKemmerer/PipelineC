@@ -140,6 +140,61 @@ def consumer():
     print("handshake_user PASS")
 
 
+_REVERSED_PORT = """
+from interface import interface
+from stream import make_stream_interface
+
+word_if_t = make_stream_interface(uint8_t)
+
+@interface
+class host_if_t(NamedTuple):
+    req_if: word_if_t
+    data_if: Feedback[word_if_t]
+
+@struct
+class device_t(NamedTuple):
+    host_if: host_if_t.fb_t
+
+@hw_func
+def device(host_if: host_if_t.fwd_t) -> device_t:
+    o: device_t
+    o.host_if.req_if.ready = host_if.data_if.ready
+    o.host_if.data_if.stream = host_if.req_if.stream
+    return o
+
+bus: Inst[device]
+queue: Fifo[uint8_t] = global_sync_fifo(4)
+link_if: Wire[word_if_t]
+
+@MAIN
+def host():
+"""
+
+
+def test_wrong_way_joins_of_a_reversed_part():
+    # The device drives the response stream, so the part can only be src, and a
+    # FIFO takes the stream at its write end.
+    _expect_error(
+        _REVERSED_PORT + "    INTRF_ASSIGN(bus.host_if.data_if, link_if)\n",
+        "wrong_way_reversed_part_test.py",
+        ["bus.host_if.data_if.stream", "instance drives"],
+    )
+    _expect_error(
+        _REVERSED_PORT
+        + "    queue.wr.stream = link_if.stream\n"
+        + "    INTRF_ASSIGN(queue.rd, bus.host_if.data_if)\n",
+        "wrong_way_reversed_part_to_fifo_test.py",
+        ["queue.rd.stream", "fifo"],
+    )
+    _parse(
+        _REVERSED_PORT
+        + "    INTRF_ASSIGN(queue.wr, bus.host_if.data_if)\n"
+        + "    INTRF_ASSIGN(link_if, queue.rd)\n",
+        "right_way_reversed_part_test.py",
+    )
+    print("wrong_way_joins_of_a_reversed_part PASS")
+
+
 def test_imported_module_instance():
     sub = """
 acc: Inst[add]
@@ -280,6 +335,7 @@ if __name__ == "__main__":
     test_registration()
     test_unused_instance_is_bare()
     test_handshake_user()
+    test_wrong_way_joins_of_a_reversed_part()
     test_imported_module_instance()
     test_auto_pipeline_inside_instance_is_validated()
     test_driving_an_output()

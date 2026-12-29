@@ -4071,6 +4071,7 @@ Use the free helpers only for raw 1-bit pairs:
 - `hs_wave(prefix, ...)` records `<prefix>_valid` and `<prefix>_ready` waveforms in native simulation
 - `INTRF_ASSIGN(dst, src)` connects any `@interface` (including nested interfaces, array elements,
   `Wire[if_t]`, `Fifo[T]` ends, and forward-only interfaces) forward `src -> dst` and feedback `dst -> src`.
+  A part in `Feedback[...]` runs [the other way](#reversed-interfaces-feedbackx_if_t).
   Either operand can be one part of a port, such as `o.pair_if.a_if` or
   `in_if.parts_if[i]`. Select a named part with `o.pair_if[name]` inside a loop over
   its field names. The same field and index path locates the feedback half.
@@ -4080,6 +4081,62 @@ feedback_t=...)` carries a credit count or a struct of flags. Every streaming bl
 library ([AXI-Stream](#axi-stream-axis_t), [FIFOs](#fifos-make_stream_fifo), the
 [stream wrappers](#pipelined-stream-wrappers-make_stream_auto_pipeline), the
 [DSP blocks](#dsp-filters--signal-conditioning)) declares its ports as these halves.
+
+### Reversed interfaces: `Feedback[X_if_t]`
+
+A field can hold another interface, which then runs the same way as the port around it.
+In `Feedback[...]` it runs the other way. A bus host's port is the usual case: requests go
+out and responses come back, each a stream with its own `ready`:
+
+```python
+word_if_t = make_stream_interface(uint8_t)
+
+@interface
+class host_if_t(NamedTuple):
+    req_if:  word_if_t             # requests: host -> device
+    data_if: Feedback[word_if_t]   # responses: device -> host
+```
+
+```text
+   host                                              device
+     |---- req_if.stream, data_if.ready (.fwd_t) ------>|
+     |<--- req_if.ready, data_if.stream (.fb_t) ---------|
+```
+
+The reversed part is still a `word_if_t`. It joins any other one, such as a FIFO's end,
+and has the handshake methods:
+
+```python
+bus: Inst[device]   # its input port is host_if
+words: Fifo[uint8_t] = global_sync_fifo(16)
+
+@MAIN
+def host():
+    ...
+    INTRF_ASSIGN(words.wr, bus.host_if.data_if)   # the responses into a FIFO
+    if bus.host_if.data_if.xfer():
+        ...
+```
+
+Joining the part itself goes by the part's own direction: `src` is where its data comes
+from. Joining whole ports goes by the port's: in `INTRF_ASSIGN(device_side_if, host_side_if)`
+the requests run from `src` to `dst`, and the responses from `dst` to `src`.
+
+In `host_if_t.fwd_t` the field `data_if` is a `word_if_t.fb_t`, and in `host_if_t.fb_t` it
+is a `word_if_t.fwd_t`. So inside a `@hw_func`, a host gets the responses from the argument
+and a device sends them in the return struct:
+
+```python
+INTRF_ASSIGN(o.words_if, host_if.data_if)   # a host: host_if is its output port
+INTRF_ASSIGN(o.host_if.data_if, words_if)   # a device: host_if is its input port
+```
+
+- Any interface can be reversed, not only a stream, and one inside another reversed
+  interface runs forward again.
+- An array of them is `Feedback[word_if_t[4]]`, not `Feedback[word_if_t][4]`.
+- The field holds the whole interface. One of its halves (`word_if_t.fwd_t`,
+  `Feedback[word_if_t.fb_t]`, an array of them) is an `InterfaceError`, and so is
+  `Feedback[Feedback[...]]`.
 
 ### Interface functions: write feedforward, get the reverse wired
 
@@ -4132,6 +4189,10 @@ hand-written module          two_series (interface func)
 - **Several output ports:** return an `@interface` bundle whose fields are interfaces
   (plain fields may be mixed in, and every field must be assigned). A bare interface
   return is one port named `out_port_if`.
+- **Reversed interfaces:** a port with [reversed parts](#reversed-interfaces-feedbackx_if_t)
+  is a parameter or a field of the returned bundle, like any other. The return type itself
+  can't have such a part, which would be an input: make the part a parameter, or return an
+  `@interface` with the whole port as a field.
 - **Limitations:** the body is straight-line wiring. `if`, `for`, `while` and conditional
   expressions are rejected, so steer with a mux or demux module. Each interface is
   point-to-point: no fan-out (use an [array port](#array-ports-fan-out)), no unconnected
@@ -4219,6 +4280,9 @@ in_to_block = axis128_to_axis512(
     wide_out_if=axis512_if_t.fb_t(ready=block_in_ready),
 )
 ```
+
+Nor as an `@interface` field: declare `SomeInterface` there, or
+[`Feedback[SomeInterface]`](#reversed-interfaces-feedbackx_if_t).
 
 A global stream with its ready needn't be two wires: `Wire[SomeInterface]` (the bare
 interface, not a half) is one compound wire holding both halves, whose `.stream` and

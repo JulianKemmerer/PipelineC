@@ -3620,6 +3620,9 @@ Added:
 - `raw_mode_compound_local_test` (`native_sim`; #415)
 - `raw_mode_string_arg_known_issue` (`known_issues`; issue #476)
 - `reversed_bit_slice_known_issue` (`known_issues`)
+- `reversed_interface_loose_test` (`native_sim`)
+- `reversed_interface_raw_test` (`native_sim`)
+- `reversed_interface_test_comb` (`native_vs_vhdl_sim`)
 - `riscv_board_arty` (`synth_vivado`)
 - `riscv_board_arty_sim` (`native_sim`)
 - `riscv_board_pico_ice` (`synth_open_tools`)
@@ -3753,21 +3756,24 @@ Gained cases:
 - `built_hardware_sim_test` checks the recorded target and separate hardware and testbench simulation modes in its sky130 replay
 - `cocotb_verdict_test`: a `sim_assert` failing on the `sim_finish()` cycle
 - `device_models_sta_test`: the abc script (`-fast` or plain) selecting model versions and recipe, structured path attachment and verified mapped aliases, and no planner decomposition from a report that has a separate routing delay
-- `diagram_render_test`: its feedback-data case draws the wire `diagram_test`'s second new case adds
-- `diagram_test`: two cases, the second a wire of an interface nesting an interface, whose forward data is not feedback
+- `diagram_render_test`: its feedback-data case draws the wires `diagram_test`'s second and third new cases add
+- `diagram_test`: three cases, the second a wire of an interface nesting an interface, whose forward data is not feedback, the third the same with the nested interface in `Feedback[...]`
 - `doc_links_test`: a complete `## Table of Contents` in every Markdown file of 400 or more lines, not only the design docs
 - `double_parse_file_test`: four (a factory that holds a module, a factory's struct and interface specialized on closures, RAM role names that change spelling in VHDL, stable context specializations, and stable struct method instance names, callees and result type keys across parses)
 - `example_riscv_compute_tb_sim`: the byte-swap device and firmware operand values
 - `factory_closure_naming_test`: six (struct keys for callable and object factory arguments that differ, and for closures that match; module annotations first read through a copy of the globals, after a declaration that raised, for a name declared twice, and beside a read of the module's own `__annotations__`)
 - `global_inst_api_unit_test`: an interface port whose halves come from two `make_stream_interface` calls with one payload
+- `global_inst_elab_test`: a reversed part of an instance's port joined the wrong way round, as `INTRF_ASSIGN`'s `dst` and to a FIFO's read end
 - `global_wire_errors_test`: two (a module picked by a runtime `if` or ternary, and a write the pre-scan missed)
-- `interface_func_test`: a nested interface function whose docstring continues at column 0
+- `handshake_syntax_error_test`: in both engines, a reversed part given to `INTRF_ASSIGN` the wrong way round; in elaboration, halves of an interface without a forward half
+- `interface_func_test`: two (a nested interface function whose docstring continues at column 0, and return types with a reversed interface field)
 - `interface_hw_func_pairing_error_test`: six (halves of two interfaces, halves of two same-payload interfaces pairing, one half on both sides, array ports of different dimensions, a lone half of a 2-D array port, and the `_if` naming lint on arguments, struct fields, `@interface` fields and interface function parameters)
-- `interface_test`: a `.stream_t` names its interface only when it is a struct, not when a scalar or array type every user shares
+- `interface_test`: a `.stream_t` names its interface only when it is a struct, not when a scalar or array type every user shares, nor when it is a nested interface's half; the halves of reversed interfaces and arrays of them; and the errors for a port's half as a field and for `Feedback[Feedback[...]]`
 - `interface_type_error_test`: a global wire of a 2-D array of `.fwd_t`; a `Reg`, `Feedback` and local of a 2-D array of halves, a local typed by an alias of a half, a copy of a port's half (an argument, an instance's return, an unpacking) and a call returning a bare half bound to a name, next to copies of its fields that elaborate; the `_if` naming lint on global wires holding an interface
 - `later_callee_elab_test`: a module-qualified call to a context-dependent `@MAIN` already elaborated on its own clock
 - `module_compound_const_known_issue`: its design gained a fifth form (a struct taken from a module-level table by a loop)
 - `name_index_test`: elaborated wrapper IO registers and forward latency from a source path with spaces
+- `nested_interface_wire_test`: a reversed interface's halves, `.wire_t` and leaf directions
 - `openxc7_unit_test`: `PATH` vs `OSS_CAD_SUITE` resolution precedence and `PYPELINEC_YOSYS_GHDL_PLUGIN` fallback to `-m ghdl`; `GHDL_PREFIX` for OSS CAD Suite's and Debian's GHDL library layouts, endpoint cells and pins, cross-domain reports, final publication and cache provenance; the register names and arrivals added to nextpnr's log, and the report options asked only of a nextpnr that has them
 - `postponed_signature_annotations_test_comb`: two global instances whose declarations call the module's own factories
 - `ram_test`: named RAM role mappings, repeated-kind arrays, interleaved physical port ordering, model keyword binding and hardware (signal, loop parameter and predefined VHDL) and metadata name conflicts; init contents kept out of the name descriptions of all four RAM factories; forced block RAM/ROM VHDL styles and latency validation
@@ -3790,6 +3796,7 @@ Gained cases:
 - `src_module_import_test`: two (`SYN_TOOL is None` cache helpers returning `None`, and default `--comb` fallback without `pyrtl` or synthesis tools installed)
 - `stream_ram_test`: repeated read request/response interface arrays and forced-block ROM factory/cache identity
 - `struct_method_error_test`: a missing method called through the class, a field called as a method, a method called on an integer, and a method inside `AUTO_COMB_AREA_OPT` or `AUTO_COMB_DELAY_OPT`
+- `struct_postponed_annotations_test`: an interface with a postponed `Feedback[X_if_t]` field
 - `sweep_evidence_test`: common timing evidence for complete and partial paths, measured zero, multiple clocks, older reports and optional-query failures, stable advice pairing, missing and shared clocks, isolated constraints, pin roles and Vivado delay accounting, and one printed path per missed clock
 - `syn_cache_test`: frequency-only PyRTL reports identify their fresh or reused log and matching input signature
 - `timing_attribution_unit_test`: paths entering by a MUX selector require measured function evidence; state updates through another MUX, and opaque HDL at a path's ends but not between them

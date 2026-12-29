@@ -467,6 +467,38 @@ def test_rejections():
     )
 
 
+def test_reversed_interface_in_return_type_is_refused():
+    @interface
+    class host_if_t(NamedTuple):
+        out_if: chan_if_t
+        resp_if: Feedback[chan_if_t]
+
+    @interface
+    class array_if_t(NamedTuple):
+        out_if: chan_if_t
+        lanes_if: Feedback[chan_if_t[2]]
+
+    # Without a direct interface field a return type would be one port.
+    @interface
+    class only_reversed_if_t(NamedTuple):
+        resp_if: Feedback[chan_if_t]
+
+    for ret_t, field in (
+        (host_if_t, "resp_if"),
+        (array_if_t, "lanes_if"),
+        (only_reversed_if_t, "resp_if"),
+    ):
+
+        def reversed_return(a_if: chan_if_t) -> ret_t:
+            return a_if
+
+        _expect(
+            lambda: make_hw_func_from_interface_func(reversed_return),
+            f"return type {ret_t.__name__!r} has reversed interface fields "
+            f"[{field!r}], which would be inputs. Make each one a parameter",
+        )
+
+
 # a two-output element used only by the `dangling` rejection above
 @struct
 class fork_t(NamedTuple):
@@ -596,6 +628,7 @@ if __name__ == "__main__":
     test_composition_and_memoization()
     test_nested_interface_docstring()
     test_rejections()
+    test_reversed_interface_in_return_type_is_refused()
     test_all_keyword_matches_positional_twin()
     test_mixed_positional_and_keyword()
     test_keyword_rejections()

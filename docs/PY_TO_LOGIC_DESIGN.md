@@ -1848,7 +1848,10 @@ shared LOGIC/VHDL backend — no changes to VHDL generation are needed.
 per-field direction: plain fields are feedforward, `Feedback[T]` fields are reverse. It is a
 pure library construct — it derives ordinary `@struct`s attached directly onto the class as
 `.fwd_t` / `.fb_t` (there is no public `make_interface_type` / `make_interface_feedback_type`),
-and only those reach the elaborator. A whole interface is never a hardware type. The with-ready
+and only those reach the elaborator. A whole interface is never a hardware type. A field holding
+another interface gives each half that interface's half, and in `Feedback[...]` the opposite one
+(`_split_field`), so a reversed part's halves are the inner interface's own types: port pairing,
+naming, casts and the handshake methods need no case for it. The with-ready
 stream interface (`stream.make_stream_interface`) nests a plain `stream.make_stream_t(data_t)`
 as its forward field rather than re-declaring `data`/`valid` itself, so `.fwd_t` is
 `{stream: {data, valid}}` and a real port's payload is reached as `.stream.data`/`.stream.valid`
@@ -2084,8 +2087,8 @@ and `_check_partial_interface_ports`) also warn -- non-fatally -- when a paired 
 end in `_if`, the codebase-wide naming convention for a port that shares a name between an arg
 and a return field. `pypeline._struct` warns the same for any struct field holding a half: a
 return field, or a field of a struct that carries ports, such as a memory map's inputs.
-`interface()` warns for an `@interface` field holding an interface or a half (in a
-`Feedback[...]`, an array of any depth, or both), and `make_hw_func_from_interface_func` for an
+`interface()` warns for an `@interface` field holding an interface (in a `Feedback[...]`, an
+array of any depth, or both), and `make_hw_func_from_interface_func` for an
 interface function's interface parameter. `_discover_global_wires` has
 `pypeline.lint_global_interface_name` warn for a global `Wire`, `Input` or `Output` holding a
 whole interface (its `.wire_t` or the `@interface`, or an array of one; a half is an error

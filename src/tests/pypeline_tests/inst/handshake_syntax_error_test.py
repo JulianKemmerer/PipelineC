@@ -8,8 +8,8 @@ native simulation rejects, with the same messages where both check a form.
   hs_wave's prefix and count, and structured operands passed to the bit-pair-only
   `hs_*` helpers.
 - test_elab_intrf_assign_errors / test_native_intrf_assign_errors: argument forms,
-  interfaces that differ, feedback halves, a wire driven from a port, and an
-  instance's output as the source.
+  interfaces that differ, feedback halves (a reversed part the wrong way round
+  among them), a wire driven from a port, and an instance's output as the source.
 - test_elab_unpack_errors / test_native_unpack_errors: a count that doesn't match
   the targets.
 
@@ -40,6 +40,7 @@ import PY_TO_LOGIC
 import pypeline
 from pypeline import (
     INTRF_ASSIGN,
+    Feedback,
     NamedTuple,
     Wire,
     hs_waiting,
@@ -292,6 +293,53 @@ def m(in_if: u8_if_t.fwd_t, out_if: u8_if_t.fb_t) -> relay_t:
 """,
         "intrf_assign_fb_halves",
         "expects forward halves or Wire",
+        "'o.in_if' is a feedback half whose forward half is an argument",
+        "'out_if' is a feedback half whose forward half is in the return struct",
+    )
+    _expect_elab_error(
+        """
+from interface import interface
+
+@interface
+class host_if_t(NamedTuple):
+    data_if: Feedback[u8_if_t]
+
+@struct
+class host_t(NamedTuple):
+    host_if: host_if_t.fwd_t
+    in_if: u8_if_t.fb_t
+
+@MAIN(reset=rst)
+def m(host_if: host_if_t.fb_t, in_if: u8_if_t.fwd_t) -> host_t:
+    o: host_t
+    INTRF_ASSIGN(o.host_if.data_if, in_if)
+    return o
+""",
+        "intrf_assign_reversed_part_wrong_way",
+        "expects forward halves or Wire",
+        "'o.host_if.data_if' is a feedback half whose forward half is an argument "
+        "and can only be src",
+    )
+    _expect_elab_error(
+        """
+from interface import interface
+
+@interface
+class credit_if_t(NamedTuple):
+    credit: Feedback[uint4_t]
+
+@struct
+class credit_relay_t(NamedTuple):
+    in_if: credit_if_t.fb_t
+
+@MAIN(reset=rst)
+def m(out_if: credit_if_t.fb_t) -> credit_relay_t:
+    o: credit_relay_t
+    INTRF_ASSIGN(o.in_if, out_if)
+    return o
+""",
+        "intrf_assign_no_forward_half",
+        "an interface without a forward half: assign it with =",
     )
     _expect_elab_error(
         """
@@ -560,6 +608,21 @@ def test_native_intrf_assign_errors():
         INTRF_ASSIGN(o.out_if, r.out_if)
         return o
 
+    @interface
+    class host_if_t(NamedTuple):
+        data_if: Feedback[u8_if_t]
+
+    @struct
+    class host_t(NamedTuple):
+        host_if: host_if_t.fwd_t
+        in_if: u8_if_t.fb_t
+
+    @hw_func
+    def reversed_part(host_if: host_if_t.fb_t, in_if: u8_if_t.fwd_t) -> host_t:
+        o: host_t
+        INTRF_ASSIGN(o.host_if.data_if, in_if)
+        return o
+
     _expect_native_error(
         TypeError,
         lambda: sim_call(port_mismatch, fwd, u16_if_t.fb_t(ready=1)),
@@ -571,6 +634,16 @@ def test_native_intrf_assign_errors():
         lambda: sim_call(port_fb_halves, fwd, fb),
         "native_intrf_assign_fb_halves",
         "expects forward halves or Wire",
+        "'o.in_if' is a feedback half whose forward half is an argument",
+        "'out_if' is a feedback half whose forward half is in the return struct",
+    )
+    _expect_native_error(
+        TypeError,
+        lambda: sim_call(reversed_part, host_if_t.fb_t(data_if=fwd), fwd),
+        "native_intrf_assign_reversed_part_wrong_way",
+        "expects forward halves or Wire",
+        "'o.host_if.data_if' is a feedback half whose forward half is an argument "
+        "and can only be src",
     )
     _expect_native_error(
         TypeError,

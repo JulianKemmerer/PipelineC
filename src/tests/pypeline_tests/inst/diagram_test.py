@@ -336,6 +336,21 @@ def test_nested_interface_wire_is_not_feedback():
     ], roles
 
 
+def test_reversed_interface_wire_keeps_its_leaf_roles():
+    data = _page(INTERFACES)[0]
+    rows = {t.get("name", t["c"]): t for t in data["types"]}
+    assert rows["reverse_nest_if_t.wire_t"]["feedback"] == [], rows[
+        "reverse_nest_if_t.wire_t"
+    ]
+    links = [l for l in data["links"] if l["wire"] == "reverse_nest_link_if"]
+    roles = sorted((l["name"], l.get("role")) for l in links)
+    assert roles == [
+        ("reverse_nest_link_if.chan_if.data", None),
+        ("reverse_nest_link_if.chan_if.ready", "fb"),
+        ("reverse_nest_link_if.chan_if.valid", None),
+    ], roles
+
+
 def test_field_selects_and_assemblies_record_their_paths():
     nodes, _ = _graph(_page(INTERFACES)[0], "pair_main")
     refs = sorted(n["ref"] for n in nodes.values() if "ref" in n)

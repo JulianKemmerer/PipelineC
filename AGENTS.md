@@ -254,8 +254,12 @@ Then report, in this order (a pull request description too):
    only a vendor tool (Vivado, Quartus, ...) you can't get, Google Chrome or
    `vcd2fst` is one.
 5. **What you observed:** each command with its result, never before its run finishes,
-   and whether a pass count is one complete run or reruns of failures. Give a cause for a
-   result ("load", "variance") only when you checked it; otherwise call it unexplained.
+   and whether a pass count is one complete run or reruns of failures. A run counts only
+   for the code it ran on: compare its start with the time of your last edit to `src/`,
+   `include/` or the test, and rerun what is older. Set each category's count beside
+   `--list`'s, and name what never started (a stopped runner, a full disk). Give a cause
+   for a result ("load", "variance") only when you checked it; otherwise call it
+   unexplained.
    Base recommendations on test results. A table that compares choices measures every side
    under the same settings, and shows a case you didn't measure as not measured.
 6. **Your failures apart from existing ones,** against a baseline from the same commit
@@ -268,8 +272,10 @@ Then report, in this order (a pull request description too):
    now elaborates the design), with the measured cost and who is affected, not as a
    limitation of the new feature. If a change that saves synthesis runs also changes
    placement or trim decisions, verify and describe each effect apart, with its results.
-8. **Departures from the plan:** each step or test you skipped, changed or added, with
-   the reason, and each behavior you changed beyond the plan, however small (a flag now
-   reset at the end of a run).
+8. **Departures from the plan:** read the plan again line by line, its table of changes and
+   its verification list included, and find the code, the test or the log that does each
+   line. List each step or test you skipped, changed or added, with the reason, and each
+   behavior you changed beyond the plan, however small (a flag now reset at the end of a
+   run). A test that asserts what the plan refuses is one.
 9. **Bugs you found and left alone,** and any failure your change makes silent, each with
    a draft issue ([Issues](docs/AGENTS.md#issues)).

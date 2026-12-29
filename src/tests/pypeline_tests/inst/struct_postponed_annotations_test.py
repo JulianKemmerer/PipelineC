@@ -112,6 +112,12 @@ class link_if_t(NamedTuple):
     ready: Feedback[uint1_t]
 
 
+@interface
+class nested_link_if_t(NamedTuple):
+    request_if: link_if_t
+    response_if: Feedback[link_if_t]
+
+
 def _make_pair_t(elem_t):
     @struct
     class pair_t(NamedTuple):
@@ -152,6 +158,14 @@ def test_an_interface_splits_its_postponed_fields():
     assert link_if_t.fwd_t.typeof("data") is uint8_t
     assert link_if_t.fb_t._fields == ("ready",)
     assert link_if_t.fb_t.typeof("ready") is uint1_t
+
+
+def test_a_postponed_feedback_interface_field_swaps_the_nested_halves():
+    assert nested_link_if_t.fwd_t.__annotations__["request_if"] is link_if_t.fwd_t
+    assert nested_link_if_t.fwd_t.__annotations__["response_if"] is link_if_t.fb_t
+    assert nested_link_if_t.fb_t.__annotations__["request_if"] is link_if_t.fb_t
+    assert nested_link_if_t.fb_t.__annotations__["response_if"] is link_if_t.fwd_t
+    assert nested_link_if_t.wire_t.__annotations__["response_if"] is link_if_t.wire_t
 
 
 def test_an_unknown_field_type_is_rejected_where_it_is_declared():
