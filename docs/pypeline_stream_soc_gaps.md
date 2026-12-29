@@ -309,7 +309,7 @@ buffer, and the same descriptor comes back through a second register:
 | `MM_STREAM(axi_descriptor_t, ...)` with `HANDSHAKE_MM_WRITE` and `_READ` | A `MemoryMap` handshake register whose type is `axi_descriptor_t`. Works today |
 | `u32_stream_to_axi_writes`, whose FSM has the states `DESCRIPTOR_IN`, `DO_TRANSFER` and `DESCRIPTOR_OUT` | [`make_stream_to_writes`](shared_resource_bus_planning.md#sending-requests-and-moving-data), in the bus library |
 | `GLOBAL_STREAM_FIFO(axi_descriptor_t, ...)` | `Fifo[axi_descriptor_t]`. Works today |
-| `power_to_ddr_connect`, `rx_main`: `MAIN`s that call the serializer and the data mover | The same as a `@MAIN`, which hands the data mover its bus port |
+| `power_to_ddr_connect`, `rx_main`: `MAIN`s that call the serializer and the data mover | An [interface function](shared_resource_bus_planning.md#sending-requests-and-moving-data) that joins the two, and a `@MAIN` that joins its ports to the wires and the bus |
 | `mm_axi_desc_write`, `_sized_write`, `_read` and `_try_read`, which turn a pointer and a number of elements into a descriptor and back, and wrap `mm_handshake_*` | The same macros in a software header of the bus library. `mem_map.h` already has the struct, once the map uses it, and the `mm_handshake_*` helpers |
 
 - **The audio writer can't wait.** The Ethernet receive path has no flow control, so in C words
@@ -520,7 +520,7 @@ code isn't revisited.
 1. Gap 4: a multi-cycle core with block-RAM memories, as
    [cpu_planning.md](cpu_planning.md)'s milestones plan.
 2. Gap 2, in the order of the bus plan's [phases](shared_resource_bus_planning.md#phases):
-   the language work it needs, the bus on one clock with a block RAM and then the DDR3,
+   the bus on one clock with a block RAM and then the DDR3,
    several clocks, and the CPU's test of both memories. Its compiler features are the parts of
    gap 3 that StreamSoC needs. This document is then renamed to a plan.
 3. Gap 9's two bugs, before the FFT.
