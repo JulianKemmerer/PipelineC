@@ -457,6 +457,32 @@ def get_tests() -> list:
             requires=["ghdl"],
         )
     )
+    # Native simulation and an FPGA start an AUTO_PIPELINE's stage registers at 0.
+    # The generated VHDL gives them no initial value, so GHDL reads them as
+    # undefined and stops at a sim_assert on the first clock edge. `no_reset` is a
+    # pipeline that no reset clears. Issue #487.
+    for form in ("valid", "data", "no_reset"):
+        tests.append(
+            Test(
+                name=f"pipeline_stage_initial_value_{form}_known_issue",
+                category="known_issues",
+                cmd=[
+                    PYPELINEC,
+                    INST_DIR / "pipeline_stage_initial_value_design.py",
+                    "--sim",
+                    "--comb",
+                    "--cocotb",
+                    "--ghdl",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+                requires=["ghdl"],
+            )
+        )
     # _elab_compound_init elaborates a string literal inside a struct
     # constructor or a list of rows as an untyped constant, raising
     # NotImplementedError before it can use the char array type. One

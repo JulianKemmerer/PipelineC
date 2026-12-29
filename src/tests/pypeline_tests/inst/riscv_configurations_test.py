@@ -25,6 +25,7 @@ def test_tables():
         "REGFILE_BRAM_EXE_OUT": (3, 4),
         "EXE_LATENCY_1": (3, 4),
         "EXE_LATENCY_2": (4, 5),
+        "EXE_IO_LATENCY_4_WB_REG": (9, 10),
         "MEM_OUT_REGS": (4, 6),
         "MEM_INPUT_REG": (2, 4),
         "STREAMSOC_COMB_EXE": (3, 4),

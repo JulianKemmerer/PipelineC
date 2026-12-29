@@ -517,6 +517,7 @@ default map adapter. A device can respond sooner or stall longer.
 | `REGFILE_BRAM_EXE_OUT` | `REGFILE_BRAM` with an output register after combinational execute | 3 | 4 |
 | `EXE_LATENCY_1` | `REGFILE_BRAM` with one pipeline register inside execute | 3 | 4 |
 | `EXE_LATENCY_2` | `REGFILE_BRAM` with two pipeline registers inside execute | 4 | 5 |
+| `EXE_IO_LATENCY_4_WB_REG` | `REGFILE_BRAM` with registers before and after execute, four pipeline registers inside it and a write-back register before trap selection | 9 | 10 |
 | `MEM_OUT_REGS` | `REGFILE_BRAM` with an output register on each memory | 4 | 6 |
 | `MEM_INPUT_REG` | `REGFILE_BRAM` with an input register on the memory stage | 2 | 4 |
 | `STREAMSOC_COMB_EXE` | StreamSoC's core without its execute registers: `REGFILE_BRAM`, with the IMEM reading the PC register | 3 | 4 |
@@ -540,6 +541,14 @@ default map adapter. A device can respond sooner or stall longer.
 Every top importing the example SoC accepts `-D CORE_CONFIG=NAME`, defaulting
 to `REGFILE_BRAM`. A non-default configuration requires `-D CORE=fsm` or
 `-D CORE=staged`.
+
+A GHDL or cocotb simulation builds execute's pipeline registers from a synthesis tool's
+delays. A top that names no part can't build the four registers of
+`EXE_IO_LATENCY_4_WB_REG`, and stops with `cannot build the requested latency`: add
+`--part xc7a100tcsg324-1 --syn_tool open_tools` to it. Native simulation needs neither.
+GHDL also stops on the first clock edge when the FSM core pipelines execute with no execute
+output register, as in `EXE_LATENCY_1`
+([#487](../../../docs/issues_inventory.md#issue-487)): simulate those natively.
 
 A configuration's cycles per instruction are its longest line's register stages, so they
 don't depend on the program, and its instructions per second are its clock rate divided

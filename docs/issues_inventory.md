@@ -100,6 +100,7 @@ example to place the entry.
 | [#146](#issue-146) | C | A `static` declared inside an `if` never updates | Yes, GHDL |
 | [#192](#issue-192) | Both | A feedback variable with no default assignment becomes an undriven net | Yes, GHDL for Python |
 | [#410](#issue-410) | Both | A `sim_print` or `sim_assert` inside a called function is dropped from the VHDL when the call's result is unused, and printed once for two calls with the same inputs | Python yes, GHDL; C from the code |
+| [#487](#issue-487) | Both | GHDL reads an `AUTO_PIPELINE`'s stage registers as undefined until first written, so a `sim_assert` on its output fails on the first clock edge | Python yes, GHDL; C from the code |
 | [#370](#issue-370) | Python | Factory calls that differ only inside a numpy array of over 1000 elements elaborate as one function | Yes |
 | [#369](#issue-369) | Python | A top-level function that folds a `.latency` constant can keep its pass-1 VHDL in pass 2 | Yes, in-process |
 | [#385](#issue-385) | Python | `scope=` operator registrations are ignored on top-level functions and leak through shared callees | Yes, in process |
@@ -318,6 +319,30 @@ example to place the entry.
 - **Where to look:** `LOGIC.TRIM_COLLAPSE_FUNC_DEFS_RECURSIVE`, called from `PY_TO_LOGIC` and `C_TO_LOGIC`. Its unused-wire loop calls `Logic.REMOVE_WIRES_AND_SUBMODULES_RECURSIVE`, which rips up a submodule whose outputs all drive nothing, and its duplicate pass merges submodules with the same function and drivers. Both skip a submodule that is itself a printf, `sim_assert` or `sim_finish` (`LOGIC.IS_SIM_CTRL_FUNC_NAME`), but not a function that contains one. A fix treats a function whose hierarchy reaches one of them as having side effects in both places. That keeps instances the pass removes today, so the VHDL of designs with such calls changes, and each synthesis run that contains one misses the synthesis cache once.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t sim_statement_call_trim_known_issue -j 1` (XFAIL while the bug is present; needs GHDL). `pypeline_sim_debug.py` runs `inst/sim_statement_call_trim_design.py`, which has both forms, and reports MISMATCH.
 - **Workaround:** use the call's result, for example in a `sim_print`, and give each call different inputs.
+
+### Issue #487
+
+**[GHDL reads a pipeline's stage registers as undefined until they are first written][i487]**
+
+- **Front ends:** both, simulation of the generated VHDL only (C from the code: the VHDL
+  writer is shared). Native simulation and an FPGA are right.
+- **Intended behavior:** a pipeline stage register starts at 0, as a `Reg` does and as native
+  simulation has it.
+- **What happens** (on `920ddfc0`): a `sim_assert` that reads an `AUTO_PIPELINE`'s output on
+  the first clock edge passes natively and fails in GHDL, whether it reads the valid flag or
+  the data. A pipeline in a `@MAIN` whose reset clears nothing fails the same way, so this is
+  not only the timing of the reset. The RISC-V FSM core with `CORE_CONFIG=EXE_LATENCY_1`, a
+  pipeline register inside execute and no execute output register, stops on its "unexpected
+  execute response" check.
+- **Where to look:** `src/VHDL.py` declares the `REG_STAGE<n>_` signals with no initial
+  value, while `io_registers_r`, `manual_registers_r` and a `Reg` have one. The issue
+  suggests an initial value for the stage registers the reset clears; the `no_reset` form
+  needs it on all of them.
+- **Reproduce:** `run_all.py --category known_issues -k pipeline_stage_initial_value -j 1`
+  (XFAIL while the bug is present; needs GHDL), forms `valid`, `data` and `no_reset` of
+  `inst/pipeline_stage_initial_value_design.py`.
+- **Workaround:** check a pipeline's output only after `latency` cycles: count them in a
+  `Reg` and put the check inside that `if`.
 
 ### Issue #370
 
@@ -1846,6 +1871,7 @@ example to place the entry.
 [i484]: https://github.com/JulianKemmerer/PipelineC/issues/484
 [i485]: https://github.com/JulianKemmerer/PipelineC/issues/485
 [i486]: https://github.com/JulianKemmerer/PipelineC/issues/486
+[i487]: https://github.com/JulianKemmerer/PipelineC/issues/487
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

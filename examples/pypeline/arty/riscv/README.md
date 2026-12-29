@@ -79,10 +79,12 @@ Select its [configuration](../../../../include/pypeline/riscv/pypeline_riscv_gui
 with `-D CORE_CONFIG=NAME`. The multi-cycle SoC registers map requests, adding one
 cycle to an MMIO access.
 
-The shortest configuration found that meets the 100 MHz pin clock is
-`REGFILE_BRAM_OTHER_EXE_REG`, for both cores, after routing the capacity design with the
-Arty board pins. Synthesize it at a 1 GHz goal (`-D GOAL_MHZ=1000`) and place and route it
-at 100 MHz: the FSM core synthesized at 100 MHz missed the clock after routing.
+The shortest configuration found that meets the 100 MHz pin clock depends on the tool. In
+Vivado it is `REGFILE_BRAM_OTHER_EXE_REG`, for both cores, after routing the capacity
+design with the Arty board pins. Synthesize it at a 1 GHz goal (`-D GOAL_MHZ=1000`) and
+place and route it at 100 MHz: the FSM core synthesized at 100 MHz missed the clock after
+routing. Through OpenXC7 (`--syn_tool open_tools`) that configuration misses, and the FSM
+core takes `EXE_IO_LATENCY_4_WB_REG`.
 
 RGB LED 0 shows the run state; this top doesn't show the counts and signature on
 VGA. The console uses the same USB-UART pins as the board top. The bench Arty's

@@ -54,6 +54,13 @@ CONFIGURATIONS = {
         "other:       PC FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start | | EXE$end WRITE_BACK TRAP NEXT_PC\n"
         "load, store: PC FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$start | | EXE$end MEM$start | MEM$end WRITE_BACK TRAP NEXT_PC"
     ),
+    # A register on execute's request and one on its result, four pipeline registers
+    # inside it and a write-back register before trap selection. The Arty's --pins builds
+    # use it: it meets 100 MHz through OpenXC7.
+    "EXE_IO_LATENCY_4_WB_REG": (
+        "other:       PC FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$input | EXE$start | | | | EXE$end | WRITE_BACK | TRAP NEXT_PC\n"
+        "load, store: PC FETCH$start | FETCH$end DECODE REG_RD$start | REG_RD$end EXE$input | EXE$start | | | | EXE$end | MEM$start | MEM$end WRITE_BACK | TRAP NEXT_PC"
+    ),
     # REGFILE_BRAM with an output register on the IMEM, register file and data memory.
     "MEM_OUT_REGS": (
         "other:       PC FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | EXE WRITE_BACK TRAP NEXT_PC\n"

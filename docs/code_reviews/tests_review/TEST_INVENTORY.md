@@ -3615,6 +3615,7 @@ Added:
 - `nested_declaration_test_comb` (`native_vs_vhdl_sim`; #146)
 - `numeric_struct_method_test` (`native_sim`)
 - `numeric_struct_method_test_comb` (`native_vs_vhdl_sim`)
+- `pipeline_stage_initial_value_<form>_known_issue` (`known_issues`; issue #487, forms `valid`, `data` and `no_reset`)
 - `pipelined_unit_synth_top` (`synth_device_models`)
 - `postponed_signature_annotations_test_comb` (`native_vs_vhdl_sim`; #467)
 - `postponed_struct_fields` (`elab`; #462)

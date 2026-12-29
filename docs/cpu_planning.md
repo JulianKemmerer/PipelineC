@@ -211,8 +211,8 @@ Vivado's default steps. The synthesis goal matters here too: synthesized at 100 
 core missed its clock by 0.33 ns after routing, with 1,898 LUTs instead of 1,959. The pico-ice cores are placed and routed by
 nextpnr at 12 MHz with the board's PCF, seed 1.
 
-Nothing shorter meets either clock: two cycles reach 89.3 MHz on Arty and don't fit the
-pico-ice.
+In those tools nothing shorter meets either clock: two cycles reach 89.3 MHz in Vivado and
+don't fit the pico-ice.
 
 ### The configuration for each pin clock
 
@@ -220,17 +220,20 @@ A board top built with `--pins` ([M7](#m7-one-command-board-bitstreams)) uses:
 
 | Board, pin clock | `-D CORE` | `-D CORE_CONFIG` | Instructions per second |
 |---|---|---|---:|
-| Arty, 100 MHz | `fsm` | `REGFILE_BRAM_OTHER_EXE_REG` | 33.3 million |
+| Arty, 100 MHz | `fsm` | `EXE_IO_LATENCY_4_WB_REG` | 10 million |
 | pico-ice, 12 MHz | `fsm` | `REGFILE_BRAM_OTHER_EXE_REG` | 4 million |
 
-The lines put the register file in block RAM and a register after execute, so every
-instruction takes three cycles. The staged core takes the same configuration at the same
-rate. The FSM core is the default because it is smaller and has a little more margin
-after routing on both boards. The Arty's numbers are Vivado's, and its `--pins` builds go
-through OpenXC7, where this core reaches 90.84 MHz:
-[M7 finds a configuration that meets 100 MHz](#100-mhz-through-openxc7) and changes this
-row. Phases 14 and 15 update the table if they find a better
-configuration.
+The pico-ice's lines put the register file in block RAM and a register after execute, so
+every instruction takes three cycles. The staged core takes them at the same rate there;
+the FSM core is the default because it is smaller and has a little more margin after
+routing.
+
+The Arty's `--pins` builds go through OpenXC7, where those three-cycle lines reach
+90.84 MHz. Its lines put a register before and after execute, four inside it and one after
+write-back, ten cycles, [found through OpenXC7](#100-mhz-through-openxc7). The three-cycle
+lines do meet 100 MHz in Vivado, on both cores, at 33.3 million instructions per second. The Arty takes the
+FSM core: the staged core reaches 67.17 MHz at ten cycles and 97.41 MHz at nine. Phases 14
+and 15 update the table if they find a better configuration.
 
 ### Goal 2's result
 
@@ -512,7 +515,7 @@ The clock settings that make the winners' rates:
   bitstreams for the pico-ice and the Arty, and board clocks that bring their own
   power-on reset. Those phases are tested on blinks first.
 - The CPU meets 100 MHz through OpenXC7, with a
-  [configuration found there](#100-mhz-through-openxc7): the current one misses.
+  [configuration found there](#100-mhz-through-openxc7).
 
 What M7 adds for the CPU:
 
@@ -557,40 +560,82 @@ M7 is done when:
 
 ### 100 MHz through OpenXC7
 
-The Arty's configuration was chosen with Vivado and misses 100 MHz through OpenXC7. Find
-one that meets it, with OpenXC7's own timing. The tool stays, and no tool settings or
-seeds are tried.
+The Arty's first configuration was chosen with Vivado and misses 100 MHz through OpenXC7.
+The fewest cycles per instruction found to meet it, by OpenXC7's own timing, are **ten, on
+the FSM core**: `EXE_IO_LATENCY_4_WB_REG`, at 100.1 MHz with board pins. Nine for most
+instructions, ten for loads and stores.
 
-- **What to find:** the fewest cycles per instruction that meet 100 MHz. At a fixed clock
-  that is the most instructions per second.
-- **The build:** the Arty measurement top with `--syn_tool open_tools --comb`, which places
-  and routes for the A7-100T and keeps exactly the configuration's registers. The clock
-  is the pin's 100 MHz. Take the limiting paths from its timing report, and check the
-  choice with a `--pins` build.
-- **Order:**
-  1. `REGFILE_BRAM_OTHER_EXE_REG`, three cycles: the current choice. It
-     misses, at 90.84 MHz after routing: 11.0 ns, 8.2 ns of it routing, from the FSM
-     core's `decoded` register to `alu_result`.
-  2. `MOST_REGISTERS_WB_REG_EXE3`, thirteen cycles: about the fastest that register stages
-     alone can make it. If this misses too, the path is outside the core's configuration. In
-     Vivado that was the SoC's memory map, 7.3 ns from request to response registers. It
-     needs a register of its own, before any search.
-  3. Between the two, add the one stage that cuts the limiting path, from
-     [the table of places](../include/pypeline/riscv/pypeline_riscv_guide.md#writing-a-configuration),
-     and build again. First try moving a stage at three cycles, then four cycles, and so on.
-     Stop at the first count that passes. A named configuration is used where one fits;
-     otherwise add a line to `CONFIGURATIONS`.
-  4. The FSM core first. Build the staged core only at the count that passed and the one
-     below it.
-- **A path no line can cut** needs a logic change, as goal 2's search made
-  ([what made the short configurations fast](#goal-2s-result)). It has to help or leave alone
-  the pico-ice and Vivado results, since the cores are shared.
+Each row is one build of the Arty measurement top with `--syn_tool open_tools --comb`,
+placed and routed for the xc7a100t by nextpnr-xilinx (OpenXC7), with the default seed and
+settings: `capacity.c`, a 64 KiB IMEM and a 32 KiB DMEM, both in block RAM (29 RAMB18E1 and
+8 RAMB36E1 in every build). "Pins" builds add `--pins`, which places the design again with
+the board's pins, and the LUT and flip-flop counts are theirs where one was made. The
+register file is in block RAM unless a row says otherwise. Added registers:
+
+- `other`: after execute on the `other` line only;
+- WB: after write-back, before trap selection;
+- in, out: execute's input register (`EXE$input |`) and output register (`EXE$end |`);
+- latency N: N pipeline registers inside execute.
+
+| Cycles | Register stages | MHz | MHz, pins | LUTs | Flip-flops | Limiting path |
+|---:|---|---:|---:|---:|---:|---|
+| 3 | `REGFILE_BRAM_OTHER_EXE_REG` | 90.84 | | 2,414 | 1,161 | Execute, from `decoded` to `alu_result` |
+| 3 | Latency 1, `other`, the register file read in decode's cycle | 65.24 | | 2,752 | 1,440 | Decode, the register read and execute's first half |
+| 4 | Latency 1, `other` | 95.71 | | 2,522 | 1,495 | The last cycle: the data memory's response, the address check, the trap unit, the next PC and the IMEM's address |
+| 5 | That, with `PC$start \| PC$end` | 98.7 | | 2,498 | 1,495 | The last cycle still, into the PC register |
+| 5 | Latency 1, `other`, WB | 104.82 | 84.57 | 2,508 | 1,567 | Execute |
+| 6 | in, latency 1, `other`, WB | 88.39 | 83.42 | 2,531 | 1,742 | Execute |
+| 6 | Latency 2, `other`, WB | 91.64 | 83.79 | 2,500 | 1,665 | Execute |
+| 7 | in, latency 2, `other`, WB | 86.09 | 90.48 | 2,477 | 1,840 | Execute |
+| 7 | in, out, latency 1, WB | 104.43 | 96.53 | 2,556 | 1,807 | Execute |
+| 8 | Latency 4, `other`, WB | 101.04 | 89.16 | 2,536 | 2,314 | Execute |
+| 8 | in, out, latency 2, WB | 89.33 | 83.70 | 2,540 | 1,905 | Execute |
+| 9 | in, latency 4, `other`, WB | 80.59 | 95.81 | 2,558 | 2,489 | Execute |
+| 9 | out, latency 4, WB | 92.34 | 99.10 | 2,558 | 2,379 | Execute |
+| 9 | in, out, latency 4 | 92.82 | 92.76 | 2,600 | 2,482 | Execute; without pins, the last cycle into the PC |
+| 10 | **in, out, latency 4, WB** (`EXE_IO_LATENCY_4_WB_REG`) | 99.16 | **100.10** | 2,576 | 2,554 | Execute, passes by 0.01 ns |
+
+The staged core:
+
+| Cycles | Register stages | MHz | MHz, pins | LUTs | Flip-flops | Limiting path |
+|---:|---|---:|---:|---:|---:|---|
+| 5 | Latency 1, `other`, WB | 76.85 | | 2,696 | 1,922 | From execute's `holding` flag, back through the handshake with decode, into execute |
+| 9 | in, latency 4, `other`, WB (`EXE_IN_LATENCY_4_OTHER_EXE_REG_WB_REG`) | 100.79 | 97.41 | 2,755 | 2,849 | The memory map, from `map_stream`'s saved request to its response; misses only with pins |
+| 10 | in, out, latency 4, WB (`EXE_IO_LATENCY_4_WB_REG`) | 79.21 | 67.17 | 2,911 | 2,914 | From execute's `holding` flag, back through the handshake, into the memory stage's `held` |
+
+- **What limits every pipelined FSM line** is the same logic, "execute" in the table: from
+  execute's input (the `decoded` register or its input register), through the opcode decode
+  and operand select, the 32-bit subtract and one or two LUTs, into execute's first pipeline
+  register. The subtract is in the first stage at latencies 2, 4 and 8, so no latency cuts
+  this path, and about three quarters of its delay is routing. The clock of these lines
+  then depends on where the placer puts it: 83.4 to 100.1 MHz for the same logic.
+- **The margin is 0.01 ns,** from one placement with the default seed. A change to the
+  design moves the placement, and can miss.
+- **Why not fewer than ten:** every line of four cycles or fewer keeps one of the three
+  paths that missed in those builds (a register file read in decode's cycle, execute in one
+  cycle, or a last cycle with no register in it), and each FSM board-pins build of five to
+  nine cycles misses on the execute path. At nine, three were built, with four registers
+  inside execute and two of the input, output and write-back registers around it.
+  `DECODE REG_RD |`, a register file read with a register after it, is the same hardware as
+  the block RAM spelling: Yosys builds the register file as LUT RAM with flip-flops after it
+  either way.
+- **Latencies:** the pipeliner builds 1, 2, 4 and 8 for execute with OpenXC7's delays and
+  refuses the others (`cannot build the requested latency`). With PyRTL's delays, which a
+  simulation build with no part uses, it refuses 4 as well: GHDL and cocotb runs of
+  `EXE_IO_LATENCY_4_WB_REG` add `--part xc7a100tcsg324-1 --syn_tool open_tools`.
+- **GHDL** can't simulate a pipelined execute with no output register after it,
+  `EXE_LATENCY_1` included ([#487](issues_inventory.md#issue-487)): a pipeline register has no initial value in the VHDL, so the FSM
+  core's "unexpected execute response" check reads it as undefined on the first clock edge.
+  Native simulation and the FPGA start it at 0.
+- **Tests:** `EXE_IO_LATENCY_4_WB_REG` passes on both cores, natively and in GHDL: the cycle
+  records, the stalled load from a device that responds late, and the 92 ISA programs
+  (40 without traps and 52 with them).
+- **To lower the count,** execute's first stage needs a logic change, a register between
+  operand select and the subtract or less logic before it, that helps or leaves alone the
+  pico-ice and Vivado results.
 - **With a latency the build picks,** ask for margin over 100 MHz
   ([`syn_mhz=` in `--pins` builds](bitstream_planning.md#margin-for-auto-blocks)), since
   the final run places the design again with the board's pins.
-- **Record** each build's cycles, clock, size and limiting path here, then update
-  [the pin clock's row](#the-configuration-for-each-pin-clock). A new configuration runs the
-  ISA tests that [phase 16](#phases) runs on every one chosen.
 
 ## M8: Final review and what was put off
 
@@ -714,5 +759,4 @@ moving what users need to the guide and READMEs.
 
 ## Open questions
 
-M6 has none left. M7's is which configuration meets
-[100 MHz through OpenXC7](#100-mhz-through-openxc7).
+M6 and M7 have none left.
