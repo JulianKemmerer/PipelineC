@@ -3846,10 +3846,67 @@ class FuncElaborator:
                     rhs_wire, _ = self._elab_expr(stmt.value)
                     self._write_ref((var_name,), rhs_wire, typ, stmt.value)
 
-    def _elab_compound_init(self, base_name, init_node, context_node, path_toks=()):
+    def _check_port_argument(self, port, port_typ, arg_typ, node):
+        """Refuse a struct argument, or a struct inside an argument built in the
+        call, whose type isn't its port's: the instance's port map would join two
+        record types, which is invalid VHDL (#478). `port` is (callee name, port
+        path). An interface port has the message native simulation gives."""
+        arg_leaf = arg_typ
+        while _is_array(arg_leaf):
+            arg_leaf = _array_elem_type(arg_leaf)
+        if arg_typ == port_typ or not _is_struct(arg_leaf, self.parser_state):
+            return
+        port_t, arg_t = (self._live_type(t) for t in (port_typ, arg_typ))
+        func_name, port_path = port
+        if _pypeline_mod._nested_interface_half(port_t) is not None:
+            raise ElaborationError(
+                _pypeline_mod.port_argument_message(
+                    func_name, port_path, port_t, arg_t
+                ),
+                node,
+            )
+        raise ElaborationError(
+            f"{func_name}(): argument '{port_path}' takes {port_typ}, but gets "
+            f"{arg_typ}",
+            node,
+        )
+
+    @staticmethod
+    def _live_type(c_type):
+        """The Python type of the struct C type `c_type`, or of an array of one;
+        the C type's name itself when no struct has it."""
+        dims = []
+        while _is_array(c_type):
+            dims.append(_array_first_dim(c_type))
+            c_type = _array_elem_type(c_type)
+        live = _pypeline_mod._struct_by_ctype_name.get(c_type)
+        if live is None:
+            return c_type
+        for dim in reversed(dims):
+            live = live[dim]
+        return live
+
+    def _elab_compound_init(
+        self, base_name, init_node, context_node, path_toks=(), port=None
+    ):
+        """Write each value of the initializer init_node to its path in base_name.
+        `port`, (callee name, port name), is set when base_name is a call's argument:
+        each struct in it is then checked against the port's type."""
+
+        if port is not None:
+            func_name, port_name = port
+            port_path = port_name + "".join(
+                f"[{tok}]" if isinstance(tok, int) else f".{tok}" for tok in path_toks
+            )
+            target_type = _ref_toks_to_ctype(
+                (base_name,) + path_toks, self.env[base_name][1], self.parser_state
+            )
+
         if isinstance(init_node, ast.List):
             for i, elt in enumerate(init_node.elts):
-                self._elab_compound_init(base_name, elt, context_node, path_toks + (i,))
+                self._elab_compound_init(
+                    base_name, elt, context_node, path_toks + (i,), port
+                )
         elif isinstance(init_node, ast.Dict):
             for key_node, val_node in zip(init_node.keys, init_node.values):
                 key = self._try_eval_const(key_node)
@@ -3866,6 +3923,7 @@ class FuncElaborator:
                     val_node,
                     context_node,
                     path_toks + (_sanitize_ref_tok(key),),
+                    port,
                 )
         elif (
             isinstance(init_node, ast.Call)
@@ -3880,12 +3938,27 @@ class FuncElaborator:
             # case below instead, reaching _elab_call's cast dispatch, not
             # this positional zip(_fields, args) struct-init.)
             callee = _ctor_callee
+            if port is not None:
+                # An interface half built as another type, such as the whole
+                # interface, whose fields can match the half's by name
+                target_t = self._live_type(target_type)
+                if (
+                    _pypeline_mod._nested_interface_half(target_t) is not None
+                    and _pypeline_mod._ctype_str(callee) != target_type
+                ):
+                    raise ElaborationError(
+                        _pypeline_mod.port_argument_message(
+                            func_name, port_path, target_t, callee
+                        ),
+                        init_node,
+                    )
             for fname, arg_node in zip(callee._fields, init_node.args):
                 self._elab_compound_init(
                     base_name,
                     arg_node,
                     context_node,
                     path_toks + (_sanitize_ref_tok(fname),),
+                    port,
                 )
             for kw in init_node.keywords:
                 self._elab_compound_init(
@@ -3893,6 +3966,7 @@ class FuncElaborator:
                     kw.value,
                     context_node,
                     path_toks + (_sanitize_ref_tok(kw.arg),),
+                    port,
                 )
         elif isinstance(init_node, ast.Call) and isinstance(
             (const_val := self._try_eval_const(init_node)), (dict, list, tuple)
@@ -3906,6 +3980,10 @@ class FuncElaborator:
             )
         else:
             rhs_wire, rhs_type = self._elab_expr(init_node)
+            if port is not None:
+                self._check_port_argument(
+                    (func_name, port_path), target_type, rhs_type, init_node
+                )
             self._write_ref((base_name,) + path_toks, rhs_wire, rhs_type, context_node)
 
     def _elab_compound_init_from_pyval(
@@ -6032,7 +6110,9 @@ class FuncElaborator:
                 # which this synthetic variable name is not.
                 synth_name = self._inline_ctor_name(arg_expr)
                 self._declare_var(synth_name, port_typ, arg_expr)
-                self._elab_compound_init(synth_name, arg_expr, arg_expr)
+                self._elab_compound_init(
+                    synth_name, arg_expr, arg_expr, port=(callee_name, port_name)
+                )
                 # Compound (non-scalar) values are stored as a base wire plus
                 # per-field aliases (wire_aliases_over_time), not a single flat
                 # wire -- reading the base name directly (as opposed to through
@@ -6063,6 +6143,9 @@ class FuncElaborator:
                     and (_ctype_is_int(port_typ) or port_typ == "char")
                 ):
                     arg_typ = port_typ
+                self._check_port_argument(
+                    (callee_name, port_name), port_typ, arg_typ, arg_expr
+                )
             input_ports.append((port_name, arg_wire, arg_typ))
         result_wire, result_type = self._elab_submodule_instance(
             callee_name,

@@ -2076,7 +2076,12 @@ interface function has composed yet -- also a **hard error**, not a warning. It 
 argument and a return field of one name that don't pair: one half on both sides, halves of two
 interfaces, or array ports of different dimensions. Halves compare by type name
 (`_is_other_half`), so two `make_stream_interface(T)` calls with the same `T` pair, and arrays of
-halves count at any depth (`_nested_interface_half`). The identical shape
+halves count at any depth (`_nested_interface_half`). What a call gives a port is checked too:
+`FuncElaborator._check_port_argument` refuses a struct of another type, such as the value of a
+whole interface wire, whose port map would join two record types in the VHDL. It covers a half
+nested in an argument built in the call, and plain struct arguments. For interface ports, native
+simulation makes the same check in `_check_port_value`, and `port_argument_message` gives both
+their text. The identical shape
 is legitimate for a valid-only stream, but that case does not overlap with the check at all:
 a valid-only signal is built with `make_stream_t`/`axi.make_axis_t` (`dsp/fir.py`'s
 `handshake="valid_only"`, the dwidth chunk helpers), which is a genuinely one-directional plain

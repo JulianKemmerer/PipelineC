@@ -15152,6 +15152,81 @@ def lint_global_interface_name(kind, name, inner_ctype, module_globals, lineno):
     )
 
 
+def _port_type_text(t):
+    """How port_argument_message names an argument's or a port's type: a port half
+    as its interface's `.fwd_t`/`.fb_t`, and a whole interface in words."""
+    dims, leaf = _array_dims_and_leaf(t)
+    iface = getattr(leaf, "_pypeline_interface", None)
+    role = getattr(leaf, "_pypeline_interface_role", None)
+    name = getattr(iface or leaf, "__name__", str(leaf))
+    suffix = "".join(f"[{d}]" for d in dims)
+    if role is not None:
+        return f"{name}.{role}_t{suffix}"
+    if getattr(leaf, "_pypeline_is_interface", False) or (
+        iface is not None and getattr(leaf, "_pypeline_is_wire", False)
+    ):
+        return f"a whole {name}{suffix}"
+    return f"{name}{suffix}"
+
+
+def port_argument_message(func_name, port, port_t, arg_t):
+    """The error for an argument of type arg_t given to the interface port `port`
+    (a dotted path for a part of one) of func_name, which takes the half port_t.
+    One text for elaboration (FuncElaborator._check_port_argument) and native
+    simulation (_check_port_value)."""
+    half = _nested_interface_half(port_t)[1]
+    text = _port_type_text(port_t)
+    direction = "forward" if half._pypeline_interface_role == "fwd" else "reverse"
+    fields = ", ".join(f"{f}=..." for f in half._fields)
+    arg_text = _port_type_text(arg_t)
+    if arg_text == text:
+        # Two interfaces of one name, such as two calls of a factory
+        text, arg_text = (f"{text} ({_ctype_str(t)})" for t in (port_t, arg_t))
+    message = (
+        f"{func_name}(): port '{port}' takes {text}, its {direction} half, but the "
+        f"argument is {arg_text}. Build the half in the call, "
+        f"{_port_type_text(half)}({fields})"
+    )
+    iface = half._pypeline_interface
+    if iface.fwd_t is not None and iface.fb_t is not None:
+        message += (
+            f", and connect the other half from the result's '{port}'. An interface "
+            f"function (make_hw_func_from_interface_func) connects the reverse "
+            f"signals of a chain of modules for you"
+        )
+    return message
+
+
+def _check_port_value(func_name, port, port_t, value):
+    """Raise TypeError when `value`, a native-simulation argument for the interface
+    port half port_t, holds a struct of another type where a half belongs, such as
+    the value of a whole interface wire (#478)."""
+    dims, half = _nested_interface_half(port_t)
+    if dims and isinstance(value, (list, tuple)) and not hasattr(value, "_fields"):
+        elem_t = _array_elem_ctype(port_t)
+        for i, elem in enumerate(value):
+            _check_port_value(func_name, f"{port}[{i}]", elem_t, elem)
+        return
+    value_t = type(value)
+    if not hasattr(value_t, "_fields"):
+        return
+    if value_t is not half and (dims or _ctype_str(value_t) != _ctype_str(half)):
+        raise TypeError(port_argument_message(func_name, port, port_t, value_t))
+    for field, field_t in _nested_half_fields(half):
+        _check_port_value(func_name, f"{port}.{field}", field_t, getattr(value, field))
+
+
+@_functools.lru_cache(maxsize=None)
+def _nested_half_fields(half):
+    """(name, type) of each field of the interface half `half` that is itself a
+    half, or an array of them."""
+    return tuple(
+        (f, half.typeof(f))
+        for f in half._fields
+        if _nested_interface_half(half.typeof(f)) is not None
+    )
+
+
 def _check_partial_interface_ports(fn, ann, params, ret_t):
     """Raise `InterfacePortError` for the first interface port whose halves
     don't pair: an argument and a return field of one name pair when they
@@ -15542,6 +15617,19 @@ def _sim_type_wrap(fn):
 
     # Hard error if a port declares only one of its two interface halves.
     _check_partial_interface_ports(fn, ann, params, ret_t)
+    # Arguments that take an interface half: (position, name, type)
+    half_ports = [
+        (i, p, ann[p])
+        for i, p in enumerate(params)
+        if _nested_interface_half(ann.get(p)) is not None
+    ]
+
+    def _check_half_args(args, kwargs):
+        for i, name, half_t in half_ports:
+            if i < len(args):
+                _check_port_value(fn.__name__, name, half_t, args[i])
+            elif name in kwargs:
+                _check_port_value(fn.__name__, name, half_t, kwargs[name])
 
     # Scan source for Reg[T]/Feedback[T] annotations and build a simulation body.
     # Returns (fn_or_None, has_state), where has_state=True means the body owns
@@ -15699,6 +15787,8 @@ def _sim_type_wrap(fn):
                 site, args = _sim_method_args(fn, args)
             else:
                 site = _sim_capture_call_loc(_sys._getframe(_call_site_depth))
+            if half_ports:
+                _check_half_args(args, kwargs)
             _sim_inst_stack.append((fn.__qualname__, site))
             try:
                 # See the matching comment in _run_body: scope key must be
@@ -15754,6 +15844,8 @@ def _sim_type_wrap(fn):
                 site, args = _sim_method_args(fn, args)
             else:
                 site = _sim_capture_call_loc(_sys._getframe(_call_site_depth))
+            if half_ports:
+                _check_half_args(args, kwargs)
             _sim_inst_stack.append((fn.__qualname__, site))
             try:
                 new_args = list(args)

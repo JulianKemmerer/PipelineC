@@ -3709,7 +3709,7 @@ Added:
 - `var_ref_struct_elem_test_comb` (`native_vs_vhdl_sim`)
 - `verilator_run_all_known_issue` (`known_issues`)
 - `vhdl_name_collision_<form>_known_issue` (`known_issues`; issue #456, forms `case_fields`, `case_wires`, `sanitized_locals`, `sanitized_fields` and `sanitized_wires`)
-- `whole_port_argument_<form>_known_issue` (`known_issues`; issue #478, a `Wire[if_t]` as a port's argument, forms `unused_result` and `by_leaf`)
+- `whole_port_argument_test` (`elab_introspect`)
 
 Fixed and promoted out of `known_issues`:
 
@@ -3752,6 +3752,7 @@ Fixed and promoted out of `known_issues`:
 - `top_level_reader_order_known_issue` (its row says where)
 - `variable_shift_amount_width_<form>_known_issue` (three forms), now `native_vs_vhdl_sim:variable_shift_amount_width_test_comb`
 - `vivado_unconstrained_main_path_<form>_known_issue` (two registrations, added after the snapshot; #420, forms `async_wire` and `mmcm`), now `synth_vivado:vivado_unconstrained_main_path_<form>_test` (their design was renamed to `inst/vivado_unconstrained_main_path_test.py`)
+- `whole_port_argument_<form>_known_issue` (added after the snapshot; #478, forms `unused_result` and `by_leaf`), now cases in `elab_introspect:whole_port_argument_test`: the call is an error in both engines
 
 Moved to another category:
 

@@ -3991,6 +3991,13 @@ of a half (`bus_fwd_t = bus_if_t.fwd_t`, or a factory's `.in_fwd_t`) is the same
 it pairs as a port, and is
 [refused where a half is](#where-fwd_tfb_t-may-appear--and-where-it-may-not).
 
+A call that gives a port a whole interface, such as `relay(in_if=a_if)` with
+`a_if: Wire[bus_if_t]`, is an error in elaboration and in native simulation. A function's
+inputs come in through its arguments and its outputs go out through its return, so pass
+one half, `in_if=bus_if_t.fwd_t(...)`, and connect the other from the result. To chain
+modules without connecting the reverse signals yourself, write an
+[interface function](#interface-functions-write-feedforward-get-the-reverse-wired).
+
 **Naming convention.** An interface type ends in `_if_t` (`bus_if_t`), and a port, the
 argument or field holding one of its halves, ends in `_if` (`x_if`, `stream_in_if`). A
 lint warns about a name holding an interface or one of its halves (in an array of any
@@ -6406,7 +6413,6 @@ a feature discussion, or a reproducer.
 | Language | **Global wires through `from module import ...`** | Not supported | `from module import *` and `from module import name` work for functions, types and constants. A `Wire[T]` has no Python value to import, so use `import module` and `module.w` (see [Calling functions across files](#calling-functions-across-files)) | — |
 | Language | **Initializers on `Wire[T]` / `Input[T]` / `Output[T]`** | Not allowed | Assign inside `@MAIN` instead | — |
 | Language | **`INTRF_ASSIGN` called by another name** | Error | `pypeline.INTRF_ASSIGN(...)`, or a call through `from pypeline import INTRF_ASSIGN as join_if`, stops native simulation. Between global wires, `pypeline.INTRF_ASSIGN(...)` also stops the build. Use `from pypeline import INTRF_ASSIGN` and call it by that name | [#481](issues_inventory.md#issue-481) |
-| Language | **A whole interface wire as a port's argument** | Not connected, or invalid VHDL | With `a_if: Wire[bus_if_t]`, a call `relay(in_if=a_if, ...)` is accepted, but connects nothing back to `a_if`, and no message says so. If you connect the returned half yourself, native simulation is right and the VHDL is invalid. Build the half in the call, `in_if=bus_if_t.fwd_t(...)`, and assign the returned half's fields, or declare a global instance and use `INTRF_ASSIGN` | [#478](issues_inventory.md#issue-478) |
 | Language | **A computed set of separate input ports (`**ins`)** | Not supported | A factory can't compute the names of its function's arguments. `def f(**ins: ins_t)` stops elaboration, and native simulation runs it without converting the values. Vary the types instead: one struct argument for named inputs, `f(ins_t(cpu=n, gpu=10))`, one array argument for numbered ones, or a mix, as with the fields of the returned struct | [#479](issues_inventory.md#issue-479) |
 | Language | **Control flow inside an interface function** | Rejected | `if`/`match`/`for`/`while`/`with` and conditional expressions in an interface-function body raise an `InterfaceFuncError`; route conditional steering through an explicit handshake mux/demux module instead (see [`@interface`](#bidirectional-ports-interface)). Interfaces are also point-to-point: fan-out of a single interface, dangling outputs and input-to-output bypass are rejected — fan out through a module with an [array port](#array-ports-fan-out) instead. Array *input* ports are not supported. Compile-time `for`/`while` unrolling in ordinary `@hw_func`s is unaffected | — |
 | Language | **A struct method that reads `context.clock`, used on two clocks** | Build error, or the wrong clock's values | Called from the `@MAIN`s, or from a top-level hardware function even on one clock, it stops the build. Called from another method or from a function a factory made, it builds, and every clock gets the hardware made for the first one. Read `context.clock` in a free function that takes the struct as an argument | [#475](issues_inventory.md#issue-475) |

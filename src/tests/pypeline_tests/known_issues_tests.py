@@ -862,31 +862,6 @@ def get_tests() -> list:
                 expect_fail=True,
             )
         )
-    # A global wire of a whole interface as a port's argument: the call takes it,
-    # and nothing connects the half that comes back (unused_result). With that half
-    # connected by hand, native simulation is right and the VHDL is invalid
-    # (by_leaf, which needs GHDL). Issue #478.
-    for form, sim_args in (("unused_result", []), ("by_leaf", ["--cocotb", "--ghdl"])):
-        tests.append(
-            Test(
-                name=f"whole_port_argument_{form}_known_issue",
-                category="known_issues",
-                cmd=[
-                    PYPELINEC,
-                    INST_DIR / "whole_port_argument_design.py",
-                    "--sim",
-                    "--comb",
-                    *sim_args,
-                    "--run",
-                    "all",
-                    "-D",
-                    f"FORM={form}",
-                ],
-                needs_out_dir=True,
-                expect_fail=True,
-                requires=["ghdl"] if sim_args else [],
-            )
-        )
     # A plain Python helper's call inside an expression, or as an annotated
     # local's value, is elaborated as a hardware function and stops the build;
     # it folds only as the whole value of an untyped local or as an `if`

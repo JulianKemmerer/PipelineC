@@ -1299,10 +1299,10 @@ The remaining global wire tests:
   (`renamed`), which native simulation doesn't lower, and as `pypeline.INTRF_ASSIGN(...)`
   between global wires, which stops elaboration (`module_qualified_wire`)
   ([#481](issues_inventory.md#issue-481)).
-  `whole_port_argument_<form>_known_issue` (`known_issues`) passes a `Wire[if_t]` as a
-  port's argument: the half that the function returns is connected to nothing
-  (`unused_result`), and connected by hand, native simulation is right and GHDL rejects
-  the VHDL (`by_leaf`) ([#478](issues_inventory.md#issue-478)).
+  `whole_port_argument_test` (`elab_introspect`) gives a port a whole interface, the
+  wrong half or another interface's half, in each form a call can take, and checks the
+  message in elaboration and in native simulation, strict and raw. It also runs the legal
+  forms next to them.
 - `nested_interface_wire_test` (`unit`, in process) checks that the `.wire_t` of an
   interface keeps both halves of a nested interface field and of an array of
   interfaces, that 2-D array fields (of interfaces and plain) keep their dimensions in

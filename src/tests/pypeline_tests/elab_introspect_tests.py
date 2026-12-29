@@ -547,6 +547,16 @@ def get_tests() -> list:
             cmd=[INST_DIR / "handshake_syntax_error_test.py"],
         )
     )
+    # A whole interface, or any other wrong type, given to a port that takes one
+    # half: each form's message in elaboration and in native simulation (strict and
+    # raw), and the forms next to them that stay legal. Issue #478.
+    tests.append(
+        Test(
+            name="whole_port_argument_test",
+            category="elab_introspect",
+            cmd=[INST_DIR / "whole_port_argument_test.py"],
+        )
+    )
     # Struct method misuse (a temporary or constant receiver of a modifying
     # method, a missing method, a bad to_uint() type, extra arguments, a method
     # without self, a caller decorated before its struct), checked in

@@ -111,7 +111,6 @@ example to place the entry.
 | [#441](#issue-441) | Python | A design's top-level name replaces an imported module's own in that module's factory-made functions and `@MAIN`s, struct methods and functions that read `context`: wrong hardware, or a failed build | Yes, native and GHDL |
 | [#416](#issue-416) | Python | A wire that only a simulation-only `@MAIN` reads gets no port, so synthesis drops the hardware that computes it; one that only such a `@MAIN` drives stops elaboration | Yes |
 | [#456](#issue-456) | Python | Two names of one scope that become one VHDL name are accepted: locals, struct fields or global wires equal once made legal VHDL (`x`, `x_`) merge into one, and struct fields or global wires that differ only in case give invalid VHDL | Yes, GHDL |
-| [#478](#issue-478) | Python | A whole interface wire passed as a port's argument is accepted and not connected, without a message; with the returned half connected by hand, the VHDL is invalid | Yes, native and GHDL |
 | [#475](#issue-475) | Python | A struct method that reads `context.clock`, used on two clocks, stops the build, or gives both clocks the first one's hardware when another method or a factory's function calls it | Yes, in the generated VHDL |
 | [#318](#issue-318) | Unknown | Vivado removes logic it treats as a timing loop | No, needs Vivado |
 | [#367](#issue-367) | C | An explicit cast that narrows a signed value gives the wrong result | Yes, GHDL |
@@ -644,36 +643,6 @@ example to place the entry.
 - **Workaround:** choose names that differ by more than case and stay distinct once made
   legal VHDL ([Source Naming Rules](pypeline_guide.md#source-naming-rules)), `MemoryMap`
   device names included. Heed an "auto-mangled" warning: rename the name it reports.
-
-### Issue #478
-
-**[A whole interface wire passed as a port's argument isn't connected, and nothing says so](https://github.com/JulianKemmerer/PipelineC/issues/478)**
-
-- **Front end:** Python.
-- **Intended behavior:** the call connects both halves of the port, as `INTRF_ASSIGN` does
-  for a port of a global `Inst`. A part of a wire (`bus_if.write_if`), an array of
-  interfaces, and a port with parts in both directions work in the same way.
-- **What happens** (on `613accad`): with `a_if: Wire[chan_if_t]`, a call
-  `relay(in_if=a_if, out_if=b_if)` passes a value that holds both halves where the port
-  takes one.
-  - With the result unused, no word moves, in native simulation and in GHDL. There is no
-    error and no warning.
-  - With the returned halves connected leaf by leaf (`a_if.ready = r.in_if.ready`), native
-    simulation is right. The VHDL maps the whole wire's record to the half's port, and
-    GHDL rejects it: `can't associate "relay_..._in_if" with port "in_if"`.
-- **Where to look:** neither engine compares a struct argument's type with its port's.
-  `FuncElaborator._elab_call` (`src/PY_TO_LOGIC.py`) gives the port wire the argument's
-  type, except between integers. In native simulation (`_sim_type_wrap` in
-  `src/pypeline.py`), the function reads the fields it needs, which the whole wire has.
-  The fix takes the port's half from the wire, and connects the returned half to it as
-  `INTRF_ASSIGN` does. The scan for the wires a function writes has to count that half
-  as a write by the caller.
-- **Reproduce:** `run_all.py --category known_issues -k whole_port_argument -j 2` (XFAIL
-  while the bug is present), one registration per form.
-- **Workaround:** pass each half built in the call, and connect the returned halves:
-  `r = relay(in_if=chan_if_t.fwd_t(stream=a_if.stream), ...)`, then
-  `a_if.ready = r.in_if.ready`. Or declare a global instance, `relay0: Inst[relay]`, and
-  join it with `INTRF_ASSIGN`.
 
 ### Issue #475
 
