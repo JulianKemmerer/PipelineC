@@ -17,24 +17,17 @@ get, Google Chrome and GTKWave's `vcd2fst` may be absent, and the report says so
 each test that would skip for a missing tool. If something else stops a test (it needs
 more memory than the machine has), the report opens with that and what you tried.
 
-Install them any way that works:
+Install them any way that works;
+[Running](../../../docs/pypeline_TESTS.md#running) lists each package, how the tools are
+found and what each category needs:
 
 - **Any Linux, or an Ubuntu virtual machine on another system: the OSS CAD Suite,** one
   download with current GHDL, Yosys + plugin, `nextpnr` and Verilator. Put its `bin/` on
   `PATH`, then `pip install cocotb pyrtl numpy matplotlib pytest` (in a virtual environment
   where the system Python is externally managed) and install a RISC-V gcc.
 - **If you use Nix:** `nix-shell nix/dev-shell.nix` provides all of them.
-- **Distribution packages are the last resort:** they are old, and Ubuntu 26.04 has no
-  `yosys-plugin-ghdl` for Yosys to load GHDL with.
-- **Other Python versions install the same way:** `uv python install`, or an archive of
-  [python-build-standalone](https://github.com/astral-sh/python-build-standalone/releases)
-  unpacked in the scratch directory, with its `bin/` first on `PATH` for the runner. A
-  change that depends on the Python version (annotations, closures, frames, `ast`, a
-  CPython internal) runs its tests on the oldest and newest supported releases, and on
-  the two either side of the version where the behavior changes.
-
-[Running](../../../docs/pypeline_TESTS.md#running) lists each package, how the tools are
-found and what each category needs.
+- **Distribution packages are the last resort:** they are old, and some releases lack the
+  GHDL plugin for Yosys.
 
 ## Run the existing suite
 
@@ -57,15 +50,16 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
 - **Run new or changed tests through the runner:** a direct run skips the category
   checks (such as the synthesis log naming the expected tool). Run directly only to
   diagnose (passing `--out_dir` outside the repo).
-- **Report the runner's last line,** `N/M tests passed`, and check M against `--list`:
-  its log names each test more than once, so counting lines gives a wrong total.
+- **Report the runner's last line,** `N/M tests passed`, and for a whole category check M
+  against `--list`. The log names each test more than once, so counting its lines gives a
+  wrong total.
 - **Read the logs of failures:** the runner makes a fresh output root and prints each
   test's log path. Keep timeouts on unless the workload calls for an override.
 - **Keep the runner's own output root:** it is outside the repo already. If a sandbox can't
-  write there, give the runner a short real directory in `TMPDIR`. Each test's own
-  `TMPDIR` is inside the root: Chrome aborts with -6 when that path is longer than about
-  65 characters, and one that goes through a symlink fails the tests that compare paths
-  (`double_parse_file_test`), whatever tree they test.
+  write there, set `TMPDIR` to a short real directory. Each test's own `TMPDIR` is inside
+  the root, and some tests fail on any tree when that path is longer than about 65
+  characters (Chrome aborts with -6) or goes through a symlink (`double_parse_file_test`
+  compares paths).
 - **Fit `-j` to the machine's memory:** it doesn't limit the tool jobs one test starts,
   and each can take gigabytes. Check free memory first, and run vendor-tool tests at
   `-j 1`.
@@ -88,32 +82,8 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   | native rewriters, `sim_call`, register or wire state, per-cycle code | `native_sim`, `unit` |
   | VHDL text, generated names, constants | `elab`, `elab_introspect`, `unit`, and `native_vs_vhdl_sim -k _comb` |
   | the command line, build records, the up-to-date check, replay, report output | `unit`, `build_report_device_models` |
-  | the planner, sweep policy, timing parsing | those two and `synth_device_models` |
+  | the planner, sweep policy, timing parsing | `unit`, `build_report_device_models`, `synth_device_models` |
 
-- **A change to `loose` or `raw` native simulation** (any change to
-  `_TypedAnnAssignRewriter`, which `raw` runs too) also runs the `native_sim` designs in
-  that mode, since the suite runs nearly all of them in `strict`:
-  `python3 src/pypeline_sim.py DESIGN.py --run all --mode raw`, or for a
-  test that calls `sim_call` itself, `pypeline.SIM_RAW_INTS = True` before the design is
-  imported. Run them with the change first, then on unmodified master only those that
-  failed: one that passes there is a regression. Many fail on both (in `raw`, a plain int
-  has no bit select), so compare the error each ends with too: the same count of failures
-  on both sides says nothing about those designs. Limit each test to 300 s and leave out
-  `pdw_tb`. In `loose`, also leave out all but a few of the RISC-V `p_*` programs: they run
-  to their cycle limit (about 4 minutes each) with or without a change.
-- **Watch the category long poles:** `native_sim` includes `pdw_tb`
-  (`timeout=NO_TIMEOUT_S`, ~9,000 s under load, which you may stop once the rest of the
-  category passed), `unit` includes `auto_fsm_unit_test` (~360–500 s), and
-  `--category native_vs_vhdl_sim -k _comb` isolates the fast combinational passthrough
-  GHDL diffs from multi-minute synthesis sweeps. A full default `run_all.py` starts hours
-  of vendor synthesis: only for broad compiler or backend changes.
-- **Run the reporter's command too:** when a downstream script reported the bug (a CI
-  lint reading `vhdl_files.txt`, say), also run its command from frozen copies before and
-  after the fix: a small regression test proves the mechanism, not the consumer.
-- **Native simulation is usually enough.** Use the GHDL comparison (`native_vs_vhdl_sim`)
-  for VHDL-specific work: raw `vhdl()`, generated HDL or the code writing it, a new
-  hardware block's own registration, a reported native/GHDL difference. It includes the
-  native run, so for a test registered both ways, run one of them.
 - **Run every affected test, not a sample:** a library change with no `src/` edit runs the
   tests of the changed files, its new tests, and the tests of each design that imports
   them. Skip only tests that plainly repeat each other (many programs run through the
@@ -123,22 +93,66 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   master's. A design whose source is identical builds the same hardware, so its own
   simulations and synthesis need no run, only the library's tests do. The report says how
   many you compared.
-- **Run each test once per change,** again only if code it covers changed since
-  ([Scope the design](../../../AGENTS.md#scope-the-design)). Don't run tests to time them:
-  the runner prints each test's time.
-- **The per-tool sweep matrix** (`-k sweep_float32`) needs only the backends whose code or
-  shared timing parsing changed; restrict it with `--category synth_<tool>`.
+- **A change to `loose` or `raw` native simulation** (any change to
+  `_TypedAnnAssignRewriter`, which `raw` runs too) also runs the `native_sim` designs in
+  that mode, since the suite runs nearly all of them in `strict`
+  ([how, and which to leave out](../../../docs/pypeline_TESTS.md#running-in-loose-or-raw-mode)).
+  Run them with the change first, then on unmodified master only those that failed: one
+  that passes there is a regression. Many fail on both, so compare the error each ends
+  with too: equal counts of failures say nothing about those designs.
+- **A change that depends on the Python version** (annotations, closures, frames, `ast`, a
+  CPython internal) runs its tests on the oldest and newest supported releases, and on
+  the two either side of the version where the behavior changes
+  ([installing them](../../../docs/pypeline_TESTS.md#other-python-versions)).
+- **Run the reporter's command too:** when a downstream script reported the bug (a CI
+  lint reading `vhdl_files.txt`, say), also run its command from frozen copies before and
+  after the fix: a small regression test proves the mechanism, not the consumer.
 - **Match the execution mode to the claim:** an `elab` pass doesn't prove the VHDL
   compiles, and a native pass doesn't prove the hardware. Check the registered command
   and assertions; a category name proves neither cost nor coverage.
+- **Native simulation is usually enough.** Use the GHDL comparison (`native_vs_vhdl_sim`)
+  for VHDL-specific work: raw `vhdl()`, generated HDL or the code writing it, a new
+  hardware block's own registration, a reported native/GHDL difference. It includes the
+  native run, so for a test registered both ways, run one of them.
+- **The per-tool sweep matrix** (`-k sweep_float32`) needs only the backends whose code or
+  shared timing parsing changed; restrict it with `--category synth_<tool>`.
+- **Know the long tests before you start:**
+  [Running](../../../docs/pypeline_TESTS.md#running) names them and those you may stop once
+  the rest of their category passed. `--category native_vs_vhdl_sim -k _comb` isolates the
+  fast combinational passthrough GHDL diffs from multi-minute synthesis sweeps. A full
+  default `run_all.py` starts hours of vendor synthesis: only for broad compiler or
+  backend changes.
+- **Run each test once per change,** again only if code it covers changed since
+  ([Scope the design](../../../AGENTS.md#scope-the-design)). Don't run tests to time them:
+  the runner prints each test's time.
 
 ## Write tests
+
+### What to cover
 
 - **Check existing coverage first** ([test inventory](../../../docs/code_reviews/tests_review/TEST_INVENTORY.md),
   a grep of `test_*` names); extend or cite what exists, and say what each new test adds.
   Extending adds a case: don't convert the forms a test already runs to the new one.
 - **Test the general case:** the condition the code branches on and every code path that
   produces the behavior ([general case](../../../AGENTS.md#bugs-find-the-general-case)).
+- **Test the use the task was written for,** in its own shape (its example's instance, FIFO
+  and direction), and each form its text names. Building blocks tested one by one don't
+  show it.
+- **Test every block the fix reaches:** a fix that lets library blocks take a new kind of
+  input (an array element type) tests each block it changes with that input, through the
+  tool that would reject it (GHDL for VHDL), not only the block the issue names. Paired
+  blocks (a serializer and its deserializer) get the same fix and the same test.
+- **Test each new error:** a case that triggers it and checks that the message names
+  what the user wrote. Assert the exception type and the message of the check you added:
+  a case that accepts `(TypeError, RuntimeError)` and matches a word of the call passes
+  when another check, or a crash, raises instead. An error both native simulation and
+  elaboration raise gets a case in each.
+- **Test what must still fail:** a change that makes elaboration accept more (a call
+  form, a name, a type) keeps rejecting what Python rejects. Test the near misses next to
+  the newly accepted form: a misspelled keyword, a duplicate argument.
+
+### Make the test prove it
+
 - **Pick the test by the bug's failure mode and the intended behavior:** an elaboration
   failure can be a plain design in `elab_tests.py`; a GHDL or synthesis rejection needs a
   run of that tool; a silent bug needs assertions on the behavior
@@ -149,42 +163,33 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   checks only that entity references resolve. Don't copy the nearest test's plumbing
   without checking what it proves.
 - **Prove the test catches the bug:** revert the fix by hand, see it fail, restore. The
-  exact construction often decides whether the buggy path is reached. For a feature, run
-  each new case on the unmodified tree: one that passes there tests what already worked.
-- **Test the use the task was written for,** in its own shape (its example's instance, FIFO
-  and direction), and each form its text names. Building blocks tested one by one don't
-  show it.
+  exact construction often decides whether the buggy path is reached.
+- **For a feature, run each new case on the unmodified tree:** one that passes there tests
+  what already worked. One that fails there without using your feature is a bug fix riding
+  along, with its own test and its own line in the report.
 - **Let the statement under test do all its work:** a design that also assigns by hand what
   the statement connects (a stream's `ready` after `INTRF_ASSIGN`) passes when the
   statement drops it. Check each result against its own expected value: `a | b | c` holds
   while two of them are wrong, and a value that cancels out (`x - x`) isn't checked at all.
-- **Guard source the formatter would rewrite:** when a test's point is its layout (a
-  docstring continued at column 0), wrap that code in `# fmt: off` / `# fmt: on` with a
-  comment saying why. `ruff format` re-indents docstrings, and the test would then pass
-  with the bug present.
 - **Assert only intended behavior:** the next contributor reads every value a test
   asserts as intended. Don't test as working a form the guide says is not supported,
   even if it happens to run, or a form of hardware code you only ran natively: build it
   too (positional-only parameters run natively, and elaboration rejects them). A test
   that a fast path skips work checks what the path leaves
   untouched (an unchanged field is the same object), not a value the hardware never
-  holds (a `uint8_t` field holding 300), which a harmless later fix would break. Work an
-  expected number out from the raw tool report or the design, never from what the code
-  under test printed: a sign error copied into its test passes. The same goes for a
-  model the tests compare against (a cycle schedule, a reference function): take it from
-  the specification, since a model adjusted to match the design has the design's bug.
-- **Test each new error:** a case that triggers it and checks that the message names
-  what the user wrote. Assert the exception type and the message of the check you added:
-  a case that accepts `(TypeError, RuntimeError)` and matches a word of the call passes
-  when another check, or a crash, raises instead. An error both native simulation and
-  elaboration raise gets a case in each.
-- **Test what must still fail:** a change that makes elaboration accept more (a call
-  form, a name, a type) keeps rejecting what Python rejects. Test the near misses next to
-  the newly accepted form: a misspelled keyword, a duplicate argument.
-- **Test every block the fix reaches:** a fix that lets library blocks take a new kind of
-  input (an array element type) tests each block it changes with that input, through the
-  tool that would reject it (GHDL for VHDL), not only the block the issue names. Paired
-  blocks (a serializer and its deserializer) get the same fix and the same test.
+  holds (a `uint8_t` field holding 300), which a harmless later fix would break.
+- **Work out expected values independently:** take a number from the raw tool report or
+  the design, never from what the code under test printed, since a sign error copied into
+  its test passes. The same goes for a model the tests compare against (a cycle schedule,
+  a reference function): take it from the specification, since a model adjusted to match
+  the design has the design's bug.
+- **Guard source the formatter would rewrite:** when a test's point is its layout (a
+  docstring continued at column 0), wrap that code in `# fmt: off` / `# fmt: on` with a
+  comment saying why. `ruff format` re-indents docstrings, and the test would then pass
+  with the bug present.
+
+### Keep tests readable
+
 - **A failing existing test is evidence:** find out why before editing it. Delete it or
   invert its assertion only if the human agreed to drop that behavior, and say so.
 - **One behavior per test,** named after it. Keep header comments and registration

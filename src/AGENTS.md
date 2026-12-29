@@ -44,9 +44,7 @@ Adds to the [root AGENTS.md](../AGENTS.md) for changes under `src/`.
   `RAW_VHDL.py`) only when a test of the feature needs it. Then build an existing design
   that reaches the changed branch, through GHDL: an A/B of the designs the feature
   converts doesn't reach it. (Typing enum constants read through a name as the enum, for
-  one corner of `match`, made `x == INIT` with an integer `x` fail GHDL.) Run each new
-  test case on the unmodified compiler too: one that fails there without using your
-  feature is a bug fix riding along, with its own test and its own line in the report.
+  one corner of `match`, made `x == INIT` with an integer `x` fail GHDL.)
 - **Check every consumer of a changed contract.** Before changing what a value means or
   when it may be read (a `.latency`, an identity hash, a cache key, a record format),
   check each reader in `src/`, `include/`, `examples/`, the tests and named downstream
@@ -68,75 +66,88 @@ Adds to the [root AGENTS.md](../AGENTS.md) for changes under `src/`.
 A user-visible helper or statement form runs natively and elaborates, and both must accept
 the same forms and give the same errors.
 
+- **Ask whether the feature should exist** before you design it, even when a plan or
+  handoff asks for it. If the guides already have a way to write it (interface functions
+  connect `ready` for you), recommend that instead. A function's inputs come in through
+  its arguments and its outputs go out through its return: don't add a call form that
+  drives signals without showing it.
 - **Change every place that handles it:** the runtime helper and native AST rewriters
   (`_GlobalWireRewriter`, `_TypedAnnAssignRewriter` in `pypeline.py`), `FuncElaborator`
   dispatch (`_elab_stmt`, `_elab_call`, `_elab_assign` in `PY_TO_LOGIC.py`), and
   `_prescan_written_globals` when global wires can be read or driven.
-- **A native rewriter sees only the AST:** a form decided by an operand's type (an
-  instance's result has no declared type) is resolved at run time by a helper the
-  rewritten code calls. Raw mode (`SIM_RAW_INTS`) runs `_TypedAnnAssignRewriter` without
-  its casts: a lowering added there must also work on uncast values.
-- **A plain `int` in native simulation doesn't mean a constant in hardware.** Native
-  simulation also holds one where the hardware has a typed value: an omitted argument's
-  default, a value unpacked onto typed locals, what a plain helper returns. So don't take a
-  width from an `int`'s value unless the source shows that elaboration has a constant
-  there too (`_elab_constant_test`).
-- **Take a parameter's type from the function's `__annotations__`,** never by evaluating
-  the annotation's AST: a factory's function has no closure cell for a name that only
-  its signature uses, so the lookup fails there and works in every module-level test.
-  A type a rewriter can't find is unknown, not wrong: a check that refuses it breaks
-  designs that ran.
-- **A native rewriter runs at import,** and a hardware build imports the design too. So
-  it must not stop on what the hardware accepts, such as a name that the module defines
-  further down: raise from the function it returns, when that is called. Nor may it run the
-  design: following a testbench's `while True:`, or evaluating a call or an iterable in a
-  `@sim_output` body, hangs the import or takes an item from a scoreboard.
-- **Evaluate a build-time expression in one namespace,** `{**globals, **locals}`. With the
-  locals apart, a generator expression or a lambda in it doesn't see them, and since a
-  failed lookup means "not constant", the result is wrong with no error. The names it binds
-  itself are none of the function's (`names_bound_inside`), though from Python 3.12
-  `co_varnames` has a comprehension's.
 - **Know the ways in.** MAINs come from `@MAIN` on a def, factories, `Inst[f]` and global
   FIFOs (whose late MAINs and crossing functions are made after clock assignment). Bodies
   are elaborated by `PARSE_FILE`, as callees, and by `ELABORATE_LIVE_ROOTS` (native
   alignment around `@pipeline_latency`). Native simulation starts from `pypeline_sim.py`,
   a top-level `sim_call`, a nested one, or a replay of built hardware.
-- **Native simulation keys register state by the calling line:** a wrapper calls its
-  hardware function from exactly one line, since two branches that each call it get
-  separate state.
-- **Try the forms before you call a feature done,** or a fix that rewrites a lowering or
-  adds a check. Run each accepted and each rejected form both ways (`--sim`, and
-  `--no_synth` or GHDL): same result, or same error naming what the user wrote. Run them
-  on the unmodified compiler too: one that passes only there is a regression, which the
-  existing tests may not have, and one that also fails there is a separate bug: draft it.
-  The report lists the forms you ran, so a missing one shows.
-  - *Operand:* a parameter, declared local (set by its declaration, and by a later
-    assignment of the whole value), register, wire, module constant, call result (of a
-    `@hw_func`, of an `AUTO_PIPELINE` or other `AUTO_*` wrapper, which may lack the marks
-    and annotations of the function it wraps, and of a type's constructor),
-    instance result, unrolled loop element, omitted argument's default, factory-made
-    type, and a hand-written type with the same fields. Also use each inside a larger
-    expression (`(k + 1) << n`) and copied to an untyped local: code that special-cases a
-    bare name misses both.
-  - *Element type:* not only `uint8_t`. `uint8_t` and `char_t` arrays have code of their
-    own (they take strings), so a test using only them can pass while every other array
-    fails: add a wider, a one-bit and a signed element, and an array of arrays. Give a
-    `uint8_t` or `char_t` array a string value too, then store an element.
-  - *Name:* one that held something else before, or does later: a plain value and then a
-    call's result.
-  - *Spelling:* every one Python allows (a method called on the object or its class,
-    keywords, defaults), a wrong count of arguments or targets, a misspelled name.
-  - *Build-time expression* (a type, a condition, a loop's items, a register's initial
-    value): a comprehension, a generator, a lambda and a ternary, each reading a local; a
-    constant that a runtime `if` sets first; a name in the branch that isn't taken.
-  - *Position:* a ternary arm, `and`/`or` operand, runtime `if`, loop, register
-    initializer, argument, return, value of a runtime-index write.
-  - *Source:* used before its definition, imported, postponed annotations (`from
-    __future__ import annotations`); a type written as a string must be an error.
-  - *Hardware around it:* a plain function, a factory's, `Inst[f]`, a global FIFO,
-    `AUTO_PIPELINE`, `AUTO_FSM`, a `@pipeline_latency` caller, two clock domains. For
-    native code also a `@sim_input` or `@sim_output` body, which is any Python: `while
-    True:`, `break`, an early `return`, `try`.
+- **Evaluate a build-time expression in one namespace,** `{**globals, **locals}`. With the
+  locals passed apart, a generator expression or a lambda in it doesn't see them, and
+  since a failed lookup means "not constant", the result is wrong with no error. Names
+  that the expression binds itself are not the function's: find them with
+  `names_bound_inside`, not in `co_varnames`, which from Python 3.12 also holds a
+  comprehension's.
+
+### Native rewriters and wrappers
+
+- **A rewriter sees only the AST:** a form decided by an operand's type (an instance's
+  result has no declared type) is resolved at run time by a helper the rewritten code
+  calls. Raw mode (`SIM_RAW_INTS`) runs `_TypedAnnAssignRewriter` without its casts: a
+  lowering added there must also work on uncast values.
+- **A rewriter runs at import,** and a hardware build imports the design too. So it must
+  not stop on what the hardware accepts, such as a name that the module defines further
+  down: raise from the function it returns, when that is called. Nor may it run the
+  design: following a testbench's `while True:`, or evaluating a call or an iterable in a
+  `@sim_output` body, hangs the import or takes an item from a scoreboard
+  ([what it follows](../docs/pypeline_sim_DESIGN.md#which-declarations-a-function-reaches)).
+- **Take a parameter's type from the function's `__annotations__`,** never by evaluating
+  the annotation's AST: a name that only the signature of a factory's function uses has
+  [no closure cell](../docs/pypeline_sim_DESIGN.md#closure-variable-caveat), so the lookup
+  fails there and works in every module-level test. A type a rewriter can't find is
+  unknown, not wrong: a check that refuses it breaks designs that ran.
+- **A plain `int` doesn't mean a constant in hardware:** native simulation also holds one
+  where the hardware has a typed value, such as an omitted argument's default
+  ([Rule 9](../docs/pypeline_sim_DESIGN.md#rule-9--plain-integers-in-variable-shifts)).
+  Take a width from an `int`'s value only where the source shows that elaboration has a
+  constant too (`_elab_constant_test`).
+- **Register state is keyed by the calling line:** a wrapper calls its hardware function
+  from exactly one line, since two branches that each call it get separate state.
+
+### Forms to try
+
+Before you call a feature done, or a fix that rewrites a lowering or adds a check, run each
+accepted and each rejected form both ways (`--sim`, and `--no_synth` or GHDL): same result,
+or same error naming what the user wrote. Run them on the unmodified compiler too. A form
+that passes only there is a regression, which the existing tests may not catch; one that
+also fails there is a separate bug, so draft it. The report lists the forms you ran, so a
+missing one shows.
+
+- *Operand:* a parameter, an omitted argument's default, a declared local (set by its
+  declaration, and by a later assignment of the whole value), register, wire, module
+  constant, unrolled loop element, instance result, and the result of calling a
+  `@hw_func`, a type's constructor, or an `AUTO_PIPELINE` or other `AUTO_*` wrapper (which
+  may lack the marks and annotations of the function it wraps). Use each inside a larger
+  expression (`(k + 1) << n`) and copied to an untyped local too: code that special-cases
+  a bare name misses both.
+- *Struct type:* one made by a factory, and a hand-written one with the same fields.
+- *Element type:* not only `uint8_t`. `uint8_t` and `char_t` arrays have code of their
+  own (they take strings), so a test using only them can pass while every other array
+  fails: add a wider, a one-bit and a signed element, and an array of arrays. Give a
+  `uint8_t` or `char_t` array a string value too, then store an element.
+- *Name:* one that held something else before, or does later: a plain value and then a
+  call's result.
+- *Spelling:* every one Python allows (a method called on the object or its class,
+  keywords, defaults), a wrong count of arguments or targets, a misspelled name.
+- *Build-time expression* (a type, a condition, a loop's items, a register's initial
+  value): a comprehension, a generator, a lambda and a ternary, each reading a local; a
+  constant that a runtime `if` sets first; a name in the branch that isn't taken.
+- *Position:* a ternary arm, `and`/`or` operand, runtime `if`, loop, register
+  initializer, argument, return, value of a runtime-index write.
+- *Source:* used before its definition, imported, postponed annotations (`from
+  __future__ import annotations`); a type written as a string must be an error.
+- *Hardware around it:* a plain function, a factory's, `Inst[f]`, a global FIFO,
+  `AUTO_PIPELINE`, `AUTO_FSM`, a `@pipeline_latency` caller, two clock domains.
+- *Simulation-only code around it:* a `@sim_input` or `@sim_output` body, which is any
+  Python: `while True:`, `break`, an early `return`, `try`.
 
 ## Reports, logs and tool parsers
 

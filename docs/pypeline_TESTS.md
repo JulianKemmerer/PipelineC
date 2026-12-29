@@ -2665,6 +2665,30 @@ Each category module can also run standalone, e.g.
 `synth_tests.py` and `build_report_tests.py` run all three of their tool
 categories.
 
+### Running in `loose` or `raw` mode
+
+The runner has no option for the native simulation mode, and nearly every `native_sim`
+test runs in `strict`. Run a design in another mode with
+
+```
+python3 src/pypeline_sim.py DESIGN.py --run all --mode raw    # or loose
+```
+
+or, for a test that calls `sim_call` itself, set `pypeline.SIM_RAW_INTS = True` (for
+`loose`, `pypeline.SIM_STRICT_ARITH = False`) before the design is imported.
+
+Many designs fail in `raw` whatever the change, since a plain int has no bit select. Limit
+each test to 300 s and leave out `pdw_tb`. In `loose`, run only a few of the
+`riscv_isa_*_p_*` programs: they fail at their cycle limit (`MAX_CYCLES reached`) after
+about 4 minutes each.
+
+### Other Python versions
+
+Install one with `uv python install`, or unpack an archive of
+[python-build-standalone](https://github.com/astral-sh/python-build-standalone/releases)
+in a scratch directory. Install the Python packages above for it, and put its `bin/` first
+on `PATH` for the runner.
+
 ## Related
 
 - `src/tests/pypeline_tests/op_qor_bench.py` -- QoR benchmark (not a correctness test,

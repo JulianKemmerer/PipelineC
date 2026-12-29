@@ -121,11 +121,6 @@ The test inventory's newest entries are at its bottom, under
   (examples, tests, downstream designs the task names), or say none does yet. Question
   the requirements, the human's included: say which requested parts aren't worth their
   cost, and prefer the smallest safe design that reuses an existing mechanism.
-- **Ask whether a language or compiler feature should exist** before you design it, even when
-  a plan or handoff asks for it. If the guides already have a way to write it (interface
-  functions connect `ready` for you), recommend that instead. A function's inputs come in
-  through its arguments and its outputs go out through its return: don't add a call form
-  that drives signals without showing it.
 - **Name the mechanism:** each plan step names the functions and data it changes and the
   existing mechanism it reuses; "add a discovery phase" is not a plan step.
 - **Land in phases** that each pass their own tests and update their own docs, most
@@ -146,8 +141,9 @@ The test inventory's newest entries are at its bottom, under
 - **Verify each thing once.** The plan names each run at the step that first needs it;
   later steps rerun only the tests of what they changed, the final check reruns nothing
   that passed since, and each run shows something no other run shows. Before you start
-  runs that take over an hour together, estimate their time from an earlier log and say
-  what their result could change. Leave out what can't change anything.
+  comparisons or measurements that take over an hour together, estimate their time from
+  an earlier log, say what their result could change, and leave out those that can't
+  change anything. The tests a change reaches always run.
 - **Keep a handed-off plan current:** apply each decision the human makes to the plan
   text, its Deferred and follow-up lists included. A rejected option must not survive,
   even as deferred work.
@@ -184,14 +180,14 @@ before you code it.
 ## Code hygiene
 
 - **Keep diffs small:** other work edits the same files. Format only the lines you
-  change with Ruff ([ruff.toml](ruff.toml)) — pass `--config ruff.toml` without
+  change with Ruff ([ruff.toml](ruff.toml)): pass `--config ruff.toml` without
   `--select`, which would override the config's ignores for bare Pypeline type
-  annotations (`x: uint8_t`), and `ruff check` alone says nothing about layout;
-  format a hunk of lines S to E with `--range=S-E:999` (an
-  end without a column stops before line E, and `E+1` also formats the statement starting
-  there). Don't rewrap or reorder text you don't otherwise change,
-  put a new list or table entry where the list's order puts it (name order, or the
-  issues inventory's priority) rather than at the end, and never renumber entries.
+  annotations (`x: uint8_t`). `ruff check` alone says nothing about layout: run
+  `ruff format` on each hunk, lines S to E, with `--range=S-E:999` (an end without a
+  column stops before line E, and `E+1` also formats the statement starting there).
+  Don't rewrap or reorder text you don't otherwise change, put a new list or table entry
+  where the list's order puts it (name order, or the issues inventory's priority) rather
+  than at the end, and never renumber entries.
 - **No unused parameters,** flags or state arguments: wire each into running code, or
   remove it.
 - **Module globals** get a one-line comment, like their neighbors.
@@ -201,9 +197,9 @@ before you code it.
 - **Know what you replace:** before you rewrite a function, list what the old one took
   without complaint: the names it could see, the exceptions it swallowed, the statements
   it never looked at. Run each on the old and the new code. Its tests won't show these:
-  nobody wrote one for what always worked. A check you move counts: run once at the end
-  instead of statement by statement, it also sees the names bound later, and refused a
-  design that used one of them for something else first.
+  nobody wrote one for what always worked. Moving a check counts too: one moved from each
+  statement to the end of the function also saw the names bound later, and refused a
+  design that had first used one of those names for something else.
 - **Retire what you replace:** delete code that can no longer run. Grep `src/`,
   `include/`, `examples/` and `docs/` for each name you retire, each function whose
   behavior you change and each issue you fix (`#N`, `issue-N`: its workaround comments
@@ -262,17 +258,18 @@ Then report, in this order (a pull request description too):
    [install it](src/tests/pypeline_tests/AGENTS.md#set-up-the-tools) and run the tests;
    only a vendor tool (Vivado, Quartus, ...) you can't get, Google Chrome or
    `vcd2fst` is one.
-5. **What you observed:** each command with its result, never before its run finishes,
-   and whether a pass count is one complete run or reruns of failures. Copy the count
-   from the log of the run on the commit you name, and name each test that failed: 77/79
-   isn't a pass because the other two fail on the baseline too. A run counts only
-   for the code it ran on: compare its start with the time of your last edit to `src/`,
-   `include/` or the test, and rerun what is older. Set each category's count beside
-   `--list`'s, and name what never started (a stopped runner, a full disk). Give a cause
-   for a result ("load", "variance") only when you checked it; otherwise call it
-   unexplained.
-   Base recommendations on test results. A table that compares choices measures every side
-   under the same settings, and shows a case you didn't measure as not measured.
+5. **What you observed:** each command with its result, never before its run finishes.
+   - *Counts:* copy them from the log of the run on the commit you name, and say whether
+     each is one complete run or reruns of failures. Name every test that failed (77 of 79
+     is not a pass, even if the other two fail on the baseline too) and what never
+     started (a stopped runner, a full disk).
+   - *Age:* a run counts only for the code it ran on. Rerun what started before your last
+     edit to `src/`, `include/` or the test.
+   - *Causes:* explain a result ("load", "variance") only when you checked the cause;
+     otherwise call it unexplained.
+   - *Recommendations:* base them on test results. A table that compares choices measures
+     every side under the same settings, and shows a case you didn't measure as not
+     measured.
 6. **Your failures apart from existing ones,** against a baseline from the same commit
    and cache state. Before calling a failure a known issue or a regression, check the
    issue's reproducer (and the baseline when needed): a similar symptom is not enough.
@@ -287,6 +284,6 @@ Then report, in this order (a pull request description too):
    its verification list included, and find the code, the test or the log that does each
    line. List each step or test you skipped, changed or added, with the reason, and each
    behavior you changed beyond the plan, however small (a flag now reset at the end of a
-   run). A test that asserts what the plan refuses is one.
+   run). A test that asserts something the plan rules out is a departure too.
 9. **Bugs you found and left alone,** and any failure your change makes silent, each with
    a draft issue ([Issues](docs/AGENTS.md#issues)).

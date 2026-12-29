@@ -6,12 +6,13 @@ here, `examples/pypeline/`, test designs and downstream designs.
 ## Writing Pypeline designs and libraries
 
 - **Library features stay pure Pypeline** (raw `vhdl()`, `@pipeline_latency` and
-  `@sim_model` included), with no `src/` changes and no C front-end
-  machinery. Users read the libraries to learn how to write Pypeline, so don't write source
-  into a string and run it, as some older ones do with `_exec_generated_func`. Where a
-  function's ports vary, the factory varies their types: a struct with a field per named port,
-  an array for numbered ones, or a mix. If the language can't express a module, draft an issue
-  for the missing feature. A compiler bug you hit gets a draft issue and a reproducer right away
+  `@sim_model` included), with no `src/` changes and no C front-end machinery. If the
+  language can't express a module, draft an issue for the missing feature.
+- **Don't write source into a string and run it,** as some older libraries do with
+  `_exec_generated_func`: users read the libraries to learn how to write Pypeline. Where
+  a function's ports vary, the factory varies their types: a struct with a field per
+  named port, an array for numbered ones, or a mix.
+- **A compiler bug you hit** gets a draft issue and a reproducer right away
   ([Issues](../../docs/AGENTS.md#issues)), a library workaround if a clean one exists
   (described in the draft, so the next design to hit the bug finds it) and a handoff for
   the fix.

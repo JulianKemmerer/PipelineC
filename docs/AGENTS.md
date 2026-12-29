@@ -48,12 +48,13 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   plan's status), so the next change edits one place.
 - **Finished plan items leave the plan:** when you complete a plan's to-do list, delete
   the done items (or the section) and every status line or link saying work waits on
-  them, and correct the ranges and counts that include them ("rows 1 to 5"); don't
-  rewrite them as a description of the new code, and don't name measurements after the
-  work ("with the cleanup"): give their conditions. A record of a past run keeps what it
-  ran on: without its "prototype" mark, a trial's result claims a run of the repository's
-  code that nobody made. Code the plan shows as working today uses the new feature where
-  that is now the way to write it, and you run it.
+  them, and correct the ranges and counts that include them ("rows 1 to 5"). Don't
+  rewrite them as a description of the new code. Where the new feature is now the way to
+  write something, change the code the plan shows as working today to use it, and run
+  that code.
+- **A plan's results keep their conditions:** give those, not the work's name ("with the
+  cleanup"), and keep the mark that says a run used a prototype: without it, the result
+  claims a run of the repository's code that nobody made.
 - **Document a limit by the condition the code branches on,** and name every call that
   condition affects, without "usually" where the code decides.
 - **Check what you write about generated HDL in a generated file,** not in the generator
@@ -114,16 +115,16 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
 - **Issue or discussion?** An issue is something broken in a real design (wrong hardware,
   a sim/hardware mismatch, invalid HDL, a crash, a misleading error) or a missing feature
   that practically blocks designs. Ideas, cosmetics and generated-HDL style go to
-  Discussions, after probing for a real bug inside. Close a C-only issue that Pypeline
-  already solves, saying so. Open-ended discussions stay open.
+  Discussions, after probing for a real bug inside. A feature that a planning doc already
+  lists needs neither. Close a C-only issue that Pypeline already solves, saying so.
+  Open-ended discussions stay open.
 - **Check the guide first:** a form it documents as not supported is no bug, and needs no
   new issue, unless it builds wrong hardware. One that crashes instead of giving a clear
   error belongs on [#362](issues_inventory.md#issue-362).
 - **Run the snippet before you draft:** a bug you only read out of the code may be
   stopped by an earlier check (a type refused where it is declared), and then there is
   no bug. Nor is there one if only your own harness fails, such as a wrapper that adds a
-  flag the script doesn't offer. A feature that a planning doc already lists needs no draft
-  either.
+  flag the script doesn't offer.
 - **When you find a bug to address later,** including a form your own change leaves
   broken, draft a GitHub issue under the headings of the
   [issue template](../.github/ISSUE_TEMPLATE/issue.md): a title, the human's
@@ -162,9 +163,6 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   ready, unless [Set up the tools](../src/tests/pypeline_tests/AGENTS.md#set-up-the-tools)
   allows it. There is no CI: a test you didn't run hasn't run anywhere. After a review
   round or an update from master, rerun what that changed.
-- **Fix a review point's cause, not its example.** The designs and the fix a review
-  suggests are only what the reviewer tried: list the other forms that reach the same code
-  ([general case](../AGENTS.md#bugs-find-the-general-case)) and run them, on master too.
 - **Review it yourself first,** by [Reviewing a pull request](#reviewing-a-pull-request),
   and fix what you find. Report what a reviewer would otherwise have to try: the master
   commit you tested on, the new tests failing on unmodified master, and each other form
@@ -179,6 +177,9 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   ([Before you report](../AGENTS.md#before-you-report)), under the headings of the
   [pull request template](../.github/PULL_REQUEST_TEMPLATE.md): one command per line with
   its result, naming by test the failures you also see on unmodified master.
+- **Fix a review point's cause, not its example.** The designs and the fix a review
+  suggests are only what the reviewer tried: list the other forms that reach the same code
+  ([general case](../AGENTS.md#bugs-find-the-general-case)) and run them, on master too.
 
 ## Reviewing a pull request
 
@@ -190,9 +191,8 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
 - **Look for untested cases in the first round**
   ([general case](../AGENTS.md#bugs-find-the-general-case)): for each condition the new
   code branches on that the report doesn't cover, build a design that takes the other
-  branch, using the forms in
-  [Language features](../src/AGENTS.md#language-features), and compare native simulation
-  with GHDL. Run what fails on unmodified master too: a form that passes there is a
+  branch, using the [forms to try](../src/AGENTS.md#forms-to-try), and compare native
+  simulation with GHDL. Run what fails on unmodified master too: a form that passes there is a
   regression, and one that fails there is either part of the issue (so not yet
   `Fixes #N`) or a separate bug ([Issues](#issues)).
 - **Treat a later round as a full review:** read the whole diff again for untested forms.
@@ -200,8 +200,8 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
   for that example alone.
 - **Give every point at once,** what blocks the merge first and small cleanups apart. Each
   blocking point has a minimal design, what it does and should do, and the cause. Try a
-  fix before you suggest it, also on forms that work on master and on ones the point
-  doesn't name: an author builds it as written, its gaps and regressions included.
+  fix before you suggest it, also on forms that work on master and on forms the point
+  doesn't name: the author will build it as written, gaps and regressions included.
 - **If it has no [introduction](#introductions),** end with a friendly request for one,
   never as a condition for merging.
 

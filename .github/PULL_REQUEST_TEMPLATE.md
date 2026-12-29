@@ -18,8 +18,9 @@ otherwise "Part of #N" and what remains. -->
 
 ## What you tested
 
-<!-- First any relevant test you couldn't run, and why (only tests that need a vendor tool
-like Vivado, Google Chrome or vcd2fst may be left out; there is no CI to run the rest).
-Then the master commit your branch is
-up to date with, each command you ran on it with its result, and the other forms of the bug
-or feature you tried. -->
+<!-- There is no CI, so please run every test relevant to your change and list here:
+- first, any you couldn't run, and why (only tests that need Google Chrome, vcd2fst or a
+  vendor tool like Vivado may be left out)
+- the master commit your branch is up to date with
+- each command you ran on it, with its result
+- the other forms of the bug or feature you tried -->
