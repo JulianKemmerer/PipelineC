@@ -121,6 +121,11 @@ The test inventory's newest entries are at its bottom, under
   (examples, tests, downstream designs the task names), or say none does yet. Question
   the requirements, the human's included: say which requested parts aren't worth their
   cost, and prefer the smallest safe design that reuses an existing mechanism.
+- **Ask whether a language or compiler feature should exist** before you design it, even when
+  a plan or handoff asks for it. If the guides already have a way to write it (interface
+  functions connect `ready` for you), recommend that instead. A function's inputs come in
+  through its arguments and its outputs go out through its return: don't add a call form
+  that drives signals without showing it.
 - **Name the mechanism:** each plan step names the functions and data it changes and the
   existing mechanism it reuses; "add a discovery phase" is not a plan step.
 - **Land in phases** that each pass their own tests and update their own docs, most
