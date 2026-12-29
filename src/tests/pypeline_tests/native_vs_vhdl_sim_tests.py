@@ -270,6 +270,7 @@ COMB_TEST_FILES = [
     # A wire of an array of stream interfaces, Wire[iface[2]], is an array of the
     # interface's .wire_t: two producers drive the streams, a consumer the readies.
     ("interface_array_wire_test.py", INST_DIR, []),
+    ("interface_func_plain_loop_test.py", INST_DIR, []),
     # A reversed interface, `Feedback[X_if_t]`, as a part of a global instance's
     # port, of wires (arrays, nested, without valid/ready) and of ports.
     ("reversed_interface_test.py", INST_DIR, []),
