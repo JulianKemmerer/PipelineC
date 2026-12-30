@@ -121,6 +121,7 @@ example to place the entry.
 | [#353](#issue-353) | Python | Two calls to one stateful function on one line share state in native simulation | Yes, GHDL |
 | [#355](#issue-355) | Python | `@sim_input` ignores its arguments and call site within a cycle | Yes |
 | [#379](#issue-379) | Python | Native simulation after a build drops pipeline placements inside a `@MAIN` of an imported module | Yes, in process |
+| [#419](#issue-419) | Python | Native simulation misses what a module imported only with `from module import name` declares: its global instances never run, and its resets and global wires stop the simulation | Yes, native and GHDL |
 | [#444](#issue-444) | Python | `~` on a comparison of an `@enum` member, two structs or two arrays is Python's integer NOT in native simulation (-1 or -2, true in an `if`) | Yes, native and GHDL |
 | [#477](#issue-477) | Python | Native simulation runs a function with a register, typed local or loop with its module's names as they were at its definition: a name bound below it is a `NameError`, and one bound again below it keeps its old value | Yes, native and GHDL |
 | [#485](#issue-485) | Python | `~` of a plain integer (`x & ~4`) is Python's in native simulation (-5); hardware inverts only the integer's own bits (3) | Yes, native and GHDL |
@@ -155,7 +156,9 @@ example to place the entry.
 | [#175](#issue-175) | C | IO registers on functions that touch global wires break the build (Python fixed) | No |
 | [#388](#issue-388) | C | Any C float `+` or `*` stops the build at `GET_RAW_HDL_WIRES_DECL_TEXT` | Yes |
 | [#484](#issue-484) | Python | A struct field left out of the constructor is a `TypeError` in native simulation; hardware gives it 0 | Yes, native and GHDL |
+| [#426](#issue-426) | Python | Resets are synchronous and active high only (feature request) | Yes |
 | [#398](#issue-398) | Python | No formal equivalence check of generated HDL against the source or another build (feature request) | No, from the issue |
+| [#418](#issue-418) | Python | Native simulation can't start registers at random values to find a missing reset (feature request) | No, from the issue |
 | [#168](#issue-168) | Both | Enum literals shared by two enum types can produce invalid VHDL | No |
 | [#365](#issue-365) | Both | `--coarse --sweep` may crash on narrow leaves | Not reproduced |
 | [#397](#issue-397) | Both | The sweep resynthesizes every MAIN together on each pass, so whole-design synthesis dominates a multi-MAIN build (feature request) | No, from the issue |
@@ -163,6 +166,7 @@ example to place the entry.
 | [#447](#issue-447) | Both | Synthesis retiming moves timing tops' registers, so measured delays leave out logic (Efinity's timing runs retime today) | Python yes, Efinity and Yosys; C from the code |
 | [#396](#issue-396) | Both | AUTO_PIPELINE does not know DSP48 boundaries, so its registers land in the fabric (feature request) | No, from the issue |
 | [#393](#issue-393) | Both | sky130 area estimates leave out primitives whose delay is modeled from measured widths | Yes |
+| [#427](#issue-427) | Both | Arrays declared `(0 to N-1)` become byte reversals in the generated Verilog, which slow its simulation | Yes, Python design |
 | [#457](#issue-457) | Python | Vivado can retain state used only by simulation-control operations as hardware registers | Yes, Vivado 2019.2 |
 | [#372](#issue-372) | Python | `AUTO_PIPELINE(latency=N)` adds N cuts when `@pipeline_latency` calls already supply N cycles | Yes |
 | [#389](#issue-389) | Python | A path inside an imported helper is blamed on the function around it | Yes, in process |
@@ -896,6 +900,29 @@ example to place the entry.
 - **Reproduce:** `src/tests/pypeline_tests/inst/live_root_submodule_labels_test.py` (registered in `known_issues_tests.py`) prints the native-simulation instance names the build does not have.
 - **Workaround:** define a `@MAIN` that reaches a `@pipeline_latency` function in the top design file.
 
+### Issue #419
+
+**[native simulation misses the resets, global wires and instances of a module imported only by name][i419]**
+
+- **Front ends:** Python, native simulation only. The generated hardware is correct.
+- **Intended behavior:** `from module import name` and `import module` give the same
+  simulation, as they give the same hardware.
+- **What happens** (on `08ab0a11`): when a design only uses `from module import ...`, native
+  simulation doesn't find what that module declares:
+  - **A global instance** (`Inst[f]`) never runs, with no message: its outputs stay 0.
+  - **A reset** given to an imported clock stops the run with `resets with make_reset() ...,
+    which is bound to no wire`, though it is bound on that line in the module.
+  - **A global wire** starts with no value. A read before the first write stops with `Wire
+    '...' was read but never discovered/initialized`.
+- **Where to look:** `_scan` in `pypeline_sim._discover_wire_names` follows only the module
+  objects among a module's globals, and `from module import name` binds none. Elaboration
+  reads the import statements that ran (`PY_TO_LOGIC._discover_and_queue_module`).
+- **Reproduce:** `run_all.py --category known_issues -k import_by_name -j 1` (XFAIL while the
+  bug is present; one registration per form of `inst/import_by_name_design.py`: `reset`,
+  `wire` and `inst`). With `-D BY_NAME=0` each form passes, and so does each through GHDL.
+- **Workaround:** import the module itself, `import clocks` and `@MAIN(clocks.clk)`. An
+  `import clocks` next to the `from` import is enough.
+
 ### Issue #444
 
 **[Native simulation: `~` on a comparison is Python's integer NOT][i444]**
@@ -1580,6 +1607,27 @@ example to place the entry.
 
 ## Missing features that block designs
 
+### Issue #426
+
+**[no asynchronous or active-low resets][i426]**
+
+- **Front ends:** Python.
+- **What happens:** this is a feature request for a documented limitation, not a wrong
+  result. `make_reset(kind="async")` and `make_reset(active="low")` raise
+  `NotImplementedError` in native simulation and in HDL generation. The request: registers
+  take their initial value as soon as the reset rises, with no clock edge; the reset is
+  released on a clock edge; and either polarity works. It would help ASIC flows, ports of
+  existing RTL, and logic that must reset before its clock runs. `kind="sync"` stays the
+  default. The guide would warn that Xilinx 7-series DSP48E1 and block RAM registers reset
+  only synchronously, so registers with an asynchronous reset can't pack into them.
+- **Where to look:** `make_reset` in `src/pypeline.py` holds the check. Native simulation
+  applies resets at the clock edge in `_sim_apply_resets`, and the register processes that
+  `src/VHDL.py` writes test the reset inside `rising_edge(clk)`.
+- **Reproduce:** the design in the issue (checked on `08ab0a11`). Not in
+  `known_issues_tests.py`: the refusal is intended until the feature exists.
+- **Workaround:** [synchronize the source](pypeline_guide.md#resets) with two registers of the
+  clock and drive a reset `Wire`; invert an active-low one there.
+
 ### Issue #398
 
 **[no formal equivalence check of generated HDL against the source or another build][i398]**
@@ -1589,6 +1637,24 @@ example to place the entry.
 - **Where to look:** `SYN.WRITE_FINAL_FILES` for generated HDL, `SIM.GET_MAIN_FUNC_LATENCIES` for final MAIN latencies, and `OPEN_TOOLS.GET_GHDL_PLUGIN_FLAGS` / `WRITE_YOSYS_SCRIPT` for existing GHDL/Yosys integration. See [the build driver](SYN_DESIGN.md#the-build-driver-srcpipelinec) and [simulation dispatch](SIM_DESIGN.md#3-when-simulation-runs). A reference produced by the same elaborator checks transformations relative to that reference; it cannot detect a source-translation bug shared by both outputs.
 - **Starting example:** the issue links WireGuard's [RTL equivalence script](https://github.com/chili-chips/wireguard-fpga/blob/main/3.build/hw_build.openXC7/run-leq.sh) and [downstream tracking issue #42](https://github.com/chili-chips/wireguard-fpga/issues/42). The script compares gold/gate RTL trees; it is not a Python-to-HDL proof. No proof was run for this entry, and there is no known-issue regression: the formal build workflow is missing.
 - **Workaround:** native-versus-GHDL simulation checks the vectors exercised by a testbench, and HDL lint checks generated output legality; neither provides the requested equivalence proof.
+
+### Issue #418
+
+**[native simulation can't start registers at random values][i418]**
+
+- **Front ends:** Python, native simulation only.
+- **What happens:** this is a feature request, not a wrong result. Every register starts at
+  its initial value and the reset pulse comes in cycle 0, so a register that should have a
+  reset and doesn't still passes. The request is an option (`--random_init SEED`) that starts
+  each register at a random value of its type and prints the seed. It would not be the
+  default: power-up values are real on an FPGA, and a design may rely on them.
+- **Where to look:** `pypeline_sim.run_sim` calls `pypeline.sim_reset()` before the first
+  cycle, and registers take their initial value when first used. The state of `@sim_model`
+  classes is their own.
+- **Reproduce:** the one-word buffer in the issue. Not in `known_issues_tests.py`: the option
+  doesn't exist.
+- **Workaround:** reset again in the testbench while the design holds data, as the issue's
+  `-D AGAIN=1` does.
 
 ## Slower builds, extra hardware, and reports not yet reproduced
 
@@ -1702,6 +1768,28 @@ example to place the entry.
 - **Where to look:** the modeled-delay branch of `SYN.ADD_PATH_DELAY_TO_LOOKUP` (`from measured widths`) skips the leaf synthesis that also writes `SYN.WRITE_CACHED_LEAF_AREA`. The branch for a warm delay cache already forces one synthesis when `GET_CACHED_LEAF_AREA` is `None`; the modeled branch has no such rule. `SYN.WRITE_AREA_ESTIMATE_FILE` reports the omissions. See [DEVICE_MODELS_DESIGN.md](DEVICE_MODELS_DESIGN.md#5-limitations-and-future-work).
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t area_estimate_build_report_test -j 1` (XFAIL while the bug is present; needs yosys and GHDL; mode 1 builds `inst/leaf_1ll_cap_design.py`) fails with "mode-1 build left leaf areas uncached after its own forced remeasure pass", on commit `deac5d21` too. The test stops there, so its modes 2 and 3 do not run while the bug is present. It is registered in `known_issues`; once fixed, it moves back to `build_report_device_models`.
 - **Workaround:** none known. The estimate reports how many leaf areas it is missing.
+
+### Issue #427
+
+**[arrays declared `(0 to N-1)` become byte reversals in the generated Verilog][i427]**
+
+- **Front ends:** both (the VHDL types are shared). Seen with Python.
+- **What happens:** the hardware is correct; the cost is netlist shape and simulation speed.
+  `c_structs_pkg` declares arrays with ascending ranges, and GHDL puts element 0 of such an
+  array at the MSB when it flattens it. The conversions put element 0 at the LSB, so with
+  `--verilog` each one becomes a concatenation of reversed elements:
+  `array_to_uint_le(a)` is `{ a[7:0], a[15:8], a[23:16], a[31:24] }`, and so are the
+  `<T>_to_slv` conversions around FIFOs and RAMs. The reporter measured about 12% of a
+  Verilator system simulation in these assignments. With a descending range they are plain
+  wires.
+- **Where to look:** `VHDL.py` writes the array types (`is byte_array_t(0 to` and
+  `is array(0 to`), `to_byte_array` and the `_to_slv` functions. With descending ranges,
+  array ports of a flattened netlist change bit order, which breaks Verilog that instantiates
+  one, and positional aggregates and slices change meaning, in raw VHDL text too.
+- **Reproduce:** the design in the issue, built with `--comb --no_synth --verilog` (seen on
+  `08ab0a11`). Not in `known_issues_tests.py`: the output is correct, only its shape differs.
+- **Workaround:** none in the tools. Keeping words as wide integers instead of byte arrays at
+  FIFO, RAM and port boundaries avoids the conversions.
 
 ### Issue #457
 
@@ -1848,7 +1936,11 @@ example to place the entry.
 [i411]: https://github.com/JulianKemmerer/PipelineC/issues/411
 [i414]: https://github.com/JulianKemmerer/PipelineC/issues/414
 [i416]: https://github.com/JulianKemmerer/PipelineC/issues/416
+[i418]: https://github.com/JulianKemmerer/PipelineC/issues/418
+[i419]: https://github.com/JulianKemmerer/PipelineC/issues/419
 [i425]: https://github.com/JulianKemmerer/PipelineC/issues/425
+[i426]: https://github.com/JulianKemmerer/PipelineC/issues/426
+[i427]: https://github.com/JulianKemmerer/PipelineC/issues/427
 [i436]: https://github.com/JulianKemmerer/PipelineC/issues/436
 [i439]: https://github.com/JulianKemmerer/PipelineC/issues/439
 [i441]: https://github.com/JulianKemmerer/PipelineC/issues/441

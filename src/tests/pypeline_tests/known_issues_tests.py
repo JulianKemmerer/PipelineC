@@ -1079,6 +1079,29 @@ def get_tests() -> list:
             expect_fail=True,
         )
     )
+    # Issue #419. Native sim doesn't scan a module imported only with
+    # `from module import name`: its reset is "bound to no wire" (reset), its
+    # wire has no value to read (wire), and its global instance never runs
+    # (inst). -D BY_NAME=0 imports the module itself and passes.
+    for form in ("reset", "wire", "inst"):
+        tests.append(
+            Test(
+                name=f"import_by_name_{form}_known_issue",
+                category="known_issues",
+                cmd=[
+                    PYPELINEC,
+                    INST_DIR / "import_by_name_design.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+            )
+        )
     # Issue #479. `**ins: ins_t`, for one input port per field of a struct:
     # elaboration doesn't know the name (elaborate), and native sim runs it as
     # plain Python, without converting the values to their types (convert).

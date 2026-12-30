@@ -3209,7 +3209,9 @@ One trap when writing a design that will be diffed against real VHDL:
   multi-file designs supported (`_discover_wire_names` recursively scans *every* imported
   sub-module transitively, including "pass-through" modules that declare no `Wire[T]` of their
   own but import ones that do — e.g. a module whose only job is cross-module wiring between
-  other modules' globals). Wire sim-keys are module-qualified (`<module>.<wire>`), so
+  other modules' globals). It follows the module objects in a module's globals, so it misses a
+  module imported only with `from module import name`
+  ([#419](issues_inventory.md#issue-419)). Wire sim-keys are module-qualified (`<module>.<wire>`), so
   same-named wires in different modules stay distinct. HDL discovery reaches the same modules from the module-level
   import statements that ran, including those chosen by a module-level `if`/`try`.
   Both layers see the [global declarations that ran](PY_TO_LOGIC_DESIGN.md#conditional-global-declarations).

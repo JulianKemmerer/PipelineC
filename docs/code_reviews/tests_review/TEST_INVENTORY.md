@@ -3585,6 +3585,7 @@ Added:
 - `hw_func_default_arg_error_test` (`elab_introspect`)
 - `ice40_wide_operator_ports_known_issue` (`known_issues`; `open_tools`; issue #446)
 - `if_branch_const_<form>_known_issue` (`known_issues`; issue #411, forms `if`, `ternary`, `rebound_const`, `rebound_one_arm` and `rebound_both_arms`)
+- `import_by_name_<form>_known_issue` (`known_issues`; issue #419, forms `reset`, `wire` and `inst`)
 - `inferred_cmp_pin_known_issue` (`known_issues`; issue #445)
 - `interface_func_argument_spaces_<form>_known_issue` (`known_issues`; issue #488, forms `string`, `not`, `comment` and `return`)
 - `interface_func_twin_interface_known_issue` (`known_issues`; issue #455)
