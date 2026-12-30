@@ -243,8 +243,8 @@ def get_tests() -> list:
             cmd=[INST_DIR / "struct_field_default_error_test.py"],
         )
     )
-    # A misspelled field and an unregistered cast are errors, though a constructor
-    # can leave fields out.
+    # A misspelled field, a field given twice, too many values and an unregistered
+    # cast are errors, though a constructor can leave fields out.
     tests.append(
         Test(
             name="struct_field_left_out_error_test",

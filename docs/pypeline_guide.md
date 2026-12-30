@@ -417,7 +417,8 @@ Each `sim_call` advances the function by one clock cycle; call `sim_reset()` at 
 of each independent test. Each call site of a stateful function keeps its own registers,
 as in hardware ([Each call site is a separate instance](#each-call-site-is-a-separate-instance)).
 `sim_zero(T)` builds the typed zero an uninitialized `Reg[T]` starts with, for any scalar,
-struct or array type, and `sim_wire_reset()` clears only the global wires' values.
+struct or array type (the first member, for an `@enum`), and `sim_wire_reset()`
+clears only the global wires' values.
 
 > ⚠ Simulation tells call sites apart by source line: two calls to one stateful function
 > on one line, such as `accumulator(a) + accumulator(b)`, share one register in
@@ -1491,9 +1492,10 @@ class point_t(NamedTuple):
 The `@struct` decorator makes `point_t` usable as an array element type
 (`point_t[10]`) and enables field-wise wrapping during simulation.
 
-A field left out of the constructor is 0: `point_t(x=5)` has a `y` of 0. A field may
-declare that default (`pad: uint8_t = 0`). Any other default is an error, in an
-`@interface` too ([limitations](#limitations--not-yet-supported)).
+A field left out of the constructor is 0 (an `@enum` field is its first member):
+`point_t(x=5)` has a `y` of 0, also where it replaces an older value. A field may declare
+that default (`pad: uint8_t = 0`). Any other default is an error, in an `@interface` too
+([limitations](#limitations--not-yet-supported)).
 
 Access fields with the usual dot notation:
 

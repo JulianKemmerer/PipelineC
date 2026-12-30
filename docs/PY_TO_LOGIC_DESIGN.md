@@ -414,7 +414,7 @@ time, the const path raises instead
 ### `_try_eval_const` — the Elaboration/Hardware Boundary
 
 ```python
-def _try_eval_const(self, node, allow_hw_shadow=False, zero_left_out=False):
+def _try_eval_const(self, node, allow_hw_shadow=False):
     if not allow_hw_shadow and self._refs_hw_local(node):
         return None            # a hardware local shadows the Python name
     expr = ast.Expression(body=node)
@@ -430,18 +430,6 @@ wire names. If the expression references anything that only exists as a string i
 
 This clean boundary means: if Python can compute it, it stays Python; if it requires knowing
 a hardware signal value at runtime, it becomes hardware.
-
-**A struct constructor that leaves a field out** (`point_t(x=5)`, no default for `y`) is
-elaborated as hardware where it can be, since a struct in `const_env` can't be written or
-indexed by a signal. The first `eval()` runs with `pypeline._zero_left_out_fields` cleared,
-so the constructor raises. If `_has_hardware_form` finds that the expression is a
-constructor, a list, tuple or dict, a ternary between those, or calls a function with a
-return type (as every hardware function has), `_try_eval_const` returns `None`, and
-`_elab_compound_init` writes the given fields over a zero. Any other expression (a call to
-a plain Python helper or factory, `point_t(x=5).y == 0`) is evaluated again with the
-zeros. A `Reg[T]` initial value and a `for` iterable must be constants, so they pass
-`zero_left_out=True`. A local built as hardware can't be a loop bound (`range(p.x)`), as it
-can when every field is given.
 
 **`_elab_binop` constant short-circuit:** `_elab_binop` calls `_try_eval_const` on the
 entire BinOp expression before elaborating any operand. If the result is an `int` or `bool`
@@ -2733,9 +2721,9 @@ covering wire found" at `_connect_final_state_wires`. (The lazy call sites in
   it depends on whether the pre-scan's *read* set also contains this wire:
   - **Write-only function**: zeros — a normal typed `0` constant for scalar wires
     (`LOGIC.COMPOUND_NULL` is not a legal RHS for a plain integer signal in the
-    VHDL backend), `LOGIC.BUILD_CONST_WIRE(LOGIC.COMPOUND_NULL, ...)` for
-    struct/array wires — exactly mirroring `_declare_var`'s treatment of a local
-    variable's first declaration.
+    VHDL backend), the first member for an enum wire,
+    `LOGIC.BUILD_CONST_WIRE(LOGIC.COMPOUND_NULL, ...)` for struct/array wires — exactly
+    mirroring `_declare_var`'s treatment of a local variable's first declaration.
   - **Function that also reads the wire**: a fresh internal input wire
     `<name>_PYPELINE_READBACK` (single underscores — consecutive underscores are
     illegal VHDL), registered in `logic.read_only_global_wires` under that synthetic
@@ -3847,7 +3835,10 @@ is called with the `ast.Call` node. The `ast.Call` branch in `_elab_compound_ini
 **positional** args against `callee._fields` (in declaration order) first, then iterates
 the **keyword** arguments, recursing with `path_toks + (fname,)` / `path_toks + (kw.arg,)`
 for each field — matching Python's own NamedTuple call semantics, so positional-only,
-keyword-only, and mixed positional+keyword constructor calls all wire every field:
+keyword-only, and mixed positional+keyword constructor calls all wire every field they
+give. More positional args than fields, or a field given both ways, is an
+`ElaborationError` with the text of native simulation's `TypeError`
+(`pypeline.struct_arguments_message`):
 
 ```
 point2d_t(dim=[v0, v1])  on  my_point: point2d_t
@@ -3885,6 +3876,14 @@ to the generic `_elab_expr` handling in the final `else` branch.
 so struct types defined in factory closures (like `float_t` inside `make_float_adder`)
 are found correctly.
 
+**Fields left out:** a local's base wire starts as zeros, so a declaration writes only the
+fields the constructor gives (`fresh_zero=True`). At any other destination (an existing
+local, a register, a field or array element, a global wire, `return_output`, or a local
+declared again) `_elab_compound_init` first writes a zero struct (`_zeros_wire`) to the
+path of each constructor that leaves a field out, so no older value shows through. On a
+global wire that write drives the whole path, so another function that drives a field left
+out is reported as an overlapping writer.
+
 **Elaboration — list / dict literal forms:**
 
 `_elab_ann_assign` also detects `ast.Dict` or `ast.List` RHS directly and routes to
@@ -3902,16 +3901,14 @@ After `_elab_compound_init` writes each sub-field alias (e.g. `return_output.r`,
 It calls `_read_ref(("return_output",), return_type, ...)`, which finds each sub-field
 via the concrete `env` entries and emits a `CONST_REF_RD` assembly submodule. The output
 wire of that submodule is then connected to `return_output`, giving the VHDL backend a
-visible driver for the return port. `return_output` has no zero to start from, as a local
-has, so `_elab_compound_init` first writes a zero struct for each constructor that leaves
-fields out.
+visible driver for the return port.
 
 **Elaboration — module-qualified global wire target:**
 
 `_elab_assign` also handles struct constructor calls when the LHS is a module-qualified
 global wire (`board_vga.vga_pmod = vga_12bpp_t(...)`). The target is an `ast.Attribute`
 node; `_module_wire_key` mangles it to the hardware wire name, the wire is
-declared if needed, and `_elab_compound_init` is called with the `ast.Call` node —
+declared if needed, and `_overwrite_compound` is called with the `ast.Call` node —
 identical to the `ast.Name` plain-assignment path.
 
 **Elaboration — list/dict/struct-constructor RHS on an already-declared variable's nested field:**
@@ -3936,15 +3933,22 @@ o.out_stream = stream_t(data=r.data_out, valid=r.data_out_valid)  # struct-ctor 
 
 `_parse_ref_toks(target)` resolves the target chain to `(base_var, *path_toks)`. Provided none
 of the path tokens is a variable (non-constant) index and `base_var` already exists (declared by
-an earlier `AnnAssign`, or promoted to a global write wire), `_elab_compound_init(base_var, ...,
-path_toks=path_toks)` runs the same per-leaf `_write_ref` walk used by the declaration-time forms
-above — for the struct-constructor case, `_elab_compound_init`'s existing `ast.Call` branch
+an earlier `AnnAssign`, or promoted to a global write wire), `_overwrite_compound` calls
+`_elab_compound_init(base_var, ..., path_toks=path_toks)`, which runs the same per-leaf
+`_write_ref` walk used by the declaration-time forms above — for the struct-constructor
+case, `_elab_compound_init`'s existing `ast.Call` branch
 (`1853-1858`) iterates the constructor's keyword args and recurses on `path_toks + (kw.arg,)`,
 exactly as in the "NamedTuple constructor form" above, just rooted at the nested field path
 instead of the bare variable name. If `base_var` isn't already known, the assignment falls
 through to the generic `_elab_expr`-based hardware path unchanged — a brand-new compound-typed
 variable can't be inferred from a bare list/dict literal or a constructor call the way the
 declaration-time forms can.
+
+A value that reads the variable it is assigned to (`p.a = point_t(x=p.a.y, y=p.a.x)`, or
+`p.a = point_t(x=p.a.x + 1)`, where the zero for `y` replaces `p.a` first) would read its own
+writes in that walk. `_overwrite_compound` builds such a value in a temporary, then writes
+the temporary to the target. A local declared again (`p: point_t = point_t(x=p.y)`) goes
+through it too.
 
 Without the list/dict case above, `_elab_expr` would have no handling for a bare
 `ast.List`/`ast.Dict` node at all, so any nested-field write with a list/dict RHS (not just
@@ -7175,7 +7179,7 @@ top.py  (single-file or multi-file entry point)
   │   └─ _elab_stmt() recursive:
   │       ├─ _elab_assign               const_env or hardware wire routing; _try_elab_bit_slice_assign for x[hi:lo]=y, x[i]=y
   │       │   ├─ IfExp RHS              x = body if test else orelse  →  synthetic ast.If  →  _elab_if MUX
-  │       │   ├─ struct constructor RHS x = MyStruct(...)  →  _elab_compound_init (no annotation needed)
+  │       │   ├─ struct constructor RHS x = MyStruct(...)  →  _elab_compound_init (no annotation needed); _overwrite_compound for an existing x
   │       │   ├─ module-attr LHS        file_a.i = expr  →  _module_wire_key → 'file_a_i' (or bare name for I/O)
   │       │   └─ bare-name LHS (sub)    i = expr  →  _resolve_global_wire('i') → 'file_a_i'
   │       ├─ _elab_ann_assign           declare local variable wire; Reg[T] → register input/output; dict/list RHS → _elab_compound_init

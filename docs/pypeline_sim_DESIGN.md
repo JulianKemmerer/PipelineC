@@ -1472,7 +1472,8 @@ def _sim_reg_write(inst_path, reg_name, value): ...
 # Stores value as-is — struct/array instances preserved without int() coercion.
 
 def _make_sim_zero(ctype): ...
-# a typed zero SimVal (_sim_cast(0, ctype)) for scalar; recursively zero-initialised
+# a typed zero SimVal (_sim_cast(0, ctype)) for scalar; an @enum's first member, as VHDL's
+# null of it, even when its value isn't 0; recursively zero-initialised
 # NamedTuple for @struct types; recursively zero-initialised list for array types (each
 # element zeroed the same way, so arrays of structs and multi-dimensional arrays both work).
 ```

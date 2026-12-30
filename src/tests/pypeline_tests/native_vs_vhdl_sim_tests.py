@@ -54,6 +54,8 @@ COMB_TEST_FILES = [
     ("struct_field_default_test.py", INST_DIR, []),
     # A struct field left out of the constructor is a 0 of its type (#484).
     ("struct_field_left_out_test.py", INST_DIR, []),
+    # The same where the constructor replaces an older value.
+    ("struct_field_left_out_overwrite_test.py", INST_DIR, []),
     # Boolean literals, parameters, initializers and the simulation flag (#412).
     ("bool_constant_test.py", INST_DIR, []),
     # A Python helper called from hardware sees the active clock and sim mode.
@@ -63,6 +65,8 @@ COMB_TEST_FILES = [
     # == and != between an unsigned integer and an enum: the generated
     # comparison compiles in GHDL and agrees with native simulation.
     ("enum_int_compare_test.py", INST_DIR, []),
+    # An enum nothing has written is its first member, though that isn't 0.
+    ("enum_default_test.py", INST_DIR, []),
     # A FIFO of records named signed_payload_t, unsigned_word_t and
     # std_logic_vector_word_t (#383): each converts to std_logic_vector with
     # its own helper, not as the VHDL scalar its name starts like.

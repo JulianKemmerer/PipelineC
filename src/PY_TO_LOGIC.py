@@ -2425,7 +2425,7 @@ class FuncElaborator:
                     return True
         return False
 
-    def _try_eval_const(self, node, allow_hw_shadow=False, zero_left_out=False):
+    def _try_eval_const(self, node, allow_hw_shadow=False):
         """Try to evaluate an AST expression as a plain Python elaboration-time value.
         Returns the Python value if successful, None if it involves hardware wires
         or fails for any reason.
@@ -2442,10 +2442,6 @@ class FuncElaborator:
         allow_hw_shadow=True is for contexts Python itself never evaluates as
         ordinary code -- a variable ANNOTATION -- where the surrounding Python
         constant is the only possible meaning.
-
-        An expression with a struct constructor that leaves out a field with no
-        default is not a constant if it has a hardware form, unless zero_left_out:
-        the hardware can be written and indexed by a signal, and it is typed.
         """
         if not allow_hw_shadow and (
             self._refs_hw_local(node) or self._refs_bound_wire(node)
@@ -2456,8 +2452,6 @@ class FuncElaborator:
         # would silently build simulation stimulus into hardware.
         prev_flag = _pypeline_mod._const_folding
         _pypeline_mod._const_folding = True
-        prev_zero_left_out = _pypeline_mod._zero_left_out_fields
-        _pypeline_mod._zero_left_out_fields = zero_left_out
         try:
             expr = ast.Expression(body=node)
             ast.fix_missing_locations(expr)
@@ -2474,44 +2468,13 @@ class FuncElaborator:
             _pypeline_mod.QuotedTypeError,
         ) as e:
             raise ElaborationError(str(e), node) from None
-        except Exception as e:
-            # Maybe a constructor that leaves a field out: use the zeros if the
-            # expression can't be hardware
-            if (
-                isinstance(e, TypeError)
-                and not zero_left_out
-                and not self._has_hardware_form(node)
-            ):
-                return self._try_eval_const(node, allow_hw_shadow, zero_left_out=True)
+        except Exception:
             return None
         finally:
             _pypeline_mod._const_folding = prev_flag
-            _pypeline_mod._zero_left_out_fields = prev_zero_left_out
         if isinstance(node, ast.Call):
             self._check_no_indirect_interface_pairing_return(node, val)
         return val
-
-    def _has_hardware_form(self, node):
-        """True if node, a constant for Python, can be elaborated too: a struct
-        constructor, a list, tuple or dict, a ternary between those, or an expression
-        that calls a function with a return type, as every hardware function has."""
-
-        def callee(call):
-            return self._try_eval_const(call.func, zero_left_out=True)
-
-        if isinstance(node, (ast.List, ast.Tuple, ast.Dict)):
-            return True
-        if isinstance(node, ast.Call) and hasattr(callee(node), "_fields"):
-            return True
-        if isinstance(node, ast.IfExp) and any(
-            self._has_hardware_form(arm) for arm in (node.body, node.orelse)
-        ):
-            return True
-        return any(
-            "return" in getattr(callee(sub), "__annotations__", {})
-            for sub in ast.walk(node)
-            if isinstance(sub, ast.Call)
-        )
 
     def _check_no_indirect_interface_pairing_return(self, call_node, val):
         """A plain (non-hw_func) Python function may never return an
@@ -3501,20 +3464,7 @@ class FuncElaborator:
                         self._check_prescanned_write(global_key, target)
                     if global_key is not None or hw_name in self.env:
                         dest = global_key if global_key is not None else hw_name
-                        if any(
-                            isinstance(part, ast.Name) and part.id == python_name
-                            for part in ast.walk(stmt.value)
-                        ):
-                            # Evaluate the complete RHS before replacing its
-                            # source, e.g. self = point_t(x=self.y, y=self.x).
-                            tmp = self._inline_ctor_name(stmt.value)
-                            typ = self.env[dest][1]
-                            self._declare_var(tmp, typ, stmt.value)
-                            self._elab_compound_init(tmp, stmt.value, stmt.value)
-                            wire, _ = self._read_ref((tmp,), typ, stmt.value)
-                            self._write_ref((dest,), wire, typ, stmt.value)
-                        else:
-                            self._elab_compound_init(dest, stmt.value, stmt.value)
+                        self._overwrite_compound((dest,), target, stmt.value)
                     else:
                         struct_ctype = (
                             getattr(callee, "_pypeline_ctype_name", None)
@@ -3525,7 +3475,9 @@ class FuncElaborator:
                         _register_struct_recursive(callee, self.parser_state)
                         hw_name = self._hw_name(python_name)
                         self._declare_var(hw_name, struct_ctype, target)
-                        self._elab_compound_init(hw_name, stmt.value, stmt.value)
+                        self._elab_compound_init(
+                            hw_name, stmt.value, stmt.value, fresh_zero=True
+                        )
                     return
         # Struct/compound-helper compound init on module-qualified global wire:
         # board_vga.vga_pmod = MyStruct(...) or board_vga.vga_pmod = zero_pmod()
@@ -3539,7 +3491,7 @@ class FuncElaborator:
                             mangled, compound_pyval, stmt.value
                         )
                     else:
-                        self._elab_compound_init(mangled, stmt.value, stmt.value)
+                        self._overwrite_compound((mangled,), target, stmt.value)
                     return
         # Compound field/array write via list/dict literal, struct-constructor-call,
         # or plain-Python compound-init-helper-call RHS, on any target shape
@@ -3567,9 +3519,7 @@ class FuncElaborator:
                             path_toks=ref_toks[1:],
                         )
                     else:
-                        self._elab_compound_init(
-                            base_var, stmt.value, stmt.value, path_toks=ref_toks[1:]
-                        )
+                        self._overwrite_compound(ref_toks, target, stmt.value)
                     return
         # Hardware path
         if isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
@@ -3774,7 +3724,7 @@ class FuncElaborator:
                         f"Use 'Reg[{inner_ctype}]' with no '=' (zero-init) instead.",
                         stmt.value,
                     )
-                init_py_val = self._try_eval_const(stmt.value, zero_left_out=True)
+                init_py_val = self._try_eval_const(stmt.value)
                 if init_py_val is None:
                     raise ElaborationError(
                         f"'{var_name}': Reg[T] initializer must be a compile-time constant",
@@ -3853,7 +3803,7 @@ class FuncElaborator:
         self._declare_var(var_name, typ, stmt.target)
         if stmt.value is not None:
             if isinstance(stmt.value, (ast.Dict, ast.List)):
-                self._elab_compound_init(var_name, stmt.value, stmt.value)
+                self._elab_declared_compound(var_name, stmt)
             elif isinstance(stmt.value, ast.Call):
                 callee = self._try_eval_const(stmt.value.func)
                 if (
@@ -3862,7 +3812,7 @@ class FuncElaborator:
                     and not self._is_cast_call(stmt.value)
                 ):
                     # NamedTuple struct constructor: MyStruct(field=val, ...)
-                    self._elab_compound_init(var_name, stmt.value, stmt.value)
+                    self._elab_declared_compound(var_name, stmt)
                 else:
                     const_val = self._try_eval_const(stmt.value)
                     if isinstance(const_val, (dict, list, tuple)):
@@ -3923,12 +3873,52 @@ class FuncElaborator:
             live = live[dim]
         return live
 
+    def _elab_declared_compound(self, var_name, stmt):
+        """Write the initializer of the annotated local that stmt just declared."""
+        if var_name in self.logic.wire_aliases_over_time:
+            # Declared again: the name still has its earlier writes (#425)
+            self._overwrite_compound((var_name,), stmt.target, stmt.value)
+        else:
+            self._elab_compound_init(var_name, stmt.value, stmt.value, fresh_zero=True)
+
+    def _overwrite_compound(self, ref_toks, target, init_node):
+        """Assign the initializer init_node to `target`, an existing variable or a
+        concrete path in one (ref_toks). A value that reads the variable is complete
+        before it replaces its source, e.g. self = point_t(x=self.y, y=self.x)."""
+        root = target
+        while not isinstance(root, ast.Name):
+            root = root.value
+        if any(
+            isinstance(part, ast.Name) and part.id == root.id
+            for part in ast.walk(init_node)
+        ):
+            tmp = self._inline_ctor_name(init_node)
+            typ = _ref_toks_to_ctype(
+                ref_toks, self.env[ref_toks[0]][1], self.parser_state
+            )
+            self._declare_var(tmp, typ, init_node)
+            self._elab_compound_init(tmp, init_node, init_node, fresh_zero=True)
+            wire, _ = self._read_ref((tmp,), typ, init_node)
+            self._write_ref(ref_toks, wire, typ, init_node)
+        else:
+            self._elab_compound_init(
+                ref_toks[0], init_node, init_node, path_toks=ref_toks[1:]
+            )
+
     def _elab_compound_init(
-        self, base_name, init_node, context_node, path_toks=(), port=None
+        self,
+        base_name,
+        init_node,
+        context_node,
+        path_toks=(),
+        port=None,
+        fresh_zero=False,
     ):
         """Write each value of the initializer init_node to its path in base_name.
         `port`, (callee name, port name), is set when base_name is a call's argument:
-        each struct in it is then checked against the port's type."""
+        each struct in it is then checked against the port's type. `fresh_zero`: the
+        path holds the zeros of its declaration, so a field that a struct constructor
+        leaves out is already 0."""
 
         if port is not None:
             func_name, port_name = port
@@ -3942,7 +3932,7 @@ class FuncElaborator:
         if isinstance(init_node, ast.List):
             for i, elt in enumerate(init_node.elts):
                 self._elab_compound_init(
-                    base_name, elt, context_node, path_toks + (i,), port
+                    base_name, elt, context_node, path_toks + (i,), port, fresh_zero
                 )
         elif isinstance(init_node, ast.Dict):
             for key_node, val_node in zip(init_node.keys, init_node.values):
@@ -3961,6 +3951,7 @@ class FuncElaborator:
                     context_node,
                     path_toks + (_sanitize_ref_tok(key),),
                     port,
+                    fresh_zero,
                 )
         elif (
             isinstance(init_node, ast.Call)
@@ -3989,17 +3980,23 @@ class FuncElaborator:
                         ),
                         init_node,
                     )
-            if base_name == LOGIC.RETURN_WIRE_NAME and len(init_node.args) + len(
-                init_node.keywords
-            ) < len(callee._fields):
-                # A local starts as 0. The return wire has no driver, so give it a
-                # zero struct for the fields left out.
-                zero_name = self._inline_ctor_name(init_node)
-                zero_type = _inner_ctype_to_str(callee, self.parser_state)
-                self._declare_var(zero_name, zero_type, init_node)
-                self._write_ref(
-                    (base_name,) + path_toks, zero_name, zero_type, context_node
+            keywords = [kw.arg for kw in init_node.keywords]
+            message = _pypeline_mod.struct_arguments_message(
+                callee, len(init_node.args), keywords
+            )
+            if message is not None:
+                raise ElaborationError(message, init_node)
+            given = {*callee._fields[: len(init_node.args)], *keywords}
+            if not fresh_zero and not given.issuperset(callee._fields):
+                # The path holds an older value, or nothing (the return wire): the
+                # fields left out are 0
+                ref_toks = (base_name,) + path_toks
+                zero_type = _ref_toks_to_ctype(
+                    ref_toks, self.env[base_name][1], self.parser_state
                 )
+                zeros_wire = self._zeros_wire(zero_type, init_node)
+                self._write_ref(ref_toks, zeros_wire, zero_type, context_node)
+                fresh_zero = True
             for fname, arg_node in zip(callee._fields, init_node.args):
                 self._elab_compound_init(
                     base_name,
@@ -4007,6 +4004,7 @@ class FuncElaborator:
                     context_node,
                     path_toks + (_sanitize_ref_tok(fname),),
                     port,
+                    fresh_zero,
                 )
             for kw in init_node.keywords:
                 self._elab_compound_init(
@@ -4015,6 +4013,7 @@ class FuncElaborator:
                     context_node,
                     path_toks + (_sanitize_ref_tok(kw.arg),),
                     port,
+                    fresh_zero,
                 )
         elif isinstance(init_node, ast.Call) and isinstance(
             (const_val := self._try_eval_const(init_node)), (dict, list, tuple)
@@ -4187,7 +4186,7 @@ class FuncElaborator:
         """
         if stmt.orelse:
             raise NotImplementedError("for/else is not supported")
-        iter_val = self._try_eval_const(stmt.iter, zero_left_out=True)
+        iter_val = self._try_eval_const(stmt.iter)
         if iter_val is None:
             raise ElaborationError(
                 f"for loop iter must be a constant iterable at elaboration "
@@ -5272,7 +5271,7 @@ class FuncElaborator:
         if hasattr(type(value), "_fields"):
             self._elab_compound_init_from_pyval(name, value, node)
         else:
-            self._elab_compound_init(name, node, node)
+            self._elab_compound_init(name, node, node, fresh_zero=True)
         return self._read_ref((name,), owner_type, node)
 
     def _reject_wrapped_method(self, expr):
@@ -6159,7 +6158,11 @@ class FuncElaborator:
                 synth_name = self._inline_ctor_name(arg_expr)
                 self._declare_var(synth_name, port_typ, arg_expr)
                 self._elab_compound_init(
-                    synth_name, arg_expr, arg_expr, port=(callee_name, port_name)
+                    synth_name,
+                    arg_expr,
+                    arg_expr,
+                    port=(callee_name, port_name),
+                    fresh_zero=True,
                 )
                 # Compound (non-scalar) values are stored as a base wire plus
                 # per-field aliases (wire_aliases_over_time), not a single flat
@@ -6476,7 +6479,7 @@ class FuncElaborator:
                 getattr(arg_callee, "_pypeline_ctype_name", None) or arg_callee.__name__
             )
             self._declare_var(synth_name, src_str, arg_node)
-            self._elab_compound_init(synth_name, arg_node, arg_node)
+            self._elab_compound_init(synth_name, arg_node, arg_node, fresh_zero=True)
             arg_wire, src_str = self._read_ref((synth_name,), src_str, arg_node)
         else:
             arg_wire, src_str = self._elab_expr(arg_node)
@@ -7923,11 +7926,8 @@ class FuncElaborator:
         env_key = _ref_toks_to_env_key(tuple(concrete_prefix))
         self._invalidate_descendant_env(env_key)
 
-    def _declare_var(self, var_name, typ, node):
-        """First sight of a local variable: base wire driven by zeros, no alias."""
-        self._declaration_lines.setdefault(var_name, node.lineno)
-        _add_wire(self.logic, var_name, typ)
-        self.logic.variable_names.add(var_name)
+    def _zeros_wire(self, typ, node):
+        """A constant wire of type typ, a struct or array, holding its zeros."""
         zeros_wire = LOGIC.BUILD_CONST_WIRE(
             LOGIC.COMPOUND_NULL,
             LOGIC.ASTMeta(
@@ -7942,7 +7942,14 @@ class FuncElaborator:
             # One declaration site can initialize different constructor types.
             zeros_wire += "_" + self.loop_instance_prefix.rstrip("_")
         _add_wire(self.logic, zeros_wire, typ)
-        _connect(self.logic, zeros_wire, var_name)
+        return zeros_wire
+
+    def _declare_var(self, var_name, typ, node):
+        """First sight of a local variable: base wire driven by zeros, no alias."""
+        self._declaration_lines.setdefault(var_name, node.lineno)
+        _add_wire(self.logic, var_name, typ)
+        self.logic.variable_names.add(var_name)
+        _connect(self.logic, self._zeros_wire(typ, node), var_name)
         self.env[var_name] = (var_name, typ)
 
     def _declare_state_reg(
@@ -8113,8 +8120,9 @@ class FuncElaborator:
         What drives that implicit first alias depends on whether this function
         also READS the wire (pre-scanned into self._read_globals):
 
-        - write-only function: zeros (COMPOUND_NULL / typed 0), so undriven
-          leaves are zero. No input port needed; unchanged legacy behavior.
+        - write-only function: zeros (COMPOUND_NULL / typed 0 / an enum's
+          first member), so undriven leaves are zero. No input port needed;
+          unchanged legacy behavior.
         - function that also reads the wire: a fresh internal readback input
           wire, <name>_PYPELINE_READBACK, registered in read_only_global_wires so the
           existing global_to_module record/read-stage machinery feeds it. The
@@ -8149,6 +8157,9 @@ class FuncElaborator:
             self.logic.read_only_global_wires[readback_wire] = var_info
             self.logic.readback_global_wires[name] = readback_wire
             init_wire = readback_wire
+        elif c_type in self.parser_state.enum_info_dict:
+            members = self.parser_state.enum_info_dict[c_type].id_to_int_val
+            init_wire, _ = self._enum_const_wire(c_type, next(iter(members)), ast_node)
         elif _is_scalar(c_type, self.parser_state):
             # Scalar globals: a COMPOUND_NULL const wire isn't a legal RHS for a
             # plain integer signal in the VHDL backend (that marker string is only

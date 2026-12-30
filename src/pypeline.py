@@ -2596,11 +2596,13 @@ def _struct(cls, name, frame):
         if args:
             positional = dict(zip(klass._fields, args))
             positional.update(kwargs)
+            if len(positional) < len(args) + len(kwargs):
+                raise TypeError(struct_arguments_message(klass, len(args), kwargs))
             kwargs = positional
         if field_defaults:
             # A default is typed like a passed value, or `~` of it has no width.
             kwargs = {**field_defaults, **kwargs}
-        if len(kwargs) < len(klass._fields) and _zero_left_out_fields and not is_cast:
+        if len(kwargs) < len(klass._fields) and not is_cast:
             # Hardware gives a field left out 0
             for fname in klass._fields:
                 if fname not in kwargs:
@@ -10231,10 +10233,6 @@ _sim_input_cache: dict = {}  # id(@sim_input wrapper) → cached result for the 
 # constant, and running it there would fire its side effects (a counter step,
 # a queue pop) outside any simulated cycle.
 _const_folding: bool = False
-# False while PY_TO_LOGIC._try_eval_const evaluates an expression that may have a
-# hardware form: a struct constructor that leaves out a field with no default then
-# raises, and the hardware gives the field 0.
-_zero_left_out_fields: bool = True
 
 
 class SimOnlyCallInElab(Exception):
@@ -10365,6 +10363,9 @@ def _make_sim_zero(ctype):
         n = _array_len(ctype)
         elems = [_make_sim_zero(elem_ctype) for _ in range(n)]
         return _sim_array_value(elems, elem_ctype)
+    if isinstance(ctype, type) and issubclass(ctype, _IntEnum):
+        # An enum starts as its first member, which may not be 0, as in VHDL
+        return _sim_cast(int(next(iter(ctype), 0)), ctype)
     return _sim_cast(0, ctype)
 
 
@@ -15179,6 +15180,23 @@ def _port_type_text(t):
     ):
         return f"a whole {name}{suffix}"
     return f"{name}{suffix}"
+
+
+def struct_arguments_message(struct_t, num_positional, keywords):
+    """The error for a constructor of struct_t given more positional values than it
+    has fields, or a field both by position and by keyword; None for other calls.
+    One text for elaboration (FuncElaborator._elab_compound_init) and native
+    simulation (_typed_new)."""
+    fields = struct_t._fields
+    if num_positional > len(fields):
+        return (
+            f"{struct_t.__name__}() has {len(fields)} fields, but is given "
+            f"{num_positional} positional values"
+        )
+    for name in fields[:num_positional]:
+        if name in keywords:
+            return f"{struct_t.__name__}() got multiple values for field '{name}'"
+    return None
 
 
 def port_argument_message(func_name, port, port_t, arg_t):
