@@ -243,6 +243,15 @@ def get_tests() -> list:
             cmd=[INST_DIR / "struct_field_default_error_test.py"],
         )
     )
+    # A misspelled field and an unregistered cast are errors, though a constructor
+    # can leave fields out.
+    tests.append(
+        Test(
+            name="struct_field_left_out_error_test",
+            category="unit",
+            cmd=[INST_DIR / "struct_field_left_out_error_test.py"],
+        )
+    )
     # Native-sim vs. elaboration operator parity: the unary-negate widening
     # rule, matcher ("generic") registrations actually reaching sim, the
     # constant-vs-variable shift split that keeps a registered barrel shifter

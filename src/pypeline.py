@@ -2590,6 +2590,9 @@ def _struct(cls, name, frame):
         # which intercepts real `T(x)` call syntax before it ever reaches
         # __new__ -- a distinction only a metaclass can make, since
         # deepcopy/copy bypass __call__ entirely and go straight to __new__.
+
+        # `T(x)` with no cast to T stays an error, as in hardware
+        is_cast = len(args) == 1 and not kwargs
         if args:
             positional = dict(zip(klass._fields, args))
             positional.update(kwargs)
@@ -2597,6 +2600,11 @@ def _struct(cls, name, frame):
         if field_defaults:
             # A default is typed like a passed value, or `~` of it has no width.
             kwargs = {**field_defaults, **kwargs}
+        if len(kwargs) < len(klass._fields) and _zero_left_out_fields and not is_cast:
+            # Hardware gives a field left out 0
+            for fname in klass._fields:
+                if fname not in kwargs:
+                    kwargs[fname] = _make_sim_zero(klass.__annotations__[fname])
         typed = {}
         if SIM_RAW_INTS:
             for fname, v in kwargs.items():
@@ -10223,6 +10231,10 @@ _sim_input_cache: dict = {}  # id(@sim_input wrapper) → cached result for the 
 # constant, and running it there would fire its side effects (a counter step,
 # a queue pop) outside any simulated cycle.
 _const_folding: bool = False
+# False while PY_TO_LOGIC._try_eval_const evaluates an expression that may have a
+# hardware form: a struct constructor that leaves out a field with no default then
+# raises, and the hardware gives the field 0.
+_zero_left_out_fields: bool = True
 
 
 class SimOnlyCallInElab(Exception):

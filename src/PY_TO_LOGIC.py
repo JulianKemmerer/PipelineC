@@ -2425,7 +2425,7 @@ class FuncElaborator:
                     return True
         return False
 
-    def _try_eval_const(self, node, allow_hw_shadow=False):
+    def _try_eval_const(self, node, allow_hw_shadow=False, zero_left_out=False):
         """Try to evaluate an AST expression as a plain Python elaboration-time value.
         Returns the Python value if successful, None if it involves hardware wires
         or fails for any reason.
@@ -2442,6 +2442,10 @@ class FuncElaborator:
         allow_hw_shadow=True is for contexts Python itself never evaluates as
         ordinary code -- a variable ANNOTATION -- where the surrounding Python
         constant is the only possible meaning.
+
+        An expression with a struct constructor that leaves out a field with no
+        default is not a constant if it has a hardware form, unless zero_left_out:
+        the hardware can be written and indexed by a signal, and it is typed.
         """
         if not allow_hw_shadow and (
             self._refs_hw_local(node) or self._refs_bound_wire(node)
@@ -2452,6 +2456,8 @@ class FuncElaborator:
         # would silently build simulation stimulus into hardware.
         prev_flag = _pypeline_mod._const_folding
         _pypeline_mod._const_folding = True
+        prev_zero_left_out = _pypeline_mod._zero_left_out_fields
+        _pypeline_mod._zero_left_out_fields = zero_left_out
         try:
             expr = ast.Expression(body=node)
             ast.fix_missing_locations(expr)
@@ -2468,13 +2474,44 @@ class FuncElaborator:
             _pypeline_mod.QuotedTypeError,
         ) as e:
             raise ElaborationError(str(e), node) from None
-        except Exception:
+        except Exception as e:
+            # Maybe a constructor that leaves a field out: use the zeros if the
+            # expression can't be hardware
+            if (
+                isinstance(e, TypeError)
+                and not zero_left_out
+                and not self._has_hardware_form(node)
+            ):
+                return self._try_eval_const(node, allow_hw_shadow, zero_left_out=True)
             return None
         finally:
             _pypeline_mod._const_folding = prev_flag
+            _pypeline_mod._zero_left_out_fields = prev_zero_left_out
         if isinstance(node, ast.Call):
             self._check_no_indirect_interface_pairing_return(node, val)
         return val
+
+    def _has_hardware_form(self, node):
+        """True if node, a constant for Python, can be elaborated too: a struct
+        constructor, a list, tuple or dict, a ternary between those, or an expression
+        that calls a function with a return type, as every hardware function has."""
+
+        def callee(call):
+            return self._try_eval_const(call.func, zero_left_out=True)
+
+        if isinstance(node, (ast.List, ast.Tuple, ast.Dict)):
+            return True
+        if isinstance(node, ast.Call) and hasattr(callee(node), "_fields"):
+            return True
+        if isinstance(node, ast.IfExp) and any(
+            self._has_hardware_form(arm) for arm in (node.body, node.orelse)
+        ):
+            return True
+        return any(
+            "return" in getattr(callee(sub), "__annotations__", {})
+            for sub in ast.walk(node)
+            if isinstance(sub, ast.Call)
+        )
 
     def _check_no_indirect_interface_pairing_return(self, call_node, val):
         """A plain (non-hw_func) Python function may never return an
@@ -3737,7 +3774,7 @@ class FuncElaborator:
                         f"Use 'Reg[{inner_ctype}]' with no '=' (zero-init) instead.",
                         stmt.value,
                     )
-                init_py_val = self._try_eval_const(stmt.value)
+                init_py_val = self._try_eval_const(stmt.value, zero_left_out=True)
                 if init_py_val is None:
                     raise ElaborationError(
                         f"'{var_name}': Reg[T] initializer must be a compile-time constant",
@@ -3952,6 +3989,17 @@ class FuncElaborator:
                         ),
                         init_node,
                     )
+            if base_name == LOGIC.RETURN_WIRE_NAME and len(init_node.args) + len(
+                init_node.keywords
+            ) < len(callee._fields):
+                # A local starts as 0. The return wire has no driver, so give it a
+                # zero struct for the fields left out.
+                zero_name = self._inline_ctor_name(init_node)
+                zero_type = _inner_ctype_to_str(callee, self.parser_state)
+                self._declare_var(zero_name, zero_type, init_node)
+                self._write_ref(
+                    (base_name,) + path_toks, zero_name, zero_type, context_node
+                )
             for fname, arg_node in zip(callee._fields, init_node.args):
                 self._elab_compound_init(
                     base_name,
@@ -4139,7 +4187,7 @@ class FuncElaborator:
         """
         if stmt.orelse:
             raise NotImplementedError("for/else is not supported")
-        iter_val = self._try_eval_const(stmt.iter)
+        iter_val = self._try_eval_const(stmt.iter, zero_left_out=True)
         if iter_val is None:
             raise ElaborationError(
                 f"for loop iter must be a constant iterable at elaboration "

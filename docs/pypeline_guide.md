@@ -1491,10 +1491,9 @@ class point_t(NamedTuple):
 The `@struct` decorator makes `point_t` usable as an array element type
 (`point_t[10]`) and enables field-wise wrapping during simulation.
 
-Pass every field to the constructor. A field may declare a default of 0
-(`pad: uint8_t = 0`) and then be left out. Any other default is an error, in an
-`@interface` too: hardware gives a field left out 0
-([limitations](#limitations--not-yet-supported)).
+A field left out of the constructor is 0: `point_t(x=5)` has a `y` of 0. A field may
+declare that default (`pad: uint8_t = 0`). Any other default is an error, in an
+`@interface` too ([limitations](#limitations--not-yet-supported)).
 
 Access fields with the usual dot notation:
 
@@ -4799,9 +4798,9 @@ result fields are `.rs1`, `.rs2`, and `.rd`.
 - Every output field except `rd_data` is the request's input, **piped through the RAM**, so
   it arrives on the same clock as that request's `rd_data`. Use these instead of delaying
   your own copies. Fields you don't use cost nothing after synthesis.
-- Constructing a port struct needs every field, as for any `@struct`. If you build one field
-  by field instead (`req: ram.w.in_t`, then `req.addr = ...`), set `valid`: an unassigned
-  field is zero, so that port would neither write nor mark its output valid.
+- Set `valid` when you construct a port struct, or build one field by field
+  (`req: ram.w.in_t`, then `req.addr = ...`): a field left out is zero, so that port would
+  neither write nor mark its output valid.
 
 ### Latency: `read_latency`, `in_regs`, `out_regs`
 

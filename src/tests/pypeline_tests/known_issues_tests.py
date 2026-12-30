@@ -596,27 +596,25 @@ def get_tests() -> list:
         )
     )
     # Hardware inverts a plain integer in the smallest type that holds it (`~4` is
-    # 3), and native simulation as Python does (-5), so `x & ~4` differs (#485). And
-    # a struct field left out of the constructor is 0 in hardware, and a TypeError
-    # in native simulation (#484). The hardware is right in both.
-    for name in ("inverted_literal", "struct_field_left_out"):
-        tests.append(
-            Test(
-                name=f"{name}_known_issue",
-                category="known_issues",
-                cmd=[
-                    PYPELINE_SIM_DEBUG,
-                    INST_DIR / f"{name}_design.py",
-                    "--sim",
-                    "--comb",
-                    "--run",
-                    "all",
-                ],
-                needs_out_dir=True,
-                expect_fail=True,
-                requires=["ghdl"],
-            )
+    # 3), and native simulation as Python does (-5), so `x & ~4` differs (#485). The
+    # hardware is right.
+    tests.append(
+        Test(
+            name="inverted_literal_known_issue",
+            category="known_issues",
+            cmd=[
+                PYPELINE_SIM_DEBUG,
+                INST_DIR / "inverted_literal_design.py",
+                "--sim",
+                "--comb",
+                "--run",
+                "all",
+            ],
+            needs_out_dir=True,
+            expect_fail=True,
+            requires=["ghdl"],
         )
+    )
     # An omitted typed parameter takes Python's untyped default in native simulation.
     # Issue #486.
     tests.append(

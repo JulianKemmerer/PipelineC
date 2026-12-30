@@ -414,7 +414,7 @@ time, the const path raises instead
 ### `_try_eval_const` — the Elaboration/Hardware Boundary
 
 ```python
-def _try_eval_const(self, node, allow_hw_shadow=False):
+def _try_eval_const(self, node, allow_hw_shadow=False, zero_left_out=False):
     if not allow_hw_shadow and self._refs_hw_local(node):
         return None            # a hardware local shadows the Python name
     expr = ast.Expression(body=node)
@@ -430,6 +430,18 @@ wire names. If the expression references anything that only exists as a string i
 
 This clean boundary means: if Python can compute it, it stays Python; if it requires knowing
 a hardware signal value at runtime, it becomes hardware.
+
+**A struct constructor that leaves a field out** (`point_t(x=5)`, no default for `y`) is
+elaborated as hardware where it can be, since a struct in `const_env` can't be written or
+indexed by a signal. The first `eval()` runs with `pypeline._zero_left_out_fields` cleared,
+so the constructor raises. If `_has_hardware_form` finds that the expression is a
+constructor, a list, tuple or dict, a ternary between those, or calls a function with a
+return type (as every hardware function has), `_try_eval_const` returns `None`, and
+`_elab_compound_init` writes the given fields over a zero. Any other expression (a call to
+a plain Python helper or factory, `point_t(x=5).y == 0`) is evaluated again with the
+zeros. A `Reg[T]` initial value and a `for` iterable must be constants, so they pass
+`zero_left_out=True`. A local built as hardware can't be a loop bound (`range(p.x)`), as it
+can when every field is given.
 
 **`_elab_binop` constant short-circuit:** `_elab_binop` calls `_try_eval_const` on the
 entire BinOp expression before elaborating any operand. If the result is an `int` or `bool`
@@ -3890,7 +3902,9 @@ After `_elab_compound_init` writes each sub-field alias (e.g. `return_output.r`,
 It calls `_read_ref(("return_output",), return_type, ...)`, which finds each sub-field
 via the concrete `env` entries and emits a `CONST_REF_RD` assembly submodule. The output
 wire of that submodule is then connected to `return_output`, giving the VHDL backend a
-visible driver for the return port.
+visible driver for the return port. `return_output` has no zero to start from, as a local
+has, so `_elab_compound_init` first writes a zero struct for each constructor that leaves
+fields out.
 
 **Elaboration — module-qualified global wire target:**
 

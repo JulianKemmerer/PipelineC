@@ -155,7 +155,6 @@ example to place the entry.
 | [#366](#issue-366) | Python | AUTO_FSM deeply opened schedules may fail to elaborate | No, needs a long AUTO_FSM search |
 | [#175](#issue-175) | C | IO registers on functions that touch global wires break the build (Python fixed) | No |
 | [#388](#issue-388) | C | Any C float `+` or `*` stops the build at `GET_RAW_HDL_WIRES_DECL_TEXT` | Yes |
-| [#484](#issue-484) | Python | A struct field left out of the constructor is a `TypeError` in native simulation; hardware gives it 0 | Yes, native and GHDL |
 | [#426](#issue-426) | Python | Resets are synchronous and active high only (feature request) | Yes |
 | [#398](#issue-398) | Python | No formal equivalence check of generated HDL against the source or another build (feature request) | No, from the issue |
 | [#418](#issue-418) | Python | Native simulation can't start registers at random values to find a missing reset (feature request) | No, from the issue |
@@ -1585,26 +1584,6 @@ example to place the entry.
 - **Reproduce:** the minimal `float_add.c` in the issue, built with `src/pipelinec float_add.c --comb --no_synth --out_dir out`. It has no reproducer in `known_issues_tests.py`.
 - **Workaround:** none known.
 
-### Issue #484
-
-**[Native simulation refuses a struct field left out of the constructor, and hardware gives it 0][i484]**
-
-- **Front ends:** Python, native simulation only. The generated hardware is right.
-- **Intended behavior:** the field is 0, like anything else that isn't initialized.
-- **What happens** (on `60242720`): `config_t(offset=count)`, without its `gain` field, stops
-  native simulation with
-  `TypeError: config_t.__new__() missing 1 required positional argument: 'gain'`.
-- **Where to look:** `_typed_new` in `struct()` (`src/pypeline.py`) merges the declared
-  defaults into the arguments, then calls the `NamedTuple`'s own `__new__`, which raises for a
-  field with neither. It could add a zero of the field's type there. Elaboration
-  (`FuncElaborator._elab_compound_init` in `src/PY_TO_LOGIC.py`) writes only the fields it is
-  given.
-- **Reproduce:** `run_all.py --category known_issues -t struct_field_left_out_known_issue -j 1`
-  (XFAIL while the bug is present; needs GHDL). The design is
-  `inst/struct_field_left_out_design.py`.
-- **Workaround:** pass every field, or declare the field with a default of 0
-  (`gain: uint8_t = 0`), the only default supported.
-
 ## Missing features that block designs
 
 ### Issue #426
@@ -1960,7 +1939,6 @@ example to place the entry.
 [i472]: https://github.com/JulianKemmerer/PipelineC/issues/472
 [i477]: https://github.com/JulianKemmerer/PipelineC/issues/477
 [i482]: https://github.com/JulianKemmerer/PipelineC/issues/482
-[i484]: https://github.com/JulianKemmerer/PipelineC/issues/484
 [i485]: https://github.com/JulianKemmerer/PipelineC/issues/485
 [i486]: https://github.com/JulianKemmerer/PipelineC/issues/486
 [i487]: https://github.com/JulianKemmerer/PipelineC/issues/487

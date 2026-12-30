@@ -753,7 +753,15 @@ for float32) so `concat(x_hidden, left.man)` can infer field widths without bein
 `klass._fields`, then updates with any explicit keyword args — supporting positional-only,
 keyword-only, and mixed positional+keyword struct construction identically (mirroring
 Python's own `NamedTuple.__new__` semantics). It then adds the defaults of the fields left
-out, so they are typed like passed values. Two code paths:
+out, so they are typed like passed values, and a `_make_sim_zero` of the type of each other
+field left out, as in hardware. Two calls don't get that zero:
+- **One positional argument** (`point_t(x)`) is a cast. It gets here when no cast is
+  registered, and stays a `TypeError`, as it is an error in elaboration.
+- **A constructor that elaboration can build as hardware** raises when `_try_eval_const`
+  [tries it as a constant](PY_TO_LOGIC_DESIGN.md#_try_eval_const--the-elaborationhardware-boundary)
+  (`_zero_left_out_fields`).
+
+Two code paths:
 
 - **Normal sim mode** (`SIM_RAW_INTS=False`): scalar fields are cast via `_sim_cast(v, ftype)`
   — mask/sign-extend to the field's declared bit width, exactly like a hardware-typed

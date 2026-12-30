@@ -52,6 +52,8 @@ COMB_TEST_FILES = [
     ("variable_shift_amount_width_test.py", INST_DIR, []),
     # A struct field left at its default of 0 keeps the field's width.
     ("struct_field_default_test.py", INST_DIR, []),
+    # A struct field left out of the constructor is a 0 of its type (#484).
+    ("struct_field_left_out_test.py", INST_DIR, []),
     # Boolean literals, parameters, initializers and the simulation flag (#412).
     ("bool_constant_test.py", INST_DIR, []),
     # A Python helper called from hardware sees the active clock and sim mode.

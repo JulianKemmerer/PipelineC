@@ -3688,7 +3688,8 @@ Added:
 - `stateless_caller_sim_state_test_comb` (`native_vs_vhdl_sim`)
 - `struct_field_default_error_test` (`unit`)
 - `struct_field_default_test_comb` (`native_vs_vhdl_sim`)
-- `struct_field_left_out_known_issue` (`known_issues`; issue #484)
+- `struct_field_left_out_error_test` (`unit`)
+- `struct_field_left_out_test_comb` (`native_vs_vhdl_sim`)
 - `struct_method_error_test` (`elab_introspect`)
 - `struct_method_test` (`native_sim`)
 - `struct_method_test_comb` (`native_vs_vhdl_sim`)
@@ -3751,6 +3752,7 @@ Fixed and promoted out of `known_issues`:
 - `sim_control_hyphen_known_issue` (added after the snapshot; #440), now `native_vs_vhdl_sim:_sim-control_test_comb` (its design was renamed to `inst/_sim-control_test.py`)
 - `sim_finish_debug_print_race_test` (its row says where)
 - `stateless_caller_sim_state_known_issue` (its row says where; its design was renamed to `inst/stateless_caller_sim_state_test.py`)
+- `struct_field_left_out_known_issue` (added after the snapshot; #484), now `native_vs_vhdl_sim:struct_field_left_out_test_comb` (its design was renamed to `inst/struct_field_left_out_test.py`)
 - `struct_signed_prefix_known_issue` (its row says where; its design was renamed to `inst/struct_signed_prefix_test.py`)
 - `top_level_reader_order_known_issue` (its row says where)
 - `variable_shift_amount_width_<form>_known_issue` (three forms), now `native_vs_vhdl_sim:variable_shift_amount_width_test_comb`
