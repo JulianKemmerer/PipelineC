@@ -21,7 +21,7 @@ The checker learns the pipeline depth k from the first valid output
 asserts seq continuity at that fixed k -- an exact latency lock in both sims
 with no compile-time knowledge of what depth the sweep picks. Probes are
 valid-gated: VHDL warm-up outputs are 'U' (gate false), native warm-up wires
-hold typed zeros (gate false), so both sims are silent until real data flows.
+hold zero bits (gate false), so both sims are silent until real data flows.
 """
 
 import sys, os

@@ -417,8 +417,9 @@ Each `sim_call` advances the function by one clock cycle; call `sim_reset()` at 
 of each independent test. Each call site of a stateful function keeps its own registers,
 as in hardware ([Each call site is a separate instance](#each-call-site-is-a-separate-instance)).
 `sim_zero(T)` builds the typed zero an uninitialized `Reg[T]` starts with, for any scalar,
-struct or array type (the first member, for an `@enum`), and `sim_wire_reset()`
-clears only the global wires' values.
+struct or array type (the first member, for an `@enum`), `sim_zero_bits(T)` the value whose
+bits are all 0, which an unwritten RAM holds, and `sim_wire_reset()` clears only the global
+wires' values.
 
 > ⚠ Simulation tells call sites apart by source line: two calls to one stateful function
 > on one line, such as `accumulator(a) + accumulator(b)`, share one register in
@@ -4871,8 +4872,8 @@ names = make_ram(char_t[8], 3, ports=("r",), init=["boot", "run", "halt"])
   dict `{index: value}`.
 - Each value is anything native simulation accepts for `elem_t`:
   - ints, including numpy integers, and enum members;
-  - for an `@struct`, an instance, a dict of fields (missing fields are zero), or a
-    positional tuple;
+  - for an `@struct`, an instance, a dict of fields (a missing field is zero, or the
+    first member for an `@enum` field), or a positional tuple;
   - for an array, a nested list, or a string for `char_t[N]`.
 - Integers wider than `elem_t` are masked like any typed assignment. A value of the wrong
   shape raises at the `make_ram` call.

@@ -81,6 +81,7 @@ from pypeline import (
     pipeline_latency,
     sim_model,
     sim_zero,
+    sim_zero_bits,
     struct,
     uint1_t,
     vhdl,
@@ -176,7 +177,7 @@ def ram_canon_value(t, v, where):
     Accepted: ints (anything with __index__, e.g. numpy integers), bools, enum
     members, a one-character str for a char_t; for arrays a same-length
     sequence (or a str for char_t[N]/uint8_t[N], zero-padded); for @structs an
-    instance, a dict (missing fields are zero) or a positional sequence.
+    instance, a dict (missing fields are sim_zero()) or a positional sequence.
     Out-of-range integers are masked like any typed assignment."""
     if _is_scalar(t):
         if isinstance(v, str) and len(v) == 1 and str(t) == "char":
@@ -555,7 +556,7 @@ class RamConfig:
                     f"{func_name}: init has {len(seq)} values for a RAM of size {size}"
                 )
             items = list(enumerate(seq))
-        zero = sim_zero(elem_t)
+        zero = sim_zero_bits(elem_t)
         template = [None] * size
         bits = {}
         for k, v in items:
@@ -917,7 +918,7 @@ def make_ram_model_class(
     elem_t = cfg.elem_t
     compound = cfg.compound
     template = cfg.init_template
-    zero_elem = sim_zero(elem_t)
+    zero_elem = sim_zero_bits(elem_t)
     zero_we = [0] * cfg.we_bits if cfg.byte_write_enables else 0
     byte_masks = (
         [0xFF << (8 * j) for j in range(cfg.we_bits)]

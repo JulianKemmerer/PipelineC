@@ -3570,6 +3570,7 @@ Added:
 - `declaration_evaluated_once_test` (`elab_introspect`)
 - `efinity_retiming_timing_top_known_issue` (`known_issues`; `efinity`; issue #447)
 - `enum_default_test_comb` (`native_vs_vhdl_sim`)
+- `enum_pipelined_main_test` (`native_vs_vhdl_sim`)
 - `example_riscv_compute_tb_sim` (`native_sim`; the example's standalone compute device testbench, without a CPU or firmware)
 - `example_riscv_top_blinky_comb` (`native_vs_vhdl_sim`; the example's blinky trace for a fixed 160 cycles)
 - `example_riscv_top_loopback_<core>_sim` (`native_sim`)

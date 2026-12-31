@@ -1471,11 +1471,14 @@ def _sim_reg_read(inst_path, reg_name, default=0): ...
 def _sim_reg_write(inst_path, reg_name, value): ...
 # Stores value as-is — struct/array instances preserved without int() coercion.
 
-def _make_sim_zero(ctype): ...
+def _make_sim_zero(ctype, zero_bits=False): ...
 # a typed zero SimVal (_sim_cast(0, ctype)) for scalar; an @enum's first member, as VHDL's
 # null of it, even when its value isn't 0; recursively zero-initialised
 # NamedTuple for @struct types; recursively zero-initialised list for array types (each
 # element zeroed the same way, so arrays of structs and multi-dimensional arrays both work).
+# With zero_bits, an @enum in it is 0 instead: sim_zero_bits(ctype), what a RAM holds until
+# written, and what storage that starts undefined in VHDL prints as (a FIFO's output, a
+# pipeline stage, an undriven input, a Feedback).
 ```
 
 Array element type resolution (`_array_elem_ctype`, also used by `_sim_cast_deep` above)
@@ -1552,7 +1555,7 @@ Functions with `Feedback[T]` are wrapped in a convergence loop. Two problems:
 ```python
 def feedback_test(a: uint1_t, b: uint1_t) -> uint1_t:
     __ip__ = _sim_current_inst_path()
-    # last settled values of this instance, else typed zeros (_make_sim_zero(inner_ctype))
+    # last settled values of this instance, else zero bits (sim_zero_bits(inner_ctype))
     (f,) = _sim_fb_settled.get(__ip__) or (__fb_zero_f__,)
     __fb_iters = 0
     __fb_final_pass = False
@@ -1587,7 +1590,7 @@ in 1–2 iterations.
   final pass would repeat it exactly, flag included.
 - **Each call starts from the last settled values:** `_sim_fb_settled[inst_path]` holds an
   instance's Feedback values from its last settled pass, and `sim_reset()` clears it; an
-  instance's first call starts from typed zeros. Wiring with no loop through a Feedback
+  instance's first call starts from zero bits. Wiring with no loop through a Feedback
   value has one fixed point, reached from any start, so the start only saves passes: with
   unchanged inputs a call settles in its first pass. (A loop is a latch, which designs
   don't use.)
@@ -1600,7 +1603,7 @@ in 1–2 iterations.
   `inst/feedback_reeval_test.py` (`test_nested_feedback_passes`) asserts the counts.
 
 `__fb_zero_f__` is precomputed once at decoration time (`feedback_zeros[name] =
-_make_sim_zero(ann_val.inner_ctype)`, mirroring `reg_zeros`) and injected into `new_globals`
+sim_zero_bits(ann_val.inner_ctype)`, mirroring `reg_zeros`) and injected into `new_globals`
 alongside `__reg_zero_<name>__`. This matters for `Feedback[struct_t]`: the bootstrap value on
 an instance's first pass must be a real zeroed struct instance, not a bare `int 0` — a body that
 reads a field off the feedback var before its own later assignment (the documented "declare
@@ -1848,7 +1851,7 @@ FIFO's two cycles, and its FIFO of depth L+4 holds L+5 words. `fifo_test.py` che
 `self_check_stream_auto_pipeline_ii1_test` compare the timing against GHDL cycle by
 cycle (`native_vs_vhdl_sim`).
 
-**Empty placeholder.** `data_out` when the output register is empty is `sim_zero(data_t)` — a
+**Empty placeholder.** `data_out` when the output register is empty is `sim_zero_bits(data_t)` — a
 correctly-typed but otherwise arbitrary value. Real hardware gives no guarantee about
 `data_out`'s content when `data_out_valid` is 0 either; consumers must always gate on
 `data_out_valid`, never read `data_out` directly.
@@ -1936,7 +1939,8 @@ _sim_wire_state: dict[str, ...]   # wire name → current value (int or struct/a
 
 Wire names are singletons — not keyed by instance path. Every wire discovered by
 `_discover_wire_names` (see below) is pre-seeded to a correctly-typed zero
-(`_make_sim_zero(inner_ctype)`, recursing into struct/array fields) before any `@MAIN` runs,
+(`_make_sim_zero(inner_ctype)`, recursing into struct/array fields; `sim_zero_bits` for an
+`Input[T]`, which nothing initializes in hardware) before any `@MAIN` runs,
 so reading a wire that simply hasn't been driven yet this cycle returns that zero — never a
 bare `0` for a struct/array-typed wire. Reading a wire name that was never discovered at all
 (an actual bug, not a normal "not yet driven" state) raises `RuntimeError` rather than
@@ -2107,10 +2111,12 @@ all latch simultaneously at the clock edge.
    `_sim_reg_write`, and `_call_sim_model` passes `"no_reset"` for the model of a raw
    `vhdl()` function without `reset=` (its cell's second item, from
    `_raw_vhdl_keeps_state`). A model with an `on_reset()` method (the RAM models) has it
-   called instead of being deleted. A pipelined region's delayed global writes are
-   replaced, under `"all"`, by a write-set of typed zeros for every (wire, lens path) they
-   write (`_sim_zero_write_set`), because hardware's stage registers hold null after the
-   edge. For an AUTO_PIPELINE call site, every entry of its committed write line is
+   called instead of being deleted. The stage registers of a pipeline
+   (`SIM_STAGE_KEY_PREFIX`) are emptied instead of deleted: they restart from
+   `sim_zero`, their type's null, whereas at power-on they hold zero bits. A pipelined
+   region's delayed global writes are replaced, under `"all"`, by a write-set of typed
+   zeros for every (wire, lens path) they write (`sim_zero_write_set`), because
+   hardware's stage registers hold null after the edge. For an AUTO_PIPELINE call site, every entry of its committed write line is
    replaced. For a pipelined pure MAIN, its queue gets N-1 zero sets and this cycle's
    collector becomes the Nth, which step 4 of the
    [pipelined-MAIN sequence](#mechanism-b--naturally-pipelined-pure-mains-write-side-delay) pushes. So the next N cycles
@@ -2602,8 +2608,9 @@ passthrough and routes through a per-call-site output **delay line** modelling
 ```
 inst_path = _sim_current_inst_path()
 committed  = _sim_reg_read(inst_path, _SIM_AP_DELAY_KEY, None)
-if committed is None:                       # power-on: empty pipeline
-    committed = [sim_zero(hw_return_type(self.func)) for _ in range(N)]
+if not committed:                           # empty pipeline: None at power-on, [] after a reset
+    stage_zero = sim_zero_bits if committed is None else sim_zero
+    committed = [stage_zero(hw_return_type(self.func)) for _ in range(N)]
 now = self.func(*args, **kwargs)            # the ordinary comb result, this cycle's inputs
 _sim_reg_write(inst_path, _SIM_AP_DELAY_KEY, committed[1:] + [deepcopy(now)])
 return deepcopy(committed[0])               # value pushed N cycles ago
@@ -2626,8 +2633,9 @@ Key implementation points:
   (`committed[0]`) is input-independent — it cannot cause churn — and re-evaluations only rewrite
   the buffered shift, last-write-wins. `_sim_reg_flush_buffer` commits the **final pass's** shift
   as the clock edge. This is the identical discipline `_call_sim_model` uses for class models.
-- **Warm-up.** The first N outputs are typed zeros of `func`'s return type, matching hardware's
-  empty pipeline.
+- **Warm-up.** The first N outputs, and the global writes published with them, are zero bits of
+  their type (`sim_zero_bits`), matching hardware's empty pipeline: its stage registers have no
+  initial value. After a reset they are typed zeros (`sim_zero`), the null the registers reset to.
 - **Aliasing.** Both the pushed `now` and the returned `committed[0]` are `deepcopy`d: `func` may
   return an object aliasing its input, and `committed[0]` is handed to every re-evaluation in the
   cycle, so caller mutation must not corrupt the committed line.
@@ -2681,9 +2689,10 @@ The per-cycle sequence in `_run_clock_cycle` (`pypeline_sim.py`):
 
 1. **Apply** — for each pipelined MAIN whose queue holds ≥ N sets, `popleft()` the oldest and
    replay it onto `_sim_wire_state` via `_sim_apply_delayed_writes` (ordered lens-sets). During
-   warm-up (queue shorter than N) nothing is applied, so the wires hold their typed-zero reset
-   values — hardware's empty pipeline. This runs *before* convergence; the delayed values are
-   cycle-constant and every MAIN starts queued each cycle, so no requeue is needed.
+   warm-up (queue shorter than N) nothing is applied, so the wires hold the zero bits
+   `_convergence_loop` gave them in cycle 0 — hardware's empty pipeline. This runs *before*
+   convergence; the delayed values are cycle-constant and every MAIN starts queued each
+   cycle, so no requeue is needed.
 2. Convergence loop and final pass run as usual. Reads of the pipelined MAIN's output wires see
    the step-1 delayed values; the MAIN's own writes this cycle go into its collector.
    `_sim_current_main` is set around the **final pass** too, not just the convergence loop, so
@@ -2924,7 +2933,7 @@ the current clock, matching their stage-zero VHDL implementation. Alignment is
 added within their sliceable helper regions.
 
 Explicit register initializers remain observable. Compiler-added registers use
-native typed zeros during warm-up, whereas GHDL may expose undefined values;
+native zero bits during warm-up, whereas GHDL may expose undefined values;
 valid-gate comparisons until the pipeline contains real samples.
 
 `pipeline_latency_test.py` covers the import/preparation gate, standalone alignment,
@@ -2948,11 +2957,12 @@ refused rather than silently mis-simulated); the rest are constraints on how you
   (An `AUTO_FSM` call site has initiation interval N, not 1, and is deliberately *not* modelled
   by this delay line — it gets its own register-level model instead; see below.)
 - **Warm-up data is not comparable.** VHDL's added pipeline registers are declared with no
-  initializer and read `'U'` in GHDL during the first N cycles; native delay lines start at typed
-  zeros. Any `sim_print(debug=True)` used for a pipelined cycle diff must be **valid-gated** — a
+  initializer and read `'U'` in GHDL during the first N cycles; native delay lines start at zero
+  bits. Any `sim_print(debug=True)` used for a pipelined cycle diff must be **valid-gated** — a
   valid bit carried through the same pipeline gates false in both sims during warm-up (`'U'` in
   VHDL, `0` in native), so gated probes agree from the first meaningful cycle; an un-gated data
-  print can never match during warm-up.
+  print matches during warm-up only when it shows the registers themselves (`'U'` prints as 0),
+  not something computed from them.
 - **[HARD ERROR] Global wires native sim cannot place in time.** Hardware connects a global
   wire directly to the function that uses it. The function sees the wire aligned with its own
   arguments/return, at whatever stage of the enclosing pipeline it sits. A `VOLATILE` wire is
@@ -3238,7 +3248,7 @@ One trap when writing a design that will be diffed against real VHDL:
 - **`Input[T]` wires** — initialized to zero at `sim_reset()`; driving a per-cycle value is
   supported via `@sim_input` (see above).
 - **`@MAIN` arguments** — top-level input ports with no driver: `pypeline_sim.py`
-  (`_call_main`) passes a fresh `sim_zero` of each `hw_arg_types` entry on every call and
+  (`_call_main`) passes a fresh `sim_zero_bits` of each `hw_arg_types` entry on every call and
   drops the return value (an output port), printing one notice per such MAIN at the start
   of the run. There is no way to drive them; use `Input[T]` + `@sim_input` instead.
 - **Raw VHDL (`vhdl(...)`)** — simulable only with an attached `@sim_model`

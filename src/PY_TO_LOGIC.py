@@ -11960,9 +11960,11 @@ _sim_pipeline_installed = weakref.WeakSet()
 # Depth of atomic native bodies running; dispatch passes straight through while nonzero
 _sim_pipeline_native_body = 0
 # Sim register-state key for a graph's stage registers
-_SIM_PIPELINE_REG_KEY = "__sim_pipeline_wires__"
+_SIM_PIPELINE_REG_KEY = _pypeline_mod.SIM_STAGE_KEY_PREFIX + "wires__"
 # Sim register-state key for a delayed native leaf result
-_SIM_PIPELINE_DELAY_KEY = "__sim_pipeline_leaf__"
+_SIM_PIPELINE_DELAY_KEY = _pypeline_mod.SIM_STAGE_KEY_PREFIX + "leaf__"
+# Sim register-state key for a graph's output registers
+_SIM_PIPELINE_OUTPUT_KEY = _pypeline_mod.SIM_STAGE_KEY_PREFIX + "output__"
 
 
 def _sim_pipeline_native(func, args, kwargs=None, atomic=False):
@@ -11985,8 +11987,13 @@ def _sim_pipeline_delay(value, cycles, typ, key):
         return value
     path = _pypeline_mod._sim_current_inst_path()
     old = _pypeline_mod._sim_reg_read(path, key, None)
-    if old is None:
-        old = [_pypeline_mod.sim_zero(typ) for _ in range(cycles)]
+    if not old:
+        # Stage registers power on as zero bits. Reset, or in an output
+        # register, it is the type's null.
+        make_zero = _pypeline_mod.sim_zero
+        if old is None and key == _SIM_PIPELINE_DELAY_KEY:
+            make_zero = _pypeline_mod.sim_zero_bits
+        old = [make_zero(typ) for _ in range(cycles)]
     _pypeline_mod._sim_reg_write(path, key, old[1:] + [copy.deepcopy(value)])
     return copy.deepcopy(old[0])
 
@@ -12169,7 +12176,11 @@ class _SimPipelineGraph:
     def __call__(self, *args, **kwargs):
         logic = self.logic
         path = _pypeline_mod._sim_current_inst_path()
-        old = _pypeline_mod._sim_reg_read(path, _SIM_PIPELINE_REG_KEY, {})
+        old = _pypeline_mod._sim_reg_read(path, _SIM_PIPELINE_REG_KEY, None)
+        make_stage_zero = _pypeline_mod.sim_zero
+        if old is None:
+            old = {}
+            make_stage_zero = _pypeline_mod.sim_zero_bits
         values = dict(self.constants)
         for port, arg in zip(logic.inputs, args):
             values[port] = self.cast(port, arg)
@@ -12204,7 +12215,7 @@ class _SimPipelineGraph:
             start, end = self.ranges.get(wire, (None, None))
             if start is not None and start < stage and wire not in self.constants:
                 return copy.deepcopy(
-                    old.get((wire, stage - 1), _pypeline_mod.sim_zero(self.type(wire)))
+                    old.get((wire, stage - 1), make_stage_zero(self.type(wire)))
                 )
             if wire in values:
                 return values[wire]
@@ -12257,7 +12268,7 @@ class _SimPipelineGraph:
                 value = read(wire, self.map.num_stages - 1)
                 if self.tp._has_output_regs:
                     value = _sim_pipeline_delay(
-                        value, 1, self.type(wire), "__sim_pipeline_output__" + wire
+                        value, 1, self.type(wire), _SIM_PIPELINE_OUTPUT_KEY + wire
                     )
             else:
                 # VOLATILE: driven as soon as its final value is ready
@@ -12271,7 +12282,7 @@ class _SimPipelineGraph:
         result = read(LOGIC.RETURN_WIRE_NAME, self.map.num_stages - 1)
         if self.tp._has_output_regs:
             result = _sim_pipeline_delay(
-                result, 1, self.type(LOGIC.RETURN_WIRE_NAME), "__sim_pipeline_output__"
+                result, 1, self.type(LOGIC.RETURN_WIRE_NAME), _SIM_PIPELINE_OUTPUT_KEY
             )
         return copy.deepcopy(result)
 

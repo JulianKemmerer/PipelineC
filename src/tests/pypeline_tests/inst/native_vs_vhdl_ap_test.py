@@ -18,7 +18,7 @@ disagreed with the built VHDL's, one of the two sims would assert/diverge.
 
 Probes live in the stateful (0-latency) MAIN and are valid- AND count-gated:
 during VHDL warm-up the pipeline registers are uninitialized ('U'), so
-un-gated data prints could never match native sim's typed zeros -- gated,
+un-gated data prints may not match native sim's zero bits -- gated,
 both sims are silent until real data flows.
 """
 

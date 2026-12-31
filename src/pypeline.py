@@ -4914,7 +4914,8 @@ class AUTO_PIPELINE:
         committed line (output is input-independent -- no convergence churn)
         and only the final pass's buffered write lands at
         _sim_reg_flush_buffer. Warm-up matches hardware's empty pipeline:
-        the first N outputs are typed zeros of func's return type.
+        the first N outputs, and func's global writes with them, are zero bits
+        (sim_zero_bits). After a reset they are typed zeros instead.
 
         Deepcopies guard aliasing: the pushed result may alias caller objects
         (e.g. func returning an input), and committed[0] is returned to every
@@ -4923,9 +4924,11 @@ class AUTO_PIPELINE:
         """
         inst_path = _sim_current_inst_path()
         committed = _sim_reg_read(inst_path, _SIM_AP_DELAY_KEY, None)
-        if committed is None:
+        power_on = committed is None
+        if not committed:
             out_t = hw_return_type(self.func)
-            committed = [sim_zero(out_t) for _ in range(self._latency)]
+            stage_zero = sim_zero_bits if power_on else sim_zero
+            committed = [stage_zero(out_t) for _ in range(self._latency)]
         # Global wires used in func's own body are aligned with its arguments
         # and return value in hardware: read at entry, writes published with
         # the delayed return (a parallel committed line of write-sets,
@@ -4938,7 +4941,13 @@ class AUTO_PIPELINE:
         writes = _sim_reg_read(inst_path, _SIM_AP_WRITES_KEY, None)
         if region["collector"] or writes is not None:
             if writes is None:
-                writes = [[] for _ in range(self._latency)]
+                zeros = []
+                if power_on:
+                    zeros = sim_zero_write_set(
+                        region["collector"], make_zero=sim_zero_bits
+                    )
+                    _sim_apply_delayed_writes(zeros)
+                writes = [_copy.deepcopy(zeros) for _ in range(self._latency)]
             _sim_reg_write(
                 inst_path,
                 _SIM_AP_WRITES_KEY,
@@ -10354,16 +10363,22 @@ def _map_array_leaf(ctype, fn):
     return new_leaf
 
 
-def _make_sim_zero(ctype):
-    """Return a zero-initialized simulation value for the given pypeline ctype."""
+def _make_sim_zero(ctype, zero_bits=False):
+    """Return a zero-initialized simulation value for the given pypeline ctype.
+    With zero_bits, an enum in it is 0 instead of its first member."""
     if hasattr(ctype, "_fields"):
-        return ctype(*(_make_sim_zero(ctype.__annotations__[f]) for f in ctype._fields))
+        return ctype(
+            *(
+                _make_sim_zero(ctype.__annotations__[f], zero_bits)
+                for f in ctype._fields
+            )
+        )
     elem_ctype = _array_elem_ctype(ctype)
     if elem_ctype is not None:
         n = _array_len(ctype)
-        elems = [_make_sim_zero(elem_ctype) for _ in range(n)]
+        elems = [_make_sim_zero(elem_ctype, zero_bits) for _ in range(n)]
         return _sim_array_value(elems, elem_ctype)
-    if isinstance(ctype, type) and issubclass(ctype, _IntEnum):
+    if not zero_bits and isinstance(ctype, type) and issubclass(ctype, _IntEnum):
         # An enum starts as its first member, which may not be 0, as in VHDL
         return _sim_cast(int(next(iter(ctype), 0)), ctype)
     return _sim_cast(0, ctype)
@@ -10372,11 +10387,20 @@ def _make_sim_zero(ctype):
 def sim_zero(ctype):
     """Return a zero-initialized simulation value for a pypeline ctype (scalar,
     struct, or array) -- the same "power-on" value Reg[T] uses for its reset
-    default. For sim_model authors who need a correctly-typed placeholder for
-    an arbitrary caller-supplied type before any real data exists yet (e.g. an
-    empty queue/buffer's output slot).
+    default. For sim_model authors who need the value of an arbitrary
+    caller-supplied type before any real data exists yet. For storage that
+    hardware doesn't initialize (e.g. an empty queue/buffer's output slot), use
+    sim_zero_bits().
     """
     return _make_sim_zero(ctype)
+
+
+def sim_zero_bits(ctype):
+    """The value of `ctype` whose bits are all 0. A RAM holds it in hardware
+    until written. A FIFO's output, a pipeline stage, an undriven input and a
+    Feedback start undefined ('U') there, which prints as 0. Differs from
+    sim_zero() for an @enum whose first member isn't 0."""
+    return _make_sim_zero(ctype, zero_bits=True)
 
 
 class CharArray(list):
@@ -11061,11 +11085,12 @@ def _sim_apply_resets():
     writes commit (_sim_reg_flush_buffer): below each MAIN whose reset wire
     converged to 1 this cycle, the registers that reset go back to their
     initial value -- their _sim_reg_state entry is deleted, so the next read
-    returns the declaration's initializer. Reg[T, RESET] registers always
-    reset; plain registers and the simulator's own state (delay lines,
-    AUTO_FSM state, sim models) only under reset_registers="all"; NO_RESET
-    entries never. A model with on_reset() has it called instead of being
-    recreated.
+    returns the declaration's initializer. A pipeline's stage registers are
+    emptied instead: they reset to their type's null, but power on as zero
+    bits. Reg[T, RESET] registers always reset; plain registers and the
+    simulator's own state (delay lines, AUTO_FSM state, sim models) only under
+    reset_registers="all"; NO_RESET entries never. A model with on_reset() has
+    it called instead of being recreated.
 
     Under "all" a pipelined region's delayed global writes are replaced by
     typed zeros, as hardware's stage registers hold null after the edge: an
@@ -11098,13 +11123,16 @@ def _sim_apply_resets():
                     on_reset()
                     continue
             if name == _SIM_AP_WRITES_KEY:
-                zeros = _sim_zero_write_set(*regs[name])
+                zeros = sim_zero_write_set(*regs[name])
                 regs[name] = [_copy.deepcopy(zeros) for _ in regs[name]]
+                continue
+            if name.startswith(SIM_STAGE_KEY_PREFIX):
+                regs[name] = type(regs[name])()
                 continue
             del regs[name]
     for info in _sim_pipelined_main_info.values():
         if active.get(_SIM_MAIN_FRAME_PREFIX + info["name"]) == "all":
-            zeros = _sim_zero_write_set(info["collector"], *info["queue"])
+            zeros = sim_zero_write_set(info["collector"], *info["queue"])
             info["queue"].clear()
             info["queue"].extend(
                 _copy.deepcopy(zeros) for _ in range(info["latency"] - 1)
@@ -11112,10 +11140,11 @@ def _sim_apply_resets():
             info["collector"][:] = zeros
 
 
-def _sim_zero_write_set(*write_sets):
+def sim_zero_write_set(*write_sets, make_zero=_make_sim_zero):
     """A write-set of typed zeros for every (wire, lens path) these
     write-sets write, in first-written order: what a pipelined region
-    publishes while its stage registers hold their null reset value."""
+    publishes while its stage registers hold their null reset value
+    (or, with make_zero=sim_zero_bits, their power-on value)."""
     paths = {}
     for entries in write_sets:
         for name, path, _value in entries:
@@ -11124,7 +11153,7 @@ def _sim_zero_write_set(*write_sets):
     for name, path in paths:
         ctype = _sim_ctype_at_path(_sim_wire_ctype.get(name), path)
         if ctype is not None:
-            zeros.append((name, path, _make_sim_zero(ctype)))
+            zeros.append((name, path, make_zero(ctype)))
     return zeros
 
 
@@ -14616,7 +14645,7 @@ def _build_reg_sim_func(fn):
     reg_zeros = {}  # name → power-on default value, computed once at decoration time
     reg_reset_modes = {}  # name → "reset" / "no_reset" (Reg[T, RESET] / NO_RESET)
     feedback_names = []
-    feedback_zeros = {}  # name → typed zero bootstrap value (struct/array-aware)
+    feedback_zeros = {}  # name → zero-bits bootstrap value (struct/array-aware)
     for stmt, declaration in _typed_rewriter.state_declarations:
         ann_val = declaration.annotation
         if isinstance(ann_val, _RegType):
@@ -14660,7 +14689,7 @@ def _build_reg_sim_func(fn):
                 reg_zeros[stmt.target.id] = _make_sim_zero(ann_val.inner_ctype)
         elif isinstance(ann_val, _FeedbackType) and stmt.value is None:
             feedback_names.append(stmt.target.id)
-            feedback_zeros[stmt.target.id] = _make_sim_zero(ann_val.inner_ctype)
+            feedback_zeros[stmt.target.id] = sim_zero_bits(ann_val.inner_ctype)
 
     if (
         not reg_names
@@ -14967,10 +14996,13 @@ def _sim_cast_call_arg(pt, v):
 # class/callable model instance (a name no real register can have).
 _SIM_MODEL_REG_KEY = "__sim_model__"
 
+# What the _sim_reg_state key of every simulated pipeline's stage registers starts
+# with. Their value is absent at power-on and empty after a reset.
+SIM_STAGE_KEY_PREFIX = "__sim_pipeline_"
 # Reserved _sim_reg_state key holding an AUTO_PIPELINE call site's committed
 # output delay line: a list of the last N results, oldest first (see
 # AUTO_PIPELINE._sim_delay_line).
-_SIM_AP_DELAY_KEY = "__sim_auto_pipeline_delay__"
+_SIM_AP_DELAY_KEY = SIM_STAGE_KEY_PREFIX + "auto_delay__"
 
 
 def _sim_capture_call_loc(caller_f):

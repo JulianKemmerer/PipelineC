@@ -16,7 +16,7 @@ published with its total latency, input/output regs included. So:
 The stateful checker learns the pipeline depth from the first valid output
 (identical in both sims, or the debug prints diverge), then asserts every
 wire against the seq alone. Probes are valid-gated: VHDL warm-up outputs are
-'U' and native ones typed zeros, so both sims stay silent until data flows.
+'U' and native ones zero bits, so both sims stay silent until data flows.
 """
 
 import os

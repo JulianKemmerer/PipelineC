@@ -13,8 +13,8 @@ Designs registered here must:
   - emit at least one sim_print(..., debug=True) probe covering the values
     their sim_assert already checks;
   - for a non---comb (pipelined) entry, put every probe inside a stateful
-    (0-latency) MAIN, and valid-/count-gate it so VHDL's undefined ('U')
-    warm-up registers can't be compared against native's typed zeros.
+    (0-latency) MAIN, and valid-/count-gate it so nothing computed from VHDL's
+    undefined ('U') warm-up registers is compared against native's zero bits.
 
 See docs/pypeline_TESTS.md and docs/pypeline_sim_DESIGN.md's Limitations
 section for the full probe-placement contract.
@@ -65,7 +65,8 @@ COMB_TEST_FILES = [
     # == and != between an unsigned integer and an enum: the generated
     # comparison compiles in GHDL and agrees with native simulation.
     ("enum_int_compare_test.py", INST_DIR, []),
-    # An enum nothing has written is its first member, though that isn't 0.
+    # An enum nothing has written is its first member, though that isn't 0, but
+    # zero bits in a RAM or a pipeline.
     ("enum_default_test.py", INST_DIR, []),
     # A FIFO of records named signed_payload_t, unsigned_word_t and
     # std_logic_vector_word_t (#383): each converts to std_logic_vector with
@@ -367,6 +368,8 @@ NON_COMB_TEST_FILES = [
         INST_DIR,
         ["--pipeline_min_effort", "0"],
     ),
+    # The enum a sliced pure MAIN writes, before its first result comes out
+    ("enum_pipelined_main_test.py", INST_DIR, ["--pipeline_min_effort", "0"]),
     # A naturally pipelined MAIN writing separate shallow and deep wires and
     # reading its own wire around its write (aligned global writes)
     (

@@ -9,7 +9,7 @@ from pypeline import (
     ctype_name,
     hw_func,
     sim_model,
-    sim_zero,
+    sim_zero_bits,
 )
 
 
@@ -91,8 +91,8 @@ generic map(
         def __init__(self):
             self.q = deque()
             self.out_valid = 0
-            self.out_data = sim_zero(data_t)
-            self.empty_data = sim_zero(data_t)
+            self.out_data = sim_zero_bits(data_t)
+            self.empty_data = sim_zero_bits(data_t)
 
         def __call__(self, ready_for_data_out, data_in, data_in_valid):
             data_out_valid = self.out_valid
