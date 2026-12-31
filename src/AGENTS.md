@@ -51,7 +51,11 @@ Adds to the [root AGENTS.md](../AGENTS.md) for changes under `src/`.
   designs. A value hashed into generated names renames hardware when it changes. Filling
   a field that used to be empty for some backend counts: its readers now act on it. A
   change meant only to report shows that sweep history and VHDL are unchanged on each
-  backend it touches.
+  backend it touches. What a shared helper returns is a contract too: compare a
+  design through each caller, `@sim_model` classes included, with GHDL, and list the
+  callers in the report. (`sim_zero` of an enum became its first member, as a register
+  starts. A RAM starts with every bit 0, and its model, which also calls `sim_zero`,
+  stopped matching.)
 - **No default for what each caller must decide:** a parameter that changes the output
   (the elaboration context, the clock, the simulation mode) is required, so a missed call
   site raises instead of quietly building something else.
@@ -132,7 +136,8 @@ missing one shows.
 - *Element type:* not only `uint8_t`. `uint8_t` and `char_t` arrays have code of their
   own (they take strings), so a test using only them can pass while every other array
   fails: add a wider, a one-bit and a signed element, and an array of arrays. Give a
-  `uint8_t` or `char_t` array a string value too, then store an element.
+  `uint8_t` or `char_t` array a string value too, then store an element. For what an
+  unwritten value holds, add an `@enum` whose first member isn't 0.
 - *Name:* one that held something else before, or does later: a plain value and then a
   call's result.
 - *Spelling:* every one Python allows (a method called on the object or its class,
@@ -144,8 +149,9 @@ missing one shows.
   initializer, argument, return, value of a runtime-index write.
 - *Source:* used before its definition, imported, postponed annotations (`from
   __future__ import annotations`); a type written as a string must be an error.
-- *Hardware around it:* a plain function, a factory's, `Inst[f]`, a global FIFO,
-  `AUTO_PIPELINE`, `AUTO_FSM`, a `@pipeline_latency` caller, two clock domains.
+- *Hardware around it:* a plain function, a factory's, `Inst[f]`, a global FIFO, a RAM,
+  `AUTO_PIPELINE`, `AUTO_FSM`, `AUTO_COMB_AREA_OPT`, a `@pipeline_latency` caller, two
+  clock domains.
 - *Simulation-only code around it:* a `@sim_input` or `@sim_output` body, which is any
   Python: `while True:`, `break`, an early `return`, `try`.
 

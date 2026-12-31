@@ -201,7 +201,9 @@ Adds to the [root AGENTS.md](../AGENTS.md) for documentation, the code reviews, 
 - **Give every point at once,** what blocks the merge first and small cleanups apart. Each
   blocking point has a minimal design, what it does and should do, and the cause. Try a
   fix before you suggest it, also on forms that work on master and on forms the point
-  doesn't name: the author will build it as written, gaps and regressions included.
+  doesn't name: the author will build it as written, gaps and regressions included. A
+  fix that changes a shared helper is tried through each of the helper's callers, and the
+  point names them.
 - **If it has no [introduction](#introductions),** end with a friendly request for one,
   never as a condition for merging.
 
