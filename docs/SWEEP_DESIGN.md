@@ -736,6 +736,8 @@ iteration".
   snapshot evidence is `null` (`unknown_in_retained_snapshot`), even if an earlier
   implementation passed or failed. Historical maxima never supply final MHz.
   The build fails if any goal fails; an unknown MAIN is not independently blamed.
+  An Open Tools `--pins` build can also fail after this: the record describes the runs
+  without the board's pins, not the final one (`FINAL_RUN_MEETS_TIMING`).
   `--no_sweep` and goal-less MAINs also have no verified verdict. A MAIN that
   met its goal only in an over-capacity retained netlist is `met: false`
   (`met_basis: "device_over_capacity"`), and the build fails.
@@ -1280,7 +1282,8 @@ feature's module:
   `MAIN_DISPLAY_NAME` names an instance MAIN by its declaration,
   `global instance alu0 [top.py:5]` or `global FIFO rx [top.py:14]`, in the
   planless warning and in `PRINT_TIMING_FAILURES`, whose `TIMING NOT MET` line fails
-  the build. The user MAIN of a path out of an instance is often a handshake user
+  the build. After a `--pins` build's final run, a late clock whose path belongs to no
+  MAIN fails under its own name. The user MAIN of a path out of an instance is often a handshake user
   (`"global FIFO handshake"`, `"global instance handshake"`), which is planless too.
 
 Timing-path advice is a diagnostic callback, not another sweep feedback

@@ -139,6 +139,8 @@ example to place the entry.
 | [#451](#issue-451) | Both | A space in the output directory path breaks the build | Yes |
 | [#381](#issue-381) | Both | After the sweep meets timing, a failed trim trial is kept and the build ends TIMING NOT MET | Yes |
 | [#472](#issue-472) | Both | A build passes when a clock with a frequency goal was never timed | Python yes, nextpnr-ecp5 and Quartus; C from the code |
+| [#495](#issue-495) | Both | Efinity rejects `create_clock -add`, so timing reports judge a build against a 1 ns clock | Python yes, Efinity; C from the code |
+| [#494](#issue-494) | Both | With Quartus or Efinity, a timing report names a MAIN's port registers by the field only, so `x.a` and `y.a` read the same | Python yes, in process; C from the code |
 | [#406](#issue-406) | Both | `--verilator --run all` crashes, and the Verilator model ignores `sim_finish()` | Yes, Python design |
 | [#442](#issue-442) | Python | Look-alike plain factory arguments (`"1"` and `1`, a list and a tuple, strings equal after sanitizing) give a factory's struct one canonical name with two identities | Yes |
 | [#358](#issue-358) | Python | `@enum` members named like a VHDL reserved word, or like a port of a function that uses them, produce invalid VHDL | Yes, GHDL |
@@ -1280,6 +1282,28 @@ example to place the entry.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t untimed_clock_known_issue -j 1`
 - **Workaround:** check that each clock has a `PASS` line.
 
+### Issue #495
+
+**[Efinity is given no clock constraint, and reports timing against 1 ns][i495]**
+
+- **Front ends:** both (the constraint writer is shared). Reproduced with Python.
+- **What happens:** Efinity 2021.1 rejects the `-add` of `create_clock -add -name ...` (`unrecognised option '-add'`, `Using default timing constraint of 1 ns`), so its timing analysis uses 1 ns whatever the design asks for. A clock's line in the timing report can then say `miss` with a negative slack for a build that meets its goal. The sweep's own met or miss is right: it reads the frequency Efinity achieved.
+- **Where to look:** `SYN.WRITE_CLK_CONSTRAINTS_FILE` writes `-add` for every backend that reads SDC.
+- **Likely fix (not tested):** leave `-add` out of the Efinity constraints. Check a design with several clocks, and rerun `sweep_float32_efinity`: what Efinity aims for changes, so its results may move.
+- **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t efinity_clock_goal_known_issue -j 1` (XFAIL while the bug is present; needs Efinity, about 2 minutes).
+- **Workaround:** read the sweep's `met timing` line, not the report's status or slack.
+
+### Issue #494
+
+**[with Quartus or Efinity, a timing report names a MAIN's port registers by the field only][i494]**
+
+- **Front ends:** both (the report is shared). Checked with Python.
+- **What happens:** these tools name a port register of a struct port `<main>_<port>_input_reg.<field>[bit]` or `..._output_reg.<field>[bit]`, and the report keeps only the field: `sweep_float32_main.man` can be a field of `x`, of `y` or of the result, and paths from two of them are grouped as one. Vivado's names keep the port. The JSON keeps the tool's full names.
+- **Where to look:** `SYN.TimingNames.register` takes the last dot-separated part as the register's name.
+- **Likely fix (not tested):** name a port register from the port register's name that the tool's name begins with, then the field.
+- **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t port_register_name_known_issue -j 1` (XFAIL while the bug is present; in process, no synthesis tool).
+- **Workaround:** read the full names in the timing JSON.
+
 ### Issue #406
 
 **[`--verilator --run all` crashes, and the Verilator model ignores `sim_finish()`][i406]**
@@ -2026,6 +2050,8 @@ example to place the entry.
 [i491]: https://github.com/JulianKemmerer/PipelineC/issues/491
 [i492]: https://github.com/JulianKemmerer/PipelineC/issues/492
 [i493]: https://github.com/JulianKemmerer/PipelineC/issues/493
+[i494]: https://github.com/JulianKemmerer/PipelineC/issues/494
+[i495]: https://github.com/JulianKemmerer/PipelineC/issues/495
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

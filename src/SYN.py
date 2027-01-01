@@ -337,29 +337,42 @@ _TRACE_STOP_REASONS = {
 }
 
 
-def _NO_CUT_ADVICE_TEXT(advice):
-    """What stopped the analysis of a path, for a status without any advice."""
+def _NO_CUT_ADVICE_TEXT(advice, pipelines):
+    """What stopped the analysis of a path, for a status without any advice.
+    `pipelines` names those whose registers the path is between."""
     status = advice.get("status")
     root = advice.get("path_root_instance") or advice.get("root_instance")
-    if status == "graph_interval_unresolved" and "stopped_by" in advice:
-        stops = advice["stopped_by"]
+    stops = advice.get("stopped_by")
+    if pipelines and (
+        status == "no_legal_slice_landscape"
+        or status == "graph_interval_unresolved"
+        and stops is not None
+        and all(row["reasons"] == ["pipeline_registers"] for row in stops)
+    ):
+        return (
+            "no cut advice: the compiler chose where the registers of "
+            f"{' and '.join(pipelines)} go"
+        )
+    if status == "graph_interval_unresolved" and stops is not None:
         if not stops:
             return (
                 f"no cut advice: this path is between registers of "
                 f"{_INSTANCE_CALLS(root)[-1]} itself, and the compiler only follows "
                 "paths between calls"
             )
-        labels = _INSTANCE_LABELS({row["call"] for row in stops})
-        calls = []
+        reasons_by_call = {}  # a written call can stand for several generated ones
         for row in stops:
-            reasons = row["reasons"]
+            reasons_by_call.setdefault(row["call"], []).extend(row["reasons"])
+        labels = _INSTANCE_LABELS(reasons_by_call)
+        calls = []
+        for call, reasons in reasons_by_call.items():
             for whole in ("memory", "opaque_hdl_boundary"):
                 if whole in reasons:  # says enough: it has registers too
                     reasons = [whole]
             texts = {
                 _TRACE_STOP_REASONS.get(reason, reason): None for reason in reasons
             }
-            calls.append(f"{labels[row['call']]} ({' and '.join(texts)})")
+            calls.append(f"{labels[call]} ({' and '.join(texts)})")
         return (
             "no cut advice: this path is partly inside calls the compiler doesn't look "
             f"into: {', '.join(calls)}"
@@ -384,11 +397,11 @@ def _NO_CUT_ADVICE_TEXT(advice):
     return None
 
 
-def _TIMING_ADVICE_TEXT(advice):
+def _TIMING_ADVICE_TEXT(advice, pipelines=()):
     if not advice:
         return []
     lines = [
-        _NO_CUT_ADVICE_TEXT(advice)
+        _NO_CUT_ADVICE_TEXT(advice, pipelines)
         or f"cut advice: {advice.get('status', 'unavailable')} at {advice.get('root_instance') or 'unresolved root'}"
     ]
     placements = advice.get("placements") or advice.get("minimum_graph_cutset") or ()
@@ -458,6 +471,73 @@ def _TIMING_ADVICE_TEXT(advice):
         )
         if bottleneck.get("floor_ns") is not None:
             lines.append(f"  floor {bottleneck['floor_ns']:.6g} ns")
+    return lines
+
+
+def _PIPELINE_POSITION_TEXT(positions, labels):
+    """Where a path is in each pipeline that it touches (_PIPELINE_POSITIONS)."""
+    lines = []
+    for row in positions:
+        name = f"{labels[row['instance']]} (latency {row['latency']})"
+        stage = row["stage"]
+        where = {
+            "into": f"goes into {name}",
+            "out": f"comes out of {name}",
+            "inside": f"stays inside {name}",
+            "starts": f"starts in {name}",
+            "ends": f"ends in {name}",
+            "through": f"goes straight through {labels[row['instance']]}, a pipeline "
+            "with no registers",
+        }[row["path"]]
+        if stage is not None:
+            where += f". It is in stage {stage}"
+            if row["path"] == "into":
+                where += ", before the first registers"
+            elif row["path"] == "out":
+                where += ", after the last registers"
+        lines.append(f"This path {where}.")
+    return lines
+
+
+def _PIPELINES_WITH_REGISTERS(positions, labels):
+    return [labels[row["instance"]] for row in positions if row["path"] != "through"]
+
+
+def _TIMING_STEP_LINES(path, group, labels):
+    """The ordered steps as a table: when each ends, its delay, the cell's type, and
+    the register or call it belongs to. The JSON has the tool's names."""
+    lines = ["   arrival     delay  type      name"]
+    arrival = 0.0
+    for step in path["steps"]:
+        kind, delay = TIMING_STEP(step)
+        delay = delay or 0.0
+        if kind == "setup" and step.get("phase") == "capture":
+            delay = -delay  # as Vivado prints it: taken off the required time
+        arrival = step.get("arrival_ns", arrival + delay)
+        # Vivado: `LUT6 (Prop_lut6_I2_O)`, `net (fo=2, unplaced)`, `(clock clk rise edge)`
+        words = str(step.get("delay_type") or "").replace("(clock", "clock").split()
+        cell_type = step.get("reported_cell_type") or step.get("cell_type")
+        name = ""
+        if kind == "routing":
+            cell_type = "net"
+            fanout = re.search(r"fo=\d+", " ".join(words))
+            name = fanout.group() if fanout else ""
+        elif kind == "clock":
+            cell_type = words[0] if words else "clock"
+            if cell_type == "clock":
+                name = " ".join(words[1:]).rstrip(")") or step.get("resource") or ""
+        else:
+            cell_type = cell_type or (words[0] if words else "cell")
+            side = {"launch": "launch", "setup": "capture"}.get(kind)
+            element = step.get("element")
+            if side and group:
+                name = _REGISTER_TEXT(group[side], labels)
+            elif element:
+                name = labels[element["instance"]]
+                if element["source"]:
+                    source = element["source"]
+                    name += f" ({os.path.basename(source['path'])}:{source['line']})"
+        lines.append(f"  {arrival:8.3f}  {delay:8.3f}  {cell_type:<8}  {name}".rstrip())
     return lines
 
 
@@ -584,8 +664,14 @@ def _TIMING_REPORT_TEXT(evidence, json_reference, text_reference):
         {
             end["instance"]
             for row in groups.values()
-            for end in (row["launch"], row["capture"])
+            for end in (row["launch"], row["capture"], *row["pipelines"])
             if end and end["instance"]
+        }
+        | {
+            step["element"]["instance"]
+            for path in paths
+            for step in path["steps"] or ()
+            if step.get("element")
         }
     )
     for path in paths:
@@ -624,22 +710,21 @@ def _TIMING_REPORT_TEXT(evidence, json_reference, text_reference):
                 wrapper = pipeline.get("explicit_wrapper")
                 if wrapper:
                     lines.append(_TIMING_WRAPPER_TEXT(wrapper))
-                cuts = pipeline.get("internal_cut_positions", ())
                 lines.append(
                     f"  existing boundaries {pipeline.get('instance')}: "
                     f"{pipeline.get('total_latency_cycles')} cycle(s), "
                     f"input regs={pipeline.get('input_registers')}, "
-                    f"internal cuts={len(cuts)}, "
                     f"output regs={pipeline.get('output_registers')}, "
                     f"explicit state regs={len(pipeline.get('explicit_state_registers', ()))}, "
                     f"fixed latency={pipeline.get('fixed_function_latency')}"
                 )
+        positions = groups[path["group"]]["pipelines"] if "group" in path else ()
+        lines.extend("  " + line for line in _PIPELINE_POSITION_TEXT(positions, labels))
         for region in attribution.get("pipeline_regions", ()):
             core = evidence["pipeline_boundaries"][region["pipeline_instance"]]
             lines.append(_TIMING_WRAPPER_TEXT(core["explicit_wrapper"]))
             lines.append(
-                f"    internal cuts={len(core['internal_cut_positions'])}, "
-                f"matched steps={len(region['matched_steps'])}, "
+                f"    matched steps={len(region['matched_steps'])}, "
                 f"steps inside core={len(region['core_steps'])}"
             )
             if not region["core_steps"]:
@@ -682,10 +767,14 @@ def _TIMING_REPORT_TEXT(evidence, json_reference, text_reference):
                 "  ordered steps unavailable: "
                 + str(path["evidence_status"].get("steps"))
             )
-        else:
-            for number, step in enumerate(path["steps"]):
-                lines.append(f"  step {number + 1}: {json.dumps(step, sort_keys=True)}")
-        lines.extend("  " + line for line in _TIMING_ADVICE_TEXT(path.get("advice")))
+        elif path["steps"]:
+            lines += _TIMING_STEP_LINES(path, groups.get(path.get("group")), labels)
+        lines.extend(
+            "  " + line
+            for line in _TIMING_ADVICE_TEXT(
+                path.get("advice"), _PIPELINES_WITH_REGISTERS(positions, labels)
+            )
+        )
         lines.extend("  " + line for line in _EARLY_LOGIC_TEXT(path.get("early_logic")))
     return "\n".join(lines) + "\n"
 
@@ -712,7 +801,13 @@ def _WORST_TIMING_PATH(paths):
 def _REGISTER_SOURCE_TEXT(register, labels):
     text = _REGISTER_TEXT(register, labels)
     source = (register or {}).get("source")
-    return f"{text} ({source['path']}:{source['line']})" if source else text
+    return f"{text} ({_CALL_SOURCE_TEXT(source)})" if source else text
+
+
+def _CALL_SOURCE_TEXT(source):
+    text = f"{source['path']}:{source['line']}"
+    caller = source.get("called_from")
+    return f"{text}, called from {_CALL_SOURCE_TEXT(caller)}" if caller else text
 
 
 def _PRINT_TIMING_EVIDENCE(evidence, artifacts):
@@ -804,9 +899,15 @@ def _PRINT_TIMING_EVIDENCE(evidence, artifacts):
             .get("endpoints", {})
             .items()
         }
+        labels, positions = {}, ()
         if group is not None:
+            positions = group["pipelines"]
             labels = _INSTANCE_LABELS(
-                {group[side]["instance"] for side in ends if group[side]["instance"]}
+                {
+                    end["instance"]
+                    for end in (group["launch"], group["capture"], *positions)
+                    if end["instance"]
+                }
             )
             for side in ends:
                 # The files keep the tool's names, with the bit and the pin.
@@ -814,7 +915,7 @@ def _PRINT_TIMING_EVIDENCE(evidence, artifacts):
                     ends[side] = _REGISTER_TEXT(group[side], labels)
                 source = group[side]["source"]
                 if source:
-                    sources[side] = [f"{source['path']}:{source['line']}"]
+                    sources[side] = [_CALL_SOURCE_TEXT(source)]
         route = f"{ends['launch']} -> {ends['capture']}"
         if evidence["run"].get("fmax_measurement") and TIMING_CONSOLE != "all":
             # Every path misses this goal, and the clock's line has the delay.
@@ -829,8 +930,13 @@ def _PRINT_TIMING_EVIDENCE(evidence, artifacts):
         for role in ("launch", "capture"):
             for location in sources.get(role, ()):
                 print(f"[timing] {role}: {location}", flush=True)
-        for line in _TIMING_ADVICE_TEXT(path.get("advice")) + _EARLY_LOGIC_TEXT(
-            path.get("early_logic")
+        advice = _TIMING_ADVICE_TEXT(
+            path.get("advice"), _PIPELINES_WITH_REGISTERS(positions, labels)
+        )
+        for line in (
+            *_PIPELINE_POSITION_TEXT(positions, labels),
+            *advice,
+            *_EARLY_LOGIC_TEXT(path.get("early_logic")),
         ):
             print(f"[timing] {line}", flush=True)
         if TIMING_CONSOLE == "all":
@@ -997,6 +1103,8 @@ def _TIMING_SUMMARY(evidence, run_context):
             register["register"],
             register["field"],
             register["role"],
+            register.get("pipeline_stage"),
+            register.get("clocks_before"),
         ]
 
     groups = {row["id"]: row for row in evidence["path_groups"]}
@@ -1233,16 +1341,21 @@ def _TIMING_COMPARISON_TEXT(comparison):
             lines.append(f"  Registers {word}: {shown}{more}.")
     for name, (old, new) in comparison["latencies_changed"].items():
         lines.append(f"  Pipeline latency of {name}: {new} clocks, was {old}.")
+    unchanged = any(
+        row["same_path"]
+        and row["now"]["delay_ns"] > _UNCHANGED_DELAY * row["before"]["delay_ns"]
+        for row in comparison["clocks"]
+    )
+    if unchanged and any(
+        new > old for old, new in comparison["latencies_changed"].values()
+    ):
+        lines.append("  The added pipeline latency doesn't cut it.")
     if not any(
         comparison[key]
         for key in ("registers_added", "registers_removed", "latencies_changed")
     ):
         lines.append("  No register was added or removed.")
-    elif comparison["registers_added"] and any(
-        row["same_path"]
-        and row["now"]["delay_ns"] > _UNCHANGED_DELAY * row["before"]["delay_ns"]
-        for row in comparison["clocks"]
-    ):
+    elif comparison["registers_added"] and unchanged:
         lines.append("  The added registers don't cut it.")
         for bypass in comparison["bypasses"]:
             at = bypass["source"]
@@ -1451,7 +1564,7 @@ def SET_TIMING_PATH_ANALYZER(
 # What the next build of the design compares its whole-design timing with, one
 # record per purpose, in the output directory. Rewritten by every build.
 TIMING_SUMMARY_FILE = "timing_summary.json"
-_TIMING_SUMMARY_VERSION = 1
+_TIMING_SUMMARY_VERSION = 2
 # Reports of the whole design that a build makes once. A sweep's iterations
 # have their own rules for progress.
 _COMPARED_PURPOSES = ("comb_characterization", "final_implementation")
@@ -2645,8 +2758,13 @@ def _TIMING_PATH_ENDPOINT(path, prefix, tool):
     ):
         net = getattr(path, prefix + "_reg_name", None)
     role = _TIMING_PIN_ROLE(tool, cell_type, cell, pin)
+    # Several registers in a row made into one LUT
+    length = getattr(path, prefix + "_shift_register_length", None)
+    if length is None and (match := _SRL_CELL.search(cell or "")):
+        length = int(match[1])
     return {
         **({"pin_role": role} if role else {}),
+        **({"shift_register_length": length} if length else {}),
         "kind": "port"
         if port is not None
         else "cell_pin"
@@ -2664,6 +2782,8 @@ def _TIMING_PATH_ENDPOINT(path, prefix, tool):
     }
 
 
+# Vivado's cell for several registers in a row, `x_reg[3]_srl5`, and their number.
+_SRL_CELL = re.compile(r"_reg(?:\[[^\]]*\])*_srl(\d+)")
 # Primitives that hold a memory, in the names Vivado and Yosys use.
 _RAM_PRIMITIVE = re.compile(r"RAM|URAM|SB_RAM|SB_SPRAM|DP16KD|PDPW16KD|TRELLIS_DPR")
 # What follows a register's name in the name of one of its cells or nets: a copy
@@ -2684,6 +2804,7 @@ class TimingNames:
 
     def __init__(self, parser_state, timing_lookup):
         self.parser_state = parser_state
+        self.timing_lookup = timing_lookup
         self.table = getattr(parser_state, "LogicInstLookupTable", {})
         self.mains = {}  # a MAIN's entity name, lower case -> its instance
         for main_inst in getattr(parser_state, "main_mhz", {}):
@@ -2694,6 +2815,7 @@ class TimingNames:
         self._registers = {}  # instance -> {VHDL name, lower case: state register}
         self._written = {}  # instance -> written_instance
         self._declared = None  # functions_with_register's table, on first use
+        self._stages = None  # AUTO_PIPELINE.PipelineStages, on first use
 
     def state_registers(self, instance):
         if instance not in self._registers:
@@ -2753,22 +2875,21 @@ class TimingNames:
         """(state register, field) that the levels below `instance` name, or None."""
         if instance is None or not levels:
             return None
-        registers = self.state_registers(instance)
-        leaf = levels[0]
-        # Vivado's cell of x is x_reg, so x_reg[3] is x even where x_reg exists.
-        for suffix, rest_pattern in (
-            ("_reg", _REGISTER_NAME_REST),
-            ("", _YOSYS_CELL_REST),
-        ):
-            for name in sorted(registers, key=len, reverse=True):
-                if not leaf.lower().startswith(name + suffix):
-                    continue
-                rest = leaf[len(name + suffix) :]
-                if rest_pattern.fullmatch(rest):
-                    # Yosys flattens a record to register.field[3].
-                    dotted = [rest, *levels[1:]] if not suffix else [rest]
-                    return registers[name], _FIELD_NAME(".".join(dotted))
-        return None
+        return _MATCH_REGISTER(self.state_registers(instance), levels)
+
+    def main_register(self, instance, levels):
+        """Whether these levels name a register that VHDL.py puts at a MAIN's ports,
+        outside the MAIN's entity: "input", "output" or None."""
+        if instance not in self.mains.values() or not levels:
+            return None
+        logic = self.table[instance]
+        registers = {
+            f"{VHDL.WIRE_TO_VHDL_NAME(port, logic)}_{kind}_reg".lower(): kind
+            for kind, ports in (("input", logic.inputs), ("output", logic.outputs))
+            for port in ports
+        }
+        match = _MATCH_REGISTER(registers, levels)
+        return match[0] if match else None
 
     def written_instance(self, instance):
         """`instance`, or the closest one around it that a source file
@@ -2795,22 +2916,149 @@ class TimingNames:
         )
 
     def register_name(self, names):
-        """The one of a net's names that is a declared register's, or None. In
-        every other function that sees the net its name is a wire's."""
-        found = {}
+        """The one of a net's names that is a register's, or None. In every other
+        function that sees the net its name is a wire's. A declared register goes
+        before one that the compiler added to a pipeline."""
+        found, added = {}, None
         for name in names:
             instance, levels = self.locate(name)
             match = self.state_register(instance, levels)
             if match:
                 found[(instance, *match)] = name
-        return found[self.nearest_top(found)] if found else None
+            elif added is None and self.pipeline_register(instance, levels):
+                added = name
+        return found[self.nearest_top(found)] if found else added
+
+    def logic_name(self, names):
+        """The one of a net's names that is an output of a call, or None: that call
+        has the logic driving the net. The innermost, if it passes through several."""
+        found = []
+        for name in names:
+            instance, levels = self.locate(name)
+            logic = self.table.get(instance)
+            if levels and any(
+                VHDL.WIRE_TO_VHDL_NAME(wire, logic).lower()
+                == levels[0].partition("[")[0].lower()
+                for wire in getattr(logic, "outputs", ())
+            ):
+                found.append((-instance.count(LOGIC.SUBMODULE_MARKER), name))
+        return min(found)[1] if found else None
+
+    @property
+    def stages(self):
+        if self._stages is None:
+            import AUTO_PIPELINE
+
+            self._stages = AUTO_PIPELINE.PipelineStages(
+                self.parser_state, self.timing_lookup
+            )
+        return self._stages
+
+    def pipeline_label(self, root):
+        """The instance that names a pipeline: the wrapper around it, if it has one
+        (make_auto_pipeline_with_io_regs), because that is the call in the source."""
+        parent = root.rpartition(LOGIC.SUBMODULE_MARKER)[0]
+        wrapper = getattr(self.table.get(parent), "pipeline_io_registers", None)
+        return root if wrapper is None else parent
+
+    def raw_hdl_stage(self, name, bit, width):
+        """`name`, with the stage that this bit of it belongs to if it is the record
+        of an operator's own registers. GHDL's netlist has that as one net, the
+        array's first stage in its highest bits."""
+        instance, levels = self.locate(name)
+        params = self.timing_lookup.get(instance)
+        if levels != ["manual_registers_r"] or params is None:
+            return name
+        stages = 1 + params.GET_PIPELINE_LOGIC_ADDED_LATENCY(
+            self.parser_state, self.timing_lookup
+        )
+        if width % stages:
+            return name
+        stage = stages - 1 - bit // (width // stages)
+        return f"{name}.raw_hdl_pipeline[{stage}]"
+
+    def pipeline_register(self, instance, levels):
+        """(pipeline, stage it ends) of a register that the compiler added, or None.
+
+        VHDL.py writes three kinds: REG_STAGE<n>_<wire> in a function, and in an
+        operator raw_hdl_pipeline(<n>) and the io_registers_r at its edges.
+        """
+        if instance is None or not levels:
+            return None
+        name = ".".join(levels).lower()
+        inner = re.match(
+            r"(?:reg_stage|manual_registers_r(?:_reg)?[.\[]raw_hdl_pipeline\]?\[)(\d+)",
+            name,
+        )
+        kind, number = "stage", int(inner[1]) if inner else 0
+        if inner is None:
+            if not name.startswith("io_registers_r"):
+                return None
+            params = self.timing_lookup.get(instance)
+            edges = [
+                edge
+                for edge in ("input", "output")
+                if getattr(params, f"_has_{edge}_regs", False)
+            ]
+            # Yosys names the whole record, so with both edges it can be either.
+            edges = [edge for edge in edges if f"{edge}_regs" in name] or edges
+            if len(edges) != 1:
+                return None
+            kind = edges[0]
+        stage = self.stages.REGISTER_STAGE(instance, kind, number)
+        if stage is None:
+            return None
+        return self.pipeline_label(self.stages.PIPELINE(instance)), stage
+
+    def pipeline_position(self, register):
+        """(pipeline, stage) of a `register` row, where the stage is -1 for the input
+        register of a wrapper or of a pipelined MAIN, the pipeline's latency for its
+        output register, and None if unknown. The pipeline is "" for a register
+        outside every pipeline and None if that is unknown."""
+        instance = register["instance"]
+        if instance is None:
+            # Outside every MAIN, unless the name is one that Yosys made up
+            named = register["register"] and "$" not in register["register"]
+            return ("" if named else None), None
+        before = register.get("clocks_before", 0)
+        logic = self.table.get(instance)
+        if getattr(logic, "pipeline_io_registers", None) is not None:
+            latency = self.pipeline_latency(instance)
+            if register["state"] == "out_reg" and latency >= before:
+                return instance, latency - before
+            if register["state"] == "in_reg" and not before:
+                return instance, -1
+        edge = register.get("main_register")
+        if edge and self.stages.PIPELINE(instance):
+            latency = self.pipeline_latency(instance)
+            if edge == "output" and latency >= before:
+                return instance, latency - before
+            if edge == "input" and not before:
+                return instance, -1
+        if before:
+            return None, None
+        if register.get("pipeline_stage") is not None:
+            return instance, register["pipeline_stage"]
+        root = self.stages.PIPELINE(instance)
+        return (self.pipeline_label(root), None) if root else ("", None)
+
+    def pipeline_latency(self, pipeline):
+        """Clocks through a pipeline, without its wrapper's own registers."""
+        logic = self.table[pipeline]
+        if getattr(logic, "pipeline_io_registers", None) is not None:
+            (core,) = logic.sub_inst_to_auto_pipeline_latency
+            pipeline += LOGIC.SUBMODULE_MARKER + core
+        return self.stages.LATENCY(pipeline)
 
     def register(self, endpoint, is_launch):
         """The register or memory at one end of a path.
 
         `state` is the declared register (Logic.state_regs) when the cell's name,
-        or another name the netlist has for it, shows one. Otherwise `register`
-        is the tool's name for it, without bits and copies.
+        or another name the netlist has for it, shows one. A register that the
+        compiler added has a `pipeline_stage` instead, and `instance` is its pipeline.
+        Otherwise `register` is the tool's name for it, without bits and copies.
+        A shift register has its last register's name: `clocks_before` counts from
+        its input to that one.
         """
         names = [endpoint.get("name"), *(endpoint.get("aliases") or ())]
         located = [self.locate(name) for name in names if name]
@@ -2820,6 +3068,25 @@ class TimingNames:
             if (match := self.state_register(instance, levels))
         ]
         role = "" if is_launch else _TIMING_ROLE_WORD(endpoint.get("pin_role"))
+        before = 0 if is_launch else (endpoint.get("shift_register_length") or 1) - 1
+        delayed = {"clocks_before": before} if before else {}
+        # A Yosys cell's own name can be that of any net it touches.
+        yosys_cell = re.search(r"\$|_(SB|TRELLIS)_", endpoint.get("name") or "")
+        for row in () if found else located[1:] or ([] if yosys_cell else located):
+            pipeline, stage = self.pipeline_register(*row) or (None, None)
+            if pipeline is None:
+                continue
+            if stage >= before:
+                stage, delayed = stage - before, {}
+            return {
+                "instance": pipeline,
+                "state": None,
+                "register": "",
+                "field": "",
+                "role": role,
+                "pipeline_stage": stage,
+                **delayed,
+            }
         if found:
             # The tool's own name, if it has no others or one agrees: Yosys names
             # a LUT after a net it only reads.
@@ -2837,8 +3104,10 @@ class TimingNames:
                 "register": state,
                 "field": field,
                 "role": role,
+                **delayed,
             }
         instance, levels = located[0] if located else (None, [])
+        edge = self.main_register(instance, levels)
         register = _TOOL_REGISTER_NAME(levels[-1]) if levels else ""
         if _RAM_PRIMITIVE.match(endpoint.get("primitive_type") or ""):
             # Its cells are bit ranges of one memory, their names say no more.
@@ -2851,7 +3120,29 @@ class TimingNames:
             "register": register,
             "field": "",
             "role": role,
+            **({"main_register": edge} if edge else {}),
+            **delayed,
         }
+
+
+def _MATCH_REGISTER(registers, levels):
+    """(value, field) of the register in `registers`, {VHDL name: value}, that these
+    levels of a cell's name are, or None."""
+    leaf = levels[0]
+    # Vivado's cell of x is x_reg, so x_reg[3] is x even where x_reg exists.
+    for suffix, rest_pattern in (
+        ("_reg", _REGISTER_NAME_REST),
+        ("", _YOSYS_CELL_REST),
+    ):
+        for name in sorted(registers, key=len, reverse=True):
+            if not leaf.lower().startswith(name + suffix):
+                continue
+            rest = leaf[len(name + suffix) :]
+            if rest_pattern.fullmatch(rest):
+                # Yosys flattens a record to register.field[3].
+                dotted = [rest, *levels[1:]] if not suffix else [rest]
+                return registers[name], _FIELD_NAME(".".join(dotted))
+    return None
 
 
 def _FIELD_NAME(text):
@@ -2925,16 +3216,27 @@ def _REGISTER_TEXT(register, labels):
     instance = register["instance"]
     parts = [labels.get(instance, "") if instance else ""]
     parts += [register["register"], register["field"]]
-    return " ".join(filter(None, (".".join(filter(None, parts)), register["role"])))
+    text = ".".join(filter(None, parts))
+    if register.get("pipeline_stage") is not None:
+        text += f" stage {register['pipeline_stage']} registers"
+    if before := register.get("clocks_before"):
+        text = f"{before} clock{'s' if before > 1 else ''} before {text}"
+    return " ".join(filter(None, (text, register["role"])))
 
 
 def _TIMING_REGISTER_SOURCE(register, parser_state, base):
-    """Where a register is declared, or a memory instantiated."""
+    """Where a register is declared, or a memory or pipeline instantiated."""
     instance = register["instance"]
     if not instance:
         return None
+    logic = parser_state.LogicInstLookupTable[instance]
+    if (
+        register.get("pipeline_stage") is not None
+        or getattr(logic, "pipeline_io_registers", None) is not None
+    ):
+        return _TIMING_CALL_SOURCE(instance, parser_state, base)
     if register["state"] is not None:
-        info = parser_state.LogicInstLookupTable[instance].state_regs[register["state"]]
+        info = logic.state_regs[register["state"]]
         meta = getattr(info, "ast_meta", None)
         if meta is not None:
             return _SOURCE_LOCATION(meta.src_file, meta.line, meta.col, base=base)
@@ -2943,6 +3245,96 @@ def _TIMING_REGISTER_SOURCE(register, parser_state, base):
         return None
     sites = TIMING_INSTANCE_SOURCE_LOCATIONS(instance, parser_state, base)
     return next(iter(sites["call_sites"]), None)
+
+
+def _TIMING_CALL_SOURCE(instance, parser_state, base):
+    """The line that calls an instance. From a line of a library, `called_from` has the
+    closest call around it that is in none."""
+    library = os.path.join(REPO_ABS_DIR(), "include", "pypeline") + os.sep
+    source = None
+    while instance:
+        sites = TIMING_INSTANCE_SOURCE_LOCATIONS(instance, parser_state, base)
+        for site in sites["call_sites"][:1]:
+            path = os.path.abspath(os.path.join(base or os.getcwd(), site["path"]))
+            if source is None:
+                source = dict(site)
+            elif not path.startswith(library):
+                source["called_from"] = site
+            if not path.startswith(library):
+                return source
+        instance = instance.rpartition(LOGIC.SUBMODULE_MARKER)[0]
+    return source
+
+
+def _PIPELINE_POSITIONS(launch, capture, visited, names):
+    """Where the path between two registers is in each pipeline that it touches.
+
+    Rows {instance, latency, path, stage}. `path` says how it runs: "into", "out",
+    "inside", "starts" or "ends" (the other end is unknown), or "through" a pipeline
+    with no registers, which only `visited`, the calls on the path, can show. `stage`
+    is None unless both ends agree on it.
+    """
+    start, start_stage = names.pipeline_position(launch)
+    end, end_stage = names.pipeline_position(capture)
+    rows = []
+
+    def add(pipeline, path, stage=None):
+        latency = names.pipeline_latency(pipeline)
+        if path != "through" and latency == 0:
+            path, stage = "through", None
+        rows.append(
+            {"instance": pipeline, "latency": latency, "path": path, "stage": stage}
+        )
+
+    if start and start == end:
+        if start_stage == -1:
+            add(start, "into", 0 if end_stage == 0 else None)
+        elif start_stage is not None and end_stage == names.pipeline_latency(end):
+            add(end, "out", end_stage if start_stage == end_stage - 1 else None)
+        else:
+            follows = start_stage is not None and end_stage == start_stage + 1
+            add(start, "inside", end_stage if follows else None)
+        return rows
+    if start and start_stage != names.pipeline_latency(start):
+        last = names.pipeline_latency(start)
+        if end is None:
+            add(start, "starts")
+        elif start_stage != -1 or last == 0:
+            add(start, "out", last if start_stage == last - 1 else None)
+    if end and end_stage != -1:
+        if start is None:
+            add(end, "ends")
+        else:
+            add(end, "into", 0 if end_stage == 0 else None)
+    # A MAIN isn't a pipeline that the design asked for.
+    for root in dict.fromkeys(filter(None, map(names.stages.PIPELINE, visited))):
+        pipeline = names.pipeline_label(root)
+        if (
+            LOGIC.SUBMODULE_MARKER in root
+            and names.pipeline_latency(pipeline) == 0
+            and all(row["instance"] != pipeline for row in rows)
+        ):
+            add(pipeline, "through")
+    return rows
+
+
+def _NAME_PATH_STEPS(path, names, source_of):
+    """Set `element`, {instance, source}, on the steps of a path that are logic of a
+    known call."""
+    calls = {
+        step["index"]: row["instance"]
+        for row in (path["contributions"] or {}).get("functions", ())
+        for step in row["steps"]
+    }
+    for index, step in enumerate(path["steps"] or ()):
+        if not isinstance(step, dict) or TIMING_STEP(step)[0] != "logic":
+            continue
+        if step.get("design_name"):
+            instance = names.locate(step["design_name"])[0]
+        else:
+            instance = calls.get(index)
+        if instance is not None:
+            step["element"] = {"instance": instance, "source": source_of(instance)}
 
 
 def _TIMING_PATH_GROUPS(serialized_paths, report, clocks, run_context):
@@ -3046,6 +3438,25 @@ def _TIMING_PATH_GROUPS(serialized_paths, report, clocks, run_context):
             if key not in declared:
                 declared[key] = _TIMING_REGISTER_SOURCE(end, parser_state, base)
             end["source"] = declared[key]
+
+    @functools.lru_cache(maxsize=None)
+    def source_of(instance):
+        sites = TIMING_INSTANCE_SOURCE_LOCATIONS(instance, parser_state, base)
+        return next(iter(sites["call_sites"]), None)
+
+    by_id = {path["id"]: path for path in serialized_paths}
+    for row in rows:
+        row["pipelines"] = []
+        path = by_id.get(row["worst_path"])
+        if path is not None:  # the text report shows only this one of its paths
+            visits = (path["contributions"] or {}).get("functions", ())
+            row["pipelines"] = _PIPELINE_POSITIONS(
+                row["launch"],
+                row["capture"],
+                [visit["instance"] for visit in visits],
+                names,
+            )
+            _NAME_PATH_STEPS(path, names, source_of)
     for path in serialized_paths:
         if "group" in path:
             path["group"] = path["group"]["id"]
@@ -4832,11 +5243,15 @@ def PRINT_MEASURED_AREA_IF_AVAILABLE(timing_report, estimated_total_area=None):
         return
 
 
-def GENERATE_FINAL_BITSTREAM(parser_state, multimain_timing_params):
+def GENERATE_FINAL_BITSTREAM(parser_state, multimain_timing_params, meets_timing):
+    """Build the board's bitstream, for --pins. Returns the final run's timing report.
+
+    meets_timing(report) gives the build driver's verdict. A backend with its own
+    GENERATE_BITSTREAM calls it before it writes a bitstream."""
     print("================== Generating Bitstream ==================", flush=True)
     generate_bitstream = getattr(SYN_TOOL, "GENERATE_BITSTREAM", None)
     if generate_bitstream is not None:
-        report = generate_bitstream(parser_state, multimain_timing_params)
+        report = generate_bitstream(parser_state, multimain_timing_params, meets_timing)
         return _PUBLISH_TIMING_REPORT_RESULT(
             report, None, parser_state, multimain_timing_params, "final_implementation"
         )

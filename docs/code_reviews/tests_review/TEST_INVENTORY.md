@@ -3571,6 +3571,7 @@ Added:
 - `context_sim_test_comb` (`native_vs_vhdl_sim`)
 - `ctor_var_index_write_known_issue` (`known_issues`; #464)
 - `declaration_evaluated_once_test` (`elab_introspect`)
+- `efinity_clock_goal_known_issue` (`known_issues`; `efinity`; issue #495)
 - `efinity_retiming_timing_top_known_issue` (`known_issues`; `efinity`; issue #447)
 - `enum_default_test_comb` (`native_vs_vhdl_sim`)
 - `enum_pipelined_main_test` (`native_vs_vhdl_sim`)
@@ -3621,8 +3622,11 @@ Added:
 - `nested_declaration_test_comb` (`native_vs_vhdl_sim`; #146)
 - `numeric_struct_method_test` (`native_sim`)
 - `numeric_struct_method_test_comb` (`native_vs_vhdl_sim`)
+- `openxc7_final_timing_test` (`synth_open_tools`; four OpenXC7 builds of blink, a minute or two)
+- `pipeline_register_names_build_test` (`synth_open_tools`; one iCE40 `--comb` build; its design is also used by `timing_feedback_test`)
 - `pipeline_stage_initial_value_<form>_known_issue` (`known_issues`; issue #487, forms `valid`, `data` and `no_reset`)
 - `pipelined_unit_synth_top` (`synth_device_models`)
+- `port_register_name_known_issue` (`known_issues`; issue #494)
 - `postponed_signature_annotations_test_comb` (`native_vs_vhdl_sim`; #467)
 - `postponed_struct_fields` (`elab`; #462)
 - `quartus_timing_unit_test` (`unit`) — one clock-group command per line, raw and normalized nodes, worst same-clock setup checks, separate crossings and malformed rows with arc order explicitly unavailable
@@ -3798,7 +3802,7 @@ Gained cases:
 - `module_compound_const_known_issue`: its design gained a fifth form (a struct taken from a module-level table by a loop)
 - `name_index_test`: elaborated wrapper IO registers and forward latency from a source path with spaces
 - `nested_interface_wire_test`: a reversed interface's halves, `.wire_t` and leaf directions
-- `openxc7_unit_test`: `PATH` vs `OSS_CAD_SUITE` resolution precedence and `PYPELINEC_YOSYS_GHDL_PLUGIN` fallback to `-m ghdl`; `GHDL_PREFIX` for OSS CAD Suite's and Debian's GHDL library layouts, endpoint cells and pins, cross-domain reports, final publication and cache provenance; the register names and arrivals added to nextpnr's log, and the report options asked only of a nextpnr that has them
+- `openxc7_unit_test`: `PATH` vs `OSS_CAD_SUITE` resolution precedence and `PYPELINEC_YOSYS_GHDL_PLUGIN` fallback to `-m ghdl`; `GHDL_PREFIX` for OSS CAD Suite's and Debian's GHDL library layouts, endpoint cells and pins, cross-domain reports, final publication and cache provenance; the register names, shift register lengths, cell types and arrivals added to nextpnr's log, no bitstream after a final timing miss, and the report options asked only of a nextpnr that has them
 - `postponed_signature_annotations_test_comb`: two global instances whose declarations call the module's own factories
 - `ram_test`: named RAM role mappings, repeated-kind arrays, interleaved physical port ordering, model keyword binding and hardware (signal, loop parameter and predefined VHDL) and metadata name conflicts; init contents kept out of the name descriptions of all four RAM factories; forced block RAM/ROM VHDL styles and latency validation
 - `raw_mode_compound_local_test`: unpacking onto struct fields and the port form of `INTRF_ASSIGN` (#415); a method receiver written once per store; a string value of a character or byte array; a runtime-named field store, a typed scalar left uncast and a low-first raw field read
@@ -3822,7 +3826,7 @@ Gained cases:
 - `stream_ram_test`: repeated read request/response interface arrays and forced-block ROM factory/cache identity
 - `struct_method_error_test`: a missing method called through the class, a field called as a method, a method called on an integer, and a method inside `AUTO_COMB_AREA_OPT` or `AUTO_COMB_DELAY_OPT`
 - `struct_postponed_annotations_test`: an interface with a postponed `Feedback[X_if_t]` field
-- `sweep_evidence_test`: common timing evidence for complete and partial paths, measured zero, multiple clocks, older reports and optional-query failures, stable advice pairing, missing and shared clocks, isolated constraints, pin roles and Vivado delay accounting, and one printed path per missed clock
+- `sweep_evidence_test`: common timing evidence for complete and partial paths, measured zero, multiple clocks, older reports and optional-query failures, stable advice pairing, missing and shared clocks, isolated constraints, pin roles and Vivado delay accounting, one printed path per missed clock, and which late clocks fail a `--pins` build's final run
 - `syn_cache_test`: frequency-only PyRTL reports identify their fresh or reused log and matching input signature
 - `timing_attribution_unit_test`: paths entering by a MUX selector require measured function evidence; state updates through another MUX, and opaque HDL at a path's ends but not between them
 - `valid_join_test`: homogeneous branch arrays, equivalent factory types and reserved or colliding branch-name validation

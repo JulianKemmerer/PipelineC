@@ -183,6 +183,11 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   its test passes. The same goes for a model the tests compare against (a cycle schedule,
   a reference function): take it from the specification, since a model adjusted to match
   the design has the design's bug.
+- **Copy a tool's output, don't invent it:** names and report lines that a test feeds to
+  the code come from a real report, log or netlist of that tool, shortened if need be. A
+  made-up form passes with a pattern that matches nothing the tool writes. Prefer a small
+  elaborated design to stubs of `ParserState` and `Logic`, which agree with whatever the
+  code assumes.
 - **Guard source the formatter would rewrite:** when a test's point is its layout (a
   docstring continued at column 0), wrap that code in `# fmt: off` / `# fmt: on` with a
   comment saying why. `ruff format` re-indents docstrings, and the test would then pass

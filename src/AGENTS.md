@@ -37,25 +37,33 @@ Adds to the [root AGENTS.md](../AGENTS.md) for changes under `src/`.
 - **Declare shared state:** results stored on `ParserState` (or any shared object) are
   declared in its `__init__` with a one-line comment. No lazy creation on first use and
   no `hasattr` branches, which make behavior depend on call order; declare such state
-  when you touch code relying on it. A new reader or writer updates a declaration comment
+  when you touch code relying on it. Nor a `hasattr` for what only a test's stub lacks:
+  complete the stub. A new reader or writer updates a declaration comment
   that names who uses the state (`consumed only by AUTO_FSM`).
 - **Keep a feature's changes on its own path.** Change a helper that every design's
   elaboration or VHDL goes through (`_elab_python_value`, an operator's generator in
   `RAW_VHDL.py`) only when a test of the feature needs it. Then build an existing design
   that reaches the changed branch, through GHDL: an A/B of the designs the feature
   converts doesn't reach it. (Typing enum constants read through a name as the enum, for
-  one corner of `match`, made `x == INIT` with an integer `x` fail GHDL.)
+  one corner of `match`, made `x == INIT` with an integer `x` fail GHDL.) The same goes
+  for a function whose result the sweep acts on: a rule for one new caller goes in that
+  caller.
 - **Check every consumer of a changed contract.** Before changing what a value means or
   when it may be read (a `.latency`, an identity hash, a cache key, a record format),
   check each reader in `src/`, `include/`, `examples/`, the tests and named downstream
   designs. A value hashed into generated names renames hardware when it changes. Filling
   a field that used to be empty for some backend counts: its readers now act on it. A
   change meant only to report shows that sweep history and VHDL are unchanged on each
-  backend it touches. What a shared helper returns is a contract too: compare a
+  backend it touches, on designs that contain what it reports about: search their VHDL
+  for it first. (A design with no `AUTO_PIPELINE` was the comparison for a change to
+  pipeline reports.) What a shared helper returns is a contract too: compare a
   design through each caller, `@sim_model` classes included, with GHDL, and list the
   callers in the report. (`sim_zero` of an enum became its first member, as a register
   starts. A RAM starts with every bit 0, and its model, which also calls `sim_zero`,
   stopped matching.)
+- **Ask `Logic` what something is,** not its name: a design can have a register called
+  `in_reg` too. The field is often there already (`pipeline_io_registers`); if not, set
+  one where the thing is made.
 - **No default for what each caller must decide:** a parameter that changes the output
   (the elaboration context, the clock, the simulation mode) is required, so a missed call
   site raises instead of quietly building something else.
@@ -160,14 +168,18 @@ missing one shows.
 - **Run it where it costs most, and read all it prints and writes,** as the user would: a
   failing build as well as a passing one, many parallel lanes, several synthesis jobs,
   each backend you touched, a name that begins another name, a value the tool leaves out,
-  a path between two clocks. Note the console lines, file sizes and peak memory.
+  a path between two clocks. Note the console lines, file sizes and peak memory. Compare
+  each sentence with the raw report or netlist: is it true of this path, at both ends?
 - **Output grows with the design:** summarize per-path and per-instance results (the worst
   of each group, a count, the file with the rest), and write data that many rows share
   once.
 - **Never drop or invent evidence:** a measurement (a timing path, say) that can't be
   matched to part of the design is handled conservatively or reported, and a value the
   tool didn't report stays missing: no zero, no first name in sorted order.
-- **Match names whole,** in the form the compiler generates, never by prefix.
+- **Match names whole,** never by prefix, in the form the compiler generates and in the
+  form each tool gives it: brackets, case and suffixes change, a record becomes one net,
+  and several registers become one cell named after the last (`x_reg[0]_srl5`). Find each
+  form in a saved report or netlist before you write its pattern.
 - **Removing a stop is a behavior change:** when a crash, assert or exit becomes a
   warning or a skip, find what it caught and keep that failing or reported.
 - **Console noise:** print each compiler `NOTE:` or warning once per build phase or
@@ -179,7 +191,9 @@ missing one shows.
   the design in-process and matches functions across passes by name. Never build a name
   from `repr()` or `id()`. Clear a module-level memo keyed by name on re-parse, through
   `DEL_ALL_CACHES()` of `LOGIC`, `C_TO_LOGIC` or `SYN`. When you touch naming, extend
-  `inst/double_parse_file_test.py`, which asserts two parses give identical names.
+  `inst/double_parse_file_test.py`, which asserts two parses give identical names. Never
+  key a memo by `id()`: a later object can get the same one, and the memo keeps whole
+  designs in memory. What one report or pass needs goes in an object made for it.
 - **A generated file depends only on what names it** (its entity name and inputs), never
   on planner state or write order. Two renderings that can share a name, or an output
   file whose content changes between passes of one run, is a bug. Reports and logs too:
@@ -248,5 +262,6 @@ don't serialize or repeat runs to settle a few percent.
 
 Time the path you added code to, on the input that makes it grow: a long native run for
 code every simulated call or cycle runs, a design with many parallel lanes for a search
-over the design graph, a failing build for a report. Don't add hours of run time to the
+over the design graph, a failing build for a report, with its elaborated design (without
+one the code that finds names is skipped). Don't add hours of run time to the
 compiler: when a step gets that slow on a large design, make its algorithm faster.

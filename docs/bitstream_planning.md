@@ -93,9 +93,9 @@ nextpnr-xilinx `a9ceeec`; no bitstream was loaded onto a board:
   backends that have one for the part. This matters on the pico-ice, where a machine with
   Lattice Diamond installed selects Diamond unless the command says
   `--syn_tool open_tools`.
-- **A build that misses timing writes no bitstream.** Today only the timing runs are
-  checked, and they place the design without the board's pins. The final run is checked
-  too, after routing and before the bitstream is written.
+- **A build that misses timing writes no bitstream.** The timing runs place the design
+  without the board's pins, so the final run is checked too, after routing and before the
+  bitstream is written. OpenXC7 builds do this (`GENERATE_BITSTREAM`'s `meets_timing`).
 - **The build prints `Bitstream: <path>`.**
 
 ### Pin files and board modules
@@ -222,14 +222,15 @@ can meet.
 
 `SYN.GENERATE_FINAL_BITSTREAM` stays the one place that starts a final build. Each backend
 has its own `GENERATE_BITSTREAM`. What they share goes in `SYN.py`: the early errors,
-removing old outputs, the timing check and the `Bitstream:` line. Scripts are strings in
+removing old outputs and the `Bitstream:` line. The timing check,
+`SWEEP.FINAL_RUN_MEETS_TIMING`, comes from the build driver. Scripts are strings in
 the backend modules.
 
 | Backend | Steps | New work |
 |---|---|---|
 | iCE40 (`OPEN_TOOLS`) | nextpnr-ice40 with `--pcf`, `icepack` to `top.bin` | All of it |
 | OpenXC7 (`OPEN_TOOLS`) | As today, to `top.bit` | The shared checks |
-| Gowin (`GOWIN`) | As today, to `top.fs` | A `GENERATE_BITSTREAM` around today's run, so the early check accepts it. The tool isn't on this machine, so check the generated Tcl |
+| Gowin (`GOWIN`) | As today, to `top.fs` | A `GENERATE_BITSTREAM` around today's run, so the early check accepts it. That run writes the bitstream itself, and the report `GOWIN.py` reads is the synthesis estimate, so checking the final timing needs the routed report. The tool isn't on this machine, so check the generated Tcl |
 
 ## Phases
 

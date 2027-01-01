@@ -271,34 +271,45 @@ Info: Max frequency for clock 'clk_b': 81.00 MHz (PASS at 80.00 MHz)
     assert len(evidence["non_timing_paths"]) == 1
 
 
-def test_nextpnr_log_gains_the_designs_register_names_and_every_arrival():
+def test_nextpnr_log_gains_the_designs_names_and_every_arrival():
     # iCE40: a LUT is packed with the register it feeds, under the LUT's name.
     log = """\
 Info: constraining clock net 'clk' to 100.00 MHz
 Info: Critical path report for clock 'clk' (posedge -> posedge):
 Info:   clk-to-q  1.00  1.00 Source call.wire_SB_DFF_Q_DFFLC.O
-Info:    routing  2.00  3.00 Net call.wire (0,0) -> (1,0)
+Info:    routing  1.00  2.00 Net call.wire (0,0) -> (1,0)
+Info:                          Sink added_SB_LUT4_O_LC.I0
+Info:      logic  0.40  2.40 Source added_SB_LUT4_O_LC.O
+Info:    routing  0.60  3.00 Net added (1,0) -> (1,1)
 Info:                          Sink sum_SB_LUT4_O_LC.I0
 Info:      setup  0.50  3.50 Source sum_SB_LUT4_O_LC.I0
-Info: 1.50 ns logic, 2.00 ns routing
+Info: 1.90 ns logic, 1.60 ns routing
 Info: Max frequency for clock 'clk': 50.00 MHz (FAIL at 100.00 MHz)
 """
 
     def cell(kind, **pins):
-        return {"type": kind, "connections": {pin: [net] for pin, net in pins.items()}}
+        return {
+            "type": kind,
+            "connections": {pin: [net] for pin, net in pins.items()},
+            "port_directions": {
+                pin: "output" if pin in "QO" else "input" for pin in pins
+            },
+        }
 
     netlist = {
         "attributes": {"top": "00000000000000000000000000000001"},
         "netnames": {
             "call.wire": {"bits": [2, 3]},
             "held": {"bits": [2, 3]},
+            "added": {"bits": [11]},
             "total": {"bits": [5, 7]},
             "$auto$1": {"bits": [5], "hide_name": 1},
         },
         "cells": {
             "call.wire_SB_DFF_Q": cell("SB_DFFE", D=9, Q=2, E=8),
             "call.wire_SB_DFF_Q_1": cell("SB_DFFE", D=10, Q=3, E=8),
-            "sum_SB_LUT4_O": cell("SB_LUT4", I0=2, O=4),
+            "added_SB_LUT4_O": cell("SB_LUT4", I0=2, O=11),
+            "sum_SB_LUT4_O": cell("SB_LUT4", I0=11, O=4),
             "total_SB_DFF_Q": cell("SB_DFF", D=4, Q=5),
         },
     }
@@ -332,6 +343,9 @@ Info: Max frequency for clock 'clk': 50.00 MHz (FAIL at 100.00 MHz)
         def register_name(self, names):
             return next((name for name in names if name in ("held", "total")), None)
 
+        def logic_name(self, names):
+            return next((name for name in names if name == "added"), None)
+
     def report(with_arrivals):
         with tempfile.TemporaryDirectory() as directory:
             paths = [os.path.join(directory, name) for name in ("log", "net", "report")]
@@ -352,13 +366,27 @@ Info: Max frequency for clock 'clk': 50.00 MHz (FAIL at 100.00 MHz)
         ("held", "D"): (1.5, 2),  # one line for the bits of a register
         ("total", "I0"): (3.0, 1),  # one bit, whichever input is slowest
     }
+    # The cells between the registers have a type and, when a call computes their
+    # output, its name. Each step keeps nextpnr's name for the cell.
+    steps = {
+        step["cell"]: (step["reported_cell_type"], step.get("design_name"))
+        for step in path.path_elements
+        if step.get("cell")
+    }
+    assert steps == {
+        "call.wire_SB_DFF_Q_DFFLC": ("SB_DFFE", None),  # start_aliases names it
+        "added_SB_LUT4_O_LC": ("SB_LUT4", "added"),
+        "sum_SB_LUT4_O_LC": ("SB_LUT4", None),
+    }, steps
     # Evidence for reports only: the sweep still sees the one critical path.
     assert len(SYN.TIMING_REPORT_PATHS(parsed)) == 1
 
     # nextpnr-xilinx can't write that report. The names still come.
     parsed = report(with_arrivals=False)
     assert parsed.register_inputs == []
-    assert parsed.path_reports["clk"].start_aliases == ["held"]
+    path = parsed.path_reports["clk"]
+    assert path.start_aliases == ["held"]
+    assert any(step.get("design_name") == "added" for step in path.path_elements)
     # A log without either, as older compilers left it.
     parsed = OPEN_TOOLS.ParsedTimingReport(log)
     assert parsed.register_inputs == []
@@ -368,6 +396,27 @@ Info: Max frequency for clock 'clk': 50.00 MHz (FAIL at 100.00 MHz)
         ]
         == []
     )
+
+
+def test_a_shift_register_cell_holds_as_many_registers_as_its_address_says():
+    def srl(kind, **pins):
+        return {"type": kind, "connections": pins}
+
+    module = {
+        "attributes": {"top": "1"},
+        "netnames": {},
+        "cells": {
+            "five": srl("SRL16E", A0=["0"], A1=["0"], A2=["1"], A3=["0"]),
+            "seventeen": srl("SRLC32E", A=["0", "0", "0", "0", "1"]),
+            "one": srl("FDRE", D=[2], Q=[3]),
+        },
+    }
+    with tempfile.TemporaryDirectory() as directory:
+        netlist_path = Path(directory, "netlist.json")
+        netlist_path.write_text(json.dumps({"modules": {"top": module}}))
+        netlist = OPEN_TOOLS.NetlistNames(netlist_path, None)
+    lengths = {cell: netlist.shift_register_length(cell) for cell in module["cells"]}
+    assert lengths == {"five": 5, "seventeen": 17, "one": 1}
 
 
 def test_nextpnr_is_asked_only_for_reports_it_can_write():
@@ -393,14 +442,15 @@ def test_openxc7_bitstream_conversion_is_an_explicit_backend_operation():
         sentinel = object()
         calls = []
 
-        def generate_bitstream(ps, params):
-            calls.append((ps, params))
+        def generate_bitstream(ps, params, meets_timing):
+            calls.append((ps, params, meets_timing))
             return sentinel
 
         SYN.SYN_TOOL = SimpleNamespace(GENERATE_BITSTREAM=generate_bitstream)
-        result = SYN.GENERATE_FINAL_BITSTREAM(parser_state, timing_params)
+        meets_timing = object()
+        result = SYN.GENERATE_FINAL_BITSTREAM(parser_state, timing_params, meets_timing)
         assert result is sentinel
-        assert calls == [(parser_state, timing_params)]
+        assert calls == [(parser_state, timing_params, meets_timing)]
     finally:
         SYN.SYN_TOOL = old_tool
 
@@ -422,7 +472,9 @@ def test_final_timing_publication_and_cache_provenance():
                 hit,
             )
             with patch.object(OPEN_TOOLS, "GENERATE_BITSTREAM", return_value=report):
-                result = SYN.GENERATE_FINAL_BITSTREAM(SimpleNamespace(), {})
+                result = SYN.GENERATE_FINAL_BITSTREAM(
+                    SimpleNamespace(), {}, lambda report: True
+                )
             assert result is report
             run = json.loads(
                 (Path(directory) / report.timing_artifacts["json"]).read_text()
@@ -549,13 +601,24 @@ def test_openxc7_bitstream_runs_final_implementation_before_conversion():
 
             OPEN_TOOLS.SYN_AND_REPORT_TIMING_FINAL_TOP = fake_final_impl
             OPEN_TOOLS.subprocess.run = fake_run
-            result = OPEN_TOOLS.GENERATE_BITSTREAM(parser_state, params)
+            result = OPEN_TOOLS.GENERATE_BITSTREAM(
+                parser_state, params, lambda report: report is final_report
+            )
             assert result is final_report
             assert len(implementation_calls) == 1
             assert implementation_calls[0] == (parser_state, params)
             assert len(conversion_calls) == 2
             assert conversion_calls[0][0].endswith("fasm2frames")
             assert conversion_calls[1][0].endswith("xc7frames2bit")
+
+            # A routed design that misses timing has no bitstream, an old one included
+            (top_dir / "top.bit").write_text("stale\n")
+            result = OPEN_TOOLS.GENERATE_BITSTREAM(
+                parser_state, params, lambda report: False
+            )
+            assert result is final_report
+            assert len(implementation_calls) == 2 and len(conversion_calls) == 2
+            assert not (top_dir / "top.bit").exists()
     finally:
         OPEN_TOOLS.OPENXC7_PATH = old_root
         OPEN_TOOLS.SYN_AND_REPORT_TIMING_FINAL_TOP = old_final_impl

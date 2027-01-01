@@ -644,11 +644,13 @@ class ParsedTimingReport:
 
         # Evidence for reports only, from _APPEND_REGISTER_TIMING
         self.register_inputs = []
-        registers = {}
+        registers, path_cells = {}, {}
         for line in syn_output.splitlines():
             kind, *cols = line.split("\t")
-            if kind == "PYPELINEC_REGISTER_NAME" and len(cols) == 3:
+            if kind == "PYPELINEC_REGISTER_NAME" and len(cols) == 4:
                 registers[cols[0]] = cols[1:]
+            elif kind == "PYPELINEC_PATH_CELL" and len(cols) == 3:
+                path_cells[cols[0]] = cols[1:]
             elif kind == "PYPELINEC_REGISTER_INPUT" and len(cols) == 7:
                 clock, delay, count, cell, cell_type, pin, name = cols
                 self.register_inputs.append(
@@ -666,10 +668,24 @@ class ParsedTimingReport:
             for end in ("start", "end"):
                 cell = getattr(path_report, end + "_cell_name")
                 if cell in registers:
-                    cell_type, name = registers[cell]
+                    cell_type, name, length = registers[cell]
                     # Not start_cell_type: AUTO_MULTI_CYCLE acts on that one.
                     setattr(path_report, end + "_report_cell_type", cell_type or None)
                     setattr(path_report, end + "_aliases", [name] if name else [])
+                    if int(length) > 1:
+                        setattr(
+                            path_report, end + "_shift_register_length", int(length)
+                        )
+            for step in path_report.path_elements:
+                # Not delay_type: AUTO_FSM acts on that one.
+                cell = step.get("cell")
+                if cell in registers:
+                    step["reported_cell_type"] = registers[cell][0] or None
+                elif cell in path_cells:
+                    cell_type, name = path_cells[cell]
+                    step["reported_cell_type"] = cell_type or None
+                    if name:
+                        step["design_name"] = name
 
 
 @functools.lru_cache(maxsize=None)
@@ -691,61 +707,120 @@ def _NEXTPNR_REPORT_ARGS(nextpnr_exe, report_file):
     return f" --report {shlex.quote(report_file)} --detailed-timing-report"
 
 
-def _APPEND_REGISTER_TIMING(log_path, netlist_path, report_path, names):
-    """Add to a whole design's log what its text leaves out: the design's name
-    for the registers at the ends of each reported path, and the slowest arrival
-    at every register input. In the log, so that a reused one has them too.
+class NetlistNames:
+    """The design's names for the cells of a routed design, from Yosys's netlist.
 
     A net has a name in every function it passes through, and nextpnr's log uses
-    whichever Yosys gave the cell. Evidence for reports only (PathReport's
-    start/end aliases and ParsedTimingReport.register_inputs).
+    whichever Yosys gave the cell. `names` is the build's SYN.TimingNames.
+    """
+
+    def __init__(self, netlist_path, names):
+        with open(netlist_path) as f:
+            modules = json.load(f)["modules"]
+        top = next(
+            module
+            for module in modules.values()
+            if int(str(module.get("attributes", {}).get("top", "0")), 2)
+        )
+        self.names = names
+        self.cells = top["cells"]
+        self.net_names = {}  # net -> every name the design has for it
+        for name, row in top["netnames"].items():
+            if row.get("hide_name"):
+                continue
+            whole = not name.endswith(".manual_registers_r")
+            for i, bit in enumerate(row["bits"]):
+                self.net_names.setdefault(bit, []).append(
+                    name if whole else names.raw_hdl_stage(name, i, len(row["bits"]))
+                )
+        self.stored_in = {}  # net -> the registers' output nets it is the data input of
+        for cell in self.cells.values():
+            pins = cell["connections"]
+            if "D" in pins and "Q" in pins:
+                self.stored_in.setdefault(pins["D"][0], []).append(pins["Q"][0])
+        self._registers = {}  # cell -> register()
+
+    def cell(self, name):
+        """The netlist's cell behind one of the routed design, or None."""
+        # nextpnr-ice40 packs a LUT and the register it feeds as LUT_LC, a
+        # register alone as REGISTER_DFFLC, a memory as NAME_RAM.
+        packed = re.sub(r"_(DFFLC|LC|RAM)$", "", name)
+        return self.cells.get(name) or self.cells.get(packed)
+
+    def _names_of(self, nets):
+        return [name for net in nets for name in self.net_names.get(net, ())]
+
+    def register(self, name):
+        """(primitive, net name of the design's register) of a cell."""
+        if name not in self._registers:
+            cell = self.cell(name)
+            found = "", ""
+            if cell is not None:
+                pins = cell["connections"]
+                if "Q" in pins:
+                    nets = [pins["Q"][0]]
+                else:
+                    nets = self.stored_in.get(next(iter(pins.get("O") or ()), None), [])
+                register = self.names.register_name(self._names_of(nets))
+                found = cell["type"], register or ""
+            self._registers[name] = found
+        return self._registers[name]
+
+    def shift_register_length(self, name):
+        """How many registers in a row a cell holds. An SRL16E or SRLC32E has several:
+        its constant address picks the one that drives Q."""
+        cell = self.cell(name)
+        if cell is None or not cell["type"].startswith("SRL"):
+            return 1
+        pins = cell["connections"]
+        address = pins.get("A") or [pins[f"A{i}"][0] for i in range(4)]
+        return 1 + sum(1 << i for i, bit in enumerate(address) if bit == "1")
+
+    def logic(self, name):
+        """(primitive, net name of the design's call that computes it) of a cell."""
+        cell = self.cell(name)
+        if cell is None:
+            # nextpnr adds LUTs that only pass a net on to a carry chain.
+            return ("LUT" if re.search(r"\$LUT\$\d+$", name) else ""), ""
+        nets = [
+            net
+            for pin, nets in cell["connections"].items()
+            if cell["port_directions"][pin] == "output"
+            for net in nets
+        ]
+        return cell["type"], self.names.logic_name(self._names_of(nets)) or ""
+
+
+def _APPEND_REGISTER_TIMING(log_path, netlist_path, report_path, names):
+    """Add to a whole design's log what its text leaves out: the design's names
+    for the registers and logic on each reported path, their primitives, and the
+    slowest arrival at every register input. In the log, so that a reused one has
+    them too.
+
+    Evidence for reports only (PathReport's start/end aliases, its steps'
+    design_name and reported_cell_type, and ParsedTimingReport.register_inputs).
     """
     with open(log_path) as f:
         log_text = f.read()
-    with open(netlist_path) as f:
-        modules = json.load(f)["modules"]
-    top = next(
-        module
-        for module in modules.values()
-        if int(str(module.get("attributes", {}).get("top", "0")), 2)
-    )
-    net_names = {}  # net -> every name the design has for it
-    for name, row in top["netnames"].items():
-        if not row.get("hide_name"):
-            for bit in row["bits"]:
-                net_names.setdefault(bit, []).append(name)
-    stored_in = {}  # net -> the registers' output nets it is the data input of
-    for cell in top["cells"].values():
-        pins = cell["connections"]
-        if "D" in pins and "Q" in pins:
-            stored_in.setdefault(pins["D"][0], []).append(pins["Q"][0])
-
-    @functools.lru_cache(maxsize=None)
-    def details(cell):
-        """(primitive, design register) of a cell of the routed design."""
-        row = top["cells"].get(cell)
-        if row is None:
-            # nextpnr-ice40 packs a LUT and the register it feeds as LUT_LC, a
-            # register alone as REGISTER_DFFLC, a memory as NAME_RAM.
-            row = top["cells"].get(re.sub(r"_(DFFLC|LC|RAM)$", "", cell))
-        if row is None:
-            return "", ""
-        pins = row["connections"]
-        if "Q" in pins:
-            nets = [pins["Q"][0]]
-        else:
-            nets = stored_in.get(next(iter(pins.get("O") or ()), None), [])
-        found = names.register_name(
-            [name for net in nets for name in net_names.get(net, ())]
-        )
-        return row["type"], found or ""
-
+    netlist = NetlistNames(netlist_path, names)
     lines = []
-    ends = set()
+    ends, cells = set(), set()
     for path in ParsedTimingReport(log_text).path_reports.values():
         ends.update((path.start_cell_name, path.end_cell_name))
+        cells.update(step.get("cell") for step in path.path_elements)
     for cell in sorted(filter(None, ends)):
-        lines.append("\t".join(["PYPELINEC_REGISTER_NAME", cell, *details(cell)]))
+        lines.append(
+            "\t".join(
+                [
+                    "PYPELINEC_REGISTER_NAME",
+                    cell,
+                    *netlist.register(cell),
+                    str(netlist.shift_register_length(cell)),
+                ]
+            )
+        )
+    for cell in sorted(filter(None, cells - ends)):
+        lines.append("\t".join(["PYPELINEC_PATH_CELL", cell, *netlist.logic(cell)]))
     if os.path.exists(report_path):
         with open(report_path) as f:
             report = json.load(f)
@@ -756,7 +831,7 @@ def _APPEND_REGISTER_TIMING(log_path, netlist_path, report_path, names):
                 # Setup paths of one clock, as in the log's critical paths
                 if net["event"] != end["event"] or "posedge " not in end["event"]:
                     continue
-                kind, name = details(end["cell"])
+                kind, name = netlist.register(end["cell"])
                 clock = end["event"].removeprefix("posedge ")
                 # One line for all bits of a register's data, enable or reset,
                 # and for each input of a cell the design has no name for.
@@ -1315,21 +1390,24 @@ export GHDL_PREFIX="""
     )
 
 
-def GENERATE_BITSTREAM(parser_state, multimain_timing_params):
+def GENERATE_BITSTREAM(parser_state, multimain_timing_params, meets_timing):
     """Generate the final FPGA bitstream for the selected OPEN_TOOLS target.
 
     XC7 keeps physical implementation separate from bitstream-format
     conversion. Implement the final board-facing top after PipelineC's normal
-    final-file pass, then convert the resulting FASM through Project X-Ray.
+    final-file pass, then convert the resulting FASM through Project X-Ray, unless
+    meets_timing(report) says that the routed design misses a goal.
     """
     if not IS_XC7_PART(parser_state.part):
-        return SYN_AND_REPORT_TIMING(
+        timing_report = SYN_AND_REPORT_TIMING(
             None,
             None,
             parser_state,
             multimain_timing_params.TimingParamsLookupTable,
             is_final_top=True,
         )
+        meets_timing(timing_report)
+        return timing_report
 
     # Fail before an expensive final implementation when conversion cannot
     # possibly complete. SYN.RESOLVE_BUILD_TARGET performs the same preflight
@@ -1352,6 +1430,8 @@ def GENERATE_BITSTREAM(parser_state, multimain_timing_params):
     timing_report = SYN_AND_REPORT_TIMING_FINAL_TOP(
         parser_state, multimain_timing_params
     )
+    if not meets_timing(timing_report):
+        return timing_report
 
     if not os.path.isfile(fasm_path):
         raise Exception("OpenXC7 final implementation did not produce: " + fasm_path)

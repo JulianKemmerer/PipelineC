@@ -5459,7 +5459,8 @@ def WARN_UNTIMED_REGIONS(parser_state, multimain_timing_params):
 
 def PRINT_TIMING_FAILURES(parser_state, multimain_timing_params) -> bool:
     """Print one ERROR line per main that missed its timing goal, a global
-    instance's or FIFO's MAIN named by its declaration (MAIN_DISPLAY_NAME).
+    instance's or FIFO's MAIN named by its declaration (MAIN_DISPLAY_NAME), or per
+    clock whose late path belongs to no main (FINAL_RUN_MEETS_TIMING).
     Returns True if any failure was reported, so the caller can decide
     whether to fail the build -- results are still written for debugging
     either way."""
@@ -11276,7 +11277,9 @@ class InstSweepState:
         self.worse_or_same_tries_count = 0
 
 
-def REPORT_CONFIRMATION_RESULTS(timing_report, parser_state, multimain_timing_params):
+def REPORT_CONFIRMATION_RESULTS(
+    timing_report, parser_state, multimain_timing_params, run_name="confirmation run"
+):
     """One worst-path verdict per MAIN; per-MCP detail stays in path evidence.
 
     Optional MCP paths are cycle-normalized observations, not extra final
@@ -11293,11 +11296,43 @@ def REPORT_CONFIRMATION_RESULTS(timing_report, parser_state, multimain_timing_pa
         goal = SYN.GET_TARGET_MHZ(main, parser_state)
         name = parser_state.LogicInstLookupTable[main].func_name
         verdict = "PASS" if mhz >= goal else "FAIL"
-        print(f"{verdict} {name}: {mhz:.2f} MHz vs {goal:.2f} MHz goal; "
-              "worst reported path (confirmation run)", flush=True)
+        print(
+            f"{verdict} {name}: {mhz:.2f} MHz vs {goal:.2f} MHz goal; "
+            f"worst reported path ({run_name})",
+            flush=True,
+        )
         if mhz < goal:
-            failures.append((name, goal, mhz, "confirmation run"))
+            failures.append((name, goal, mhz, run_name))
     return not failures, measured_mhz, failures
+
+
+def FINAL_RUN_MEETS_TIMING(timing_report, parser_state, multimain_timing_params):
+    """Whether the --pins run of the final design meets every goal. Its misses become
+    the build's timing failures.
+
+    A path that belongs to no MAIN counts here too, under its clock's name: the sweep
+    has nothing to change for one, but the board needs every clock to work.
+    """
+    run_name = "final --pins run"
+    _met, _measured, failures = REPORT_CONFIRMATION_RESULTS(
+        timing_report, parser_state, multimain_timing_params, run_name
+    )
+    for path in FEEDBACK_PATHS(timing_report, parser_state, multimain_timing_params):
+        goal = getattr(path, "target_mhz", None)
+        mhz = 1000.0 / path.path_delay_ns
+        if (
+            goal is not None
+            and mhz < goal
+            and not PATH_OWNING_MAINS(path, parser_state, multimain_timing_params)
+        ):
+            print(
+                f"FAIL {path.path_group}: {mhz:.2f} MHz vs {goal:.2f} MHz goal; "
+                f"worst reported path ({run_name})",
+                flush=True,
+            )
+            failures.append((path.path_group, goal, mhz, run_name))
+    multimain_timing_params.sweep_timing_failures = failures
+    return not failures
 
 
 def DO_SEEDED_CONFIRM_OR_SWEEP(parser_state, multimain_timing_params):

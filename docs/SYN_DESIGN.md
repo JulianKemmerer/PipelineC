@@ -202,9 +202,10 @@ and these functions:
   synthesize the whole multi-MAIN top;
 - (most backends) `SYN_AND_REPORT_TIMING_NEW`, the shared implementation of
   both;
-- optionally `GENERATE_BITSTREAM(parser_state, multimain_timing_params)`, for
+- optionally `GENERATE_BITSTREAM(parser_state, multimain_timing_params, meets_timing)`, for
   backends such as OpenXC7 whose final implementation artifact needs a separate
-  bitstream-format conversion step;
+  bitstream-format conversion step. It calls `meets_timing(report)`, the build driver's
+  verdict, on the routed design and writes no bitstream if that is false;
 - optionally `FUNC_IS_PRIMITIVE` / `GET_PRIMITIVE_MODULE_TEXT`, for tools with
   vendor primitives that `VHDL.py` instantiates directly. Callers ask through
   `SYN.FUNC_IS_PRIMITIVE(func_name, parser_state)`, which selects the part's tool
@@ -321,7 +322,7 @@ Synthesis timing and reported capacity do not establish routed timing or fit.
 | per-function delay measurement | `ADD_PATH_DELAY_TO_LOOKUP` (the pre-synthesis wave), `MEASURE_DELAYS` (re-measure named functions), `ESTIMATE_HIER_PATH_DELAYS` (no synthesis: pipeline-map estimates), `STORED_MEASUREMENT` (no synthesis: an earlier run of the same inputs, §6) | every build; the sweep's measured-delay fallback; `AUTO.TimingModel` reads the results |
 | one instance at a given latency | `RUN_INST_SYN_AND_UPDATE_CACHE` | the coarse sweep and hotspot mini-sweeps |
 | the whole multi-MAIN design | `SYN_TOOL.SYN_AND_REPORT_TIMING_MULTIMAIN`, always called through `SYN.RUN_MULTIMAIN_SYN` (which times it) | each planned-sweep iteration, the pin-and-confirm confirmation, `--comb` characterization |
-| the final bitstream | `GENERATE_FINAL_BITSTREAM`, dispatching to a backend `GENERATE_BITSTREAM` hook when present | `--pins` builds after timing success |
+| the final bitstream | `GENERATE_FINAL_BITSTREAM`, dispatching to a backend `GENERATE_BITSTREAM` hook when present | `--pins` builds after timing success; the hook's own run must meet timing too |
 
 **Parallelism is a memory budget.** Per-function delay measurement and the
 coarse sweep run several synthesis jobs at once through a `ThreadPool` sized
@@ -877,18 +878,55 @@ whole-design runs `SWEEP.PRINT_KEPT_TIMING_REPORT` prints the kept build's repor
 first, and each path's `group` is its row's `id`. `_TIMING_PATH_GROUPS` finds the
 registers with `TimingNames`, built once per report: it matches the tool's cell and net
 names against each function's `Logic.state_regs`, without bit numbers, register copies
-and the tool's suffixes. Only the sweep's `DISTINCT_PATHS` affects decisions; these rows
+and the tool's suffixes. A register that the compiler added has `pipeline_stage` instead
+(below). Only the sweep's `DISTINCT_PATHS` affects decisions; these rows
 don't reach it. The text report starts with every late group and then shows each group's
 slowest path, because at a goal nothing meets every path of the design is late.
+
+**Pipeline stages.** `VHDL.py` writes three kinds of pipeline register: `REG_STAGE<n>_...`
+in a function, and in an operator `raw_hdl_pipeline(<n>)` and the `io_registers_r` at its
+edges. Every function counts its own stages, so `AUTO_PIPELINE.PipelineStages` adds the
+stage in which each caller starts the call, from the pipeline's outermost function
+(`COLLECT_CUT_SUBTREES`) inward. Stage n is that function's stage n, and its registers
+are at the end of it. The pipeline has the name of its
+`make_auto_pipeline_with_io_regs` wrapper (`Logic.pipeline_io_registers`), if it has one.
+
+- **Shift registers.** One SRL cell holds several of these registers and has the name of
+  the last. A path into it ends at the first, so its length counts back from there:
+  `shift_register_length`, from Vivado's `_srl<n>` or the cell's address in Yosys's
+  netlist. For a declared register the name says `2 clocks before x` (`clocks_before`).
+- **An operator's registers in Yosys** are one net, `manual_registers_r`, for all stages.
+  `TimingNames.raw_hdl_stage` tells them apart by bit position. `io_registers_r` is one
+  net for both edges, so an operator with both has no stage number there.
+- **Which `MAIN`s are pipelines.** A combinational one is, with registers or none. One
+  that holds state at any depth (`SYN.FUNC_SUBTREE_HAS_STATE`) and has no added
+  registers isn't, so a path in a CPU gets no line. `VHDL.py` puts a `MAIN`'s port
+  registers outside its entity; `TimingNames.main_register` finds them
+  (`main_register` on the row), and in a pipelined `MAIN` they are its edges.
+- **`pipelines`** of a path group says where the path is in each pipeline it touches
+  (`_PIPELINE_POSITIONS`): `path` is `into`, `out`, `inside` or `through` (no registers),
+  or `starts` or `ends` when the tool named no register at the other end. `stage` is null
+  unless both ends agree on it.
+- **`element`** on a step of a group's slowest path is the call whose logic it is. The text
+  report's step table shows it.
+
+`pipeline_register_names_build_test` checks the numbers against a real netlist: the
+registers that feed stage n must be those of stage n-1.
 
 **nextpnr's log** names a cell after any net it drives and holds one path per clock.
 After each whole-design run, `OPEN_TOOLS._APPEND_REGISTER_TIMING` adds lines to it, so
 that a reused log has them too:
 
-- `PYPELINEC_REGISTER_NAME`: the primitive and the declared register of each cell at the
-  end of a reported path, found through the net names in Yosys's netlist. The parser
-  keeps them as the path's `start_aliases` and `start_report_cell_type` (and `end_`).
+- `PYPELINEC_REGISTER_NAME`: for each cell at the end of a reported path, its primitive,
+  the net name of the declared or pipeline register it is, found through the net names in
+  Yosys's netlist (`NetlistNames`), and how many registers it holds. The parser
+  keeps them as the path's `start_aliases`, `start_report_cell_type` and
+  `start_shift_register_length` (and `end_`).
   They are apart from `start_cell_type` because AUTO_MULTI_CYCLE acts on that one.
+- `PYPELINEC_PATH_CELL`: the primitive of each other cell on the path, and the net name of
+  the call output that it drives, if it drives one. The path's steps get them as
+  `reported_cell_type` and `design_name`, apart from `delay_type` because AUTO_FSM acts on
+  that one.
 - `PYPELINEC_REGISTER_INPUT`: the slowest arrival at each register's inputs, from
   nextpnr's `--detailed-timing-report`. It has no start, so these groups have no
   `launch`. `ParsedTimingReport.register_inputs` holds them, apart from the paths that
@@ -902,8 +940,9 @@ MAINs, since a clock's name has its goal in it. PyRTL names no registers, so the
 delays are compared. Registers match by file, function and
 name, without line numbers. If a register was added and the worst path kept its ends,
 `SWEEP.REGISTER_BYPASSES` looks in the dependency graph of the function that declares it
-for a MUX between the register and the value going into it. The evidence's `comparison`
-holds the result.
+for a MUX between the register and the value going into it. If a pipeline's latency grew
+and that path kept its ends and its delay, the report says that this doesn't cut it.
+The evidence's `comparison` holds the result.
 
 **Logic that could run earlier.** `SWEEP.EARLY_LOGIC` finds the calls and operators
 between a worst path's two registers that depend on nothing but the first one. It follows
@@ -1153,7 +1192,9 @@ modules may use syntax an older Python cannot parse. In order, it:
    ([build entry points](AUTO_PIPELINE_DESIGN.md#4-build-entry-points)). Next,
    `SWEEP.WRITE_SWEEP_RESULTS` writes the sweep history, final files and latency
    profile, and `DIAGRAM.WRITE_DIAGRAM` the design diagram. The build exits non-zero if a timing goal was missed
-   (`SWEEP.PRINT_TIMING_FAILURES`). Otherwise it generates the bitstream (`--pins`),
+   (`SWEEP.PRINT_TIMING_FAILURES`). Otherwise it generates the bitstream (`--pins`), and
+   exits the same way if that final run misses a goal (`SWEEP.FINAL_RUN_MEETS_TIMING`,
+   which `GENERATE_BITSTREAM` calls before it writes the bitstream),
    then records the hardware, with the run's build inputs, for native simulation and
    the next build's up-to-date check (`SIM.WRITE_BUILT_HARDWARE`), so a failed
    bitstream step leaves no record, and runs the requested simulation

@@ -220,3 +220,13 @@ possible a reproducer, expected vs actual behavior, the suspected code location,
 suggested fix and a regression test. It holds only the handed-off work, not follow-ups
 already tracked elsewhere. Keep handoffs out of `docs/`, and tell the human where you put
 one.
+
+**A plan for another session** also says what its writer already knows and the reader
+would have to guess:
+
+- samples of the data the code will read, copied from a real run (a register's name in
+  each tool's report), with the odd ones;
+- the field or function to use where the obvious way is wrong;
+- what must stay as it is, as cases with their results
+  ([scope](../AGENTS.md#scope-the-design));
+- for each check, whether it becomes a registered test.

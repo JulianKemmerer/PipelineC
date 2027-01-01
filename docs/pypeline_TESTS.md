@@ -422,12 +422,15 @@ Two reads worth taking from the plot:
 
 | Test | Category | What it covers |
 |---|---|---|
-| `openxc7_unit_test` | `unit` | Open Tools endpoint cells, pins, ordered steps, clock aliases, crossings, final report publication and provenance, and the register names and arrivals added to nextpnr's log |
+| `openxc7_unit_test` | `unit` | Open Tools endpoint cells, pins, ordered steps, clock aliases, crossings, final report publication and provenance, no bitstream when the final run misses timing, and what is added to nextpnr's log: register names, shift register lengths, the types and names of a path's cells, and arrivals |
 | `quartus_timing_unit_test` | `unit` | Raw and normalized nodes, malformed records, worst same-clock selection in either order, separate crossing diagnostics, and one clock-group command per line in `clocks.sdc` |
-| `sweep_evidence_test` | `unit` | Concrete lock replay, cache identity, warnings, endpoint deduplication, MCP seeding, incomplete logs, complete, partial, legacy and failed-optional-query timing records, and the `--timing_console misses` text |
+| `sweep_evidence_test` | `unit` | Concrete lock replay, cache identity, warnings, endpoint deduplication, MCP seeding, incomplete logs, complete, partial, legacy and failed-optional-query timing records, the `--timing_console misses` text, and which late clocks fail a `--pins` build's final run |
 | `timing_attribution_unit_test` | `unit` | Source and hierarchy aliases, state/output endpoints, concrete AUTO_PIPELINE boundaries, recursive interval graphs, barriers, reconvergent arrivals, verified cut surfaces, paths entering by a measured MUX's select, a register update through another MUX, opaque HDL at a path's ends but not between them, held-only and unrelated-state MUX rejection, unconnected-wrapper rejection, unpriced routes and scoped region advice |
-| `timing_feedback_test` | `elab_introspect` | What a report tells the designer, from made-up tool reports of one small design: every tool's name for a register gives the declared one, late paths grouped by register, what changed since the last build (also from tools that call every clock `clk` or name no registers), multiplexers around a new register, logic that could run earlier, what stopped the cut advice, LUTs that Vivado moved, and `--fmax` changing only the tool's goal |
+| `timing_feedback_test` | `elab_introspect` | What a report tells the designer, from made-up tool reports of one small design: every tool's name for a register gives the declared one, or the stage it ends in a pipeline whose registers are spread over nested functions, operators and shift registers, where a path is in a pipeline (also from a `MAIN`'s port registers, and which `MAIN`s are pipelines), the table of a path's steps, late paths grouped by register, what changed since the last build (also from tools that call every clock `clk` or name no registers), multiplexers around a new register, logic that could run earlier, what stopped the cut advice, LUTs that Vivado moved, and `--fmax` changing only the tool's goal |
 | `timing_feedback_build_test` | `synth_open_tools` | The same feedback from three real iCE40 `--comb` builds: an edit whose new register doesn't cut the worst path, then `--fmax` with `--timing_compare` on the same VHDL; and the errors of both options |
+| `pipeline_register_names_build_test` | `synth_open_tools` | The pipeline stages of a real iCE40 netlist: the registers that feed the data input of each stage's registers must be the previous stage's |
+| `efinity_clock_goal_known_issue` | `known_issues` (needs Efinity) | Efinity takes the clock constraint rather than falling back to a 1 ns clock ([#495](issues_inventory.md#issue-495)) |
+| `port_register_name_known_issue` | `known_issues` | A `MAIN`'s port registers are named with their port in Vivado's, Quartus's and Efinity's forms; in process, no synthesis ([#494](issues_inventory.md#issue-494)) |
 
 `sweep_evidence_test.py` exercises concrete lock replay across model refresh,
 input-content cache identity, capacity warnings, endpoint-bank deduplication,
@@ -617,6 +620,15 @@ ends TIMING NOT MET instead of restoring the passing implementation
 ([#381](https://github.com/JulianKemmerer/PipelineC/issues/381)).
 
 ## OpenXC7 `--pins` bitstream coverage
+
+`inst/openxc7_final_timing_test.py` (`synth_open_tools`) checks when such a build fails
+its timing, with blink and a `nextpnr-xilinx` that runs the real one and changes only the
+frequency it reports:
+
+- the final run misses, with `--comb` and after a sweep that met the goal: exit 1, the
+  final report, and no `top.bit` or `built_hardware.json`;
+- the sweep misses: exit 1 without starting the final run;
+- `--comb` misses without pins and its final run passes: exit 0 with a `top.bit`.
 
 `inst/openxc7_bitstream_test.py` (`synth_open_tools`) builds
 `examples/pypeline/blink.py` for a Basys 3 (`xc7a35tcpg236-1`) with

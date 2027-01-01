@@ -526,6 +526,26 @@ def get_tests() -> list:
             needs_out_dir=True,
         )
     )
+    # The stage number that a report gives each pipeline register, against an
+    # iCE40 netlist: the previous stage's registers must feed it.
+    tests.append(
+        Test(
+            name="pipeline_register_names_build_test",
+            category="synth_open_tools",
+            cmd=[INST_DIR / "pipeline_register_names_build_test.py"],
+            needs_out_dir=True,
+        )
+    )
+    # OpenXC7 --pins builds that miss timing in the sweep or in the final run
+    # exit 1 without a bitstream. Changes the frequency nextpnr reports.
+    tests.append(
+        Test(
+            name="openxc7_final_timing_test",
+            category="synth_open_tools",
+            cmd=[INST_DIR / "openxc7_final_timing_test.py"],
+            needs_out_dir=True,
+        )
+    )
     return tests
 
 

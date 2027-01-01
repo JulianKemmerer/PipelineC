@@ -3584,6 +3584,92 @@ def COLLECT_CUT_SUBTREES(main_inst, parser_state):
     return subtrees
 
 
+class PipelineStages:
+    """Which stage of its pipeline each generated register ends, for timing reports.
+
+    In the VHDL every function counts its own stages from 0. Here stage n is the
+    whole pipeline's: its outermost function, a root of COLLECT_CUT_SUBTREES, has the
+    same numbers in both. Make one per report, because latencies change between runs.
+    """
+
+    def __init__(self, parser_state, TimingParamsLookupTable):
+        self.parser_state = parser_state
+        self.lookup = TimingParamsLookupTable
+        self.roots = {
+            root
+            for main_inst in getattr(parser_state, "main_mhz", {})
+            for root in COLLECT_CUT_SUBTREES(main_inst, parser_state)
+            # A combinational MAIN is a pipeline before it has registers. One that
+            # holds state, at any depth, and has none isn't one.
+            if root != main_inst
+            or self.LATENCY(root)
+            or not SYN.FUNC_SUBTREE_HAS_STATE(
+                parser_state.LogicInstLookupTable[root].func_name, parser_state
+            )
+        }
+        self._starts = {}  # instance -> START
+        self._calls = {}  # instance -> {call in it: its own stage they start in}
+
+    def PIPELINE(self, inst):
+        """The outermost function of the pipeline that inst is part of, or None."""
+        while inst and inst not in self.roots:
+            inst = inst.rpartition(LOGIC.SUBMODULE_MARKER)[0]
+        return inst or None
+
+    def LATENCY(self, inst):
+        params = self.lookup.get(inst)
+        if params is None:
+            return None
+        return params.GET_TOTAL_LATENCY(self.parser_state, self.lookup)
+
+    def START(self, inst):
+        """The stage in which inst's inputs arrive. None outside a pipeline, and for
+        a call in no stage: it computes a constant."""
+        if inst not in self._starts:
+            start = None
+            if inst in self.roots:
+                start = 0
+            elif self.PIPELINE(inst) is not None:
+                parent, _marker, call = inst.rpartition(LOGIC.SUBMODULE_MARKER)
+                parent_start = self.START(parent)
+                offset = self._CALL_STAGE(parent, call)
+                if parent_start is not None and offset is not None:
+                    start = parent_start + offset
+            self._starts[inst] = start
+        return self._starts[inst]
+
+    def _CALL_STAGE(self, inst, call):
+        if inst not in self._calls:
+            pipeline_map = GET_PIPELINE_MAP(
+                inst,
+                self.parser_state.LogicInstLookupTable[inst],
+                self.parser_state,
+                self.lookup,
+            )
+            # Input registers come before the function's own stage 0.
+            first = int(bool(self.lookup[inst]._has_input_regs))
+            self._calls[inst] = {
+                local: first + stage_info.stage_num
+                for stage_info in pipeline_map.stage_infos
+                for level_info in stage_info.submodule_level_infos
+                for local in level_info.submodule_insts
+            }
+        return self._calls[inst].get(call)
+
+    def REGISTER_STAGE(self, inst, kind, number=0):
+        """The stage that a register of inst ends, or None. kind is "input" or
+        "output" for a register at inst's edge, or "stage" for number n of
+        REG_STAGE<n>_... and raw_hdl_pipeline(n)."""
+        start = self.START(inst)
+        if start is None:
+            return None
+        if kind == "input":
+            return start
+        if kind == "output":
+            return start + self.LATENCY(inst) - 1
+        return start + int(bool(self.lookup[inst]._has_input_regs)) + number
+
+
 def COLLECT_PIPELINE_DELAY_REQUIREMENTS(parser_state, root_func_names=None):
     """Geometry dependency roots, measurable hierarchy, and its frontier sets.
 

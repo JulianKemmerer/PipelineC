@@ -739,7 +739,16 @@ if not args.no_synth:
     if SWEEP.PRINT_TIMING_FAILURES(parser_state, multimain_timing_params):
         sys.exit(1)
     if SYN.PIN_CONSTRAINTS_FILE:
-        SYN.GENERATE_FINAL_BITSTREAM(parser_state, multimain_timing_params)
+        SYN.GENERATE_FINAL_BITSTREAM(
+            parser_state,
+            multimain_timing_params,
+            lambda report: SWEEP.FINAL_RUN_MEETS_TIMING(
+                report, parser_state, multimain_timing_params
+            ),
+        )
+        # Only this run places the board's pins, so it can miss what the others met
+        if SWEEP.PRINT_TIMING_FAILURES(parser_state, multimain_timing_params):
+            sys.exit(1)
 
     # What native simulation of another top, and the next build's up-to-date
     # check, take from this build; written after the bitstream, so a failed

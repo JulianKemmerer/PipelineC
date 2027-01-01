@@ -1236,6 +1236,33 @@ only the slowest start of each register input, so another one can be close behin
 nextpnr gives no start at all, hence `into`. The text report begins with the full list,
 then shows the slowest path of each group; the JSON has every path.
 
+Registers that the compiler added to a pipeline have the number of the stage they end,
+counted from 0 through the whole pipeline. A combinational `MAIN` is a pipeline too,
+before and after it gets registers, and the registers at its ports are its edges; a
+`MAIN` that holds state, such as a CPU's, is not one. A line says where the path is in a
+pipeline:
+
+```text
+[timing] clk_400p0 clock_worst: miss; pipeline stage 4 registers -> pipeline stage 5 registers; delay 4.48692 ns, ...
+[timing] launch: pipeline_register_names_design.py:50
+[timing] capture: pipeline_register_names_design.py:50
+[timing] This path stays inside pipeline (latency 7). It is in stage 5.
+```
+
+The launch and capture lines are where the pipeline is called. When a library calls it,
+they also give the line of your design that called the library. In the text report, each
+path has a table of its steps:
+
+```text
+   arrival     delay  type      name
+     0.540     0.540  SB_LUT4   pipeline stage 4 registers
+     1.130     0.590  net
+     1.510     0.380  SB_LUT4   BIN_OP_PLUS (pipeline_register_names_design.py:33)
+```
+
+A cell whose name leads to no call of the design has no name there. The JSON has the
+tool's own names.
+
 When the first quarter or more of a late path needs only the register it starts at, the
 report names that logic. Moving it ahead of the register, into a second register loaded
 at the same time, takes it off the path without adding a cycle:
@@ -1263,7 +1290,8 @@ and control signals before adding a register.
 The compiler suggests a cut only for a path inside a function that it pipelines itself. For
 a path that ends at a `Reg` you wrote, use the list of late paths and the source lines. A
 `no cut advice` line says what stopped the compiler, such as a call with registers of its
-own. It is missing when the tool's names don't lead to one register at each end.
+own, or that the path is in a pipeline whose registers it has already placed. It is
+missing when the tool's names don't lead to one register at each end.
 Suggestions between your own registers are
 [future work](SWEEP_DESIGN.md#8-limitations-and-future-work) (item 8), and so are
 [a library's own stage names](SYN_DESIGN.md#10-limitations-and-future-work) in reports
@@ -1285,7 +1313,8 @@ to each clock's worst path:
 A new register that leaves the worst path's ends and delay alone isn't on that path.
 Usually some logic still reads the value before the register; here the compiler found
 the multiplexer that does. `--timing_compare DIR` compares with a build in another
-directory. A `--comb` build is compared only with another `--comb` build.
+directory. A `--comb` build is compared only with another `--comb` build. The report also
+says when a pipeline got more latency and the worst path stayed as it was.
 
 #### The highest clock (`--fmax`)
 
@@ -1533,6 +1562,11 @@ pin-constraint file with `--pins`:
   `--syn_tool open_tools`. The flow runs nextpnr-xilinx, converts its FASM output with
   Project X-Ray, and writes `<out_dir>/top/top.bit`.
   * Test: `pypelinec ./examples/pypeline/blink.py --part xc7a35tcpg236-1 --syn_tool open_tools --pins ./src/tests/pypeline_tests/constraints/openxc7_basys3_blink.xdc`
+
+A build that misses a timing goal writes no bitstream and exits with an error. With
+OpenXC7 that includes the final run, the only one that places the board's pins: it can
+miss a goal that the runs before it met. With `--comb` only the final run is checked.
+Gowin's final run isn't checked.
 
 ## Set up your tools
 

@@ -131,6 +131,10 @@ The test inventory's newest entries are at its bottom, under
   regression: what stops working, for which designs, who relies on it (tests, guides,
   scripts that parse its console line) and the evidence. A limit that exists only because
   a first attempt failed is a bug to find, not a scope decision.
+- **A change to when something fails lists every case,** those that stay the same
+  included: each run or check, passing and failing, with the exit code and the files left
+  behind. (A plan to check a build's final run gave three cases and left out the earlier
+  run's miss, so the work dropped the stop that miss had always caused.)
 - **Price what every run pays:** a step added to a path every run takes, or a skip
   removed from one, is measured first ([Timing a change](src/AGENTS.md#timing-a-change)).
 - **Check that each step did what it was for,** before the next one builds on it. The
@@ -265,6 +269,10 @@ Then report, in this order (a pull request description too):
      started (a stopped runner, a full disk).
    - *Age:* a run counts only for the code it ran on. Rerun what started before your last
      edit to `src/`, `include/` or the test.
+   - *Evidence:* what the changed code prints doesn't confirm it, whichever tool's output
+     it read. Check one result of each kind by hand against the tool's own file. (A report
+     naming a register `stage 6` was given as a second tool's confirmation of that number.
+     The register was in stage 2.)
    - *Causes:* explain a result ("load", "variance") only when you checked the cause;
      otherwise call it unexplained.
    - *Recommendations:* base them on test results. A table that compares choices measures
@@ -281,9 +289,11 @@ Then report, in this order (a pull request description too):
    limitation of the new feature. If a change that saves synthesis runs also changes
    placement or trim decisions, verify and describe each effect apart, with its results.
 8. **Departures from the plan:** read the plan again line by line, its table of changes and
-   its verification list included, and find the code, the test or the log that does each
-   line. List each step or test you skipped, changed or added, with the reason, and each
-   behavior you changed beyond the plan, however small (a flag now reset at the end of a
-   run). A test that asserts something the plan rules out is a departure too.
+   its verification list included, and write beside each line the function, test or log
+   that does it, or "not done": an item nobody mentions is found only by the next person
+   to read the plan. List each step or test you skipped, changed or added, with the
+   reason, and each behavior you changed beyond the plan, however small (a flag now reset
+   at the end of a run). A test that asserts something the plan rules out is a departure
+   too.
 9. **Bugs you found and left alone,** and any failure your change makes silent, each with
    a draft issue ([Issues](docs/AGENTS.md#issues)).

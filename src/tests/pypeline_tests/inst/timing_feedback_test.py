@@ -30,10 +30,11 @@ import pypeline
 M = LOGIC.SUBMODULE_MARKER
 MAIN = "timing_feedback"
 DESIGN = Path(__file__).with_name("timing_feedback_design.py")
+PIPELINES = Path(__file__).with_name("pipeline_register_names_design.py")
 
 
 @functools.lru_cache(None)
-def _design(**params):
+def _design(source=DESIGN, **params):
     """(parser state, timing lookup) of the design built with these parameters."""
     with (
         tempfile.TemporaryDirectory() as out,
@@ -41,7 +42,7 @@ def _design(**params):
         redirect_stdout(io.StringIO()),
     ):
         pypeline.SET_DESIGN_PARAMS(params)
-        state = PY_TO_LOGIC.PARSE_FILE(str(DESIGN))
+        state = PY_TO_LOGIC.PARSE_FILE(str(source))
     lookup = {
         inst: AUTO_PIPELINE.TimingParams(inst, logic)
         for inst, logic in state.LogicInstLookupTable.items()
@@ -49,14 +50,17 @@ def _design(**params):
     return state, lookup
 
 
-def _line(text):
+def _line(text, source=DESIGN):
     """The design's source line with this text on it."""
-    lines = DESIGN.read_text().splitlines()
+    lines = source.read_text().splitlines()
     (found,) = [number for number, line in enumerate(lines, 1) if text in line]
     return found
 
 
 def _instance(state, call):
+    """The instance that the MAIN calls by this name, or `call` if it is one already."""
+    if call in state.LogicInstLookupTable:
+        return call
     (found,) = [
         inst
         for inst in state.LogicInstLookupTable
@@ -68,13 +72,10 @@ def _instance(state, call):
 def _cell(design, instance, cell, separator="/"):
     """A cell's name in a netlist: every level is an entity's instance label."""
     state, lookup = design
-    levels = [
-        VHDL.GET_ENTITY_NAME(MAIN, state.LogicInstLookupTable[MAIN], lookup, state)
-    ]
-    levels += [
-        VHDL.WIRE_TO_VHDL_NAME(part, state.LogicInstLookupTable[MAIN])
-        for part in instance.split(M)[1:]
-    ]
+    main, *calls = instance.split(M)
+    main_logic = state.LogicInstLookupTable[main]
+    levels = [VHDL.GET_ENTITY_NAME(main, main_logic, lookup, state)]
+    levels += [VHDL.WIRE_TO_VHDL_NAME(call, main_logic) for call in calls]
     if separator == ".":  # GHDL's Yosys plugin writes lower case
         levels = [level.lower() for level in levels]
     return separator.join([*levels, cell])
@@ -239,6 +240,419 @@ def test_a_generated_functions_memory_is_the_call_the_design_wrote():
     )
     assert names.written_instance(f"top{M}imem[a]{M}CORE[b]") == f"top{M}imem[a]"
     assert names.written_instance(f"top{M}imem[a]") == f"top{M}imem[a]"
+
+
+def _pipelines(wrapped=True):
+    """(design, calls) for PIPELINES. `calls` has its instances by a short name.
+
+    The wrapped pipeline gets 6 clocks if `wrapped`, else none. The comments give the
+    stage that each register ends. The plain one gets 2."""
+    state = _design(PIPELINES)[0]
+    for logic in state.FuncLogicLookupTable.values():
+        zero = SYN.LOGIC_IS_ZERO_DELAY(logic, state, allow_none_delay=True)
+        logic.delay = 0 if zero else 10
+
+    def add_in(function, text):
+        line = _line(text, PIPELINES)
+        (found,) = [
+            inst
+            for inst in state.LogicInstLookupTable
+            if inst.startswith(function + M + "BIN_OP_PLUS[")
+            and f"_l{line}_" in inst.rpartition(M)[2]
+        ]
+        return found
+
+    main = "pipeline_register_names_top"
+    wrapper = _only(state, main, "pipeline")
+    core = _only(state, wrapper, "calculate")
+    nested = _only(state, core, "nested")
+    calls = {
+        "main": main,
+        "wrapper": wrapper,
+        "core": core,
+        "first": add_in(core, "first: uint16_t = x"),
+        "nested": nested,
+        "total": add_in(nested, "total: uint16_t = x"),
+        "last": add_in(core, "return second + first"),
+        "plain": _only(state, main, "nested"),
+    }
+    lookup = {
+        inst: AUTO_PIPELINE.TimingParams(inst, logic)
+        for inst, logic in state.LogicInstLookupTable.items()
+    }
+    if wrapped:
+        lookup[calls["first"]].SET_SLICES([0.5])  # register 0
+        lookup[calls["nested"]].SET_HAS_IN_REGS(True)  # 1: it starts a clock later
+        lookup[calls["total"]].SET_HAS_IN_REGS(True)  # 2
+        lookup[calls["total"]].SET_SLICES([0.5])  # 3
+        lookup[calls["total"]].SET_HAS_OUT_REGS(True)  # 4
+        lookup[calls["last"]].SET_HAS_IN_REGS(True)  # 5
+    lookup[add_in(calls["plain"], "total: uint16_t = x")].SET_SLICES([0.3, 0.6])
+    return (state, lookup), calls
+
+
+_PIPELINES_CLOCK = {
+    "main": "pipeline_register_names_top",
+    "constrained_name": "clk_100p0",
+    "target_mhz": 100.0,
+    "design_mhz": 100.0,
+}
+
+
+def _only(state, parent, call):
+    (found,) = [
+        inst
+        for inst in state.LogicInstLookupTable
+        if inst.startswith(f"{parent}{M}{call}[") and M not in inst[len(parent + M) :]
+    ]
+    return found
+
+
+def test_pipeline_registers_are_named_by_the_stage_they_end():
+    design, calls = _pipelines()
+    state, lookup = design
+    names = SYN.TimingNames(state, lookup)
+    labels = SYN._INSTANCE_LABELS({calls["main"], calls["wrapper"], calls["plain"]})
+    assert names.pipeline_latency(calls["wrapper"]) == 6
+    assert names.pipeline_latency(calls["plain"]) == 2
+
+    def text(cell, is_launch=True, **endpoint):
+        register = names.register({"name": cell, **endpoint}, is_launch)
+        return SYN._REGISTER_TEXT(register, labels)
+
+    # Forms copied from Vivado reports and from GHDL and Yosys netlists. Each function
+    # counts its own stages, and an instance's first is where its caller starts it.
+    shift = "manual_registers_r_reg[raw_hdl_pipeline]"
+    for call, cell, stage in (
+        ("first", shift + "[0][right_resized][3]", 0),
+        ("core", "REG_STAGE1_first_reg[4]", 1),
+        ("nested", "io_registers_r_reg[input_regs][x][7]", 1),
+        ("nested", "REG_STAGE0_y_reg[2]", 2),
+        ("total", "io_registers_r_reg[input_regs][left][3]", 2),
+        ("total", shift + "[0][left_resized][3]_rep__0", 3),
+        ("total", "io_registers_r_reg[output_regs][return_output][3]", 4),
+        ("core", "REG_STAGE4_first_reg[4]", 4),
+        ("last", "io_registers_r_reg[input_regs][right][3]", 5),
+    ):
+        vivado = text(_cell(design, calls[call], cell))
+        assert vivado == f"pipeline stage {stage} registers", (cell, vivado)
+    for call, net, stage in (
+        ("core", "reg_stage1_first", 1),
+        ("total", "manual_registers_r.raw_hdl_pipeline[0]", 3),
+        ("last", "io_registers_r", 5),  # the whole record, but it has one edge
+    ):
+        net = _cell(design, calls[call], net, ".")
+        yosys = text("$auto$ff.cc:266:slice$1731", aliases=[net])
+        assert yosys == f"pipeline stage {stage} registers", (net, yosys)
+        assert names.register_name(["a_wire", net]) == net
+    # Both edges are one net there, so this can be stage 2 or 4.
+    record = _cell(design, calls["total"], "io_registers_r", ".")
+    assert "stage" not in text("$auto$ff.cc:266:slice$1731", aliases=[record])
+
+    # An operator's own registers are one net too: stage n has the n-th highest bits,
+    # and the first entry of that array is the operator's inputs.
+    record = _cell(design, calls["total"], "manual_registers_r", ".")
+    for bit, entry in ((9, 0), (5, 0), (4, 1), (0, 1)):
+        assert names.raw_hdl_stage(record, bit, 10) == (
+            f"{record}.raw_hdl_pipeline[{entry}]"
+        )
+
+    # A pipeline without a wrapper has the name of its function.
+    total = calls["plain"] + calls["total"].removeprefix(calls["nested"])
+    assert text(_cell(design, total, shift + "[1][left_resized][3]")) == (
+        "nested stage 1 registers"
+    )
+    # The design's own registers, whatever their names look like.
+    top = "pipeline_register_names_top"
+    assert text(_cell(design, top, "reg_stage0_x_reg[3]")) == f"{top}.reg_stage0_x"
+    assert text(_cell(design, top, "in_reg_reg[3]")) == f"{top}.in_reg"
+    assert text(_cell(design, calls["wrapper"], "in_reg_reg[3]")) == "pipeline.in_reg"
+    declared = _cell(design, top, "reg_stage0_x", ".")
+    added = _cell(design, calls["core"], "reg_stage4_first", ".")
+    assert names.register_name([added, declared]) == declared
+
+
+def test_a_shift_register_is_named_at_the_end_the_path_reaches():
+    design, calls = _pipelines()
+    names = SYN.TimingNames(*design)
+    labels = SYN._INSTANCE_LABELS({calls["main"], calls["wrapper"]})
+
+    def text(call, cell, length, is_launch=False):
+        endpoint = {
+            "name": _cell(design, calls[call], cell),
+            "primitive_type": "SRL16E",
+            "shift_register_length": length,
+        }
+        return SYN._REGISTER_TEXT(names.register(endpoint, is_launch), labels)
+
+    # Vivado names the cell after its last register.
+    cell = "REG_STAGE4_first_reg[0]_srl3"
+    assert text("core", cell, 3) == "pipeline stage 2 registers"
+    assert text("core", cell, 3, is_launch=True) == "pipeline stage 4 registers"
+    cell = "reg_stage0_x_reg[0]_srl3"
+    assert text("main", cell, 3) == (
+        "2 clocks before pipeline_register_names_top.reg_stage0_x"
+    )
+    assert text("main", cell, 3, is_launch=True) == (
+        "pipeline_register_names_top.reg_stage0_x"
+    )
+    launch = calls["core"], "REG_STAGE1_first_reg[0]", "C"
+    capture = calls["core"], "REG_STAGE4_first_reg[0]_srl3", "D"
+    path = _path(design, launch, capture, 9.0)
+    endpoint = SYN._TIMING_PATH_ENDPOINT(path, "end", "VIVADO")
+    assert endpoint["shift_register_length"] == 3, endpoint
+    # A design's own name isn't Vivado's suffix.
+    path = _path(design, launch, (calls["main"], "own_srl3_reg[0]", "D"), 9.0)
+    endpoint = SYN._TIMING_PATH_ENDPOINT(path, "end", "VIVADO")
+    assert "shift_register_length" not in endpoint, endpoint
+
+
+@_in_new_directory
+def test_the_report_says_where_a_path_is_in_a_pipeline():
+    design, calls = _pipelines()
+
+    def lines(launch, capture, design=design, **fields):
+        ends = [(calls[call], cell, pin) for call, cell, pin in (launch, capture)]
+        path = _path(design, *ends, 14.0, **fields)
+        SYN._EARLIER_TIMING_SUMMARIES.clear()
+        evidence, console, text = _publish(
+            design,
+            _report([path]),
+            clock_targets=[_PIPELINES_CLOCK],
+        )
+        assert "internal cuts" not in text, text
+        found = [line[2:] for line in text.splitlines() if "  This path " in line]
+        for line in found:
+            assert f"[timing] {line}" in console, console
+        (group,) = evidence["path_groups"]
+        assert len(group["pipelines"]) == len(found), group
+        advice = [line for line in console.splitlines() if "no cut advice" in line]
+        return found, advice
+
+    in_reg = "wrapper", "in_reg_reg[3]", "C"
+    out_reg = "wrapper", "out_reg_reg[3]", "D"
+    first = "first", "manual_registers_r_reg[raw_hdl_pipeline][0][right_resized][3]"
+    last = "last", "io_registers_r_reg[input_regs][right][3]"
+    into = "This path goes into pipeline (latency 6). "
+    inside = "This path stays inside pipeline (latency 6)."
+    out = "This path comes out of pipeline (latency 6). "
+
+    found, advice = lines(in_reg, (*first, "D"))
+    assert found == [into + "It is in stage 0, before the first registers."]
+    # The planner has nothing to say about a pipeline that has its registers.
+    assert advice == [
+        "[timing] no cut advice: the compiler chose where the registers of pipeline go"
+    ]
+    found, _ = lines((*first, "C"), ("core", "REG_STAGE1_first_reg[4]", "D"))
+    assert found == [inside + " It is in stage 1."]
+    # One whose ends don't follow each other: a report with a wrong name, perhaps.
+    assert lines((*first, "C"), (*last, "D"))[0] == [inside]
+    found, _ = lines((*last, "C"), out_reg)
+    assert found == [out + "It is in stage 6, after the last registers."]
+    # From one pipeline into the next
+    plain = "plain", "REG_STAGE0_y_reg[3]", "D"
+    assert lines((*last, "C"), plain)[0] == [
+        out + "It is in stage 6, after the last registers.",
+        "This path goes into nested (latency 2). It is in stage 0, before the first "
+        "registers.",
+    ]
+    # The wrapper's own registers are the edges of the pipeline, not part of it.
+    main_reg = "main", "in_reg_reg[3]"
+    assert lines((*main_reg, "C"), ("wrapper", "in_reg_reg[3]", "D"))[0] == []
+    assert lines(("wrapper", "out_reg_reg[3]", "C"), (*main_reg, "D"))[0] == []
+    assert lines((*main_reg, "C"), ("main", "reg_stage0_x_reg[3]", "D"))[0] == []
+
+    # A pipeline with no registers shows only in the cells on the path.
+    empty, _ = _pipelines(wrapped=False)
+    step = {
+        "kind": "logic",
+        "phase": "data",
+        "delay_type": "LUT6 (Prop_lut6_I2_O)",
+        "resource": _cell(empty, calls["first"], "return_output[3]_i_2/O"),
+        "increment_ns": 0.3,
+        "arrival_ns": 1.0,
+    }
+    found, _ = lines(in_reg, out_reg, design=empty, path_elements=[step])
+    assert found == [
+        "This path goes straight through pipeline, a pipeline with no registers."
+    ]
+
+
+def test_a_mains_port_registers_are_the_edges_of_its_pipeline():
+    """A MAIN's port registers are outside its entity. A combinational MAIN is a
+    pipeline, with registers or none; one that holds state has no pipeline."""
+    state = _design(PIPELINES, MAINS=True)[0]
+    for logic in state.FuncLogicLookupTable.values():
+        zero = SYN.LOGIC_IS_ZERO_DELAY(logic, state, allow_none_delay=True)
+        logic.delay = 0 if zero else 10
+
+    def lines(main, launch, capture, sliced=None):
+        lookup = {
+            inst: AUTO_PIPELINE.TimingParams(inst, logic)
+            for inst, logic in state.LogicInstLookupTable.items()
+        }
+        if sliced:
+            lookup[sliced].SET_SLICES([0.3, 0.6])  # two clocks
+        names = SYN.TimingNames(state, lookup)
+        entity = VHDL.GET_ENTITY_NAME(
+            main, state.LogicInstLookupTable[main], lookup, state
+        )
+        ends = [
+            names.register({"name": name.format(entity)}, is_launch)
+            for name, is_launch in ((launch, True), (capture, False))
+        ]
+        positions = SYN._PIPELINE_POSITIONS(*ends, (), names)
+        labels = SYN._INSTANCE_LABELS({row["instance"] for row in positions})
+        return SYN._PIPELINE_POSITION_TEXT(positions, labels)
+
+    def below(main, call, cell):
+        label = VHDL.WIRE_TO_VHDL_NAME(
+            _only(state, main, call).partition(M)[2], state.LogicInstLookupTable[main]
+        )
+        return f"{{0}}/{label}/{cell}"
+
+    main = "combinational"
+    adder = _only(state, main, "BIN_OP_PLUS")
+    stage_register = "manual_registers_r_reg[raw_hdl_pipeline][{}][right_resized][3]"
+    first, second = (
+        below(main, "BIN_OP_PLUS", stage_register.format(n)) for n in (0, 1)
+    )
+    into = "This path goes into combinational (latency 2). "
+    out = "This path comes out of combinational (latency 2). "
+    # Vivado's form of the port registers, then Quartus's and Efinity's.
+    for port_in, port_out in (
+        ("{0}_x_input_reg_reg[high][3]", "{0}_return_output_output_reg_reg[low][3]"),
+        ("{0}_x_input_reg.high[3]", "{0}_return_output_output_reg.low[3]"),
+    ):
+        assert lines(main, port_in, first, adder) == [
+            into + "It is in stage 0, before the first registers."
+        ]
+        assert lines(main, second, port_out, adder) == [
+            out + "It is in stage 2, after the last registers."
+        ]
+        # No registers yet: still a pipeline.
+        assert lines(main, port_in, port_out) == [
+            "This path goes straight through combinational, "
+            "a pipeline with no registers."
+        ]
+
+    total = below("holder", "running_sum", "total_reg[3]")
+    assert lines("holder", "{0}_x_input_reg_reg[3]", total) == []
+    assert lines("holder", total, "{0}_return_output_output_reg_reg[3]") == []
+    assert lines("holder", total, total) == []
+
+
+def test_one_end_that_the_tool_did_not_name_is_not_called_outside():
+    design, calls = _pipelines()
+    names = SYN.TimingNames(*design)
+    unknown = names.register({"name": "$auto$ff.cc:266:slice$1731"}, True)
+    known = names.register(
+        {"name": _cell(design, calls["core"], "REG_STAGE1_first_reg[4]")}, False
+    )
+    (row,) = SYN._PIPELINE_POSITIONS(unknown, known, (), names)
+    assert (row["path"], row["stage"]) == ("ends", None)
+    (row,) = SYN._PIPELINE_POSITIONS(known, unknown, (), names)
+    assert (row["path"], row["stage"]) == ("starts", None)
+
+
+def test_a_librarys_pipeline_gives_the_line_of_the_design_that_called_it():
+    source = Path(__file__).with_name("stream_auto_pipeline_grow_design.py")
+    state, lookup = _design(source)
+    (wrapper,) = [
+        inst
+        for inst, logic in state.LogicInstLookupTable.items()
+        if getattr(logic, "pipeline_io_registers", None) is not None
+    ]
+    names = SYN.TimingNames(state, lookup)
+    register = names.register({"name": _cell((state, lookup), wrapper, "in_reg")}, True)
+    assert (register["instance"], register["state"]) == (wrapper, "in_reg")
+    found = SYN._TIMING_REGISTER_SOURCE(register, state, str(source.parent))
+    assert found["path"].endswith("stream/stream_auto_pipeline.py"), found
+    assert found["called_from"]["line"] == _line("return grow_sap(", source), found
+    text = SYN._CALL_SOURCE_TEXT(found)
+    assert f", called from {source.name}:" in text, text
+
+
+@_in_new_directory
+def test_the_steps_of_a_path_are_a_table_of_short_lines():
+    design, calls = _pipelines()
+    clock_pin = _cell(design, calls["first"], "clk_100p0")
+    register = "manual_registers_r_reg[raw_hdl_pipeline][0][right_resized]"
+    launch = calls["first"], register + "[3]", "C"
+    capture = calls["core"], "REG_STAGE1_first_reg[0]", "D"
+
+    # As VIVADO.py gives them, from a report of the RISC-V execute unit
+    def step(kind, delay_type, increment, arrival, resource, phase="data"):
+        return {
+            "kind": kind,
+            "phase": phase,
+            "delay_type": delay_type,
+            "increment_ns": increment,
+            "arrival_ns": arrival,
+            "resource": resource,
+        }
+
+    def cell(name):
+        return _cell(design, calls["first"], name)
+
+    steps = [
+        step("clock", "(clock clk_100p0 rise edge)", 0.0, 0.0, "", "launch"),
+        step("clock", "", 0.0, 0.0, "clk_100p0 (IN)", "launch"),
+        step("clock", "net (fo=1303, unset)", 0.973, 0.973, clock_pin, "launch"),
+        step("clock_to_q", "FDRE (Prop_fdre_C_Q)", 0.478, 1.451, cell(register + "/Q")),
+        step("routing", "net (fo=2, unplaced)", 0.322, 1.773, cell("p_0_out[0]")),
+        step("logic", "LUT1 (Prop_lut1_I0_O)", 0.295, 2.068, cell("carry_i_1__0/O")),
+        step("clock", "(clock clk_100p0 rise edge)", 10.0, 10.0, "", "capture"),
+        step("clock", "clock pessimism", 0.0, 10.0, "", "capture"),
+        step("setup", "FDRE (Setup_fdre_C_D)", -0.044, 9.956, "", "capture"),
+    ]
+    path = _path(design, launch, capture, 14.0, path_elements=steps)
+    evidence, _console, text = _publish(
+        design, _report([path]), clock_targets=[_PIPELINES_CLOCK]
+    )
+    line = _line("first: uint16_t = x", PIPELINES)
+    table = f"""\
+   arrival     delay  type      name
+     0.000     0.000  clock     clk_100p0 rise edge
+     0.000     0.000  clock     clk_100p0 (IN)
+     0.973     0.973  net
+     1.451     0.478  FDRE      pipeline stage 0 registers
+     1.773     0.322  net       fo=2
+     2.068     0.295  LUT1      BIN_OP_PLUS ({PIPELINES.name}:{line})
+    10.000    10.000  clock     clk_100p0 rise edge
+    10.000     0.000  clock     pessimism
+     9.956    -0.044  FDRE      pipeline stage 1 registers
+"""
+    assert table in text, text
+    # The JSON keeps the tool's own names.
+    (path,) = evidence["paths"]
+    assert [row["resource"] for row in path["steps"]] == [
+        row["resource"] for row in steps
+    ]
+
+
+@_in_new_directory
+def test_added_latency_that_leaves_the_worst_path_is_said():
+    def build(latency, capture, delay):
+        design, calls = _pipelines(wrapped=latency == 6)
+        if latency == 1:
+            design[1][calls["last"]].SET_HAS_IN_REGS(True)
+        launch = calls["wrapper"], "in_reg_reg[3]", "C"
+        path = _path(design, launch, (calls[capture[0]], *capture[1:]), delay)
+        SYN._EARLIER_TIMING_SUMMARIES.clear()
+        return _publish(
+            design, _report([path]), str(latency), clock_targets=[_PIPELINES_CLOCK]
+        )[1]
+
+    build(1, ("last", "io_registers_r_reg[input_regs][right][3]", "D"), 14.0)
+    shift = "manual_registers_r_reg[raw_hdl_pipeline][0][right_resized][3]"
+    console = build(6, ("first", shift, "D"), 14.1)
+    assert (
+        "Pipeline latency of pipeline_register_names_top.pipeline" in console
+    ), console
+    assert "6 clocks, was 1" in console, console
+    assert "from pipeline.in_reg to pipeline stage 0 registers" in console, console
+    assert "The added pipeline latency doesn't cut it." in console, console
 
 
 @_in_new_directory
@@ -547,6 +961,24 @@ def test_no_cut_advice_says_what_stopped_the_trace():
         assert f"accumulate ({words})" in stopped(reason), stopped(reason)
     raw = stopped("opaque_hdl_boundary", "state_registers")
     assert "accumulate (is raw HDL)" in raw, raw
+    # A call in the source can be several generated ones: it is listed once.
+    call = _instance(state, "accumulate")
+    generated = [
+        {"instance": call + M + part, "call": call, "reasons": [reason]}
+        for part, reason in (
+            ("a[1]", "feedback"),
+            ("b[1]", "feedback"),
+            ("c[1]", "state_registers"),
+        )
+    ]
+    advice = {
+        "status": "graph_interval_unresolved",
+        "root_instance": MAIN,
+        "stopped_by": generated,
+    }
+    assert SYN._TIMING_ADVICE_TEXT(advice)[0].endswith(
+        "look into: accumulate (has feedback and has registers of its own)"
+    ), SYN._TIMING_ADVICE_TEXT(advice)
     for status, words in (
         ("no_legal_slice_landscape", "crosses no AUTO_PIPELINE call"),
         ("planner_unavailable", "has no plan for timing_feedback (KeyError)"),

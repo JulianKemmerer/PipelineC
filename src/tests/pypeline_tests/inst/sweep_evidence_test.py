@@ -1157,6 +1157,53 @@ def test_confirmation_prints_one_worst_value_per_main():
     assert "worst reported path" in lines[0]
 
 
+def test_final_run_fails_on_any_late_clock():
+    import io
+    from contextlib import redirect_stdout
+    from unittest.mock import patch
+    from scripted_sweep_backend import path
+    import SYN
+
+    def verdict(check, **delays):
+        """check's result and failures for a report with a path per clock. A clock
+        that names no MAIN has a path the sweep can't place in the design."""
+        rows = [path(clock, delay) for clock, delay in delays.items()]
+        for row, clock in zip(rows, delays):
+            row.path_group, row.target_mhz = clock, 80.0
+        with (
+            patch.object(SWEEP, "FEEDBACK_PATHS", return_value=rows),
+            patch.object(
+                SWEEP,
+                "GET_MAIN_INSTS_FOR_PATH_REPORT",
+                side_effect=lambda row, *_: {row.path_group} & {"fast", "slow"},
+            ),
+            patch.object(SYN, "GET_TARGET_MHZ", return_value=80.0),
+            redirect_stdout(io.StringIO()),
+        ):
+            return check(None, parser_state, params), params.sweep_timing_failures
+
+    parser_state = SimpleNamespace(
+        LogicInstLookupTable={name: FakeLogic(name) for name in ("fast", "slow")}
+    )
+    params = SimpleNamespace(sweep_timing_failures=None)
+    final_run, name = SWEEP.FINAL_RUN_MEETS_TIMING, "final --pins run"
+    assert verdict(final_run, fast=9.0, slow=20.0) == (
+        False,
+        [("slow", 80.0, 50.0, name)],
+    )
+    assert verdict(final_run, fast=9.0, orphan=20.0) == (
+        False,
+        [("orphan", 80.0, 50.0, name)],
+    )
+    # A clock with no path at all isn't a miss.
+    assert verdict(final_run, fast=9.0) == (True, [])
+    # The sweep has nothing to change for a path in no MAIN, so its own runs pass.
+    (met, _measured, failures), _ = verdict(
+        SWEEP.REPORT_CONFIRMATION_RESULTS, fast=9.0, orphan=20.0
+    )
+    assert met and failures == []
+
+
 def test_estimated_unsliceable_span_is_not_an_impossibility_verdict():
     import io
     from contextlib import redirect_stdout
@@ -2108,7 +2155,7 @@ def test_timing_publication_modes_save_atomic_json_and_text():
                     -1.0,
                     0.5,
                 ]
-                assert "step 1" in detail
+                assert "arrival     delay  type      name" in detail
                 console[mode] = captured.getvalue()
             assert "fail_reg" in console["misses"]
             assert "pass_reg" not in console["misses"]

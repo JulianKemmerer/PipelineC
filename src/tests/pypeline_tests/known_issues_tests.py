@@ -1123,6 +1123,28 @@ def get_tests() -> list:
             syn_tool="open_tools",
         )
     )
+    # Issue #494. Quartus and Efinity write a MAIN's port register as
+    # ENTITY_PORT_output_reg.field, and the report's name keeps only the field.
+    tests.append(
+        Test(
+            name="port_register_name_known_issue",
+            category="known_issues",
+            cmd=[INST_DIR / "port_register_name_test.py"],
+            expect_fail=True,
+        )
+    )
+    # Issue #495. Efinity rejects `create_clock -add`, so it constrains no clock
+    # and reports timing against its own 1 ns default.
+    tests.append(
+        Test(
+            name="efinity_clock_goal_known_issue",
+            category="known_issues",
+            cmd=[INST_DIR / "efinity_clock_goal_test.py"],
+            needs_out_dir=True,
+            expect_fail=True,
+            syn_tool="efinity",
+        )
+    )
     # Issue #475. A struct method that reads context.clock, used on two clocks:
     # the build stops, or both clocks silently share the first one's instance.
     # One registration per form, since each fails its own way.
