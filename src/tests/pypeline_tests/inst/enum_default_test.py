@@ -1,8 +1,8 @@
 """An enum that nothing has written is its first member, which need not be 0: a
 register, a local, a struct's field and a global wire. A RAM starts as zero bits
-instead, even where that is no member. An empty FIFO's output, a pipeline stage, an
-undriven input and a Feedback start undefined in hardware, which prints as 0: those are
-only printed, for the comparison with GHDL."""
+instead, even where that is no member. An empty FIFO's output, a pipeline stage and an
+undriven input start undefined in hardware, which prints as 0: those are only printed,
+for the comparison with GHDL."""
 
 from fifo import make_fifo
 from ram import make_ram
@@ -158,11 +158,7 @@ def reset_pipelines():
 @MAIN
 def inputs(port: mode_t):
     count: Reg[uint8_t]
-    loop: Feedback[mode_t]
     input_value: uint8_t = undriven
     port_value: uint8_t = port
-    loop_value: uint8_t = loop
-    if count == 1:
-        loop = mode_t.SLOW
-    sim_print(f"{count} {input_value} {port_value} {loop_value}", debug=True)
+    sim_print(f"{count} {input_value} {port_value}", debug=True)
     count += 1

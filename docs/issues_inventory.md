@@ -114,6 +114,7 @@ example to place the entry.
 | [#456](#issue-456) | Python | Two names of one scope that become one VHDL name are accepted: locals, struct fields or global wires equal once made legal VHDL (`x`, `x_`) merge into one, and struct fields or global wires that differ only in case give invalid VHDL | Yes, GHDL |
 | [#475](#issue-475) | Python | A struct method that reads `context.clock`, used on two clocks, stops the build, or gives both clocks the first one's hardware when another method or a factory's function calls it | Yes, in the generated VHDL |
 | [#488](#issue-488) | Python | An interface function strips the spaces out of a call's arguments and return values: a string silently loses its own, `not x` becomes `notx` | Yes, native and GHDL |
+| [#492](#issue-492) | Python | A `char_t` field of a struct in a register's initial value: one left out or empty starts at 48 (`'0'`) in hardware, text is invalid VHDL | Yes, native and GHDL |
 | [#318](#issue-318) | Unknown | Vivado removes logic it treats as a timing loop | No, needs Vivado |
 | [#367](#issue-367) | C | An explicit cast that narrows a signed value gives the wrong result | Yes, GHDL |
 | [#376](#issue-376) | C | A conversion between float formats wraps out-of-range values, and no timing sees its logic | Yes, GHDL |
@@ -141,8 +142,10 @@ example to place the entry.
 | [#406](#issue-406) | Both | `--verilator --run all` crashes, and the Verilator model ignores `sim_finish()` | Yes, Python design |
 | [#442](#issue-442) | Python | Look-alike plain factory arguments (`"1"` and `1`, a list and a tuple, strings equal after sanitizing) give a factory's struct one canonical name with two identities | Yes |
 | [#358](#issue-358) | Python | `@enum` members named like a VHDL reserved word, or like a port of a function that uses them, produce invalid VHDL | Yes, GHDL |
+| [#491](#issue-491) | Python | The `@enum` field of a struct that Python computes (a module-level constant, a list element, a plain function's result) produces invalid VHDL | Yes, GHDL |
 | [#359](#issue-359) | Python | An array of a different length, or a plain integer, written to an array or struct target is accepted and produces invalid VHDL | Yes, GHDL |
 | [#391](#issue-391) | Python | `AUTO_PIPELINE(f, latency=2)` of a function with a variable multiply cannot realize 2 clocks | Yes |
+| [#493](#issue-493) | Python | `AUTO_FSM`, `AUTO_COMB_AREA_OPT` and `AUTO_COMB_DELAY_OPT` stop on an enum member, and on a struct or array local not written in full | Yes |
 | [#402](#issue-402) | Python | A module-level struct or array constant used directly in a hardware function does not elaborate | Yes |
 | [#458](#issue-458) | Python | A plain Python helper called inside an expression, or as an annotated local's value, elaborates as a hardware function and stops the build | Yes |
 | [#464](#issue-464) | Python | A struct constructor as the value of a runtime-index element write stops the build | Yes |
@@ -732,6 +735,34 @@ example to place the entry.
 - **Workaround:** give the value to a typed local first (`s: char_t[3] = "a b"`) and pass
   or return the local: plain statements keep their text.
 
+### Issue #492
+
+**[A `char_t` field in a register's initial value starts at the wrong character][i492]**
+
+- **Front end:** Python. The `char` branch at fault is the one of [#357](#issue-357).
+- **Intended behavior:** the register starts at the characters given, and at 0 past the end
+  of the string or where the field is left out, as in native simulation.
+- **What happens** (on `7975831f`): in `config: Reg[config_t] = config_t(...)`, where a
+  `char_t` or `char_t[N]` field holds the character codes native simulation computed:
+  - A code of one digit is taken for that digit's character, with no error or warning. So a
+    field left out, or given `""`, starts at 48 (`'0'`) in hardware. Leaving a field out
+    was a native simulation error before #484 was fixed.
+  - Any other code is invalid VHDL: `name="abc"` gives `character'pos('97')`, and GHDL stops
+    with `unexpected token ''' in a primary`.
+
+  Fields of nested structs and arrays of structs do the same. A register with no initial
+  value is right.
+- **Where to look:** `INIT_PYTHON_VAL_TO_VHDL_INIT_STR` in `src/VHDL.py` passes the integer to
+  `CONST_VAL_STR_TO_VHDL`, whose `char` branch expects a C character literal. Returning
+  `to_unsigned(<code>, 8)` for an integer of type `char` there makes both forms of the
+  reproducer match GHDL (tried). The `ElaborationError` for a `Reg` whose element type is
+  `char_t`, in `PY_TO_LOGIC._elab_ann_assign`, doesn't look inside structs.
+- **Reproduce:** `run_all.py --category known_issues -k char_field_reg_init -j 2` (XFAIL while
+  the bug is present; needs GHDL), forms `text` and `left_out` of
+  `inst/char_field_reg_init_design.py`.
+- **Workaround:** declare the field `uint8_t[N]`, which takes a string or numbers, or give the
+  register no initial value, so that all of it starts at 0.
+
 ### Issue #318
 
 **[Vivado removes logic it treats as a timing loop][i318]**
@@ -1056,7 +1087,7 @@ example to place the entry.
 **[a `char` register with an integer initial value][i357]**
 
 - **Front ends:** both, one root cause.
-- **What happens:** the `char` branch of `VHDL.CONST_VAL_STR_TO_VHDL` expects a quoted character literal such as `'A'`. Given an integer it emits `to_unsigned(character'pos('65'), 8)`, which GHDL rejects. In C, `static char c = 65;` builds and produces that VHDL; `static char c = 'A';` works. Python rejects any explicit initializer on a `Reg[T]` whose element type is `char_t` with a clear `ElaborationError`, so Python char registers can only start at zero.
+- **What happens:** the `char` branch of `VHDL.CONST_VAL_STR_TO_VHDL` expects a quoted character literal such as `'A'`. Given an integer it emits `to_unsigned(character'pos('65'), 8)`, which GHDL rejects. In C, `static char c = 65;` builds and produces that VHDL; `static char c = 'A';` works. Python rejects any explicit initializer on a `Reg[T]` whose element type is `char_t` with a clear `ElaborationError`, so Python char registers can only start at zero. It doesn't reject a struct with a `char_t` field ([#492](#issue-492)).
 - **Where to look:** `src/VHDL.py:5892-5901`. Python's guard is in `PY_TO_LOGIC._elab_ann_assign` (`src/PY_TO_LOGIC.py:3387`) and can go once the backend is fixed.
 - **Reproduce:** in the issue.
 - **Workaround:** C: use a character literal. Python: zero-initialize, or keep the register as `uint8_t`.
@@ -1329,6 +1360,30 @@ example to place the entry.
   Both XFAIL today: GHDL rejects the VHDL. Native simulation passes both.
 - **Workaround:** rename the member, or the port.
 
+### Issue #491
+
+**[An `@enum` field of a struct that Python computes builds invalid VHDL][i491]**
+
+- **Front end:** Python. Native simulation is right.
+- **Intended behavior:** the field is its member, as when the constructor is called in the
+  hardware function.
+- **What happens** (on `7975831f`): with `JOB = job_t(arg=5, mode=mode_t.SLOW)` at module
+  level, `j: job_t = JOB` builds, and GHDL stops with `cannot match function
+  "mode_t_..._to_slv" with actuals`, because the VHDL passes that function the member's
+  integer value instead of its name. An element of a module-level list, the result of a
+  plain Python function, and the field alone (`JOB.mode`, also in a comparison or as a
+  constructor's argument) fail the same way. `Reg[job_t] = JOB` is right.
+- **Where to look:** `FuncElaborator._elab_python_value` in `src/PY_TO_LOGIC.py` names the
+  constant wire by the integer, though the wire has the enum's type. Finding the member by its
+  value and calling `_enum_const_wire` there, as `VHDL.INIT_PYTHON_VAL_TO_VHDL_INIT_STR`
+  does for registers, makes both forms of the reproducer match GHDL (tried).
+- **Reproduce:** `run_all.py --category known_issues -k computed_struct_enum -j 2` (XFAIL while
+  the bug is present; needs GHDL), forms `struct` and `field` of
+  `inst/computed_struct_enum_design.py`.
+- **Workaround:** call the constructor in the hardware function
+  (`j: job_t = job_t(arg=5, mode=mode_t.SLOW)`). For a table, declare the field as an
+  unsigned integer (`mode: uint8_t`): it takes the members, and compares with them.
+
 ### Issue #359
 
 **[an array of a different length, or a plain integer, written to an array or struct target is accepted and produces invalid VHDL][i359]**
@@ -1351,6 +1406,30 @@ example to place the entry.
 - **Where to look:** `AUTO_PIPELINE.AUTO_PIPELINE_LATENCY_INFEASIBLE_MESSAGE`, raised after `BUILD_FIXED_AUTO_PIPELINE_TIMING_PARAMS` and `ENFORCE_AUTO_PIPELINE_REGIONS` place the fixed region's cuts (as in [#372][i372]). A single `x * gain` fails earlier, with "only 1 legal register position(s) exist", so the multiplier is probably one leaf with few legal positions. The cause was not traced.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t fixed_latency_variable_multiply_known_issue -j 1` (XFAIL while the bug is present). It builds `inst/fixed_latency_variable_multiply_design.py` with `--comb --no_synth`.
 - **Workaround:** leave out `latency=` and let the sweep choose the cuts for the clock goal (`AUTO_PIPELINE(scale)` builds), or use `start_latency=2`, which also builds.
+
+### Issue #493
+
+**[`AUTO_FSM` and `AUTO_COMB_AREA_OPT` stop on an enum member, and on a struct not written in full][i493]**
+
+- **Front end:** Python. Native simulation runs these functions.
+- **Intended behavior:** the function builds, as it does without the wrapper.
+- **What happens** (on `7975831f`): the build stops with `AUTO_FSM: constant ... has
+  non-integer value ..., which cannot be regenerated as a literal yet`, for
+  `AUTO_COMB_AREA_OPT` and `AUTO_COMB_DELAY_OPT` too. The value is:
+  - `COMPOUND_NULL`, the zero that a struct or array local starts from, unless every path
+    writes all of it: a field or element never written, one written only inside an `if`, or a
+    field left out of the constructor.
+  - an enum member's name: storing one (`r.mode = mode_t.SLOW`) or comparing with one
+    (`if r.op == op_t.MUL`).
+- **Where to look:** `_render_const` in `src/AUTO.py`, which the three share, writes only
+  integers into the source it generates. Rendering `COMPOUND_NULL` as a local declared
+  without a value, and a member as its integer value, makes every form of the reproducer
+  match GHDL (tried).
+- **Reproduce:** `run_all.py --category known_issues -k auto_fsm_constant -j 2` (XFAIL while the
+  bug is present; needs GHDL), forms `unwritten`, `branch`, `enum` and `area` of
+  `inst/auto_fsm_constant_design.py`.
+- **Workaround:** start the local with every field (`r: point_t = point_t(x=0, y=0)`), and
+  write a member as an integer (`if r.op == int(op_t.MUL)`).
 
 ### Issue #402
 
@@ -1944,6 +2023,9 @@ example to place the entry.
 [i487]: https://github.com/JulianKemmerer/PipelineC/issues/487
 [i488]: https://github.com/JulianKemmerer/PipelineC/issues/488
 [i489]: https://github.com/JulianKemmerer/PipelineC/issues/489
+[i491]: https://github.com/JulianKemmerer/PipelineC/issues/491
+[i492]: https://github.com/JulianKemmerer/PipelineC/issues/492
+[i493]: https://github.com/JulianKemmerer/PipelineC/issues/493
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

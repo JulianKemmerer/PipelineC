@@ -116,8 +116,11 @@ compares an unsigned integer with an enum (`==` and `!=`, a member and a registe
 operand, both operand orders) in GHDL, cycle by cycle against native simulation.
 `native_vs_vhdl_sim:enum_default_test_comb` checks that a register, a local, a struct
 field and a global wire of an enum whose first member isn't 0 start as that member, and
-that a RAM, a FIFO, a fixed-latency `AUTO_PIPELINE`, a `@pipeline_latency` alignment stage,
-an undriven input and a `Feedback` start as 0.
+that a RAM, a FIFO, a fixed-latency `AUTO_PIPELINE`, a `@pipeline_latency` alignment stage
+and an undriven input start as 0. `known_issues:computed_struct_enum_<form>_known_issue`
+reads an `@enum` field of a struct that Python computes, as part of the whole struct
+(`struct`) and by itself (`field`): GHDL rejects the generated VHDL
+([#491](issues_inventory.md#issue-491)).
 `native_vs_vhdl_sim:struct_signed_prefix_test_comb` passes records named
 `signed_payload_t`, `unsigned_word_t` and `std_logic_vector_word_t` through a FIFO, so
 GHDL rejects the build if any of them is converted as the VHDL scalar its name starts
@@ -139,7 +142,10 @@ them out of the registration audit; they are not part of the `run_all.py` suite.
 `self_check_auto_fsm_constants_test.py` checks constant multiplication,
 truncation and signed extension through both the passthrough and scheduled FSM
 in GHDL. The typed cleanup and scope-refusal unit checks live in
-`auto_fsm_unit_test.py`. `self_check_auto_fsm_pipelined_unit_test.py` checks
+`auto_fsm_unit_test.py`. `known_issues:auto_fsm_constant_<form>_known_issue` covers the
+constants that stop the build: the zero of a struct field never written (`unwritten`, and
+`area` through `AUTO_COMB_AREA_OPT`) or written only inside an `if` (`branch`), and an enum
+member (`enum`) ([#493](issues_inventory.md#issue-493)). `self_check_auto_fsm_pipelined_unit_test.py` checks
 launch/completion timing, busy requests, backpressure and pinned unit arithmetic.
 `self_check_auto_fsm_select_share_test.py` covers compound indexed reads,
 balanced selection, width adapters and pair emission. These run in passthrough
@@ -2507,6 +2513,7 @@ registration per way a value is produced.
 | `sim_print_test` | `native_sim` | without GHDL: native text after an element store, and after a whole assignment followed by element stores |
 | `sim_print_char_array_grid_known_issue` | `known_issues` | interpolating a whole `char_t[2][4]` produces VHDL that GHDL rejects ([reproducer](../src/tests/pypeline_tests/inst/sim_print_char_array_grid_design.py)) |
 | `char_array_compound_literal_struct_known_issue`, `char_array_compound_literal_grid_known_issue` | `known_issues` | a string literal in a struct constructor or a list of rows stops elaboration ([#362](issues_inventory.md#issue-362)) |
+| `char_field_reg_init_<form>_known_issue` | `known_issues` (needs GHDL) | a `char_t` array field of a struct in a register's initial value: GHDL rejects a string (`text`), and a field left out starts at 48 instead of 0 (`left_out`) ([#492](issues_inventory.md#issue-492)) |
 
 ## `native_vs_vhdl_sim` probe rules
 

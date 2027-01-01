@@ -3554,6 +3554,7 @@ added since.
 Added:
 
 - `array_element_bit_slice_<form>_known_issue` (`known_issues`; two slice directions and a single bit, #362)
+- `auto_fsm_constant_<form>_known_issue` (`known_issues`; issue #493, forms `unwritten`, `branch`, `enum` and `area`)
 - `auto_fsm_no_pins_test` (`synth_device_models`)
 - `bit_store_error_test` (`elab_introspect`)
 - `bit_store_test` (`native_sim`)
@@ -3561,7 +3562,9 @@ Added:
 - `c_inst_array_order_known_issue` (`known_issues`)
 - `canonical_callable_struct` (`elab`)
 - `chained_comparison_known_issue` (`known_issues`; issue #482)
+- `char_field_reg_init_<form>_known_issue` (`known_issues`; issue #492, forms `text` and `left_out`)
 - `compound_target_type_known_issue` (`known_issues`)
+- `computed_struct_enum_<form>_known_issue` (`known_issues`; issue #491, forms `struct` and `field`)
 - `conditional_global_decl_test` (`elab_introspect`)
 - `context_elab_test` (`elab_introspect`)
 - `context_sim_pins_build_test` (`build_report_device_models`)

@@ -323,6 +323,28 @@ def get_tests() -> list:
                 requires=["ghdl"],
             )
         )
+    # The @enum field of a struct that Python computes is written into VHDL as the
+    # member's integer value, and GHDL rejects it. Issue #491.
+    for form in ("struct", "field"):
+        tests.append(
+            Test(
+                name=f"computed_struct_enum_{form}_known_issue",
+                category="known_issues",
+                cmd=[
+                    PYPELINE_SIM_DEBUG,
+                    INST_DIR / "computed_struct_enum_design.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+                requires=["ghdl"],
+            )
+        )
     # Two names of one scope that become one VHDL name are accepted. Struct
     # fields or global wires that differ only in case: GHDL rejects the record
     # holding both (VHDL names ignore case). Locals, struct fields or global
@@ -372,6 +394,30 @@ def get_tests() -> list:
             expect_fail=True,
         )
     )
+    # AUTO_FSM and AUTO_COMB_AREA_OPT stop on a constant whose text isn't an integer:
+    # the zero of a struct local not written in full (`unwritten`, `branch`), and an
+    # enum member (`enum`). `area` is `unwritten` through AUTO_COMB_AREA_OPT. Each
+    # stops the build. Issue #493.
+    for form in ("unwritten", "branch", "enum", "area"):
+        tests.append(
+            Test(
+                name=f"auto_fsm_constant_{form}_known_issue",
+                category="known_issues",
+                cmd=[
+                    PYPELINE_SIM_DEBUG,
+                    INST_DIR / "auto_fsm_constant_design.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+                requires=["ghdl"],
+            )
+        )
     # C float-format conversion (float -> float_5_10_t) is the inline VHDL
     # function resize_float_e_m_t, not an operator: out-of-range values wrap
     # (GHDL), and its logic sits in user function bodies where no delay
@@ -502,6 +548,29 @@ def get_tests() -> list:
                 ],
                 needs_out_dir=True,
                 expect_fail=True,
+            )
+        )
+    # A register's initial value takes the integers in a struct's char_t field for
+    # characters. GHDL rejects a string (`text`). A field left out (`left_out`) builds,
+    # and starts at 48 ('0') instead of 0. Issue #492.
+    for form in ("text", "left_out"):
+        tests.append(
+            Test(
+                name=f"char_field_reg_init_{form}_known_issue",
+                category="known_issues",
+                cmd=[
+                    PYPELINE_SIM_DEBUG,
+                    INST_DIR / "char_field_reg_init_design.py",
+                    "--sim",
+                    "--comb",
+                    "--run",
+                    "all",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+                requires=["ghdl"],
             )
         )
     # Issue #439. A whole char grid infers %s, whose to_string accepts only one
