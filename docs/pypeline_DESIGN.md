@@ -752,8 +752,12 @@ for float32) so `concat(x_hidden, left.man)` can infer field widths without bein
 `_typed_new` first normalizes positional args to keyword args by zipping them against
 `klass._fields`, then updates with any explicit keyword args — supporting positional-only,
 keyword-only, and mixed positional+keyword struct construction identically (mirroring
-Python's own `NamedTuple.__new__` semantics). It then adds the defaults of the fields left
-out, so they are typed like passed values. Two code paths:
+Python's own `NamedTuple.__new__` semantics). Too many positional args, or a field given
+both ways, is a `TypeError` whose text elaboration shares (`struct_arguments_message`). It
+then adds the defaults of the fields left out, so they are typed like passed values, and a
+`_make_sim_zero` of the type of each other field left out, as in hardware. One positional
+argument (`point_t(x)`) is a cast: it gets here when no cast is registered, and stays a
+`TypeError`, as it is an error in elaboration. Two code paths:
 
 - **Normal sim mode** (`SIM_RAW_INTS=False`): scalar fields are cast via `_sim_cast(v, ftype)`
   — mask/sign-extend to the field's declared bit width, exactly like a hardware-typed
@@ -3106,7 +3110,8 @@ shared `Logic.vhdl_module_text` field (also used by the C frontend's `__vhdl__("
 | `BIT_MANIP_FUNC_NAMES` | Frozenset of function names intercepted as built-in bit manipulation by the elaborator |
 | `vhdl(text, reset=None)` | Raw VHDL passthrough; `reset="sync"` gives the text `RESET` — recognized structurally by name in `PY_TO_LOGIC._elab_stmt`, never called during elaboration; the real function only runs when called outside elaboration (directly, via `sim_call()`, or via `pypeline_sim.py`) and raises `NotImplementedError` unless a simulation model is attached via `sim_model` |
 | `sim_model(target, copy_state=True)` | Attaches a Python simulation model to an `@hw_func`/`@MAIN` function (exactly one per target): an `@hw_func` delegate with matching signature, or a class/callable holding arbitrary per-instance state with Reg-like deepcopy-commit timing; sim-only, invisible to elaboration (see `pypeline_sim_DESIGN.md`) |
-| `sim_zero(ctype)` | Returns a zero-initialized simulation value for any pypeline ctype (scalar/struct/array) — the same value `Reg[T]` uses for its reset default; a public wrapper around `_make_sim_zero` for `sim_model` authors needing a typed placeholder (e.g. an empty buffer/queue's output slot) |
+| `sim_zero(ctype)` | Returns a zero-initialized simulation value for any pypeline ctype (scalar/struct/array) — the same value `Reg[T]` uses for its reset default; a public wrapper around `_make_sim_zero` for `sim_model` authors needing a typed value before any data exists |
+| `sim_zero_bits(ctype)` | The value of any pypeline ctype whose bits are all 0, for a RAM and for storage that hardware doesn't initialize (a pipeline stage, an empty buffer/queue's output slot); differs from `sim_zero(ctype)` for an `@enum` whose first member isn't 0 |
 | `_make_ctype(name)` | Returns the scalar C type class of a name, created on its first call (used by `make_uint_t`, `make_int_t`, etc.) |
 | `SimVal` | Simulation typed integer: bit-slice `__getitem__`, operator dispatch, hardware-accurate arithmetic |
 | `_RawField` | Raw-mode int subclass for struct fields: C-level arithmetic + `__getitem__` for bit slicing |

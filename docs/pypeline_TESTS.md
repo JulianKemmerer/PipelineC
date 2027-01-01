@@ -114,6 +114,10 @@ enum arrays. Cases include zero, sparse nonzero, signed negative/positive and a
 coverage of Pypeline enum designs. `native_vs_vhdl_sim:enum_int_compare_test_comb`
 compares an unsigned integer with an enum (`==` and `!=`, a member and a register
 operand, both operand orders) in GHDL, cycle by cycle against native simulation.
+`native_vs_vhdl_sim:enum_default_test_comb` checks that a register, a local, a struct
+field and a global wire of an enum whose first member isn't 0 start as that member, and
+that a RAM, a FIFO, a fixed-latency `AUTO_PIPELINE`, a `@pipeline_latency` alignment stage,
+an undriven input and a `Feedback` start as 0.
 `native_vs_vhdl_sim:struct_signed_prefix_test_comb` passes records named
 `signed_payload_t`, `unsigned_word_t` and `std_logic_vector_word_t` through a FIFO, so
 GHDL rejects the build if any of them is converted as the VHDL scalar its name starts
@@ -1409,6 +1413,9 @@ The remaining global wire tests:
   sweep-pipelined pure `@MAIN` writes a shallow wire and a deep wire, and reads its
   own wire before and after writing it. Native sim used to refuse two written wires,
   and its write collector read stale values.
+- `enum_pipelined_main_test` (`native_vs_vhdl_sim`, non-`--comb`): the global wire a sliced
+  pure `@MAIN` writes prints as 0 until its first result, also for an enum whose first
+  member isn't 0.
 - `global_wire_pipeline_instance_test` (`build_report_device_models`, needs GHDL):
   - Fixed-latency placement selects `device_models` explicitly. The cocotb/GHDL
     self-check of `global_wire_pipeline_instance_design.py` shows
@@ -1758,7 +1765,9 @@ cycle. Every direct case except the typed-local copy fails on the tree before th
 | `shift_postponed_annotations_test_comb` | `native_vs_vhdl_sim` | Registered top-level and factory shifters with postponed annotations receive a wider unsigned amount. |
 | `struct_field_default_error_test` | `unit` | `@struct` and `@interface` refuse a field default other than 0 (integers, enums, arrays, strings, structs, `Feedback` fields) and accept each form of 0. |
 | `struct_field_default_test_comb` | `native_vs_vhdl_sim` | A field left at its default of 0 has the field's type, so `~` of it has the field's width: scalar and array fields, beside hardware values and constants. |
-| `struct_field_left_out_known_issue` | `known_issues` | A struct field with no default left out of its constructor is 0 in hardware and a `TypeError` in native simulation ([#484](issues_inventory.md#issue-484)). |
+| `struct_field_left_out_error_test` | `unit` | A misspelled field, a field given twice, too many values and a one-argument constructor call with no registered cast are errors in both engines, though a constructor can leave fields out. A field left out on a global wire counts as driven, so another function driving it is an overlapping writer. |
+| `struct_field_left_out_overwrite_test_comb` | `native_vs_vhdl_sim` | A field left out is 0 where the constructor replaces an older value: locals (in a branch and a loop, and declared again), registers, feedback wires, fields, array elements, lists, nested constructors, global wires and a method's `self`, and where the value reads what it replaces. |
+| `struct_field_left_out_test_comb` | `native_vs_vhdl_sim` | A struct field left out of the constructor is a 0 of the field's type: scalar, enum, array, string and nested struct fields, in locals, register initial values, arguments, returned structs, loops, `@interface` halves, untyped constants (alone, in lists, tuples and dicts, and as loop bounds and conditions) and values that Python helpers and factories compute. Includes an enum whose first member isn't 0. |
 | `typed_parameter_default_known_issue` | `known_issues` | Native simulation's omitted integer default misses a port-width cast before `value << 7` ([#486](issues_inventory.md#issue-486)). |
 | `variable_shift_amount_width_test_comb` | `native_vs_vhdl_sim` | All amounts of narrower, exact and wider widths for signed and unsigned 1-, 3-, 12-, 32- and 33-bit values, including augmented assignments and a custom shifter. The expected bits come from Python integer arithmetic. |
 
@@ -2509,8 +2518,8 @@ A design registered in `native_vs_vhdl_sim_tests.py` must:
   `sim_finish_print_test.py` probes run after the request in the helper and its
   caller, and in MAINs on either side of the finisher.
 - For a non-`--comb` (pipelined) entry: put every probe inside a stateful (0-latency)
-  MAIN, and valid-/count-gate it, since VHDL's undefined (`'U'`) warm-up registers
-  can't be compared against native's typed zeros.
+  MAIN, and valid-/count-gate it, since nothing computed from VHDL's undefined (`'U'`)
+  warm-up registers can be compared against native's zero bits.
 
 For a pipelined entry, use global wires only in the body of the pipelined `@MAIN` or
 `AUTO_PIPELINE` function itself, and no `VOLATILE` ones. Native sim refuses anything else

@@ -417,7 +417,9 @@ Each `sim_call` advances the function by one clock cycle; call `sim_reset()` at 
 of each independent test. Each call site of a stateful function keeps its own registers,
 as in hardware ([Each call site is a separate instance](#each-call-site-is-a-separate-instance)).
 `sim_zero(T)` builds the typed zero an uninitialized `Reg[T]` starts with, for any scalar,
-struct or array type, and `sim_wire_reset()` clears only the global wires' values.
+struct or array type (the first member, for an `@enum`), `sim_zero_bits(T)` the value whose
+bits are all 0, which an unwritten RAM holds, and `sim_wire_reset()` clears only the global
+wires' values.
 
 > ⚠ Simulation tells call sites apart by source line: two calls to one stateful function
 > on one line, such as `accumulator(a) + accumulator(b)`, share one register in
@@ -1491,9 +1493,9 @@ class point_t(NamedTuple):
 The `@struct` decorator makes `point_t` usable as an array element type
 (`point_t[10]`) and enables field-wise wrapping during simulation.
 
-Pass every field to the constructor. A field may declare a default of 0
-(`pad: uint8_t = 0`) and then be left out. Any other default is an error, in an
-`@interface` too: hardware gives a field left out 0
+A field left out of the constructor is 0 (an `@enum` field is its first member):
+`point_t(x=5)` has a `y` of 0, also where it replaces an older value. A field may declare
+that default (`pad: uint8_t = 0`). Any other default is an error, in an `@interface` too
 ([limitations](#limitations--not-yet-supported)).
 
 Access fields with the usual dot notation:
@@ -4799,9 +4801,9 @@ result fields are `.rs1`, `.rs2`, and `.rd`.
 - Every output field except `rd_data` is the request's input, **piped through the RAM**, so
   it arrives on the same clock as that request's `rd_data`. Use these instead of delaying
   your own copies. Fields you don't use cost nothing after synthesis.
-- Constructing a port struct needs every field, as for any `@struct`. If you build one field
-  by field instead (`req: ram.w.in_t`, then `req.addr = ...`), set `valid`: an unassigned
-  field is zero, so that port would neither write nor mark its output valid.
+- Set `valid` when you construct a port struct, or build one field by field
+  (`req: ram.w.in_t`, then `req.addr = ...`): a field left out is zero, so that port would
+  neither write nor mark its output valid.
 
 ### Latency: `read_latency`, `in_regs`, `out_regs`
 
@@ -4870,8 +4872,8 @@ names = make_ram(char_t[8], 3, ports=("r",), init=["boot", "run", "halt"])
   dict `{index: value}`.
 - Each value is anything native simulation accepts for `elem_t`:
   - ints, including numpy integers, and enum members;
-  - for an `@struct`, an instance, a dict of fields (missing fields are zero), or a
-    positional tuple;
+  - for an `@struct`, an instance, a dict of fields (a missing field is zero, or the
+    first member for an `@enum` field), or a positional tuple;
   - for an array, a nested list, or a string for `char_t[N]`.
 - Integers wider than `elem_t` are masked like any typed assignment. A value of the wrong
   shape raises at the `make_ram` call.

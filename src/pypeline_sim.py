@@ -19,7 +19,7 @@ Each clock cycle:
 Global wires persist their values across cycles.
 
 A @MAIN's arguments are top-level input ports that nothing drives here, so every call
-passes a fresh typed zero for each (like an undriven Input[T]) and drops the return
+passes a fresh zero for each (like an undriven Input[T]) and drops the return
 value (an output port); a notice names such MAINs once at the start of the run.
 
 Multi-file designs are supported: @MAIN functions and Wire[T]/Input[T]/Output[T]
@@ -248,7 +248,10 @@ def run_sim(
     # Reset and initialise all wire and register state.
     pypeline.sim_reset()
     for name, inner_ctype in wire_info:
-        pypeline._sim_wire_state[name] = pypeline.sim_zero(inner_ctype)
+        make_zero = (
+            pypeline.sim_zero_bits if name in design_wires.inputs else pypeline.sim_zero
+        )
+        pypeline._sim_wire_state[name] = make_zero(inner_ctype)
     pypeline._sim_wire_readers.clear()
 
     # Each global instance and FIFO runs as the MAIN the compiler makes for
@@ -333,7 +336,7 @@ def run_sim(
     _sim_reset_table(mains, inst_mains, design_wires)
 
     # A @MAIN's arguments are top-level input ports with no driver in native sim:
-    # they read as typed zeros, like an undriven Input[T] (see _call_main).
+    # they read as zero bits, like an undriven Input[T] (see _call_main).
     main_arg_types = {}
     for fn in mains:
         arg_types = pypeline.hw_arg_types(fn)
@@ -599,7 +602,7 @@ def _call_main(main_fn, arg_types: tuple):
     """Run one @MAIN for this cycle; returns what it returned."""
     # Fresh zeros on every call, so no call can see an argument object a previous
     # call (or cycle) was handed.
-    args = [pypeline.sim_zero(t) for t in arg_types]
+    args = [pypeline.sim_zero_bits(t) for t in arg_types]
     # A root instance frame per MAIN: every state below it (registers,
     # @sim_model state, AUTO_PIPELINE delay lines, AUTO_FSM state) is this
     # MAIN's own. Without it two MAINs made by one factory would share all of
@@ -628,8 +631,8 @@ def _run_clock_cycle(mains: list, main_arg_types: dict, cycle: int) -> None:
     # (their outputs crossing N pipeline register stages in hardware). Values
     # are cycle-constant, and every MAIN starts queued each cycle, so
     # applying before convergence is stable. During warm-up (queue shorter
-    # than the latency) nothing is applied -- wires hold their typed-zero
-    # reset values, like hardware's empty pipeline.
+    # than the latency) nothing is applied -- wires hold the zero bits
+    # _convergence_loop gave them in cycle 0, like hardware's empty pipeline.
     for info in pypeline._sim_pipelined_main_info.values():
         if len(info["queue"]) >= info["latency"]:
             pypeline._sim_apply_delayed_writes(info["queue"].popleft())
@@ -754,6 +757,15 @@ def _convergence_loop(mains: list, main_arg_types: dict, cycle: int) -> None:
         finally:
             pypeline._sim_current_main = None
         total_executions += 1
+        region = pypeline._sim_pipelined_main_info.get(main_fn)
+        if cycle == 0 and region is not None:
+            # Until the first delayed write, its wires hold the power-on value
+            # of its last pipeline stage
+            pypeline._sim_apply_delayed_writes(
+                pypeline.sim_zero_write_set(
+                    region["collector"], make_zero=pypeline.sim_zero_bits
+                )
+            )
 
         # For every wire whose value changed, re-queue dependent MAINs.
         for name, new_val in pypeline._sim_wire_state.items():
@@ -767,12 +779,14 @@ def _convergence_loop(mains: list, main_arg_types: dict, cycle: int) -> None:
 class _DesignWires(tuple):
     """What _discover_wire_names found: unpacks as (wires, insts); .resets
     holds (sim name, its _Reset, "Input" or "Wire") for each reset binding,
-    .clocks every _Clock a wire is marked with or bound to, and .ports the sim
-    names of the Input and Output wires (the top-level ports)."""
+    .clocks every _Clock a wire is marked with or bound to, .ports the sim
+    names of the Input and Output wires (the top-level ports), and .inputs those
+    of the Input wires."""
 
     resets = ()
     clocks = ()
     ports = frozenset()
+    inputs = frozenset()
 
 
 def _discover_wire_names(module) -> tuple:
@@ -794,6 +808,7 @@ def _discover_wire_names(module) -> tuple:
     resets: list = []
     clocks: list = []
     ports: set = set()
+    inputs: set = set()
 
     def _scan(mod):
         if id(mod) in seen_ids:
@@ -809,6 +824,8 @@ def _discover_wire_names(module) -> tuple:
                     result_keys.add(qualified)
                     if not isinstance(ann, pypeline._WireType):
                         ports.add(qualified)
+                    if isinstance(ann, pypeline._InputType):
+                        inputs.add(qualified)
                     if isinstance(ann, pypeline._GlobalInstType):
                         insts.append((mod, name, ann))
                     value = vars(mod).get(name)
@@ -833,6 +850,7 @@ def _discover_wire_names(module) -> tuple:
     found.resets = tuple(resets)
     found.clocks = tuple(clocks)
     found.ports = frozenset(ports)
+    found.inputs = frozenset(inputs)
     return found
 
 
