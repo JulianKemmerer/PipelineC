@@ -24,6 +24,7 @@ from utilities import (
 YOSYS_EXE = "yosys"
 NEXT_PNR_EXE = "nextpnr-ecp5"
 GHDL_EXE = "ghdl"
+ICEPACK_EXE = "icepack"
 
 
 def _YOSYS_PLUGIN_WORKS(yosys_bin_path, plugin=None):
@@ -394,12 +395,46 @@ def LATTICE_YOSYS_COMMANDS(
     return commands
 
 
+def BITSTREAM_FILES(part):
+    """What a --pins build writes, relative to the top's output directory, the
+    bitstream last. Empty for a part whose open flow stops at place and route
+    (SYN.CHECK_BITSTREAM_TARGET)."""
+    top = SYN.TOP_LEVEL_MODULE
+    if IS_XC7_PART(part):
+        return (f"{top}.fasm", f"{top}.frames", f"{top}.bit")
+    if SYN.PART_IS_ICE40(part):
+        return (f"{top}.asc", f"{top}.bin")
+    return ()
+
+
+def CHECK_BITSTREAM_TOOLS(part):
+    """Raise when a program or database that turns `part`'s place and route result
+    into a bitstream is missing."""
+    if IS_XC7_PART(part):
+        GET_XC7_BITSTREAM_TOOLS_AND_DB(part)
+    else:
+        GET_ICEPACK_PATH()
+
+
+def GET_ICEPACK_PATH():
+    """Project IceStorm's icepack, beside nextpnr in the OSS CAD Suite, else on PATH."""
+    beside_nextpnr = os.path.join(NEXTPNR_BIN_PATH or "", ICEPACK_EXE)
+    if NEXTPNR_BIN_PATH and os.path.exists(beside_nextpnr):
+        return beside_nextpnr
+    on_path = GET_TOOL_PATH(ICEPACK_EXE)
+    if on_path is None:
+        raise Exception(
+            "icepack not found: an iCE40 --pins build needs it to write the "
+            "bitstream. It is part of the OSS CAD Suite."
+        )
+    return on_path
+
+
 def GET_XC7_BITSTREAM_TOOLS_AND_DB(part_str):
     """Resolve all Project X-Ray inputs needed after XC7 place-and-route.
 
     Kept as one preflight so a --pins build can fail before spending time in
-    synthesis/P&R, while GENERATE_BITSTREAM also calls it defensively for
-    direct backend use.
+    synthesis/P&R, while GENERATE_BITSTREAM also calls it for the paths.
     """
     fasm2frames = GET_XC7_TOOL_PATH(XC7_FASM2FRAMES_EXE)
     frames2bit = GET_XC7_TOOL_PATH(XC7_FRAMES2BIT_EXE)
@@ -433,7 +468,7 @@ def GET_XC7_BITSTREAM_TOOLS_AND_DB(part_str):
 
 
 # Derive cmd line options from part
-def PART_TO_CMD_LINE_OPTS(part_str):
+def PART_TO_CMD_LINE_OPTS(part_str, is_final_top=False):
     opts = ""
     if part_str.lower().startswith("lfe5u"):
         # Ex. LFE5UM5G-85F-8BG756C
@@ -514,7 +549,12 @@ def PART_TO_CMD_LINE_OPTS(part_str):
         elif part_str.upper().startswith("ICE5LP4K"):
             opts += "--u4k"
 
-        opts += " --pcf-allow-unconstrained"
+        if is_final_top:
+            # A port that the pin file leaves out is an error, not a pin of
+            # nextpnr's choice: the board may drive that pin.
+            opts += " --package " + pkg.lower()
+        else:
+            opts += " --pcf-allow-unconstrained"
 
     return opts
 
@@ -1097,9 +1137,9 @@ def SYN_AND_REPORT_TIMING_FINAL_TOP(parser_state, multimain_timing_params):
     """Implement and time the already-written board-facing final top.
 
     SYN.WRITE_FINAL_FILES owns creation of final VHDL. This operation consumes
-    those files, runs synthesis/place-and-route, and leaves the XC7 FASM
-    implementation artifact on disk; bitstream-format conversion remains a
-    separate backend step.
+    those files, runs synthesis/place-and-route with the board's pins, and
+    leaves the implementation (XC7 FASM, iCE40 .asc) on disk;
+    bitstream-format conversion remains a separate backend step.
     """
     return SYN_AND_REPORT_TIMING_NEW(
         parser_state,
@@ -1107,6 +1147,40 @@ def SYN_AND_REPORT_TIMING_FINAL_TOP(parser_state, multimain_timing_params):
         use_existing_log_file=False,
         is_final_top=True,
     )
+
+
+# iCE40 whole-design netlists that this process synthesized for its timing runs:
+# netlist path -> the VHDL files it was made from, besides the top entity's
+_TIMED_NETLIST_SOURCES = {}
+
+
+def _VHDL_FILES_BESIDES_TOP(vhdl_files_texts, top_entity_name):
+    top_file = top_entity_name + VHDL.VHDL_FILE_EXT
+    return [
+        path for path in vhdl_files_texts.split() if os.path.basename(path) != top_file
+    ]
+
+
+def _TIMED_NETLIST_FOR_FINAL_TOP(
+    parser_state, output_directory, hash_ext, vhdl_files_texts, top_entity_name
+):
+    """The timing run's iCE40 netlist when it is also the final top's, else None.
+
+    An iCE40 timing run has normal I/O buffers, so its netlist differs from the
+    final top's only in the registers it adds to @MAIN arguments and return values
+    and in black boxes. Only a netlist this process wrote counts: a reused timing
+    log says nothing about the netlist beside it.
+    """
+    netlist = f"{output_directory}/{SYN.TOP_LEVEL_MODULE}{hash_ext}.json"
+    mains = [parser_state.LogicInstLookupTable[main] for main in parser_state.main_mhz]
+    if any(main.inputs or main.outputs for main in mains):
+        return None
+    if parser_state.func_marked_blackbox:
+        return None
+    sources = _VHDL_FILES_BESIDES_TOP(vhdl_files_texts, top_entity_name)
+    if _TIMED_NETLIST_SOURCES.get(netlist) != sources:
+        return None
+    return netlist
 
 
 # MULTIMAIN OR SINGLE INSTANCE
@@ -1121,7 +1195,6 @@ def SYN_AND_REPORT_TIMING_NEW(
     is_final_top=False,
 ):
     is_xc7 = IS_XC7_PART(parser_state.part)
-    xc7_final_top = is_xc7 and is_final_top
 
     # Single inst
     if inst_name:
@@ -1153,9 +1226,7 @@ def SYN_AND_REPORT_TIMING_NEW(
         # Hash for multi main is just hash of main pipes
         hash_ext = multimain_timing_params.GET_HASH_EXT(parser_state)
         log_file_name = (
-            "open_tools_final.log"
-            if xc7_final_top
-            else "open_tools" + hash_ext + ".log"
+            "open_tools_final.log" if is_final_top else "open_tools" + hash_ext + ".log"
         )
 
     if not os.path.exists(output_directory):
@@ -1168,7 +1239,7 @@ def SYN_AND_REPORT_TIMING_NEW(
         log_file_name = log_file_name[:-4] + f"_seed{nextpnr_seed}.log"
     log_path = output_directory + "/" + log_file_name
 
-    if (xc7_final_top or YOSYS_JSON_ONLY) and os.path.exists(log_path):
+    if (is_final_top or YOSYS_JSON_ONLY) and os.path.exists(log_path):
         # Always re-run (never cached, below), and the script appends (&>>):
         # start from an empty log so a run never parses an earlier run's report.
         os.remove(log_path)
@@ -1191,10 +1262,9 @@ def SYN_AND_REPORT_TIMING_NEW(
             multimain_timing_params.TimingParamsLookupTable,
         )
     else:
-        # Final XC7 implementation builds the board-facing top that
-        # SYN.WRITE_FINAL_FILES already wrote (as Vivado's final build
-        # does), not a hashed characterization top.
-        if not xc7_final_top:
+        # The final implementation builds the board-facing top that
+        # SYN.WRITE_FINAL_FILES already wrote, not a hashed characterization top.
+        if not is_final_top:
             VHDL.WRITE_MULTIMAIN_TOP(
                 parser_state, multimain_timing_params, False
             )
@@ -1210,10 +1280,10 @@ def SYN_AND_REPORT_TIMING_NEW(
 
     # Which vhdl files?
     vhdl_files_texts, top_entity_name = SYN.GET_VHDL_FILES_TCL_TEXT_AND_TOP(
-        multimain_timing_params, parser_state, inst_name, xc7_final_top
+        multimain_timing_params, parser_state, inst_name, is_final_top
     )
 
-    # Final xc7 implementation produces the user bitstream and must not be
+    # The final implementation produces the user bitstream and must not be
     # silently replaced by a cached characterization/multimain result. A
     # --yosys_json run exists to write its netlist, which a reused log (above
     # all one from the --syn_cache store) would not; it always runs too.
@@ -1230,7 +1300,7 @@ def SYN_AND_REPORT_TIMING_NEW(
             recipe_modules=[sys.modules[__name__]],
             extra={"nextpnr_seed": nextpnr_seed},
         )
-        if not xc7_final_top:
+        if not is_final_top:
             log_text = SYN.REUSE_SYNTHESIS_LOG(
                 "open_tools", log_path, manifest, use_existing_log_file
             )
@@ -1265,6 +1335,7 @@ def SYN_AND_REPORT_TIMING_NEW(
         #    # Dont use router two for small single instances
         #    # Only use router two for multi main top level no inst_name
         #    optional_router2 = ""
+        json_file = top_entity_name + ".json"
         sh_file = top_entity_name + ".sh"
         sh_path = output_directory + "/" + sh_file
         f = open(sh_path, "w")
@@ -1312,14 +1383,32 @@ export GHDL_PREFIX="""
                 )
 
             else:
-                # Existing ECP5/iCE40 open-tools flow.
-                is_ice40 = parser_state.part.lower().startswith("ice")
+                # ECP5/iCE40 open-tools flow.
+                is_ice40 = SYN.PART_IS_ICE40(parser_state.part)
                 exe_ext = "ice40" if is_ice40 else "ecp5"
                 report_args = ""
                 if inst_name is None:
                     report_args = _NEXTPNR_REPORT_ARGS(
                         f"{NEXTPNR_BIN_PATH}/nextpnr-{exe_ext}",
                         top_entity_name + "_report.json",
+                    )
+                final_args = ""
+                timed_netlist = None
+                if is_final_top:  # iCE40 only: BITSTREAM_FILES
+                    final_args = (
+                        f" --pcf {shlex.quote(SYN.PIN_CONSTRAINTS_FILE)}"
+                        f" --asc {top_entity_name}.asc"
+                    )
+                    timed_netlist = _TIMED_NETLIST_FOR_FINAL_TOP(
+                        parser_state,
+                        output_directory,
+                        hash_ext,
+                        vhdl_files_texts,
+                        top_entity_name,
+                    )
+                elif is_ice40 and inst_name is None:
+                    _TIMED_NETLIST_SOURCES[f"{output_directory}/{json_file}"] = (
+                        _VHDL_FILES_BESIDES_TOP(vhdl_files_texts, top_entity_name)
                     )
                 yosys_script_arg = WRITE_YOSYS_SCRIPT(
                     LATTICE_YOSYS_COMMANDS(
@@ -1330,29 +1419,38 @@ export GHDL_PREFIX="""
                     ),
                     output_directory + "/" + top_entity_name + "_yosys.ys",
                 )
+                yosys_text = f"""
+# Elab+Syn (json is output) $MODULE -g
+{YOSYS_BIN_PATH}/yosys {m_ghdl} {yosys_script_arg} &>> {log_file_name}"""
+                if timed_netlist is not None:
+                    json_file = os.path.basename(timed_netlist)
+                    yosys_text = """
+# The timing run's netlist is the final top's: only place and route again"""
+                    print(
+                        "Reusing the timing run's netlist:", timed_netlist, flush=True
+                    )
                 f.write(
                     """
 #!/usr/bin/env bash
+set -e
 export GHDL_PREFIX="""
                     + GHDL_PREFIX
-                    + f"""
-# Elab+Syn (json is output) $MODULE -g
-{YOSYS_BIN_PATH}/yosys {m_ghdl} {yosys_script_arg} &>> """
-                    + log_file_name
+                    + yosys_text
                     + f"""
 # P&R
 {NEXTPNR_BIN_PATH}/nextpnr-"""
                     + exe_ext
                     + " "
-                    + PART_TO_CMD_LINE_OPTS(parser_state.part)
+                    + PART_TO_CMD_LINE_OPTS(parser_state.part, is_final_top)
                     + " --json "
-                    + top_entity_name
-                    + ".json --pre-pack "
+                    + json_file
+                    + " --pre-pack "
                     + constraints_filepath
                     + " --timing-allow-fail "
                     + f" --seed {nextpnr_seed} "
                     + optional_router2
                     + report_args
+                    + final_args
                     + " &>> "
                     + log_file_name
                     + """
@@ -1391,7 +1489,7 @@ export GHDL_PREFIX="""
             try:
                 _APPEND_REGISTER_TIMING(
                     log_path,
-                    f"{output_directory}/{top_entity_name}.json",
+                    f"{output_directory}/{json_file}",
                     f"{output_directory}/{top_entity_name}_report.json",
                     SYN.TimingNames(
                         parser_state, multimain_timing_params.TimingParamsLookupTable
@@ -1402,7 +1500,7 @@ export GHDL_PREFIX="""
         f = open(log_path, "r")
         log_text = f.read()
         f.close()
-        if manifest is not None and not xc7_final_top:
+        if manifest is not None and not is_final_top:
             SYN.RECORD_SYNTHESIS_LOG("open_tools", log_path, manifest)
 
         # If just outputting json have to stop now?
@@ -1416,51 +1514,35 @@ export GHDL_PREFIX="""
 
 
 def GENERATE_BITSTREAM(parser_state, multimain_timing_params, meets_timing):
-    """Generate the final FPGA bitstream for the selected OPEN_TOOLS target.
+    """Write the final FPGA bitstream (--pins) and return the final run's timing report.
 
-    XC7 keeps physical implementation separate from bitstream-format
-    conversion. Implement the final board-facing top after PipelineC's normal
-    final-file pass, then convert the resulting FASM through Project X-Ray, unless
-    meets_timing(report) says that the routed design misses a goal.
+    Physical implementation is separate from bitstream-format conversion.
+    Implement the final board-facing top after PipelineC's normal final-file
+    pass, then, unless meets_timing(report) says that the routed design misses a
+    goal, convert the result: iCE40 through icepack, XC7 FASM through Project X-Ray.
     """
-    if not IS_XC7_PART(parser_state.part):
-        timing_report = SYN_AND_REPORT_TIMING(
-            None,
-            None,
-            parser_state,
-            multimain_timing_params.TimingParamsLookupTable,
-            is_final_top=True,
-        )
-        meets_timing(timing_report)
-        return timing_report
-
-    # Fail before an expensive final implementation when conversion cannot
-    # possibly complete. SYN.RESOLVE_BUILD_TARGET performs the same preflight
-    # earlier for --pins builds; this keeps direct backend calls safe too.
-    fasm2frames, frames2bit, architecture_db, part_yaml = (
-        GET_XC7_BITSTREAM_TOOLS_AND_DB(parser_state.part)
-    )
-
     output_directory = SYN.SYN_OUTPUT_DIRECTORY + "/" + SYN.TOP_LEVEL_MODULE
-    top_entity_name = SYN.TOP_LEVEL_MODULE
-    fasm_path = os.path.join(output_directory, top_entity_name + ".fasm")
-    frames_path = os.path.join(output_directory, top_entity_name + ".frames")
-    bit_path = os.path.join(output_directory, top_entity_name + ".bit")
-    # A run that fails part way must not leave an earlier run's bitstream
-    # looking like its own
-    for stale_path in (fasm_path, frames_path, bit_path):
-        if os.path.exists(stale_path):
-            os.remove(stale_path)
-
+    paths = [
+        os.path.join(output_directory, name)
+        for name in BITSTREAM_FILES(parser_state.part)
+    ]
     timing_report = SYN_AND_REPORT_TIMING_FINAL_TOP(
         parser_state, multimain_timing_params
     )
     if not meets_timing(timing_report):
         return timing_report
+    if not os.path.isfile(paths[0]):
+        raise Exception("The final implementation did not produce: " + paths[0])
 
-    if not os.path.isfile(fasm_path):
-        raise Exception("OpenXC7 final implementation did not produce: " + fasm_path)
+    if not IS_XC7_PART(parser_state.part):
+        asc_path, bin_path = paths
+        subprocess.run([GET_ICEPACK_PATH(), asc_path, bin_path], check=True)
+        return timing_report
 
+    fasm_path, frames_path, bit_path = paths
+    fasm2frames, frames2bit, architecture_db, part_yaml = (
+        GET_XC7_BITSTREAM_TOOLS_AND_DB(parser_state.part)
+    )
     part_name = parser_state.part.lower()
     with open(frames_path, "w") as frames_file:
         subprocess.run(

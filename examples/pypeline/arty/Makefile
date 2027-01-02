@@ -3,15 +3,17 @@
 #  export PIPELINEC_REPO=/path/to/PipelineC
 #  # vivado must be on the PATH, or pass VIVADO=/path/to/Vivado/<version>/bin/vivado
 #
-#  # Build board.bit for the Arty A7-35T, see top.py
+#  # The Vivado flow with a PLL wrapper, see pll_top.py. top.py, on the board's pin
+#  # clock, needs only pypelinec, see README.md.
+#  # Build board.bit for the Arty A7-35T
 #  make clean all
-#  # Arty A7-100T (also switch top.py to import board.arty.part100t)
+#  # Arty A7-100T (also switch pll_top.py to import board.arty.part100t)
 #  make clean all PART=xc7a100tcsg324-1
 #  # Program the FPGA over USB
 #  make prog
 PIPELINEC_REPO ?= $(realpath ../../../)
 PYPELINEC = $(PIPELINEC_REPO)/src/pypelinec
-PYPELINE_TOP_FILE ?= top.py
+PYPELINE_TOP_FILE ?= pll_top.py
 VIVADO ?= vivado
 PART ?= xc7a35ticsg324-1L
 

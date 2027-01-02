@@ -83,13 +83,13 @@ The shortest configuration found that meets the 100 MHz pin clock depends on the
 Vivado it is `REGFILE_BRAM_OTHER_EXE_REG`, for both cores, after routing the capacity
 design with the Arty board pins. Synthesize it at a 1 GHz goal (`-D GOAL_MHZ=1000`) and
 place and route it at 100 MHz: the FSM core synthesized at 100 MHz missed the clock after
-routing. Through OpenXC7 (`--syn_tool open_tools`) that configuration misses, and the FSM
-core takes `EXE_IO_LATENCY_4_WB_REG`.
+routing. Through OpenXC7 (`--syn_tool open_tools`) that configuration misses. The FSM
+core's `EXE_IO_LATENCY_4_WB_REG` met the clock by a very small margin and now misses it,
+so no configuration is known to meet it through OpenXC7.
 
 RGB LED 0 shows the run state; this top doesn't show the counts and signature on
 VGA. The console uses the same USB-UART pins as the board top. The bench Arty's
-USB-UART does not work. Use this top for simulation and synthesis estimates: it has no
-bench bitstream flow yet.
+USB-UART does not work.
 
 ```sh
 ./src/pypelinec examples/pypeline/arty/riscv/measure_top.py --sim --comb --run all \
@@ -107,6 +107,19 @@ For the Vivado synthesis estimate, run:
 ./src/pypelinec examples/pypeline/arty/riscv/measure_top.py --comb \
   -D PROGRAM=software/capacity.c -D IMEM_SIZE=65536 -D DMEM_SIZE=32768 \
   --out_dir "$OUT/arty_measure_synth"
+```
+
+A `--pins` build with the board's [XDC](../../../arty/Arty-A7-100-Master.xdc) places and
+routes the design with the board's pins through OpenXC7. It writes a bitstream when the
+design meets 100 MHz, and otherwise stops with the clock's achieved rate, as this
+configuration does now:
+
+```sh
+./src/pypelinec examples/pypeline/arty/riscv/measure_top.py --comb --syn_tool open_tools \
+  --pins examples/arty/Arty-A7-100-Master.xdc \
+  -D CORE=fsm -D CORE_CONFIG=EXE_IO_LATENCY_4_WB_REG \
+  -D PROGRAM=software/capacity.c -D IMEM_SIZE=65536 -D DMEM_SIZE=32768 \
+  --out_dir "$OUT/arty_measure_pins"
 ```
 
 ## Vivado
@@ -135,20 +148,22 @@ In `examples/arty/arty_100t.xpr`:
        led0_g(0) => led0_g,
        led0_b(0) => led0_b,
        -- 12-bit VGA PMOD on JA and JB: the run report's digits
-       ja_0(0) => ja(0),
-       ja_1(0) => ja(1),
-       ja_2(0) => ja(2),
-       ja_3(0) => ja(3),
-       ja_4(0) => ja(4),
-       ja_5(0) => ja(5),
-       ja_6(0) => ja(6),
-       ja_7(0) => ja(7),
-       jb_0(0) => jb(0),
-       jb_1(0) => jb(1),
-       jb_2(0) => jb(2),
-       jb_3(0) => jb(3),
-       jb_4(0) => jb(4),
-       jb_5(0) => jb(5)
+       ja(0)(0) => ja(0),
+       ja(1)(0) => ja(1),
+       ja(2)(0) => ja(2),
+       ja(3)(0) => ja(3),
+       ja(4)(0) => ja(4),
+       ja(5)(0) => ja(5),
+       ja(6)(0) => ja(6),
+       ja(7)(0) => ja(7),
+       jb(0)(0) => jb(0),
+       jb(1)(0) => jb(1),
+       jb(2)(0) => jb(2),
+       jb(3)(0) => jb(3),
+       jb(4)(0) => jb(4),
+       jb(5)(0) => jb(5),
+       jb(6)(0) => jb(6),
+       jb(7)(0) => jb(7)
    );
    ```
 

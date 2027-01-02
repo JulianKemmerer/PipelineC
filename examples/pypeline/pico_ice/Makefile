@@ -5,7 +5,8 @@
 #  export PIPELINEC_REPO=/path/to/PipelineC
 #
 #  PICO ICE:
-#    # The blinky design, see top.py (same as PYPELINE_TOP_FILE=top.py default)
+#    # The blinky design on the 12 MHz pin clock, see top.py (same as
+#    # PYPELINE_TOP_FILE=top.py default): one pypelinec --pins command
 #    make clean all
 #    # VGA test pattern on PMOD0+PMOD1, see vga_top.py
 #    make clean all PYPELINE_TOP_FILE=vga_top.py
@@ -40,6 +41,10 @@ SV_TOP_FILE ?= $(TOP_NAME).sv
 BOARD ?=
 # More pypelinec arguments, such as design parameters: -D NAME=VALUE ...
 PYPELINEC_ARGS ?=
+# Designs on the board's 12 MHz pin clock, whose bitstream pypelinec builds itself
+# (--pins). Every other design goes through the PLL and top.sv below.
+PIN_CLOCK_TOP_FILES = top.py riscv/measure_top.py
+ON_PIN_CLOCK = $(filter $(PYPELINE_TOP_FILE),$(PIN_CLOCK_TOP_FILES))
 
 # Only one PLL producing one clock in design for now...
 PLL_CLK_MHZ ?= 25.0
@@ -50,7 +55,15 @@ NEXTPNR_FREQ ?= $(PLL_CLK_MHZ)
 NEXTPNR_SEED ?= 0
 NEXTPNR_ARGS ?= --freq $(NEXTPNR_FREQ)
 
+ifneq ($(ON_PIN_CLOCK),)
+# A plain `make` always asks pypelinec, which does nothing for an unchanged design.
+# prog_pico uploads the gateware.bin that is there.
+all gateware.bin:
+	PATH="$$PATH:$(OSS_CAD_SUITE)/bin" $(PYPELINEC) $(PYPELINE_TOP_FILE) --comb --syn_tool open_tools --pins ice40.pcf --out_dir pypeline_output $(PYPELINEC_ARGS) > pypelinec.log || { tail -n 20 pypelinec.log; false; }
+	cp pypeline_output/top/top.bin gateware.bin
+else
 all: pypeline gateware.bin
+endif
 
 clean:
 	$(RM) -r pypeline_output
@@ -69,6 +82,7 @@ prog_pico2: gateware.bin
 	mpremote cp gateware.bin : > mpremote.log
 	mpremote run pico2_program_ice.py >> mpremote.log
 
+ifeq ($(ON_PIN_CLOCK),)
 gateware.bin: $(SV_TOP_FILE)
 	$(ICEPLL) -q -i 12 -o $(PLL_CLK_MHZ) -p -m -f pll.v
 	{ printf 'ghdl --std=08 -frelaxed '; cat pypeline_output/vhdl_files.txt; printf ' -e pypeline_top\n'; } > yosys_build.ys
@@ -77,6 +91,7 @@ gateware.bin: $(SV_TOP_FILE)
 	$(YOSYS) -q -m ghdl -s yosys_build.ys 2> yosys_stderr.log
 	$(NEXTPNR) -q --seed $(NEXTPNR_SEED) --up5k --package sg48 --pcf ice40.pcf --json $*.json --asc $*.asc $(NEXTPNR_ARGS)
 	$(ICEPACK) $*.asc $@
+endif
 
 .bin.uf2:
 	$(BIN2UF2) -o $@ $<

@@ -22,7 +22,7 @@ category per synthesis tool -- one pair for every backend `pypelinec` can select
 - [Choosing a synthesis tool](#choosing-a-synthesis-tool)
 - [Per-SYN_TOOL sweep coverage](#per-syn_tool-sweep-coverage)
 - [Sweep evidence and cross-pass replay coverage](#sweep-evidence-and-cross-pass-replay-coverage)
-- [OpenXC7 `--pins` bitstream coverage](#openxc7---pins-bitstream-coverage)
+- [Bitstream coverage](#bitstream-coverage)
 - [Fixed user pipeline coverage](#fixed-user-pipeline-coverage)
 - [AUTO_PIPELINE latency constraint coverage](#auto_pipeline-latency-constraint-coverage)
 - [Latency memory coverage](#latency-memory-coverage)
@@ -176,7 +176,7 @@ sky130 end-register attribution to the writer chain.
 site's budget comes from the clock goals of the MAINs that instantiate it: an unrelated
 200 MHz MAIN leaves a 50 MHz FSM's budget at 180 du and its search digest unchanged, a
 goal-less MAIN leaves it unconstrained, two goals give the tightest with one NOTE, and a
-synthesis-only tool uses the clock's `syn_mhz`.
+synthesis-only tool uses the clock's `syn_mhz`, and a `--pins` build does with any tool.
 
 `self_check_auto_fsm_poly1305_test.py` checks the unchanged arithmetic at reduced
 capacity in GHDL. Its epilogue takes about 3,600 s on an idle machine, two thirds
@@ -631,7 +631,17 @@ meets timing, then trims to a failing trial whose path ends at an output port, a
 ends TIMING NOT MET instead of restoring the passing implementation
 ([#381](https://github.com/JulianKemmerer/PipelineC/issues/381)).
 
-## OpenXC7 `--pins` bitstream coverage
+## Bitstream coverage
+
+| Test | Category | What it covers |
+|---|---|---|
+| `bitstream_checks_unit_test` | `unit` | The checks that every `--pins` build shares, without an FPGA tool: the command lines, backends and missing programs that stop before synthesis; a final build that misses its clock (exit code 1, no bitstream) for iCE40, OpenXC7 and Gowin; an earlier build's files removed first; and when an iCE40 final build may reuse the timing run's netlist |
+| `ice40_bitstream_test` | `synth_open_tools` | The pico-ice blinky to `top.bin` with the unchanged `ice40.pcf`, full and `--comb`. nextpnr's log and the bitstream, read back with `icebox_vlog`, have every port on the file's pin and no other output. The reused netlist gives the same bitstream as a second Yosys run. The same command again is up to date and prints the path, and builds again when the bitstream is gone. A port that the pin file leaves out fails, and so does a clock that misses, which removes the earlier bitstream |
+| `openxc7_bitstream_test` | `synth_open_tools` | A Basys 3 blink to `top.bit` through OpenXC7, below |
+| `context_sim_pins_build_test` | `synth_open_tools` | `--sim --pins`: [Elaboration context coverage](#elaboration-context-coverage) |
+| `openxc7_arty_bitstream_test` | `synth_open_tools` | The Arty example, `arty/top.py`, to `top.bit` for the A7-100T with its `arty.xdc`, below |
+
+### OpenXC7
 
 `inst/openxc7_final_timing_test.py` (`synth_open_tools`) checks when such a build fails
 its timing, with blink and a `nextpnr-xilinx` that runs the real one and changes only the
@@ -653,14 +663,19 @@ frequency it reports:
   has finished (without `--rebuild` an identical build is up to date and runs
   nothing).
 
+With `--board arty` (`openxc7_arty_bitstream_test`) it builds
+`examples/pypeline/arty/top.py` for the A7-100T (`xc7a100tcsg324-1`) with the example's
+`arty.xdc`, once, with `--comb`, and needs that part's chip database: without it, the
+test is skipped.
+
 Each build must implement the board-facing top exactly once, and its
 `open_tools_final.log` must hold that one nextpnr run: the log is appended to,
 so a re-run in the same out_dir must start it over. Each build must also leave
 a `top/top.bit` whose IDCODE write matches the part's Project X-Ray
-`part.yaml`. Every XDC `PACKAGE_PIN`'s IOB tile (looked up in
-`package_pins.csv`) must also be configured in `top/top.fasm`, because exit
-code 0 alone does not show the pins were honored. Each of these mutations
-fails the test:
+`part.yaml`. Every XDC `PACKAGE_PIN`'s I/O block (looked up in
+`package_pins.csv`) must also be configured in `top/top.fasm`, its half of the
+tile named by the pin's site row, because exit code 0 alone does not show the
+pins were honored. Each of these mutations fails the test:
 - dropping `--xdc` (nextpnr-xilinx rejects the unconstrained pad);
 - skipping `xc7frames2bit`;
 - handing nextpnr an XDC with the LED moved to E19;
@@ -1549,7 +1564,7 @@ Clocks, async wires and global FIFOs across clocks
 | Test | Category | What it covers |
 |---|---|---|
 | `clock_api_unit_test` | `unit` | `make_clock`: identity and hashing, port names agreeing with `VHDL.CLK_MHZ_GROUP_TEXT`, argument errors, `syn_mhz` and case conflicts; `MAIN`'s clock forms and naming a clock twice; wire marker combinations, and markers on `Inst`/`Fifo` refused; `global_async_fifo` and `impl=` errors |
-| `clock_domains_elab_test` | `elab_introspect` | named clocks of one rate and `syn_mhz` in the parser state; clock assignment through a wire, a helper, a stated pin and an `Inst[f]`; a bare MAIN on two clocks (both paths) and an instance used on two; the default clock with its warning; notes printed once; the crossing error text; a legal per-leaf split; `ASYNC` rows and the never-crossed warning; stated clocks on writers and pin readers; a pin read on two clocks; the Arty `clk100` binding of `CLK100MHZ` |
+| `clock_domains_elab_test` | `elab_introspect` | named clocks of one rate and `syn_mhz` in the parser state; clock assignment through a wire, a helper, a stated pin and an `Inst[f]`; a bare MAIN on two clocks (both paths) and an instance used on two; the default clock with its warning; notes printed once; the crossing error text; a legal per-leaf split; `ASYNC` rows and the never-crossed warning; stated clocks on writers and pin readers; a pin read on two clocks; the Arty and pico-ice board clocks: their pins, and a power-on reset that resets only the MAIN that asks for it |
 | `clock_mhz_pragma_test` | `elab_introspect` | clock bindings: `clk_mhz`/`clk_group` filled, two named clocks of one rate on two pins, a non-`uint1_t` or `Output` binding, two pins for one clock, a bound clock no `@MAIN` runs on |
 | `async_fifo_elab_test` | `elab_introspect` | async realization: the `ClkCrossVarInfo`, the stubs' tags, the side MAINs and their clocks, `main_names`, the depth and `impl="builtin"`; `global_sync_fifo` across clocks, `global_async_fifo` on one clock and a module initializer across clocks rejected; crossing report rows |
 | `async_fifo_path_unit_test` | `unit` | the sweep's view of an async FIFO: paths inside its `clk_cross` instance go to the side MAIN of their clock, a path with one end on a net to the FIFO, a path out of it to the consumer; `GLOBAL_INST_MAINS`, `WHY_NOT_SLICEABLE` and `TIMING NOT MET` for the side MAINs; `VHDL.CLK_CROSS_USES_XPM` on Vivado, other tools and no tool |
@@ -1672,13 +1687,15 @@ a change that needs GHDL runs only the comparison set.
 
 The pico-ice designs in [examples/pypeline/pico_ice](../examples/pypeline/pico_ice/README.md)
 have no simulation of their own, as the old PipelineC demos had none. The exception is the
-RISC-V board top, whose tests are under [RISC-V CPU coverage](#risc-v-cpu-coverage). Their blocks
+RISC-V board tops, whose tests are under [RISC-V CPU coverage](#risc-v-cpu-coverage). Their blocks
 (`include/pypeline/i2s`, `include/pypeline/net`) are checked at the byte level instead,
 in native simulation on one clock, and the whole `i2s_rx_eth_tx` design is built:
 
 | Test | Category | What it covers |
 |---|---|---|
-| `example_pico_ice_top`, `example_pico_ice_vga_top` | `synth_open_tools` | the blinky and VGA designs through the iCE40 open tools flow |
+| `ice40_bitstream_test` | `synth_open_tools` | the blinky to its bitstream ([below](#bitstream-coverage)) |
+| `example_pico_ice_vga_top` | `synth_open_tools` | the VGA design through the iCE40 open tools flow |
+| `example_arty_top`, `example_arty_pll_top` | `synth_vivado` (`--comb`) | the Arty demo on its pin clock and on a PLL clock, synthesized with Vivado |
 | `example_pico_ice_i2s_rx_eth_tx` | `synth_open_tools` (`--comb`) | the I2S to Ethernet design on iCE40UP5K, with its two clocks |
 | `pico_ice_i2s_rx_eth_tx_test` | `build_report_device_models` | `--comb --no_synth` builds for `BOARD=PICO` and `BOARD=PICO2`, with no synthesis tool: the top-level pins (no default-clock port), the RMII `tx_en` and `rx1` pins of each board in the generated VHDL, the crossing report (two synchronous FIFOs and the I2S to RMII clock async FIFO) and the generated host module's bytes for a sample pair, run from a process that cannot import this repo |
 | `i2s_mac_rx_test` | `native_sim` | the I2S MAC receive side decodes three left and right sample pairs from a hardware model of the Pmod I2S2's ADC, one of them negative |
@@ -1987,7 +2004,7 @@ packing runs.
 | `bool_constant_test_comb` | `native_vs_vhdl_sim` | Boolean literals, parameters and `context.is_sim` as hardware operands, plus scalar and array register initializers |
 | `context_elab_test` | `elab_introspect` | Clock rate and name, part, synthesis backend and `is_sim` specialize one helper by context; bare-MAIN inference accepts one independent wire clock, gives an `Inst[f]` its users' clock in elaboration and native simulation, and rejects ambiguous or circular wiring; direct `sim_call` sees simulation mode without inventing a clock and reaches the same state with or without an outer binding; native replay retains the recorded hardware context; out-of-body reads fail clearly. Checks include clock-dependent helpers and locals, equal-rate named clocks, branch selection without side effects, per-context register widths and cleanup after replay |
 | `context_sim_test_comb` | `native_vs_vhdl_sim` | A bare MAIN infers its clock from an independent wire, then a Python helper sees the current clock name and `is_sim=True` in native and GHDL simulation, called directly and from a function aligned around a `@pipeline_latency` callee, which native simulation evaluates from an elaborated graph |
-| `context_sim_pins_build_test` | `build_report_device_models` | `--sim --pins --comb --no_synth --wave` writes a native waveform with `is_sim=True`, then emits device VHDL with `is_sim=False` on the output pin. The simulation phase's arguments drop the pin file and output directory, abbreviated spellings included |
+| `context_sim_pins_build_test` | `synth_open_tools` | `--sim --pins --comb --wave` writes a native waveform with `is_sim=True`, then builds an iCE40 bitstream from VHDL with `is_sim=False` on the output pin. The simulation phase's arguments drop the pin file and output directory, abbreviated spellings included |
 | `double_parse_file_test` | `elab_introspect` | Two parses produce the same names for context-specialized callees |
 | `method_context_clock_<form>_known_issue` | `known_issues` | A struct method that reads `context.clock`, used from a 25 MHz and a 100 MHz MAIN: each MAIN's hierarchy must hold its own rate as a constant ([#475](issues_inventory.md#issue-475)). Called from the MAIN (`read`, `write`, `helper`) or a top-level function (`func`), the build stops; called from another method (`method`) or a factory's function (`factory`), both MAINs get the 25 MHz instance |
 

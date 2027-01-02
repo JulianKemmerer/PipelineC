@@ -174,8 +174,9 @@ cycles.
 
 The top always builds the run report. The active-low RGB LED shows the run
 state. `ICE_25` carries console TX until halt, then sends the report about once
-a second. `ICE_27` carries console RX. Use this top for simulation and synthesis
-estimates: it has no bench bitstream flow yet.
+a second. `ICE_27` carries console RX. A `--pins` build with the
+[board PCF](../ice40.pcf) writes a bitstream of a multi-cycle configuration that meets the
+pin clock.
 
 ```sh
 ./src/pypelinec examples/pypeline/pico_ice/riscv/measure_top.py --sim --comb --run all \
@@ -208,6 +209,16 @@ library make them fit: execute's
 [shared adder, subtractor and shifter](../../../../include/pypeline/riscv/pypeline_riscv_guide.md#two-versions-of-execute)
 and the memory map's
 [one-bit handshake flags](../../../../include/pypeline/riscv/pypeline_riscv_guide.md#memory-map).
+
+Build the FSM core's bitstream, `top/top.bin` under the output directory, with
+[`--pins`](../../../../docs/README.md#full-bitstream-builds---pins):
+
+```sh
+./src/pypelinec examples/pypeline/pico_ice/riscv/measure_top.py --comb --syn_tool open_tools \
+  --pins examples/pypeline/pico_ice/ice40.pcf -D CORE=fsm -D CORE_CONFIG=REGFILE_BRAM_OTHER_EXE_REG \
+  -D PROGRAM=software/capacity.c -D WITH_TRAPS=0 -D IMEM_SIZE=4096 -D DMEM_SIZE=2048 \
+  --out_dir "$OUT/pico_measure_pins"
+```
 
 ## Checklist
 

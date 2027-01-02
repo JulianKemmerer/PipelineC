@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""A combined simulation and pin build elaborates each phase with its own mode."""
+"""One command that simulates and then builds an iCE40 bitstream (--sim --pins)
+elaborates each phase with its own mode."""
 
 import argparse
 from pathlib import Path
@@ -33,15 +34,16 @@ def main():
     parser.add_argument("--out_dir", required=True)
     out = Path(parser.parse_args().out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    pins = out / "empty.pcf"
-    pins.write_text("")
+    pins = out / "pins.pcf"
+    pins.write_text("set_io clock_pin 35\nset_io mode_out 39\nset_io toggle_out 40\n")
     cmd = [
         sys.executable,
         str(COMPILER),
         str(DESIGN),
         "--sim",
         "--comb",
-        "--no_synth",
+        "--syn_tool",
+        "open_tools",
         "--pins",
         str(pins),
         "--wave",
@@ -67,6 +69,9 @@ def main():
     assert "VAR_mode_out := to_unsigned(0, 1);" in vhdl, vhdl
     assert "CONTEXT_SIM_TRUE" not in vhdl, vhdl
     assert "'0'" in vhdl, vhdl
+    bitstream = build_dir / "top/top.bin"
+    assert f"Bitstream: {bitstream}\n" in log, log[-3000:]
+    assert bitstream.is_file()
     print("Simulation and pin-build context phases passed.")
 
 

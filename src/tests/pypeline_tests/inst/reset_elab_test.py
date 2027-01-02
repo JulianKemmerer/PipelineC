@@ -679,9 +679,9 @@ def test_asic_check_runs_at_build_target():
         with contextlib.redirect_stdout(out):
             state = PY_TO_LOGIC.PARSE_FILE(path)
             # No declared target (the driver's later PyRTL fallback): unchecked
-            SYN.RESOLVE_BUILD_TARGET(state, path, None, None, False)
+            SYN.RESOLVE_BUILD_TARGET(state, path, None, None)
             try:
-                SYN.RESOLVE_BUILD_TARGET(state, path, None, "pyrtl", False)
+                SYN.RESOLVE_BUILD_TARGET(state, path, None, "pyrtl")
             except PY_TO_LOGIC.ElaborationError as e:
                 assert "ASIC target pyrtl" in str(e), str(e)
             else:

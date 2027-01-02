@@ -16,7 +16,7 @@ This plans the remaining work on the RISC-V CPU and SoC written in Pypeline
 
 The wider StreamSoC port is surveyed in
 [pypeline_stream_soc_gaps.md](pypeline_stream_soc_gaps.md), and one-command bitstreams
-are planned in [bitstream_planning.md](bitstream_planning.md).
+are built with [`--pins`](README.md#full-bitstream-builds---pins).
 
 This file holds only what the remaining phases and milestones need. When one lands, move
 what users need into those documents and delete its text here. Measured CPU numbers stay
@@ -122,7 +122,7 @@ The user runs the hardware checks, on two boards as they are wired for StreamSoC
   keep the logic, and the placement seed moves an estimate by a few percent.
 - **nextpnr's iCE40 estimate is pessimistic:** bench builds estimating 9.7 to 10.4 MHz
   run correctly at 15.938 MHz. A `--pins` build still stops on a failed estimate
-  ([bitstream planning](bitstream_planning.md#command-line)), so M6 and M7 target the
+  ([full bitstream builds](README.md#full-bitstream-builds---pins)), so M6 and M7 target the
   estimate.
 
 ### Simulation and test cost
@@ -154,7 +154,7 @@ is a reference for the multi-cycle cores, not a candidate.
 | Milestone | Delivers | Before it starts | Done when |
 |---|---|---|---|
 | [M6](#m6-multi-cycle-cores-at-the-boards-pin-clocks) | Two multi-cycle RV32I cores whose clock edges fall where a configuration puts them, searched for the most instructions per second | M5, done | Goal 1 is met and goal 2's search is done, and the winners pass the ISA tests in both styles, natively and in GHDL, and a test device that responds late |
-| [M7](#m7-one-command-board-bitstreams) | RISC-V board tops on an M6 core and the boards' pin clocks, built to bitstreams by one command | M6 done, and bitstream planning's pico-ice and Arty phases | One command per board, with the board's pin file, builds the bitstream for the same firmware on Arty and on pico-ice, with no hand-written wrapper |
+| [M7](#m7-one-command-board-bitstreams) | RISC-V board tops on an M6 core and the boards' pin clocks, built to bitstreams by one command | M6 done, and the `--pins` blinks checked on the pico-ice and the Arty | One command per board, with the board's pin file, builds the bitstream for the same firmware on Arty and on pico-ice, with no hand-written wrapper |
 | [M8](#m8-final-review-and-what-was-put-off) | The user's final review of the whole CPU, then a decision on each item put off | M7 done | The review's notes are acted on, and every item put off is pursued, kept deferred or dropped |
 
 ## M6: Multi-cycle cores at the boards' pin clocks
@@ -350,8 +350,7 @@ leaves this list, with any text here that no later phase uses. Every phase below
   25 ps until physical optimization. Synthesize a routed Vivado build at a 1 GHz goal too,
   with the real clock from place and route on: that alone took the FSM core's slack at
   100 MHz from -0.33 to 0.92 ns. Goal 2's numbers are estimates until a PLL clocks a
-  board at them, which `--pins` builds don't support
-  ([future work](bitstream_planning.md#one-pll)).
+  board at them, which `--pins` builds don't support: they have no PLL.
 - **A program's own rate** is recorded apart from the configuration's: the clock times
   the retired instructions over the cycles, for a named ELF, from the reset's release to
   the halt. The [run report](../include/pypeline/cpu/README.md#run-report) counts both.
@@ -437,9 +436,9 @@ The clock settings that make the winners' rates:
 **Before it starts:**
 
 - M6 is done.
-- [Bitstream planning](bitstream_planning.md#phases)'s phases 1 and 2 have landed: `--pins`
-  bitstreams for the pico-ice and the Arty, and board clocks that bring their own
-  power-on reset. Those phases are tested on blinks first.
+- [`--pins`](README.md#full-bitstream-builds---pins) builds the pico-ice's and the Arty's
+  bitstreams, with [board clocks](pypeline_guide.md#clock-pins-and-board-clocks) that bring
+  their own power-on reset. Their blinks are checked on the boards first.
 - The CPU meets 100 MHz through OpenXC7, with a
   [configuration found there](#100-mhz-through-openxc7).
 
@@ -454,7 +453,7 @@ What M7 adds for the CPU:
   - UART divisors already follow each clock domain's rate. The pico-ice top also takes
     its report's repeat period from the clock rate, as it now does from `PLL_CLK_MHZ`.
 - **Reset:** the board clock's own
-  [power-on reset](bitstream_planning.md#power-on-reset) takes the place of the PLL lock.
+  [power-on reset](pypeline_guide.md#clock-pins-and-board-clocks) takes the place of the PLL lock.
   The measurement tops use it already.
 - **No VGA on the Arty yet:** the run report's display needs a 25 MHz pixel rate, and M5
   runs the CPU and the screen on one 25 MHz clock. The Arty's pin-clock top leaves the
@@ -468,7 +467,7 @@ What M7 adds for the CPU:
   firmware is in the IMEM and DMEM contents. The up-to-date check already declares the
   firmware files.
 - **Timing:** a build that fails timing writes no bitstream
-  ([bitstream planning](bitstream_planning.md#command-line)). M6's cores are what let
+  ([full bitstream builds](README.md#full-bitstream-builds---pins)). M6's cores are what let
   these builds pass. M5's manual flows keep their PLL clocks and the pico-ice's
   `--timing-allow-fail`.
 - **Native simulation:** a board top on a pin clock has one clock, so it simulates
@@ -536,7 +535,9 @@ The staged core:
   this path, and about three quarters of its delay is routing. The clock of these lines
   then depends on where the placer puts it: 83.4 to 100.1 MHz for the same logic.
 - **The margin is 0.01 ns,** from one placement with the default seed. A change to the
-  design moves the placement, and can miss.
+  design moves the placement, and can miss. It does now: on main at `05c7bd87` the same
+  build reaches 98.16 MHz with pins, on the same execute path, and 98.06 MHz with the
+  board module's reset.
 - **Why not fewer than ten:** every line of four cycles or fewer keeps one of the three
   paths that missed in those builds (a register file read in decode's cycle, execute in one
   cycle, or a last cycle with no register in it), and each FSM board-pins build of five to
@@ -557,7 +558,7 @@ The staged core:
   operand select and the subtract or less logic before it, that helps or leaves alone the
   pico-ice and Vivado results.
 - **With a latency the build picks,** ask for margin over 100 MHz
-  ([`syn_mhz=` in `--pins` builds](bitstream_planning.md#margin-for-auto-blocks)), since
+  ([`syn_mhz=` in `--pins` builds](pypeline_guide.md#declaring-a-clock-make_clock)), since
   the final run places the design again with the board's pins.
 
 ## M8: Final review and what was put off
@@ -626,8 +627,8 @@ moving what users need to the guide and READMEs.
     cycle per store in a program, and gives RAM and MMIO stores lines of their own;
   - a device that halts the core apart from an access.
 - **The run report's VGA display on the Arty's 100 MHz pin clock:** the display advances
-  one pixel every fourth cycle, as the Arty's VGA test pattern will
-  ([bitstream planning](bitstream_planning.md#examples-to-convert)).
+  one pixel every fourth cycle, as the
+  [Arty's VGA test pattern](../examples/pypeline/arty/top.py) does.
 - **Privileged architecture:**
   - interrupts, timers and counters (`mtime`, `mcycle`, Zicntr);
   - privilege modes below machine mode.

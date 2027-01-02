@@ -1,7 +1,7 @@
 """pico-ice pin-clock SoC for comparing RISC-V core configurations.
 
-The fixed firmware, memory sizes and pins are in README.md#measurement-top. It is for
-simulation and synthesis estimates: it has no bench bitstream flow yet.
+The fixed firmware, memory sizes and pins are in README.md#measurement-top. A --pins
+build of it measures a configuration with the board's pins.
 """
 
 import sys
@@ -52,21 +52,25 @@ report_tx = make_report_uart(
     clks_per_bit=console.UART_CLKS_PER_BIT, repeat_cycles=12_000_000
 )
 
-# Power-on reset. The pin clock has no PLL lock to release it.
-rst: Wire[uint1_t] = make_reset()
-# ICE_35 carries the RP2040's 12 MHz clock; another goal rate stands for a PLL.
-clk = make_clock(GOAL_MHZ, reset=rst)
-ICE_35: Input[uint1_t] = clk
+if GOAL_MHZ == 12.0:
+    # The RP2040's 12 MHz clock on ICE_35, with the board's power-on reset.
+    import board.pico_ice.clocks as pico_ice_clocks
 
+    clk = pico_ice_clocks.clk12
+else:
+    # Another goal rate stands for a PLL, on the same pin.
+    pll_rst: Wire[uint1_t] = make_reset()
+    clk = make_clock(GOAL_MHZ, reset=pll_rst)
+    ICE_35: Input[uint1_t] = clk
 
-# The registers start at 0, so reset holds for cycles 0 and 1.
-@MAIN(clk, reset=None)
-def power_on_reset():
-    s0: Reg[uint1_t]
-    s1: Reg[uint1_t]
-    rst = ~s1
-    s1 = s0
-    s0 = 1
+    # The registers start at 0, so reset holds for cycles 0 and 1.
+    @MAIN(clk, reset=None)
+    def power_on_reset():
+        s0: Reg[uint1_t]
+        s1: Reg[uint1_t]
+        pll_rst = ~s1
+        s1 = s0
+        s0 = 1
 
 
 # The SoC and its run report. The report shares TX and takes over the RGB LED, so
@@ -79,6 +83,10 @@ def soc_main():
     gpio.switches = 0
 
     # The SoC, the run report and its text line.
+    if GOAL_MHZ == 12.0:
+        rst = pico_ice_clocks.clk12_rst
+    else:
+        rst = pll_rst
     cpu = soc.soc()
     results = run_report(
         rst, cpu.halt, cpu.pc, cpu.exit_code, cpu.completed, cpu.retired

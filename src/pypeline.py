@@ -8151,7 +8151,8 @@ class _Clock:
                 raise ValueError(f"make_clock(syn_mhz=) must be > 0, got {syn_mhz}")
         self.mhz = float(mhz)  # its rate
         self.name = name  # tells it apart from other clocks of its rate
-        # Goal of synthesis-only tools (PipelineC's MAIN_SYN_MHZ), None: mhz
+        # Goal of synthesis-only tools and --pins timing runs (PipelineC's
+        # MAIN_SYN_MHZ), None: mhz
         self.syn_mhz = None if syn_mhz is None else float(syn_mhz)
         self.origin = origin  # where it was made, for messages: "top.py:12"
         # Its primary reset (a _Reset), None: none. Not part of its identity;
@@ -8535,7 +8536,8 @@ def make_clock(mhz, name=None, syn_mhz=None, reset=None):
     name= tells apart two clocks of one rate; without it the clock is the
     unnamed clock of its rate, the one @MAIN(mhz) runs on, so
     `pll_clk: Input[uint1_t] = make_clock(85.0)` binds @MAIN(85.0)'s clock.
-    syn_mhz= is the goal of tools that only synthesize. A clock bound to a pin
+    syn_mhz= is the goal of tools that only synthesize, and of every tool's timing
+    runs in a --pins build, whose final run is checked at mhz. A clock bound to a pin
     or a wire must be the clock of some @MAIN. reset= (a make_reset() reset)
     is the clock's primary reset, which its @MAINs use unless they name
     another (MAIN(reset=)); clk.reset reads it back.

@@ -262,7 +262,7 @@ meaning, the second when the timing model does.
 An AUTO_FSM or AUTO_PIPELINE object is built for the clock goals of the MAINs
 that use it, never for another MAIN's. A MAIN's goal is `GOAL_OF_MAIN`: the
 goal its sweep uses (`SYN.GET_TARGET_MHZ`, so `main_syn_mhz` on a
-synthesis-only tool), or None for a MAIN with no goal. Equal goals share.
+synthesis-only tool and in a `--pins` build), or None for a MAIN with no goal. Equal goals share.
 
 **Owners.** `COLLECT_AUTO_OWNERS` walks the instance tree once, at the end of
 every `PARSE_FILE`, into `ParserState.pypeline_auto_owner_mains`: (kind, key)

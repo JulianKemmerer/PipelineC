@@ -21,6 +21,17 @@ From this directory:
 make clean all OSS_CAD_SUITE=/path/to/oss-cad-suite && make prog_pico OSS_CAD_SUITE=/path/to/oss-cad-suite
 ```
 
+For a design on the board's 12 MHz pin clock, such as the default [top.py](top.py),
+`make all` runs one `pypelinec` command, which writes the bitstream itself
+([`--pins`](../../../docs/README.md#full-bitstream-builds---pins)). From the repository root,
+with the OSS CAD Suite's `bin/` on the `PATH`:
+
+```
+./src/pypelinec examples/pypeline/pico_ice/top.py --comb --syn_tool open_tools --pins examples/pypeline/pico_ice/ice40.pcf --out_dir /path/to/output
+```
+
+A design that needs another clock rate goes through [a PLL and a wrapper](#what-the-makefile-does).
+
 `make prog_pico` uploads `gateware.bin` with `dfu-util` (using `sudo`). For the
 pico2-ice use `make prog_pico2`, which copies the bitstream over with `mpremote`
 (`pip3 install mpremote`). After a build, `make gateware.uf2` makes a UF2 image to
@@ -37,10 +48,15 @@ PipelineC repo.
 
 ## What the Makefile does
 
+For the designs on the pin clock (`PIN_CLOCK_TOP_FILES`: `top.py` and
+`riscv/measure_top.py`), the `pypelinec --pins` command
+[above](#build-and-program), then a copy of its bitstream to `gateware.bin`. Any other
+design is built around a PLL:
+
 1. `pypelinec` turns the `.py` design into VHDL, listed in
    `pypeline_output/vhdl_files.txt`. The generated top-level module is named
    `pypeline_top` (`--top pypeline_top`). The `--comb --no_synth` flags skip
-   Pypeline's own timing-driven synthesis runs, which a blinking LED doesn't need.
+   Pypeline's own timing-driven synthesis runs, which these designs don't need.
    `PYPELINEC_ARGS` adds more `pypelinec` arguments, such as `-D NAME=VALUE` design
    parameters.
 2. `icepll` writes `pll.v`, a PLL that makes `PLL_CLK_MHZ` from the board's 12 MHz clock.
@@ -52,7 +68,8 @@ PipelineC repo.
 
 ## Top level IO
 
-The top-level IO has to match across three files:
+The top-level IO has to match across these files, of which a design on the pin clock has
+no `top.sv`:
 
 1. The `.py` design: `Input[T]`/`Output[T]` names become top-level port names, for
    example `ICE_41: Output[uint1_t]` for the red LED.
@@ -70,10 +87,15 @@ bridges to a USB serial port.
 
 ## Clocks
 
-The design runs on one clock, from a PLL, at `PLL_CLK_MHZ` (default `25.0`):
+A design on the pin clock imports
+[`board.pico_ice.clocks`](../../../include/pypeline/board/pico_ice/clocks.py), as
+[top.py](top.py) does: the 12 MHz clock on `ICE_35`, with a power-on
+[reset](../../../docs/pypeline_guide.md#clock-pins-and-board-clocks). It needs no PLL.
+
+Any other design runs on one clock, from a PLL, at `PLL_CLK_MHZ` (default `25.0`):
 
 ```
-make clean all PLL_CLK_MHZ=16.0
+make clean all PYPELINE_TOP_FILE=riscv/riscv_top.py PLL_CLK_MHZ=16.0
 ```
 
 The Makefile uses that one variable to:
@@ -86,12 +108,16 @@ The Makefile uses that one variable to:
    rather than the default rate-derived name such as `clk_25p0`.
 3. Tell `nextpnr-ice40` the target clock rate (`--freq $(PLL_CLK_MHZ)`).
 
-The PLL's `locked` output is the `pll_locked` input. [top.py](top.py) passes it through two
-registers into a reset `Wire`, `pll_rst`, the reset of `pll_clk`, so its logic is held in
-[reset](../../../docs/pypeline_guide.md#resets) until the lock is stable. [vga_top.py](vga_top.py) needs the 25 MHz VGA pixel clock and
+The PLL's `locked` output is the `pll_locked` input.
+[riscv/riscv_top.py](riscv/riscv_top.py) passes it through two registers into a
+reset `Wire`, the reset of `pll_clk`, so its logic is held in
+[reset](../../../docs/pypeline_guide.md#resets) until the lock is stable.
+[vga_top.py](vga_top.py) needs the 25 MHz VGA pixel clock and
 stops with an error for any other `PLL_CLK_MHZ`.
 
-If the design does not meet timing at `PLL_CLK_MHZ`, `nextpnr` fails with an error like:
+If a PLL design does not meet timing at `PLL_CLK_MHZ`, `nextpnr` fails with an error like
+the one below. A design on the pin clock stops with `TIMING NOT MET` instead, and no
+bitstream.
 
 ```
 ERROR: Max frequency for clock 'pll_clk_$glb_clk': 59.73 MHz (FAIL at 100.00 MHz)

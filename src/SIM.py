@@ -375,8 +375,10 @@ def BUILT_HARDWARE_IS_CURRENT(build_inputs, args) -> bool:
     no --rebuild) of the top whose timing-met build --out_dir already holds,
     from equal BUILD_INPUTS and unchanged recorded sources (Python sources
     and declared files, WRITE_BUILT_HARDWARE): there is nothing to do, and the
-    run says so. A file the import reads without declaring it is not checked. When that record differs, the run says what
-    changed and the build follows (SIMULATE_BUILT_HARDWARE then removes it)."""
+    run says so. A --pins build whose bitstream is gone builds again. A file the
+    import reads without declaring it is not checked. When that record differs,
+    the run says what changed and the build follows (SIMULATE_BUILT_HARDWARE then
+    removes it)."""
     if args.sim or args.rebuild or not build_inputs["top"].endswith(".py"):
         return False
     out_dir = SYN.SYN_OUTPUT_DIRECTORY
@@ -390,22 +392,32 @@ def BUILT_HARDWARE_IS_CURRENT(build_inputs, args) -> bool:
             flush=True,
         )
         return False
+    bitstream = record.get("bitstream")
+    if bitstream is not None:
+        bitstream = os.path.join(out_dir, bitstream)
+        if not os.path.isfile(bitstream):
+            print(f"Building again: {bitstream} is gone", flush=True)
+            return False
     print(
         f"Up to date: {out_dir} holds the timing-met build of {record['top']} "
         "from these exact inputs (design sources, -D values, build settings, "
         "compiler). Nothing to do; --rebuild builds it again.",
         flush=True,
     )
+    if bitstream is not None:
+        print(f"Bitstream: {bitstream}", flush=True)
     return True
 
 
-def WRITE_BUILT_HARDWARE(parser_state, multimain_timing_params, src_file, build_inputs):
+def WRITE_BUILT_HARDWARE(
+    parser_state, multimain_timing_params, src_file, build_inputs, bitstream
+):
     """After a synthesizing build of a Pypeline design met timing: record in
     BUILT_HARDWARE_FILE everything native simulation takes from a build
     (NATIVE_SIM_HARDWARE), with the top it built, the hashes of the sources it
     read (PY_TO_LOGIC.DESIGN_SOURCE_HASHES: its Python sources and the files
-    its import declared with pypeline.depends_on), its design parameters and
-    its BUILD_INPUTS, so another top (a
+    its import declared with pypeline.depends_on), its design parameters,
+    its BUILD_INPUTS and a --pins build's bitstream (else None), so another top (a
     testbench) can be simulated on this hardware without building
     (SIMULATE_BUILT_HARDWARE), and an identical later build of this top has
     nothing to do (BUILT_HARDWARE_IS_CURRENT)."""
@@ -443,15 +455,22 @@ def WRITE_BUILT_HARDWARE(parser_state, multimain_timing_params, src_file, build_
         pipeline_timing=hardware["pipeline_timing"],
         context=hardware["context"],
         # Which rate a MAIN's goal is (AUTO.GOAL_OF_MAIN): a clock's mhz, or on
-        # a synthesis-only tool its syn_mhz. Results of a key used at several
-        # goals are recorded per goal (pypeline.GOAL_BINDING); a simulation
-        # takes those of its own clock's goal.
-        goal_mode="pnr" if SYN.TOOL_DOES_PNR() else "syn",
+        # a synthesis-only tool and in a --pins build its syn_mhz. Results of a
+        # key used at several goals are recorded per goal
+        # (pypeline.GOAL_BINDING); a simulation takes those of its own clock's
+        # goal.
+        goal_mode="syn" if SYN.TIMING_RUNS_AIM_AT_SYN_MHZ() else "pnr",
         unbuilt_latency_reads=_unbuilt_latency_reads(
             hardware["auto_pipeline_latencies"] or {},
             hardware["auto_multi_cycle_latencies"] or {},
         ),
         build_inputs=build_inputs,
+        # Relative, so a copied output directory finds its own
+        bitstream=(
+            None
+            if bitstream is None
+            else os.path.relpath(bitstream, SYN.SYN_OUTPUT_DIRECTORY)
+        ),
     )
     path = os.path.join(SYN.SYN_OUTPUT_DIRECTORY, BUILT_HARDWARE_FILE)
     SYN._write_json_atomic(path, record)

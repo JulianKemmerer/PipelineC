@@ -1600,6 +1600,7 @@ MODULE_PREFIX = None
 NAMESPACED_VHDL_DIR_NAME = "vhdl"
 WRITE_AXIS_XO_FILE = False
 PIN_CONSTRAINTS_FILE = None  # Pin constraints file to use
+FINAL_BUILD_RUNNING = False  # Set while GENERATE_FINAL_BITSTREAM builds the final top
 
 # Welcome to the land of magic numbers
 #   "But I think its much worse than you feared" Modest Mouse - I'm Still Here
@@ -1721,7 +1722,7 @@ def PART_TO_TOOL(part_str):
     return None
 
 
-def _PART_IS_ICE40(part_str):
+def PART_IS_ICE40(part_str):
     return part_str is not None and "ice40" in part_str.lower()
 
 
@@ -1736,7 +1737,7 @@ def TOOL_MATCHES_PART(tool, part_str):
     """
     if tool is PART_TO_TOOL(part_str):
         return True
-    if _PART_IS_ICE40(part_str) and tool in (DIAMOND, OPEN_TOOLS):
+    if PART_IS_ICE40(part_str) and tool in (DIAMOND, OPEN_TOOLS):
         return True
     if OPEN_TOOLS.IS_XC7_PART(part_str) and tool in (VIVADO, OPEN_TOOLS):
         return True
@@ -1939,9 +1940,52 @@ def TARGET_HAS_REGISTER_POWER_UP_VALUES(part, tool_name):
     return True
 
 
-def RESOLVE_BUILD_TARGET(
-    parser_state, src_file, cli_part, cli_tool, check_bitstream_tools
-):
+def _TOOL_BITSTREAM_FILES(tool, part):
+    """The files backend `tool` writes in a --pins build for `part`, relative to the
+    top's output directory, the bitstream last. Empty without a bitstream flow."""
+    bitstream_files = getattr(tool, "BITSTREAM_FILES", None)
+    return bitstream_files(part) if bitstream_files is not None else ()
+
+
+def REMOVE_OLD_BITSTREAM(tool, part):
+    """Remove what an earlier --pins build left, so that a build that stops before
+    its own bitstream leaves none that looks like its own."""
+    for name in _TOOL_BITSTREAM_FILES(tool, part):
+        path = os.path.join(SYN_OUTPUT_DIRECTORY, TOP_LEVEL_MODULE, name)
+        if os.path.exists(path):
+            os.remove(path)
+
+
+def CHECK_BITSTREAM_TARGET(part, tool):
+    """Stop a --pins build before any synthesis when backend `tool` (None: not
+    installed) can't write a bitstream for `part`, naming the backends that can, or
+    when a program that it needs after place and route is missing."""
+    if not _TOOL_BITSTREAM_FILES(tool, part):
+        able = [
+            name
+            for name, module in TOOL_MODULES.items()
+            if TOOL_MATCHES_PART(module, part) and _TOOL_BITSTREAM_FILES(module, part)
+        ]
+        found = (
+            "no installed synthesis tool was found"
+            if tool is None
+            else f"{tool.__name__} has no bitstream flow"
+        )
+        advice = (
+            "Use --syn_tool " + " or ".join(able)
+            if able
+            else "No backend has one for this part"
+        )
+        sys.exit(
+            f"ERROR: --pins asks for a bitstream, but {found} for part {part}. "
+            f"{advice}."
+        )
+    check_tools = getattr(tool, "CHECK_BITSTREAM_TOOLS", None)
+    if check_tools is not None:
+        check_tools(part)
+
+
+def RESOLVE_BUILD_TARGET(parser_state, src_file, cli_part, cli_tool):
     """Settle a build's target right after the first parse, before any file is
     written (AUTO_PIPELINE.WRITE_0_ADDED_CLKS_INIT_FILES is the first step to
     consume the tool). On an ASIC target (TARGET_HAS_REGISTER_POWER_UP_VALUES)
@@ -1953,11 +1997,9 @@ def RESOLVE_BUILD_TARGET(
     contradiction, fills in a tool's default part when only a tool was named.
     The SYN_TOOL the driver set from --syn_tool / --part alone before parsing
     does not get the final say. A .py design's RAMs are then planned for that
-    target. A requested XC7 bitstream (check_bitstream_tools, --pins with
-    open_tools) needs Project X-Ray conversion tools in addition to the
-    synthesis/P&R payload CHECK_TOOL_INSTALLED verified: diagnosed here, before
-    time goes into a throughput sweep. Returns the (maybe re-parsed)
-    parser_state.
+    target. A --pins build that can't give a bitstream stops here, before time
+    goes into a throughput sweep (CHECK_BITSTREAM_TARGET). Returns the (maybe
+    re-parsed) parser_state.
     """
     global SYN_TOOL
     SYN_TOOL = None
@@ -1979,13 +2021,9 @@ def RESOLVE_BUILD_TARGET(
                 parser_state, parser_state.part or tool_name
             )
         parser_state = AUTO_PIPELINE.RAM_PREPARE_TARGET(parser_state, src_file)
-    if (
-        check_bitstream_tools
-        and resolved_tool is OPEN_TOOLS
-        and OPEN_TOOLS.IS_XC7_PART(parser_state.part)
-        and PIN_CONSTRAINTS_FILE
-    ):
-        OPEN_TOOLS.GET_XC7_BITSTREAM_TOOLS_AND_DB(parser_state.part)
+    if PIN_CONSTRAINTS_FILE:
+        CHECK_BITSTREAM_TARGET(parser_state.part, resolved_tool)
+        REMOVE_OLD_BITSTREAM(resolved_tool, parser_state.part)
     return parser_state
 
 
@@ -2268,8 +2306,15 @@ def DEL_ALL_CACHES():
     # _GET_ZERO_ADDED_CLKS_TIMING_PARAMS_LOOKUP_cache    = {}
 
 
+def TIMING_RUNS_AIM_AT_SYN_MHZ():
+    """Whether the timing runs aim at a clock's syn_mhz instead of its mhz. Tools that
+    stop at synthesis do, and so does every tool in a --pins build, whose final run
+    places the design again with the board's pins."""
+    return bool(PIN_CONSTRAINTS_FILE) or not TOOL_DOES_PNR()
+
+
 # Target mhz is internal name for whatever mhz we are using in this run
-# Real pnr MAIN_MHZ or syn only MAIN_SYN_MHZ
+# Real pnr MAIN_MHZ, or MAIN_SYN_MHZ in timing runs that aim at it
 def GET_TARGET_MHZ(main_func, parser_state, allow_no_syn_tool=False):
     if SYN_TOOL is None:
         if not allow_no_syn_tool:
@@ -2277,13 +2322,10 @@ def GET_TARGET_MHZ(main_func, parser_state, allow_no_syn_tool=False):
         # Default to main mhz
         return parser_state.main_mhz[main_func]
 
-    # Does tool do full PNR or just syn?
-    if TOOL_DOES_PNR():
-        # Uses PNR MAIN_MHZ
+    # The --pins final build is held to the clock's real rate
+    if FINAL_BUILD_RUNNING or not TIMING_RUNS_AIM_AT_SYN_MHZ():
         return parser_state.main_mhz[main_func]
-    else:
-        # Uses synthesis estimates
-        return parser_state.main_syn_mhz[main_func]
+    return parser_state.main_syn_mhz[main_func]
 
 
 def WRITE_BLACK_BOX_FILES(parser_state, multimain_timing_params, is_final_top):
@@ -5227,26 +5269,43 @@ def PRINT_MEASURED_AREA_IF_AVAILABLE(timing_report, estimated_total_area=None):
 
 
 def GENERATE_FINAL_BITSTREAM(parser_state, multimain_timing_params, meets_timing):
-    """Build the board's bitstream, for --pins. Returns the final run's timing report.
+    """Build the design with the board's pins (--pins). Returns its bitstream's path,
+    or None when meets_timing says that the final run misses a goal.
 
-    meets_timing(report) gives the build driver's verdict. A backend with its own
-    GENERATE_BITSTREAM calls it before it writes a bitstream."""
+    meets_timing(report) gives the build driver's verdict. The backend's
+    GENERATE_BITSTREAM implements the final top, calls it before it writes the
+    bitstream, and returns the final run's timing report.
+    CHECK_BITSTREAM_TARGET has already stopped a build whose backend has no
+    bitstream flow. The final build's goals are the clocks' mhz, not syn_mhz."""
+    global FINAL_BUILD_RUNNING
     print("================== Generating Bitstream ==================", flush=True)
-    generate_bitstream = getattr(SYN_TOOL, "GENERATE_BITSTREAM", None)
-    if generate_bitstream is not None:
-        report = generate_bitstream(parser_state, multimain_timing_params, meets_timing)
-        return _PUBLISH_TIMING_REPORT_RESULT(
+    verdicts = []
+
+    def checked_meets_timing(report):
+        verdicts.append(meets_timing(report))
+        return verdicts[-1]
+
+    FINAL_BUILD_RUNNING = True
+    try:
+        report = SYN_TOOL.GENERATE_BITSTREAM(
+            parser_state, multimain_timing_params, checked_meets_timing
+        )
+        _PUBLISH_TIMING_REPORT_RESULT(
             report, None, parser_state, multimain_timing_params, "final_implementation"
         )
-    # Backends without an explicit bitstream hook keep the historical path.
-    return RUN_INST_SYN_AND_REPORT_TIMING(
-        None,
-        None,
-        parser_state,
-        multimain_timing_params.TimingParamsLookupTable,
-        run_purpose="final_implementation",
-        is_final_top=True,
+    finally:
+        FINAL_BUILD_RUNNING = False
+    if False in verdicts:
+        return None
+    path = os.path.join(
+        SYN_OUTPUT_DIRECTORY,
+        TOP_LEVEL_MODULE,
+        _TOOL_BITSTREAM_FILES(SYN_TOOL, parser_state.part)[-1],
     )
+    if not os.path.isfile(path):
+        raise Exception(f"{SYN_TOOL.__name__} did not write a bitstream: {path}")
+    print(f"Bitstream: {path}", flush=True)
+    return path
 
 
 # Not because it is easy, but because we thought it would be easy

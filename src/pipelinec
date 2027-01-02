@@ -369,7 +369,7 @@ parser.add_argument(
     "--pins",
     type=str,
     default=None,
-    help="Specify a pin constraints file.",
+    help="Build a bitstream with this pin constraints file.",
 )
 parser.add_argument(
     "--syn_cache",
@@ -537,6 +537,12 @@ if args.fmax and (
     sys.exit(
         "--fmax measures the clock of a --comb build: use it with --comb, and without --no_synth, --pins, --sim or --yosys_json."
     )
+if args.pins and (args.no_synth or args.yosys_json):
+    sys.exit(
+        "--pins asks for a bitstream, which --no_synth and --yosys_json builds don't make: leave one out."
+    )
+if args.pins and not os.path.isfile(pins_file):
+    sys.exit(f"--pins: no such file: {pins_file}")
 if args.timing_compare is not None:
     SYN.SET_TIMING_COMPARE_DIR(args.timing_compare)
 
@@ -704,11 +710,7 @@ SYN.PARSE_DONE_TIME = timer()
 print(f"Parsing done, elapsed time {SYN.ELAPSED_STR()}", flush=True)
 
 parser_state = SYN.RESOLVE_BUILD_TARGET(
-    parser_state,
-    src_file,
-    args.part,
-    args.syn_tool,
-    check_bitstream_tools=not args.no_synth,
+    parser_state, src_file, args.part, args.syn_tool
 )
 
 print(
@@ -751,8 +753,9 @@ if not args.no_synth:
     # generation are skipped and the exit code is non zero
     if SWEEP.PRINT_TIMING_FAILURES(parser_state, multimain_timing_params):
         sys.exit(1)
+    bitstream = None
     if SYN.PIN_CONSTRAINTS_FILE:
-        SYN.GENERATE_FINAL_BITSTREAM(
+        bitstream = SYN.GENERATE_FINAL_BITSTREAM(
             parser_state,
             multimain_timing_params,
             lambda report: SWEEP.FINAL_RUN_MEETS_TIMING(
@@ -767,7 +770,7 @@ if not args.no_synth:
     # check, take from this build; written after the bitstream, so a failed
     # bitstream step leaves no up-to-date record
     SIM.WRITE_BUILT_HARDWARE(
-        parser_state, multimain_timing_params, src_file, build_inputs
+        parser_state, multimain_timing_params, src_file, build_inputs, bitstream
     )
 
     # Start simulation on final VHDL

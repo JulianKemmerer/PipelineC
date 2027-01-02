@@ -1,7 +1,7 @@
 """Arty pin-clock SoC for comparing RISC-V core configurations.
 
-The fixed firmware, memory sizes and pins are in README.md#measurement-top. It is for
-simulation and synthesis estimates: it has no bench bitstream flow yet.
+The fixed firmware, memory sizes and pins are in README.md#measurement-top. A --pins
+build of it measures a configuration with the board's pins.
 """
 
 import sys
@@ -50,20 +50,9 @@ if mismatches:
         "(WITH_TRAPS=1). Got " + ", ".join(mismatches)
     )
 
-# Power-on reset. The pin clock has no PLL lock to release it.
-rst: Wire[uint1_t] = make_reset()
-# The unnamed 100 MHz clock bound by board.arty.clocks to CLK100MHZ.
-clk = make_clock(100.0, syn_mhz=GOAL_MHZ, reset=rst)
-
-
-# The registers start at 0, so reset holds for cycles 0 and 1.
-@MAIN(clk, reset=None)
-def power_on_reset():
-    s0: Reg[uint1_t]
-    s1: Reg[uint1_t]
-    rst = ~s1
-    s1 = s0
-    s0 = 1
+# The clock that board.arty.clocks binds to CLK100MHZ, with its power-on reset, and a
+# synthesis goal.
+clk = make_clock(100.0, syn_mhz=GOAL_MHZ)
 
 
 # The SoC. RGB LED 0 shows the run state. This top has no display for the counts and
@@ -72,7 +61,12 @@ def power_on_reset():
 def soc_main():
     cpu = soc.soc()
     results = run_report(
-        rst, cpu.halt, cpu.pc, cpu.exit_code, cpu.completed, cpu.retired
+        arty_clocks.clk100_rst,
+        cpu.halt,
+        cpu.pc,
+        cpu.exit_code,
+        cpu.completed,
+        cpu.retired,
     )
     rgb_led_pins.led_r = results.halted & (results.exit_code != 1)
     rgb_led_pins.led_g = results.halted & (results.exit_code == 1)

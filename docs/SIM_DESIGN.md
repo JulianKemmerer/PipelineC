@@ -97,8 +97,8 @@ calls `SIM` at four points:
   the `--out_dir`'s `built_hardware.json` (see
   [Simulating built hardware](#simulating-built-hardware)) twice:
   - `BUILT_HARDWARE_IS_CURRENT(build_inputs, args)`: when a plain build (no `--sim`, no
-    `--rebuild`) finds the record of this very top from equal inputs, the build is up to
-    date and the driver exits;
+    `--rebuild`) finds the record of this very top from equal inputs, and the bitstream
+    of a `--pins` build is still there, the build is up to date and the driver exits;
   - `SIMULATE_BUILT_HARDWARE(args, src_file, build_inputs)`: when it holds another top's
     hardware and this is a native `--sim`, it simulates that hardware and the driver exits.
     Otherwise a build follows, so it removes the record.
@@ -184,10 +184,12 @@ a sweep timed on that removes pipeline stages the real design needs (see
     Python sources, and the files its import declared with `pypeline.depends_on`, as
     first declared;
   - its design parameter values;
+  - `bitstream`: a `--pins` build's bitstream, relative to the output directory, else
+    null;
   - `PIPELINED_NATIVE_SIM_PROBLEMS`, so a later simulation refuses what this one would;
   - `goal_mode`: `"pnr"` or `"syn"`, whether the build took a MAIN's clock goal from its
-    rate or its `syn_mhz` (`SYN.TOOL_DOES_PNR`). AUTO_PIPELINE depths and AUTO_FSM
-    schedules are recorded by binding, so an AUTO key used at several goals has one entry
+    rate or its `syn_mhz` (`SYN.TIMING_RUNS_AIM_AT_SYN_MHZ`: a synthesis-only tool, or a
+    `--pins` build). AUTO_PIPELINE depths and AUTO_FSM schedules are recorded by binding, so an AUTO key used at several goals has one entry
     per goal (`key@50p0mhz`,
     [AUTO_DESIGN.md](AUTO_DESIGN.md#7-clock-goals-of-auto-objects));
   - `unbuilt_latency_reads` (`_unbuilt_latency_reads`): the `.latency` value the final
@@ -214,7 +216,8 @@ a sweep timed on that removes pipeline stages the real design needs (see
   difference: equal build inputs, and every recorded source (declared files included)
   still has its hash. Nothing is parsed: the check hashes the recorded files and the
   compiler's sources. The run
-  prints `Up to date: ...` and the driver exits before writing anything. Otherwise it
+  prints `Up to date: ...`, and a `--pins` build's `Bitstream: <path>`, and the driver
+  exits before writing anything. A recorded bitstream that is gone is built again. Otherwise it
   prints the first difference (`Building again: the --pipeline_min_effort setting
   changed ...`) and the build follows. Not part of the comparison, so `--rebuild` is the
   way to build again after changing them: the synthesis tool installation, files a

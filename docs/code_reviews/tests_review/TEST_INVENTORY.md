@@ -3500,6 +3500,7 @@ Added:
 - `bit_store_error_test` (`elab_introspect`)
 - `bit_store_test` (`native_sim`)
 - `bit_store_test_comb` (`native_vs_vhdl_sim`)
+- `bitstream_checks_unit_test` (`unit`)
 - `c_inst_array_order_known_issue` (`known_issues`)
 - `canonical_callable_struct` (`elab`)
 - `chained_comparison_known_issue` (`known_issues`; issue #482)
@@ -3509,7 +3510,7 @@ Added:
 - `computed_struct_enum_<form>_known_issue` (`known_issues`; issue #491, forms `struct` and `field`)
 - `conditional_global_decl_test` (`elab_introspect`)
 - `context_elab_test` (`elab_introspect`)
-- `context_sim_pins_build_test` (`build_report_device_models`)
+- `context_sim_pins_build_test` (`synth_open_tools`)
 - `context_sim_test_comb` (`native_vs_vhdl_sim`)
 - `ctor_var_index_write_known_issue` (`known_issues`; #464)
 - `cut_advice_test` (`unit`) — the registers that the scheduler proposes for a measured path, operators longer than the goal, and one AUTO_PIPELINE call under a stateful caller
@@ -3518,6 +3519,7 @@ Added:
 - `efinity_retiming_timing_top_known_issue` (`known_issues`; `efinity`; issue #447)
 - `enum_default_test_comb` (`native_vs_vhdl_sim`)
 - `enum_pipelined_main_test` (`native_vs_vhdl_sim`)
+- `example_arty_pll_top` (`synth_vivado`; the Arty PLL demo, `pll_top.py`, which `example_arty_top` built before `top.py` moved to the pin clock)
 - `example_riscv_compute_tb_sim` (`native_sim`; the example's standalone compute device testbench, without a CPU or firmware)
 - `example_riscv_top_blinky_comb` (`native_vs_vhdl_sim`; the example's blinky trace for a fixed 160 cycles)
 - `example_riscv_top_loopback_<core>_sim` (`native_sim`)
@@ -3534,6 +3536,7 @@ Added:
 - `helper_in_expression_<form>_known_issue` (`known_issues`; issue #458, forms `typed_add`, `cast`, `typed_local`, `return` and `hw_func_arg`)
 - `hw_func_default_arg` (`elab`)
 - `hw_func_default_arg_error_test` (`elab_introspect`)
+- `ice40_bitstream_test` (`synth_open_tools`; replaces `example_pico_ice_top`)
 - `if_branch_const_<form>_known_issue` (`known_issues`; issue #411, forms `if`, `ternary`, `rebound_const`, `rebound_one_arm` and `rebound_both_arms`)
 - `import_by_name_<form>_known_issue` (`known_issues`; issue #419, forms `reset`, `wire` and `inst`)
 - `inferred_cmp_pin_known_issue` (`known_issues`; issue #445)
@@ -3568,6 +3571,7 @@ Added:
 - `nested_declaration_test_comb` (`native_vs_vhdl_sim`; #146)
 - `numeric_struct_method_test` (`native_sim`)
 - `numeric_struct_method_test_comb` (`native_vs_vhdl_sim`)
+- `openxc7_arty_bitstream_test` (`synth_open_tools`; one `--comb` build of `arty/top.py` to `top.bit` for the A7-100T; needs that part's chip database)
 - `openxc7_final_timing_test` (`synth_open_tools`; four OpenXC7 builds of blink, a minute or two)
 - `pipeline_register_names_build_test` (`synth_open_tools`; one iCE40 `--comb` build; its design is also used by `timing_feedback_test`)
 - `pipeline_stage_initial_value_<form>_known_issue` (`known_issues`; issue #487, forms `valid`, `data` and `no_reset`)
@@ -3767,7 +3771,7 @@ Gained cases:
 - `module_compound_const_known_issue`: its design gained a fifth form (a struct taken from a module-level table by a loop)
 - `name_index_test`: elaborated wrapper IO registers and forward latency from a source path with spaces
 - `nested_interface_wire_test`: a reversed interface's halves, `.wire_t` and leaf directions
-- `openxc7_unit_test`: `PATH` vs `OSS_CAD_SUITE` resolution precedence and `PYPELINEC_YOSYS_GHDL_PLUGIN` fallback to `-m ghdl`; `GHDL_PREFIX` for OSS CAD Suite's and Debian's GHDL library layouts, endpoint cells and pins, launch and setup times, cross-domain reports, final publication and cache provenance; the register names, shift register lengths, cell types and arrivals added to nextpnr's log, no bitstream after a final timing miss, and the report options asked only of a nextpnr that has them
+- `openxc7_unit_test`: the final build, its verdict and the conversion in order; `PATH` vs `OSS_CAD_SUITE` resolution precedence and `PYPELINEC_YOSYS_GHDL_PLUGIN` fallback to `-m ghdl`; `GHDL_PREFIX` for OSS CAD Suite's and Debian's GHDL library layouts, endpoint cells and pins, launch and setup times, cross-domain reports, final publication and cache provenance; the register names, shift register lengths, cell types and arrivals added to nextpnr's log, no bitstream after a final timing miss, and the report options asked only of a nextpnr that has them
 - `postponed_signature_annotations_test_comb`: two global instances whose declarations call the module's own factories
 - `primitive_delay_model_test`: an estimate lies between its two nearest measured widths and nothing is estimated outside them, a logarithmic adder, and unequal operands as a family of their own; the case of the fitted lines' shapes went with them
 - `ram_test`: named RAM role mappings, repeated-kind arrays, interleaved physical port ordering, model keyword binding and hardware (signal, loop parameter and predefined VHDL) and metadata name conflicts; init contents kept out of the name descriptions of all four RAM factories; forced block RAM/ROM VHDL styles and latency validation

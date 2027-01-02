@@ -774,6 +774,15 @@ def get_tests() -> list:
             cmd=[INST_DIR / "openxc7_unit_test.py"],
         )
     )
+    # The checks every --pins build shares: errors before synthesis, a final
+    # timing miss, old outputs, and iCE40 netlist reuse. No FPGA tools are invoked.
+    tests.append(
+        Test(
+            name="bitstream_checks_unit_test",
+            category="unit",
+            cmd=[INST_DIR / "bitstream_checks_unit_test.py"],
+        )
+    )
     # `vivado -version` parsing: three-part update releases and the
     # pre-2022.2 fixed_pkg cutoff. No Vivado run.
     tests.append(

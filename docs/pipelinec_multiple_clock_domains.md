@@ -304,6 +304,10 @@ when only synthesis estimates are available it returns `main_syn_mhz`:
 | Vivado, Gowin | `MAIN_MHZ` only with `DO_PNR == "all"`; the default (`None`) is synthesis only, so `MAIN_SYN_MHZ` |
 | Diamond, PyRTL, DEVICE_MODELS | `MAIN_SYN_MHZ` |
 
+In a `--pins` build every tool's timing runs use `main_syn_mhz`
+(`SYN.TIMING_RUNS_AIM_AT_SYN_MHZ`), and the final run, which places the board's pins, is
+held to `main_mhz`.
+
 `MAIN_SYN_MHZ` exists to ask synthesis for margin above the real clock.
 [`examples/sdr/fm_radio.c`](../examples/sdr/fm_radio.c) sets `MAIN_MHZ sdr_wrapper 125.0`
 and `MAIN_SYN_MHZ sdr_wrapper 147.0`: the clock port is `clk_125p0`, and a synthesis-only

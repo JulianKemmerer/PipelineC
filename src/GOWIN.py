@@ -607,6 +607,30 @@ run {"all" if is_final_top else "syn"}
     return ParsedHTMLTimingReport(log_text)
 
 
+def BITSTREAM_FILES(part):
+    """What a --pins build writes, relative to the top's output directory
+    (SYN.CHECK_BITSTREAM_TARGET)."""
+    return (f"impl/pnr/{SYN.TOP_LEVEL_MODULE}.fs",)
+
+
+def GENERATE_BITSTREAM(parser_state, multimain_timing_params, meets_timing):
+    """Build the final top with the board's pins and return its timing report.
+
+    The Gowin tool writes the bitstream in the same run as the timing, so a run
+    that meets_timing(report) rejects has its bitstream removed. The report is the
+    synthesis estimate, not the routed design's (issue #499)."""
+    timing_report = SYN_AND_REPORT_TIMING(
+        None,
+        None,
+        parser_state,
+        multimain_timing_params.TimingParamsLookupTable,
+        is_final_top=True,
+    )
+    if not meets_timing(timing_report):
+        SYN.REMOVE_OLD_BITSTREAM(sys.modules[__name__], parser_state.part)
+    return timing_report
+
+
 def FUNC_IS_PRIMITIVE(func_name):
     return func_name in []
 

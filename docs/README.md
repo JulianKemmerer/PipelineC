@@ -467,7 +467,8 @@ are used as examples, and the same steps apply to most others:
 * [pico-ice](https://pico-ice.tinyvision.ai/): a Lattice iCE40 FPGA, built with open
   source tools. Example: [examples/pypeline/pico_ice](../examples/pypeline/pico_ice).
 * [Arty A7](https://digilent.com/reference/programmable-logic/arty-a7/start): a Xilinx
-  Artix-7 FPGA, built with Vivado. Example: [examples/pypeline/arty](../examples/pypeline/arty).
+  Artix-7 FPGA, built with the open source OpenXC7 tools or with Vivado. Example:
+  [examples/pypeline/arty](../examples/pypeline/arty).
 
 ### Video
 
@@ -477,6 +478,26 @@ The video walks through this flow with the PipelineC C front end. The board, too
 timing steps are the same for Pypeline.
 
 ### Recommended Approach
+
+A design that runs on one clock from a pin of the board builds into a bitstream with one
+`pypelinec` command, given the board's pin file ([`--pins`](#full-bitstream-builds---pins)),
+with no HDL of your own. For the two example boards:
+
+```
+pypelinec ./examples/pypeline/pico_ice/top.py --comb --syn_tool open_tools --pins ./examples/pypeline/pico_ice/ice40.pcf
+pypelinec ./examples/pypeline/arty/top.py --comb --syn_tool open_tools --pins ./examples/pypeline/arty/arty.xdc
+```
+
+Such a design takes its clock and power-on reset from the board's
+[clock module](pypeline_guide.md#clock-pins-and-board-clocks), and names its ports as the
+pin file does. The first command writes `<out_dir>/top/top.bin`, which `dfu-util` loads
+(see the [pico-ice README](../examples/pypeline/pico_ice/README.md#build-and-program)). The
+second writes `top.bit`, which `openFPGALoader` loads (see the
+[Arty README](../examples/pypeline/arty/README.md#build-and-program)).
+
+A design that needs a PLL, several clocks, vendor IP or tristate pins puts the generated
+`top` in HDL of your own, a wrapper, next to those. The rest of this section is about
+that flow.
 
 ![Pypeline generated top.vhd, with @MAIN functions at different clock rates, instantiated inside your top level wrapper HDL next to a PLL, tri-state buffers, and DDR, SERDES and IP blocks, on an FPGA on your dev board](images/dev_board.svg)
 
@@ -530,7 +551,8 @@ Download the tools needed:
 
 * Lattice FPGAs: [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build), or
   [Lattice](https://www.latticesemi.com/en/Products/DesignSoftwareAndIP) tools
-* Xilinx FPGAs: [Vivado](https://www.xilinx.com/support/download.html) download
+* Xilinx FPGAs: [Vivado](https://www.xilinx.com/support/download.html) download, or for
+  some 7 Series parts [OpenXC7](#synthesis-tools)
 
 Then see [Set up your tools](#set-up-your-tools) for telling Pypeline about your install
 setup.
@@ -627,9 +649,11 @@ output clock(s) from the PLL can be used once the PLL's "locked" signal is asser
 Typically "not locked" is used as a reset condition, holding the design in reset until
 the PLL is stable. In Pypeline, synchronize `locked` into the PLL's output clock with two
 registers in a `@MAIN`, drive a reset `Wire` with its inverse, and make that the clock's
-reset ([Resets](pypeline_guide.md#resets)), as both board examples' `top.py`
-([pico-ice](../examples/pypeline/pico_ice/top.py), [Arty](../examples/pypeline/arty/top.py))
-do.
+reset ([Resets](pypeline_guide.md#resets)), as the
+[pico-ice RISC-V board design](../examples/pypeline/pico_ice/riscv/riscv_top.py) and the
+[Arty PLL example](../examples/pypeline/arty/pll_top.py) do. A design on the board's own clock
+needs no PLL: the [board clock modules](pypeline_guide.md#clock-pins-and-board-clocks)
+bring that clock with a power-on reset.
 
 #### Synthesis and place-and-route reports
 
@@ -642,31 +666,30 @@ familiar with them.
 
 Synthesis tells you how your HDL compiled down into FPGA resources. The
 [pico-ice blinky](../examples/pypeline/pico_ice/top.py) uses a handful of lookup tables
-(LUTs), carry logic and flip-flops (FFs), plus the PLL:
+(LUTs), carry logic and flip-flops (FFs):
 
 * [yosys](https://github.com/YosysHQ/yosys)'s `stat` command prints a resource summary
   like so:
 
 ```
-   Number of cells:                121
-     $scopeinfo                     10
-     SB_CARRY                       30
-     SB_DFF                          2
+   Number of cells:                136
+     $scopeinfo                     11
+     SB_CARRY                       34
+     SB_DFFE                         6
      SB_DFFESR                       1
      SB_DFFSR                       32
-     SB_LUT4                        45
-     SB_PLL40_PAD                    1
+     SB_LUT4                        52
 ```
 
 * [nextpnr](https://github.com/YosysHQ/nextpnr) prints something similar:
 
 ```
 Info: Device utilisation:
-Info:              ICESTORM_LC:      50/   5280     0%
+Info:              ICESTORM_LC:      56/   5280     1%
 Info:             ICESTORM_RAM:       0/     30     0%
-Info:                    SB_IO:      26/     96    27%
+Info:                    SB_IO:       4/     96     4%
 Info:                    SB_GB:       2/      8    25%
-Info:             ICESTORM_PLL:       1/      1   100%
+Info:             ICESTORM_PLL:       0/      1     0%
 ...
 ```
 
@@ -723,9 +746,8 @@ Info: 8.06 ns logic, 6.58 ns routing
   `counter` function, and `bin_op_plus_counter_py_l25_c4` is the `+` at line 25, column 4
   of `counter.py` (`the_counter_reg += 1`). `name_index.log` maps every generated name
   to its source (see [Generated files and reports](#generated-files-and-reports)). A
-  board build that misses timing stops the same way, ex. the pico-ice Makefile with
-  `PLL_CLK_MHZ=100.0`:
-  `ERROR: Max frequency for clock 'pll_clk_$glb_clk': 59.73 MHz (FAIL at 100.00 MHz)`.
+  [`--pins` build](#full-bitstream-builds---pins) that misses timing stops with the clock's
+  achieved and goal rates and writes no bitstream.
 
 * When Vivado fails to meet the timing requirements, its implementation log shows:
 
@@ -758,7 +780,8 @@ free to also check out the language guide's
 [Digital Logic Basics](pypeline_guide.md#digital-logic-basics) and its
 [worked VGA example](pypeline_guide.md#worked-example-vga-test-pattern).
 
-Both example projects run `pypelinec` with `--comb --no_synth`, which only writes the
+The one-command builds [above](#recommended-approach) run the whole flow inside
+`pypelinec`. The wrapper flows run `pypelinec` with `--comb --no_synth`, which only writes the
 VHDL; removing those flags adds [timing feedback](#measures-timing-with-a-synthesis-tool)
 and [automatic implementation adjustments](#automatically-adjusts-implementations-hls-like). The tools' reports are
 described in [Synthesis and place-and-route reports](#synthesis-and-place-and-route-reports).
@@ -771,11 +794,13 @@ in its [README](../examples/pypeline/pico_ice/README.md) file.
 
 * [top.py](../examples/pypeline/pico_ice/top.py) is the Pypeline design: the logic for
   counting off to blink an LED, plus its top-level IO (ex. which pin is the LED). Its
-  `Input[T]`/`Output[T]` names must match the `.sv` wrapper and `.pcf` files below, and
-  `make_clock` names its clock port `pll_clk` to match the PLL output in the wrapper.
-* [vga_top.py](../examples/pypeline/pico_ice/vga_top.py) is another design for the same
-  flow: a VGA test pattern on a VGA PMOD, using the `board.pico_ice.vga_pmod01` module
-  for its PMOD pins (`make clean all PYPELINE_TOP_FILE=vga_top.py`).
+  `Input[T]`/`Output[T]` names must match the `.pcf` file below. It runs on the
+  `board.pico_ice.clocks` module's 12 MHz pin clock, so it needs no wrapper HDL.
+* [vga_top.py](../examples/pypeline/pico_ice/vga_top.py) is a design on a PLL clock: a VGA
+  test pattern on a VGA PMOD, using the `board.pico_ice.vga_pmod01` module
+  for its PMOD pins (`make clean all PYPELINE_TOP_FILE=vga_top.py`). Its ports must also
+  match the `.sv` wrapper below, and `make_clock` names its clock port `pll_clk` to match
+  the PLL output there.
 * [i2s_rx_eth_tx](../examples/pypeline/pico_ice/i2s_rx_eth_tx/i2s_rx_eth_tx_top.py) sends
   audio from an I2S PMOD as Ethernet frames through an RMII PHY, on two clocks. It is the
   Pypeline version of the old PipelineC
@@ -785,24 +810,32 @@ in its [README](../examples/pypeline/pico_ice/README.md) file.
   [include/pypeline/net](../include/pypeline/net); see its
   [README section](../examples/pypeline/pico_ice/README.md#i2s-audio-to-ethernet).
 * [top.sv](../examples/pypeline/pico_ice/top.sv) is the wrapper around the Pypeline
-  generated code, where things like PLL modules are instantiated.
-* [ice40.pcf](../examples/pypeline/pico_ice/ice40.pcf) is the pinout for this design.
-* The [Makefile](../examples/pypeline/pico_ice/Makefile) runs `pypelinec`, `icepll` for
+  generated code of the PLL designs, where things like PLL modules are instantiated.
+* [ice40.pcf](../examples/pypeline/pico_ice/ice40.pcf) is the board's pinout.
+* The [Makefile](../examples/pypeline/pico_ice/Makefile) runs `pypelinec --pins` for the
+  designs on the pin clock. For the PLL designs it runs `pypelinec`, `icepll` for
   the PLL, GHDL+yosys for synthesis, nextpnr for place and route, and `icepack` for the
-  bitstream, then can upload it to the board with `make prog_pico` (`make prog_pico2`
-  for the pico2-ice).
+  bitstream. Either bitstream can be uploaded to the board with `make prog_pico`
+  (`make prog_pico2` for the pico2-ice).
 * The full build and program can be done like so:
   `make clean all OSS_CAD_SUITE=/path/to/oss-cad-suite && make prog_pico OSS_CAD_SUITE=/path/to/oss-cad-suite`
 
 #### Arty Example
 
-The [arty](../examples/pypeline/arty) example uses the same pieces in a Vivado flow, as
-described in its [README](../examples/pypeline/arty/README.md) file.
+The [arty](../examples/pypeline/arty) example blinks an LED and draws a VGA test pattern
+two ways, as described in its [README](../examples/pypeline/arty/README.md) file: on the
+board's 100 MHz pin clock with one `pypelinec` command, and on a PLL clock in a Vivado
+flow with a wrapper.
 
-* [top.py](../examples/pypeline/arty/top.py) is the Pypeline design: blinking RGB LED 0,
-  plus a VGA test pattern on a VGA PMOD in headers JA and JB. It imports
-  `board.arty.part35t` to set the FPGA part and `board.arty.vga_pmod_ja_jb` for the PMOD
-  pins. Its top-level IO must match the `.vhd` wrapper and `.xdc` files below.
+* [top.py](../examples/pypeline/arty/top.py) is the Pypeline design on the pin clock:
+  blinking RGB LED 0, plus a VGA test pattern on a VGA PMOD in headers JA and JB. It imports
+  `board.arty.clocks` for the clock and its reset, `board.arty.part100t` to set the FPGA
+  part and `board.arty.vga_pmod_ja_jb` for the PMOD pins. Its ports are named as in
+  [arty.xdc](../examples/pypeline/arty/arty.xdc), and the
+  [`--pins` command](#recommended-approach) builds it through OpenXC7.
+* [pll_top.py](../examples/pypeline/arty/pll_top.py) is the same demo on a 25 MHz clock
+  from a PLL, through Vivado. Its top-level IO must match the `.vhd` wrapper and `.xdc`
+  files below.
 * [board.vhd](../examples/pypeline/arty/board.vhd) is the top-level wrapper around the
   Pypeline generated `top` entity. An `MMCME2_BASE` primitive (Xilinx's PLL-like MMCM)
   makes the design's 25 MHz clock from the board's 100 MHz `CLK100MHZ`, and the port map
@@ -815,7 +848,7 @@ described in its [README](../examples/pypeline/arty/README.md) file.
   Vivado GUI? Make a new project, add `board.vhd` and `arty.xdc`, run
   `source pypeline_output/read_vhdl.tcl` in the Tcl console, and click Generate Bitstream
   (see [Using the output in an existing project](#using-the-output-in-an-existing-project)).
-* The full build and program can be done like so: `make clean all && make prog`
+* The full wrapper build and program can be done like so: `make clean all && make prog`
 
 ### Tri-State and Other IO
 
@@ -1181,7 +1214,7 @@ The simulation stops with an error, instead of guessing, when:
 | `--top NAME` | Name the generated top-level entity (default `top`) |
 | `--module_prefix PREFIX` | Start the name of every other entity and package of the final files with `PREFIX` (such as `enc_`), so separate builds can share one project ([Two builds in one project](#two-builds-in-one-project)) |
 | `--verilog` | Also convert the final VHDL to Verilog, through GHDL and Yosys |
-| `--pins FILE` | Pin-constraint file for a full bitstream build ([Full bitstream builds](#full-bitstream-builds---pins)) |
+| `--pins FILE` | Build a bitstream with this pin-constraint file ([Full bitstream builds](#full-bitstream-builds---pins)) |
 | `--rebuild` | Build even when the output directory's build is [up to date](#output-directories---out_dir) |
 | `-j N`, `--jobs N` | Synthesis runs (and AUTO_FSM search workers) at once. Each is a whole tool process, so lower it on a machine short of memory: Efinity place-and-route has used about 3.7 GB per run |
 | `--mult infer\|fabric` | Infer multiplier/DSP primitives, or force multipliers into fabric logic |
@@ -1506,7 +1539,7 @@ whatever tool-specific file the backend generates:
 | Xilinx Vivado | `read_vhdl.tcl` |
 | Intel Quartus | `pipelinec_top.qip` Quartus IP file |
 | Lattice Diamond | `vhdl_files.txt` and the top module's project file |
-| GHDL + Yosys + nextpnr | `vhdl_files.txt` and the top module's build script (`.sh`) |
+| GHDL + Yosys + nextpnr | `vhdl_files.txt` and the top module's build script (`.sh`); an iCE40 `--pins` build also writes `top.asc` and `top.bin` |
 | OpenXC7 | `vhdl_files.txt` and the top build script (GHDL/Yosys + nextpnr-xilinx); a `--pins` build also writes `top.fasm`, `top.frames` and `top.bit` |
 | Gowin EDA | `vhdl_files.txt` and the top module's build script (`.tcl`) |
 | Efinix Efinity | `vhdl_files.txt`, the top module's build script (`.sh`), and project (`.xml`) |
@@ -1554,8 +1587,31 @@ pypelinec core.py --top core_dec --module_prefix dec_ -D DESIGN=decrypt --verilo
 ### Full bitstream builds: `--pins`
 
 Some backends can also run the full build through to bitstream generation. Pass the
-pin-constraint file with `--pins`:
+pin-constraint file with `--pins`. The design's top-level ports have the names in that
+file, which can list the whole board: the
+[board clock modules](pypeline_guide.md#clock-pins-and-board-clocks) and pin modules under
+[include/pypeline/board](../include/pypeline/board) use the board makers' names.
+`pypelinec` writes the clock constraint itself. For example, the pico-ice blinky:
 
+```
+pypelinec ./examples/pypeline/pico_ice/top.py --comb --syn_tool open_tools --pins ./examples/pypeline/pico_ice/ice40.pcf
+```
+
+* The build ends with `Bitstream: <path>`. An identical later build is up to date and
+  prints the path again.
+* A build that misses timing exits with an error and writes no bitstream. The design is
+  timed once more with the board's pins, so a clock can miss there that met its rate in
+  the build's earlier timing runs.
+* A build that can't give a bitstream stops before any synthesis: `--pins` with
+  `--no_synth` or `--yosys_json`, or with a tool that has no bitstream flow. The error
+  names the tools that have one for the part. For the others, add the generated files to
+  [your own project](#using-the-output-in-an-existing-project).
+
+The tools with a bitstream flow:
+
+* **iCE40 with the open tools**: Pass a `.pcf` pin file, and `--syn_tool open_tools` if
+  Lattice Diamond is also installed. nextpnr places the design on those pins and `icepack`
+  writes `<out_dir>/top/top.bin`. A port that the file leaves out is an error.
 * **Gowin EDA**: Pass a `.cst` pin-mapping file. By default the flow writes a `top.fs`
   bitstream to a directory like `<out_dir>/top/impl/pnr/`.
   * Test: `pypelinec ./examples/tool_tests/gowin_bitstream.c --pins ./examples/gowin/blink.cst`
@@ -1567,7 +1623,9 @@ pin-constraint file with `--pins`:
 A build that misses a timing goal writes no bitstream and exits with an error. With
 OpenXC7 that includes the final run, the only one that places the board's pins: it can
 miss a goal that the runs before it met. With `--comb` only the final run is checked.
-Gowin's final run isn't checked.
+For Gowin only the synthesis estimate is checked, not the routed design
+([#499](issues_inventory.md#issue-499)): open the routed timing report in
+`<out_dir>/top/impl/pnr/` after a build.
 
 ## Set up your tools
 

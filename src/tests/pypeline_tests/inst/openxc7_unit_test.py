@@ -455,24 +455,40 @@ def test_nextpnr_is_asked_only_for_reports_it_can_write():
 
 
 def test_openxc7_bitstream_conversion_is_an_explicit_backend_operation():
-    old_tool = SYN.SYN_TOOL
-    try:
-        parser_state = object()
-        timing_params = object()
-        sentinel = object()
-        calls = []
+    from unittest.mock import patch
 
-        def generate_bitstream(ps, params, meets_timing):
-            calls.append((ps, params, meets_timing))
-            return sentinel
+    parser_state = SimpleNamespace(part=PART)
+    timing_params = object()
+    report = object()
+    calls = []
 
-        SYN.SYN_TOOL = SimpleNamespace(GENERATE_BITSTREAM=generate_bitstream)
-        meets_timing = object()
-        result = SYN.GENERATE_FINAL_BITSTREAM(parser_state, timing_params, meets_timing)
-        assert result is sentinel
-        assert calls == [(parser_state, timing_params, meets_timing)]
-    finally:
-        SYN.SYN_TOOL = old_tool
+    def generate_bitstream(ps, params, meets_timing):
+        calls.append((ps, params, meets_timing(report)))
+        return report
+
+    backend = SimpleNamespace(
+        GENERATE_BITSTREAM=generate_bitstream,
+        BITSTREAM_FILES=lambda part: ("top.bit",),
+    )
+    with (
+        tempfile.TemporaryDirectory() as directory,
+        patch.object(SYN, "SYN_OUTPUT_DIRECTORY", directory),
+        patch.object(SYN, "TOP_LEVEL_MODULE", "top"),
+        patch.object(SYN, "SYN_TOOL", backend),
+        patch.object(SYN, "_PUBLISH_TIMING_REPORT_RESULT"),
+    ):
+        bitstream = Path(directory, "top", "top.bit")
+        bitstream.parent.mkdir()
+        bitstream.write_text("")
+        for meets, expected in ((True, str(bitstream)), (False, None)):
+            result = SYN.GENERATE_FINAL_BITSTREAM(
+                parser_state, timing_params, lambda given: given is report and meets
+            )
+            assert result == expected, (meets, result)
+    assert calls == [
+        (parser_state, timing_params, True),
+        (parser_state, timing_params, False),
+    ]
 
 
 def test_final_timing_publication_and_cache_provenance():
@@ -482,7 +498,11 @@ def test_final_timing_publication_and_cache_provenance():
         tempfile.TemporaryDirectory() as directory,
         patch.object(SYN, "SYN_OUTPUT_DIRECTORY", directory),
         patch.object(SYN, "SYN_TOOL", OPEN_TOOLS),
+        patch.object(SYN, "TOP_LEVEL_MODULE", "top"),
     ):
+        bitstream = Path(directory, "top", "top.bit")
+        bitstream.parent.mkdir()
+        bitstream.write_text("")
         log = os.path.join(directory, "open_tools_final.log")
         for hit in (False, True):
             report = SYN.WITH_TIMING_LOG(
@@ -493,9 +513,9 @@ def test_final_timing_publication_and_cache_provenance():
             )
             with patch.object(OPEN_TOOLS, "GENERATE_BITSTREAM", return_value=report):
                 result = SYN.GENERATE_FINAL_BITSTREAM(
-                    SimpleNamespace(), {}, lambda report: True
+                    SimpleNamespace(part=PART), {}, lambda report: True
                 )
-            assert result is report
+            assert result == str(bitstream)
             run = json.loads(
                 (Path(directory) / report.timing_artifacts["json"]).read_text()
             )["run"]
@@ -588,11 +608,6 @@ def test_openxc7_bitstream_runs_final_implementation_before_conversion():
             top_dir.mkdir(parents=True)
             pins = Path(tmp_dir) / "board.xdc"
             pins.write_text("# pins\n")
-            # An earlier run's outputs, which must be gone before this run's
-            # implementation can fail part way
-            outputs = ("top.fasm", "top.frames", "top.bit")
-            for name in outputs:
-                (top_dir / name).write_text("stale\n")
 
             class Params:
                 TimingParamsLookupTable = {}
@@ -608,8 +623,6 @@ def test_openxc7_bitstream_runs_final_implementation_before_conversion():
 
             def fake_final_impl(*args):
                 implementation_calls.append(args)
-                stale = [name for name in outputs if (top_dir / name).exists()]
-                assert stale == [], f"stale outputs at implementation: {stale}"
                 (top_dir / "top.fasm").write_text("test fasm\n")
                 return final_report
 
@@ -631,8 +644,8 @@ def test_openxc7_bitstream_runs_final_implementation_before_conversion():
             assert conversion_calls[0][0].endswith("fasm2frames")
             assert conversion_calls[1][0].endswith("xc7frames2bit")
 
-            # A routed design that misses timing has no bitstream, an old one included
-            (top_dir / "top.bit").write_text("stale\n")
+            # A routed design that misses timing is not converted into a bitstream
+            # (SYN.REMOVE_OLD_BITSTREAM removed an earlier build's before synthesis)
             result = OPEN_TOOLS.GENERATE_BITSTREAM(
                 parser_state, params, lambda report: False
             )

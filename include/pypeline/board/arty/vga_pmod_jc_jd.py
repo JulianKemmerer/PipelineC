@@ -7,9 +7,8 @@ Demonstrates 1-import-line connector swap:
   import board.arty.vga_pmod_ja_jb as board_vga   →   vga_pmod_ja_jb
   import board.arty.vga_pmod_jc_jd as board_vga   →   this file
 
-Output port names match board.vhd:
-  jc_1(0) => jc(1), jc_2(0) => jc(2), ... jd_5(0) => jd(5)
-Note: jc_0 is not mapped in stock board.vhd (used for tristate); JD is fully available.
+The ports are arrays of single bits named as in Digilent's master .xdc, jc[0]
+to jc[7] and jd[0] to jd[7].
 """
 
 from pypeline import *
@@ -21,21 +20,11 @@ vga_pmod: Wire[vga_12bpp_t]
 pmod_a_wire: Wire[pmod8_t]
 pmod_b_wire: Wire[pmod8_t]
 
-# JC upper row → R[0-3], JC lower row → B[0-3]
-jc_1: Output[uint1_t]
-jc_2: Output[uint1_t]
-jc_3: Output[uint1_t]
-jc_4: Output[uint1_t]  # Note: jc_0 skipped
-jc_5: Output[uint1_t]
-jc_6: Output[uint1_t]
-jc_7: Output[uint1_t]
-# JD upper row → G[0-3], JD lower row → HS, VS
-jd_0: Output[uint1_t]
-jd_1: Output[uint1_t]
-jd_2: Output[uint1_t]
-jd_3: Output[uint1_t]
-jd_4: Output[uint1_t]
-jd_5: Output[uint1_t]
+# ── Board Output pins, as in Digilent's master .xdc: jc[0] to jc[7] ─────────
+# Bits 0 to 3 are the connector's pins 1 to 4, bits 4 to 7 its pins 7 to 10.
+# Other @MAINs can drive the bits of jd that this module leaves alone.
+jc: Output[uint1_t[8]]  # R[0-3] and B[0-3]
+jd: Output[uint1_t[8]]  # G[0-3], HS and VS
 
 
 @MAIN
@@ -64,16 +53,17 @@ def vga_to_pmod8():
 
 @MAIN
 def pmod8_to_jc_jd():
-    jc_1 = pmod_a_wire.p1
-    jc_2 = pmod_a_wire.p2
-    jc_3 = pmod_a_wire.p3
-    jc_4 = pmod_a_wire.p4
-    jc_5 = pmod_a_wire.p5
-    jc_6 = pmod_a_wire.p6
-    jc_7 = pmod_a_wire.p7
-    jd_0 = pmod_b_wire.p1
-    jd_1 = pmod_b_wire.p2
-    jd_2 = pmod_b_wire.p3
-    jd_3 = pmod_b_wire.p4
-    jd_4 = pmod_b_wire.p5
-    jd_5 = pmod_b_wire.p6
+    jc[0] = pmod_a_wire.p1
+    jc[1] = pmod_a_wire.p2
+    jc[2] = pmod_a_wire.p3
+    jc[3] = pmod_a_wire.p4
+    jc[4] = pmod_a_wire.p5
+    jc[5] = pmod_a_wire.p6
+    jc[6] = pmod_a_wire.p7
+    jc[7] = pmod_a_wire.p8
+    jd[0] = pmod_b_wire.p1
+    jd[1] = pmod_b_wire.p2
+    jd[2] = pmod_b_wire.p3
+    jd[3] = pmod_b_wire.p4
+    jd[4] = pmod_b_wire.p5
+    jd[5] = pmod_b_wire.p6

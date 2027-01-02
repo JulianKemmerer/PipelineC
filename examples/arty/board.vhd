@@ -515,20 +515,22 @@ top_inst : entity work.top port map (
     led0_g(0) => led0_g,
     led0_b(0) => led0_b,
     -- 12-bit VGA PMOD on JA and JB: the run report's digits
-    ja_0(0) => ja(0),
-    ja_1(0) => ja(1),
-    ja_2(0) => ja(2),
-    ja_3(0) => ja(3),
-    ja_4(0) => ja(4),
-    ja_5(0) => ja(5),
-    ja_6(0) => ja(6),
-    ja_7(0) => ja(7),
-    jb_0(0) => jb(0),
-    jb_1(0) => jb(1),
-    jb_2(0) => jb(2),
-    jb_3(0) => jb(3),
-    jb_4(0) => jb(4),
-    jb_5(0) => jb(5)
+    ja(0)(0) => ja(0),
+    ja(1)(0) => ja(1),
+    ja(2)(0) => ja(2),
+    ja(3)(0) => ja(3),
+    ja(4)(0) => ja(4),
+    ja(5)(0) => ja(5),
+    ja(6)(0) => ja(6),
+    ja(7)(0) => ja(7),
+    jb(0)(0) => jb(0),
+    jb(1)(0) => jb(1),
+    jb(2)(0) => jb(2),
+    jb(3)(0) => jb(3),
+    jb(4)(0) => jb(4),
+    jb(5)(0) => jb(5),
+    jb(6)(0) => jb(6),
+    jb(7)(0) => jb(7)
 );
 
 end arch;

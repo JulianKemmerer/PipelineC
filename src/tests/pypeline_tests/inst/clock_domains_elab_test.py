@@ -18,7 +18,8 @@ ElaborationError, or the printed notes and warnings.
   ASYNC wire never read on another clock warns; stated clocks are enforced on
   writers and on pin readers; a plain pin read on two clocks is an error,
   an ASYNC pin is not.
-- A board clock module (board.arty.clocks) binds its pin to its clock.
+- A board clock module (board.arty.clocks, board.pico_ice.clocks) binds its pin to
+  its clock and brings the clock's power-on reset, which resets only what asks to be.
 """
 
 import contextlib
@@ -406,19 +407,36 @@ def b() -> uint4_t:
 
 
 def test_board_clock_binding():
-    state, _out = _parse(
-        """
-import board.arty.clocks as arty_clocks
+    for board, clock, mhz, pin, port in (
+        ("arty", "clk100", 100.0, "CLK100MHZ", "clk_100p0"),
+        ("pico_ice", "clk12", 12.0, "ICE_35", "clk_12p0"),
+    ):
+        state, _out = _parse(
+            f"""
+import board.{board}.clocks as clocks
 
-@MAIN(arty_clocks.clk100)
-def top() -> uint1_t:
-    return 1
+@MAIN(clocks.{clock})
+def plain() -> uint1_t:
+    r: Reg[uint1_t]
+    r = 1
+    return r
+
+@MAIN(clocks.{clock}, reset_registers="all")
+def with_reset() -> uint1_t:
+    r: Reg[uint1_t]
+    r = 1
+    return r
 """,
-        "board_clock_test.py",
-    )
-    assert state.clk_mhz == {"CLK100MHZ": 100.0}, state.clk_mhz
-    assert SYN.GET_ALL_USER_CLOCKS(state) == {"clk_100p0"}
-    assert state.pypeline_clock_names[(100.0, None)] == "clk100"
+            f"{board}_clock_test.py",
+        )
+        assert state.clk_mhz == {pin: mhz}, state.clk_mhz
+        assert SYN.GET_ALL_USER_CLOCKS(state) == {port}
+        assert state.pypeline_clock_names[(mhz, None)] == clock
+        resets = state.main_resets
+        assert resets["with_reset"].policy == "all", resets
+        assert resets["with_reset"].source.endswith(f"{clock}_rst"), resets
+        assert resets["plain"].policy != "all", resets
+        assert f"{clock}_power_on_reset" not in resets, "the reset would hold itself"
     print("test_board_clock_binding PASS")
 
 

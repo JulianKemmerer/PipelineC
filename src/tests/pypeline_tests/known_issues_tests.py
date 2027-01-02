@@ -1232,6 +1232,18 @@ def get_tests() -> list:
             expect_fail=True,
         )
     )
+    # Issue #499. A Gowin --pins build judges only the synthesis estimate, so it
+    # leaves a bitstream with no routed timing read. Needs no Gowin license: the
+    # test stands in for gw_sh.
+    tests.append(
+        Test(
+            name="gowin_pins_routed_timing_known_issue",
+            category="known_issues",
+            cmd=[INST_DIR / "gowin_pins_routed_timing_test.py"],
+            needs_out_dir=True,
+            expect_fail=True,
+        )
+    )
     return tests
 
 

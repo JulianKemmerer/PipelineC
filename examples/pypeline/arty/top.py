@@ -1,55 +1,36 @@
 # pyright: reportInvalidTypeForm=none
 # pyright: reportUndefinedVariable=none
-"""Arty A7 demo: blink RGB LED 0, and draw a VGA test pattern on PMOD JA + JB.
+"""Arty A7-100T demo: blink RGB LED 0, and draw a VGA test pattern on PMOD JA + JB.
 
-Top-level IO here must match board.vhd (the wrapper) and arty.xdc (the pins).
-Build with the Makefile next to this file, see README.md.
+It runs on the board's 100 MHz pin clock, so one pypelinec command builds its
+bitstream, see README.md. Top-level IO here must match arty.xdc (the pins).
+pll_top.py is the same demo on a 25 MHz PLL clock, through Vivado.
 """
 
 from pypeline import *
 
-# Sets PART for the Arty A7-35T (import board.arty.part100t for the A7-100T)
-import board.arty.part35t
+# The 100 MHz clock on CLK100MHZ, with its power-on reset
+import board.arty.clocks as arty_clocks
 
-# VGA PMOD output wire, driving ports ja_0..ja_7 and jb_0..jb_5
+# Sets PART for the Arty A7-100T
+import board.arty.part100t
+
+# VGA PMOD output wire, driving ports ja[0..7] and jb[0..7]
 import board.arty.vga_pmod_ja_jb as board_vga
 from vga.types import vga_timing_signals_t, vga_12bpp_t
 from vga.timing import make_vga_timing, VGA_640_480
-
-# Every @MAIN here runs at 25 MHz, so the generated top level has one clock
-# port named after that rate: clk_25p0. board.vhd drives it from a PLL.
-
-# PLL 'locked' signal: low until clk_25p0 is stable. It is not synchronous to
-# clk_25p0 (ASYNC), so lock_sync brings it in through two registers.
-pll_locked: Input[uint1_t, ASYNC]
-# Reset while the PLL is not locked, synchronous to clk_25p0
-pll_rst: Wire[uint1_t] = make_reset()
 
 # RGB LED 0 pins, active-high (1 = on)
 led0_r: Output[uint1_t]
 led0_g: Output[uint1_t]
 led0_b: Output[uint1_t]
 
-CLK_MHZ = 25.0
 # Clock cycles in half a second
-HALF_SEC = int(CLK_MHZ * 1e6 / 2)
-# The 25 MHz clock, with pll_rst as the reset of its @MAINs
-clk = make_clock(CLK_MHZ, reset=pll_rst)
+HALF_SEC = int(arty_clocks.clk100.mhz * 1e6 / 2)
 
 
-# Not reset: it drives the reset. Its registers start at 0, so the design is
-# held in reset from power-up until the lock has passed through both.
-@MAIN(clk, reset=None)
-def lock_sync():
-    s0: Reg[uint1_t]
-    s1: Reg[uint1_t]
-    pll_rst = ~s1
-    s1 = s0
-    s0 = pll_locked
-
-
-# Every register below resets (to 0) while the PLL is not locked
-@MAIN(clk, reset_registers="all")
+# Every register below resets (to 0) when the FPGA powers up
+@MAIN(arty_clocks.clk100, reset_registers="all")
 def blinky_main():
     counter: Reg[uint32_t]
     led_reg: Reg[uint1_t]
@@ -65,8 +46,9 @@ def blinky_main():
         counter += 1
 
 
-# VGA part of the demo: 640x480 uses the same 25 MHz clock as pixel clock
+# VGA part of the demo: 640x480 has a 25 MHz pixel rate, one pixel every fourth cycle
 vga_timing = make_vga_timing(VGA_640_480)
+CYCLES_PER_PIXEL = 4
 
 
 def test_pattern(sig: vga_timing_signals_t) -> vga_12bpp_t:
@@ -84,13 +66,17 @@ def test_pattern(sig: vga_timing_signals_t) -> vga_12bpp_t:
     return vga_12bpp_t(r=out_r, g=out_g, b=out_b, hs=sig.hsync, vs=sig.vsync)
 
 
-assert vga_timing.pixel_clk_mhz == CLK_MHZ
+assert vga_timing.pixel_clk_mhz == arty_clocks.clk100.mhz / CYCLES_PER_PIXEL
 
 
-# The VGA timing counters restart while the PLL is not locked
-@MAIN(clk, reset_registers="all")
+@MAIN(arty_clocks.clk100, reset_registers="all")
 def vga_pmod_main():
-    # VGA timing for fixed resolution
-    sig = vga_timing()
-    # Pixel colors, driven out the PMOD pins
-    board_vga.vga_pmod = test_pattern(sig)
+    cycle: Reg[uint2_t]  # counts the CYCLES_PER_PIXEL cycles of a pixel
+    pixel: Reg[vga_12bpp_t]  # held between pixels
+    board_vga.vga_pmod = pixel
+    # The `if` is a clock enable: the VGA timing advances once for each pixel
+    if cycle == CYCLES_PER_PIXEL - 1:
+        # VGA timing for fixed resolution
+        sig = vga_timing()
+        pixel = test_pattern(sig)
+    cycle += 1

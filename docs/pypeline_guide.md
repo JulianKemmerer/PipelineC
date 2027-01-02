@@ -5362,7 +5362,12 @@ def filt(): ...
 - The name becomes part of the clock's name, and of its port unless a pin is bound to it:
   `clk_25p0_eth_rx`.
 - `syn_mhz=` asks for margin above the real rate. Tools that only synthesize aim at
-  `syn_mhz`, and tools that place and route aim at `mhz`. A clock has one `syn_mhz`,
+  `syn_mhz`, and tools that place and route aim at `mhz`. In a
+  [`--pins`](README.md#full-bitstream-builds---pins) build every tool's timing runs aim at
+  `syn_mhz`, which leaves margin for the final run that places the board's pins, and that
+  run is checked at `mhz`: on a pin clock, `make_clock(100.0, syn_mhz=110.0)` names the
+  board's own clock and asks `AUTO_PIPELINE` and `AUTO_FSM` for 10 % more. Logic without
+  them has to meet `syn_mhz` in the timing runs too. A clock has one `syn_mhz`,
   however many `@MAIN`s use it: `filt` above aims at 147 MHz too, and two different
   `syn_mhz` for one clock are an error.
 - `@MAIN(100.0)` and `@MAIN(mhz=100.0)` are shorthand for the unnamed clock of that rate.
@@ -5396,16 +5401,49 @@ clock:
 
 ```python
 # include/pypeline/board/arty/clocks.py
-from pypeline import Input, make_clock, uint1_t
-clk100 = make_clock(100.0)
+from pypeline import *
+clk100_rst: Wire[uint1_t] = make_reset()       # driven by a power-on reset @MAIN in this module
+clk100 = make_clock(100.0, reset=clk100_rst)
 CLK100MHZ: Input[uint1_t] = clk100             # the pin name in the Arty constraints file
 
 # a design for the Arty
 import board.arty.clocks as arty_clocks
 
-@MAIN(arty_clocks.clk100)
+@MAIN(arty_clocks.clk100, reset_registers="all")
 def top(): ...
 ```
+
+| Module | Clock | Pin | Power-on reset |
+|---|---|---|---|
+| `board.arty.clocks` | `clk100`, 100 MHz | `CLK100MHZ` | `clk100_rst`, 2 cycles |
+| `board.pico_ice.clocks` | `clk12`, 12 MHz | `ICE_35` | `clk12_rst`, 63 cycles: iCE40 block RAM reads zero just after configuration |
+
+Import the module, as above, not the clock by name: native simulation doesn't find the reset
+of a clock imported with `from board.arty.clocks import clk100`
+([#419](issues_inventory.md#issue-419)).
+
+The [power-on reset](#resets) comes from registers that start at their configuration values,
+so it uses no pin. It resets only what asks for it, with `reset_registers="all"` or a
+`Reg[T, RESET]`. To add a button, give a `@MAIN` a reset of its own that combines the two:
+
+```python
+rst: Wire[uint1_t] = make_reset()
+
+@MAIN(arty_clocks.clk100, reset=None)
+def reset_button():
+    rst = arty_clocks.clk100_rst | arty_buttons.buttons[0]   # board.arty.buttons
+
+@MAIN(arty_clocks.clk100, reset=rst, reset_registers="all")
+def app(): ...
+```
+
+Global instances and FIFOs still take the clock's own reset
+([Resets and global instances](#resets-and-global-instances)). A clock has one reset, so a
+design that imports a board's clock can't give the same rate another
+`make_clock(..., reset=)`.
+
+With the board's pin file, [`--pins`](README.md#full-bitstream-builds---pins) builds such a
+design into a bitstream.
 
 ### Clocks made by logic
 
@@ -5524,7 +5562,7 @@ LANES = [make_lane(work) for _ in range(4)]   # objects from a loop work the sam
 ```
 
 Objects used at the same clock goal share their hardware. A goal is the clock's rate, or
-its `syn_mhz` on a synthesis-only tool.
+its `syn_mhz` on a synthesis-only tool and in a `--pins` build.
 
 One object used by `@MAIN`s at different goals keeps a single implementation:
 

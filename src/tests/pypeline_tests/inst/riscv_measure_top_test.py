@@ -31,9 +31,6 @@ from riscv.tohost import FINISH_DELAY_CYCLES
 
 # Allow about four times the longer --run all simulation, including reset.
 MAX_CYCLES = 800 + FINISH_DELAY_CYCLES
-# Both pin-clock tops hold reset for cycles 0 and 1.
-RESET_CYCLES = 2
-
 
 class Board(NamedTuple):
     top: str
@@ -41,6 +38,7 @@ class Board(NamedTuple):
     trap_entries: int
     imem_last: int
     dmem_last: int
+    reset_cycles: int  # the board clock module's power-on reset
 
 
 # Last word addresses use the SoC's default IMEM and DMEM bases.
@@ -51,6 +49,7 @@ BOARDS = {
         trap_entries=1,
         imem_last=0x0000FFFC,
         dmem_last=0x40007FFC,
+        reset_cycles=2,
     ),
     "pico_ice": Board(
         "examples/pypeline/pico_ice/riscv/measure_top.py",
@@ -63,6 +62,7 @@ BOARDS = {
         trap_entries=0,
         imem_last=0x00000FFC,
         dmem_last=0x400007FC,
+        reset_cycles=63,
     ),
 }
 
@@ -131,7 +131,9 @@ def check_capacity(board_name, core, out_dir):
     traced_cycles = record_cycles(run.stdout)
     assert len(traced) == len(traced_cycles), "capacity records without cycles"
     records = [
-        record for cycle, record in zip(traced_cycles, traced) if cycle >= RESET_CYCLES
+        record
+        for cycle, record in zip(traced_cycles, traced)
+        if cycle >= board.reset_cycles
     ]
     trap_entries = sum(
         r.trap is not None and r.trap.startswith("trap=1 ") for r in records

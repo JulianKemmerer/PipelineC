@@ -229,7 +229,7 @@ A file is `generated` when its path is not on disk (`/pypeline_generated_*/…`,
 
 A MAIN's clock id comes from `main_mhz` and `main_clk_group`; the clock's Python
 name from `pypeline_clock_names`, its goal from `SYN.GET_TARGET_MHZ` (the syn_mhz on
-a synthesis-only tool). A MAIN named by a `pypeline_global_insts` declaration's
+a synthesis-only tool and in a `--pins` build's timing runs). A MAIN named by a `pypeline_global_insts` declaration's
 `main_names` is a `global_inst` or `fifo`, located at its declaration.
 
 `wiring` marks what only connects wires, for the viewer's wiring filter

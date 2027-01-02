@@ -140,6 +140,7 @@ example to place the entry.
 | [#381](#issue-381) | Both | After the sweep meets timing, a failed trim trial is kept and the build ends TIMING NOT MET | Yes |
 | [#496](#issue-496) | Both | The sweep can't grow an `AUTO_PIPELINE` when the failing path is in a function also used elsewhere, and can end TIMING NOT MET | Yes, in process |
 | [#472](#issue-472) | Both | A build passes when a clock with a frequency goal was never timed | Python yes, nextpnr-ecp5 and Quartus; C from the code |
+| [#499](#issue-499) | Both | A Gowin `--pins` build checks only the synthesis estimate, so one that misses routed timing still writes a bitstream | Yes, in process, with a stand-in `gw_sh` |
 | [#495](#issue-495) | Both | Efinity rejects `create_clock -add`, so timing reports judge a build against a 1 ns clock | Python yes, Efinity; C from the code |
 | [#494](#issue-494) | Both | With Quartus or Efinity, a timing report names a MAIN's port registers by the field only, so `x.a` and `y.a` read the same | Python yes, in process; C from the code |
 | [#406](#issue-406) | Both | `--verilator --run all` crashes, and the Verilator model ignores `sim_finish()` | Yes, Python design |
@@ -941,7 +942,9 @@ example to place the entry.
   simulation doesn't find what that module declares:
   - **A global instance** (`Inst[f]`) never runs, with no message: its outputs stay 0.
   - **A reset** given to an imported clock stops the run with `resets with make_reset() ...,
-    which is bound to no wire`, though it is bound on that line in the module.
+    which is bound to no wire`, though it is bound on that line in the module. The
+    [board clock modules](pypeline_guide.md#clock-pins-and-board-clocks) give their clocks
+    one, so `from board.arty.clocks import clk100` stops this way.
   - **A global wire** starts with no value. A read before the first write stops with `Wire
     '...' was read but never discovered/initialized`.
 - **Where to look:** `_scan` in `pypeline_sim._discover_wire_names` follows only the module
@@ -1283,6 +1286,17 @@ example to place the entry.
 - **Intended:** name every clock with a goal in the verdict. Failing the build for all of them would break legitimate designs.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t untimed_clock_known_issue -j 1`
 - **Workaround:** check that each clock has a `PASS` line.
+
+### Issue #499
+
+**[a Gowin `--pins` build checks only the synthesis estimate, not the routed design][i499]**
+
+- **Front ends:** both (`--pins` and `GOWIN.py` are shared). Reproduced with Python.
+- **What happens:** one `gw_sh` run synthesizes, places, routes and writes `top/impl/pnr/top.fs`, and the build judges timing from the synthesis report. A design whose estimate meets its clocks but whose routed design misses them ends with `Bitstream: <path>` and exit code 0. The iCE40 and OpenXC7 flows check the final run's routed timing and write no bitstream on a miss.
+- **Where to look:** `GOWIN.GENERATE_BITSTREAM` gives `meets_timing` the report of `SYN_AND_REPORT_TIMING`, which reads `impl/gwsynthesis/`. Nothing parses the place-and-route timing report under `impl/pnr/`.
+- **Intended:** judge the final run by its routed timing, and leave no bitstream on a miss.
+- **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t gowin_pins_routed_timing_known_issue -j 1`. A script stands in for `gw_sh`, so it needs no Gowin license: its synthesis report meets timing and it reports no routed timing. It does not show a real routed miss.
+- **Workaround:** open the routed timing report in `<out_dir>/top/impl/pnr/` after a build.
 
 ### Issue #495
 
@@ -2023,6 +2037,7 @@ example to place the entry.
 [i494]: https://github.com/JulianKemmerer/PipelineC/issues/494
 [i495]: https://github.com/JulianKemmerer/PipelineC/issues/495
 [i496]: https://github.com/JulianKemmerer/PipelineC/issues/496
+[i499]: https://github.com/JulianKemmerer/PipelineC/issues/499
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

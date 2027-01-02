@@ -2955,8 +2955,8 @@ an FPGA pin or top-level VHDL entity port. They are stored in `parser_state.glob
 under their **bare name only**, with no module prefix. This contrasts with `Wire[T]`,
 which gets the `{module_prefix}_{bare_name}` namespace-isolating prefix.
 
-This means `ja_0: Output[uint1_t]` declared in `board/arty/vga_pmod_ja_jb.py` appears in
-the VHDL entity as port `ja_0`, matching `board.vhd` exactly with no modifications.
+This means `uart_rxd_out: Output[uint1_t]` declared in `board/arty/usb_uart.py` appears in
+the VHDL entity as port `uart_rxd_out`, the name the board's constraints file uses.
 
 A uniqueness check is enforced: if a bare I/O name is already registered in
 `parser_state.global_vars`, `ElaborationError` is raised. This prevents accidental
@@ -3579,9 +3579,9 @@ In `_elab_expr`, before reaching `_elab_ref_read`, the elaborator calls
    (`MODULES[0]`, `MODULES[i]` with `i` a loop index, `holder.mod`) is evaluated as an
    elaboration-time constant. A holder rooted at a hardware local is never a module.
 2. Looks up `(module.__name__, attr)` in `parser_state.pypeline_module_wire_keys`. That
-   yields `'file_a_o'` for a Wire, and the bare `"ja_0"` for an I/O port, which is
+   yields `'file_a_o'` for a Wire, and the bare `"uart_rxd_out"` for an I/O port, which is
    registered without a module prefix. Keying by the declaring module means an I/O
-   port is only reachable through its own module, never as `other_module.ja_0`.
+   port is only reachable through its own module, never as `other_module.uart_rxd_out`.
 3. If found: proceeds exactly like a single-file global wire read/write under the
    resolved name. All lazy-init, alias-chain, and validation logic is unchanged.
 

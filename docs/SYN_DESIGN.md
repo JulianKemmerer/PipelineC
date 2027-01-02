@@ -91,9 +91,12 @@ A build calls `RESOLVE_PART_AND_TOOL` through `RESOLVE_BUILD_TARGET` before writ
 That function first clears the `SYN_TOOL` that `src/pipelinec` set from
 `--syn_tool` or `--part` alone before parsing (so in-parse `PART_SET_TOOL` calls
 see the right tool), so the resolver has the final say. It then plans a `.py`
-design's RAMs for the resolved target (`AUTO_PIPELINE.RAM_PREPARE_TARGET`). For an
-OpenXC7 `--pins` build, it checks the Project X-Ray bitstream conversion tools
-before any time goes into a sweep.
+design's RAMs for the resolved target (`AUTO_PIPELINE.RAM_PREPARE_TARGET`). For a
+`--pins` build, `CHECK_BITSTREAM_TARGET` stops before any time goes into a sweep when the
+backend can't give a bitstream: it has no `BITSTREAM_FILES` for the part (the error names
+the backends that do), or its `CHECK_BITSTREAM_TOOLS` finds a program or database missing.
+`REMOVE_OLD_BITSTREAM` then removes an earlier build's files, so a build that stops part
+way leaves no bitstream that looks like its own.
 
 **Register power-up values.** `TARGET_HAS_REGISTER_POWER_UP_VALUES(part, tool_name)`
 says whether a declared target gives registers power-up values: `False` for an ASIC
@@ -208,10 +211,16 @@ and these functions:
   synthesize the whole multi-MAIN top;
 - (most backends) `SYN_AND_REPORT_TIMING_NEW`, the shared implementation of
   both;
-- optionally `GENERATE_BITSTREAM(parser_state, multimain_timing_params, meets_timing)`, for
-  backends such as OpenXC7 whose final implementation artifact needs a separate
-  bitstream-format conversion step. It calls `meets_timing(report)`, the build driver's
-  verdict, on the routed design and writes no bitstream if that is false;
+- for a backend with a bitstream flow (`OPEN_TOOLS`, `GOWIN`):
+  - `BITSTREAM_FILES(part)`, the files a `--pins` build writes, relative to the top's
+    output directory, the bitstream last (empty for a part without a flow);
+  - `GENERATE_BITSTREAM(parser_state, multimain_timing_params, meets_timing)`, which
+    implements the final top with the board's pins and returns its timing report. It calls
+    `meets_timing(report)`, the build driver's verdict, on the routed design and leaves no
+    bitstream if that is false (`GOWIN` gives it the synthesis estimate,
+    [#499](issues_inventory.md#issue-499));
+  - optionally `CHECK_BITSTREAM_TOOLS(part)`, which raises when a program needed after
+    place and route is missing;
 - optionally `FUNC_IS_PRIMITIVE` / `GET_PRIMITIVE_MODULE_TEXT`, for tools with
   vendor primitives that `VHDL.py` instantiates directly. Callers ask through
   `SYN.FUNC_IS_PRIMITIVE(func_name, parser_state)`, which selects the part's tool
@@ -329,7 +338,26 @@ Synthesis timing and reported capacity do not establish routed timing or fit.
 | per-function delay measurement | `ADD_PATH_DELAY_TO_LOOKUP` (the pre-synthesis wave), `MEASURE_DELAYS` (re-measure named functions), `ESTIMATE_HIER_PATH_DELAYS` (no synthesis: pipeline-map estimates), `STORED_MEASUREMENT` (no synthesis: an earlier run of the same inputs, §6) | every build; the sweep's measured-delay fallback; `AUTO.TimingModel` reads the results |
 | one instance at a given latency | `RUN_INST_SYN_AND_UPDATE_CACHE` | the coarse sweep and hotspot mini-sweeps |
 | the whole multi-MAIN design | `SYN_TOOL.SYN_AND_REPORT_TIMING_MULTIMAIN`, always called through `SYN.RUN_MULTIMAIN_SYN` (which times it) | each planned-sweep iteration, the pin-and-confirm confirmation, `--comb` characterization |
-| the final bitstream | `GENERATE_FINAL_BITSTREAM`, dispatching to a backend `GENERATE_BITSTREAM` hook when present | `--pins` builds after timing success; the hook's own run must meet timing too |
+| the final bitstream | `GENERATE_FINAL_BITSTREAM`, dispatching to the backend's `GENERATE_BITSTREAM` | `--pins` builds after timing success; that run must meet timing too |
+
+**The final build has its own timing check.** Every earlier run times the design without
+the board's pins, so a clock that met its rate there can miss it here. The driver passes
+its verdict, `SWEEP.FINAL_RUN_MEETS_TIMING`, to `GENERATE_FINAL_BITSTREAM`. On a miss
+there is no bitstream, that function returns None and the driver exits with 1.
+
+**A `--pins` build's goals.** `GET_TARGET_MHZ` gives a clock's `syn_mhz` in every timing
+run of a `--pins` build (`TIMING_RUNS_AIM_AT_SYN_MHZ`, which synthesis-only tools answer
+yes to without `--pins`), so `AUTO_PIPELINE` and `AUTO_FSM` can leave margin for the final
+run. While `GENERATE_FINAL_BITSTREAM` builds (`FINAL_BUILD_RUNNING`), it gives the clock's
+`mhz`: the final constraints and the verdict are the real rates. A clock without `syn_mhz`
+has one rate throughout.
+
+**An iCE40 final build reuses the timing run's netlist.** That run has normal I/O buffers,
+so its Yosys netlist is the final top's unless a MAIN has arguments or return values (the
+timing run adds registers for them) or the design has black boxes.
+`OPEN_TOOLS._TIMED_NETLIST_FOR_FINAL_TOP` checks that, and that this process synthesized
+the netlist from the same VHDL files. Then only place and route run again, with the
+`.pcf`. OpenXC7 synthesizes again: its timing runs have no I/O buffers.
 
 **Parallelism is a memory budget.** Per-function delay measurement and the
 coarse sweep run several synthesis jobs at once through a `ThreadPool` sized
@@ -657,7 +685,7 @@ subtraction's operands keeps every name. So a name alone never proves a log is c
   did not finish) or a record that differs. The build prints which input changed, for
   example `Not reusing .../pyrtl_0CLK_c9594139.log: its inputs differ: HDL
   top_0CLK_c9594139.vhd changed`.
-- **Never reused:** final bitstream builds (OPEN_TOOLS XC7 final top, GOWIN final),
+- **Never reused:** final bitstream builds (OPEN_TOOLS and GOWIN final tops),
   `--yosys_json` netlist exports (the run exists to write the netlist, which a reused
   log would not), and runs asked for `use_existing_log_file=False`.
 

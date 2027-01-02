@@ -1749,7 +1749,7 @@ the saturating adapter to ordinary Pypeline operator calls.
 A call site is scheduled for the clock goal of the MAINs that instantiate it,
 never another MAIN's: `_period_du(parser_state, key)` is the tightest goal among
 its owners (`AUTO.OWNER_GOALS`; a MAIN's goal is the one its sweep uses,
-`main_syn_mhz` on a synthesis-only tool), and None, an unconstrained one-state
+`main_syn_mhz` on a synthesis-only tool and in a `--pins` build), and None, an unconstrained one-state
 budget, when none of them has a goal. `_budget_du`, `TIGHTENED_BUDGET_SCALE`,
 local repair's clock check and the search digest (`_search_inputs`) all take
 the call site's key, so adding a faster MAIN elsewhere neither tightens an FSM

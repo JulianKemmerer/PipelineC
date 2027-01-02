@@ -17,6 +17,7 @@ native_vs_vhdl_pipelined_main_test).
 Run standalone: python3 synth_tests.py [-j N]
 """
 
+import subprocess
 import sys
 
 from common import (
@@ -24,6 +25,7 @@ from common import (
     INST_DIR,
     PYPELINEC,
     QOR_DIR,
+    REPO_ROOT,
     SYN_TOOL_ARGS,
     Test,
     main,
@@ -213,6 +215,19 @@ SWEEP_FLOAT32_EXTRA_ARGS = {
 }
 
 
+def arty_a7_100t_chipdb():
+    """Install OpenXC7 with the A7-100T's chip database, xc7a100tcsg324
+    (docs/README.md)."""
+    # Asks the backend in its own process: the test suite doesn't import the compiler
+    check = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import C_TO_LOGIC, OPEN_TOOLS; "
+        "sys.exit(not OPEN_TOOLS.GET_XC7_CHIPDB_PATH('xc7a100tcsg324-1'))"
+    )
+    return not subprocess.run(
+        [sys.executable, "-c", check, str(REPO_ROOT / "src")], capture_output=True
+    ).returncode
+
+
 def _synth_test(name, args, tool, **kwargs) -> Test:
     return Test(
         name=name,
@@ -232,6 +247,7 @@ def get_tests() -> list:
     # VHDL, so these are what catch a documented example whose hardware stops
     # building (pipeline.py's bare `float` once did, unnoticed). The board
     # tops' PART()s pick their backends: iCE40 open tools and Artix-7 Vivado.
+    # ice40_bitstream_test builds the pico-ice blink, pico_ice/top.py.
     # Named explicitly: "counter" and "top" are too generic for the registry.
     # pipeline.py takes its clock rate as -D MHZ=..., as docs/README.md shows.
     for name, path, extra_args, tool in [
@@ -239,12 +255,6 @@ def get_tests() -> list:
         ("example_fsm", EXAMPLES_PYPELINE_DIR / "fsm.py", [], DM),
         ("example_pipeline", EXAMPLES_PYPELINE_DIR / "pipeline.py", ["-D", "MHZ=100"], DM),
         ("example_stream_pipeline", EXAMPLES_PYPELINE_DIR / "stream_pipeline.py", [], DM),
-        (
-            "example_pico_ice_top",
-            EXAMPLES_PYPELINE_DIR / "pico_ice" / "top.py",
-            [],
-            OPEN_TOOLS,
-        ),
         (
             "example_pico_ice_vga_top",
             EXAMPLES_PYPELINE_DIR / "pico_ice" / "vga_top.py",
@@ -260,6 +270,12 @@ def get_tests() -> list:
             OPEN_TOOLS,
         ),
         ("example_arty_top", EXAMPLES_PYPELINE_DIR / "arty" / "top.py", [], VIVADO),
+        (
+            "example_arty_pll_top",
+            EXAMPLES_PYPELINE_DIR / "arty" / "pll_top.py",
+            [],
+            VIVADO,
+        ),
     ]:
         tests.append(_synth_test(name, [path, "--comb"] + extra_args, tool))
     # A MAIN whose registers are reached only through paths with no timing
@@ -525,6 +541,28 @@ def get_tests() -> list:
             needs_out_dir=True,
         )
     )
+    # --pins on iCE40: the pico-ice blink's top.bin with the board's pins, up to
+    # date and missing-bitstream reruns, a port the pin file leaves out, and a
+    # final build that misses its clock.
+    tests.append(
+        Test(
+            name="ice40_bitstream_test",
+            category="synth_open_tools",
+            cmd=[INST_DIR / "ice40_bitstream_test.py"],
+            needs_out_dir=True,
+        )
+    )
+    # One command that simulates, then builds a bitstream: the first --sim phase
+    # sees simulation-only hardware, and the second re-elaborates the device
+    # design with context.is_sim=False.
+    tests.append(
+        Test(
+            name="context_sim_pins_build_test",
+            category="synth_open_tools",
+            cmd=[INST_DIR / "context_sim_pins_build_test.py"],
+            needs_out_dir=True,
+        )
+    )
     # --pins on OpenXC7: a full and a --comb build of blink.py, each checked
     # for a top.bit with the part's IDCODE and the XDC's pins placed.
     tests.append(
@@ -533,6 +571,17 @@ def get_tests() -> list:
             category="synth_open_tools",
             cmd=[INST_DIR / "openxc7_bitstream_test.py", "--syn_tool", "open_tools"],
             needs_out_dir=True,
+        )
+    )
+    # The Arty example's one-command bitstream (examples/pypeline/arty/README.md).
+    # The A7-100T's chip database is a separate download.
+    tests.append(
+        Test(
+            name="openxc7_arty_bitstream_test",
+            category="synth_open_tools",
+            cmd=[INST_DIR / "openxc7_bitstream_test.py", "--board", "arty"],
+            needs_out_dir=True,
+            requires=[arty_a7_100t_chipdb],
         )
     )
     # The stage number that a report gives each pipeline register, against an
