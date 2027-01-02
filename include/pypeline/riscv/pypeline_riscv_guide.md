@@ -31,6 +31,8 @@ Select a multi-cycle configuration with `-D CORE_CONFIG=NAME` ([configurations](
 - [Building firmware](#building-firmware)
 - [ISA tests and traces](#isa-tests-and-traces)
 - [Future work](#future-work)
+  - [A latency the build picks](#a-latency-the-build-picks)
+  - [A latency for any block](#a-latency-for-any-block)
 
 ## The datapath
 
@@ -1307,3 +1309,60 @@ Each adopted change needs:
 - elaboration time and synthesis results recorded against the current decoder, and
   against the optimized-netlist decoder if that feature exists, to decide whether the
   current decoder stays.
+
+### A latency the build picks
+
+Execute's latency is fixed in the lines, as `AUTO_PIPELINE(latency=N)`. Without
+`latency=`, an `AUTO_PIPELINE` gets the fewest registers that meet the clock goal
+([Controlling the latency](../../../docs/pypeline_guide.md#controlling-the-latency-latency-start_latency-max_latency)).
+A line written `EXE$start * EXE$end` would leave the count to the build.
+
+- The parser takes `*`. A build fills in the register stages from its
+  [`latency_profile.json`](../../../docs/SWEEP_DESIGN.md#5-latency-memory), checked
+  against the request-to-response cycles of a simulation of the built hardware, and
+  prints the configuration log once, not once per sweep pass.
+- Cores and firmware don't change: both cores wait for execute's `valid`, nothing reads
+  `.latency`, and the build needs no extra elaboration pass. One configuration can serve
+  both boards.
+- Named configurations with `*` go beside the fixed-latency ones, which stay. A board top
+  uses one only if it wins.
+- At a board's pin clock it takes one build, itself several synthesis runs, since it
+  retries with fewer registers
+  ([`--pipeline_min_effort`](../../../docs/SWEEP_DESIGN.md#6-command-line)). That doesn't
+  prove the fewest. Compare the count with a scan of fixed latencies, and check the
+  verdict against `sweep_history.json`
+  ([#381](../../../docs/issues_inventory.md#issue-381)).
+- For the most instructions per second the knob becomes the clock goal, and each one
+  tried is a sweep, so a scan of fixed latencies is cheaper.
+- The build adds registers only inside execute. When the path is elsewhere, it stops and
+  names the function.
+- A plain native run reads a picked latency as 0, so its cycle counts differ from the
+  hardware's. A bench comparison needs
+  [a simulation of the built hardware](../../../docs/README.md#simulating-a-testbench-on-built-hardware).
+- `sweep_fsm_auto_pipeline_test.py` sweeps an FSM with an `AUTO_PIPELINE` region inside.
+  No CPU-sized design has been tried.
+
+### A latency for any block
+
+`DECODE`, `WRITE_BACK`, `TRAP` and `NEXT_PC` are combinational. A line could give a block
+a latency as execute has:
+
+```text
+PC FETCH$start | FETCH$end DECODE$start | DECODE$end REG_RD$start | REG_RD$end EXE WRITE_BACK TRAP NEXT_PC
+```
+
+- The parser takes the block's `$start` and `$end`. A line that lists a block without them
+  keeps it combinational, so only configurations named for it give a block a latency.
+- The block's pure function goes in execute's wrapper, an `AUTO_PIPELINE(latency=N)`
+  behind stream ports, and the core waits for its `valid`. A picked latency then applies
+  to it too.
+- Only pure logic takes the wrapper. `DECODE` and `WRITE_BACK` are pure. `TRAP` holds the
+  CSRs, so its pure decision is split from the one CSR update first, and the single-cycle
+  core's traces are compared before and after, since the cores share that logic.
+  `NEXT_PC` has no logic to pipeline.
+- In the FSM core the block's code splits around the wrapper: `$start` sends the request
+  and `$end` waits, using the state's `is_start` flag. The staged core gets a stage of the
+  block's own from the stage factory.
+- The register read then waits for `DECODE$end`, since lines list blocks in order.
+  Overlapping the two is a change of its own, made only if a measured configuration calls
+  for it.

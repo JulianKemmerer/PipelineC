@@ -40,8 +40,6 @@ here, with their conditions. Delete this file when the milestones are done.
   - [Phases](#phases)
   - [Measuring and testing](#measuring-and-testing)
   - [Register stages on only some lines](#register-stages-on-only-some-lines)
-  - [A latency the build picks](#a-latency-the-build-picks)
-  - [A latency for any block](#a-latency-for-any-block)
   - [Standard compiler estimates](#standard-compiler-estimates)
 - [M7: One-command board bitstreams](#m7-one-command-board-bitstreams)
   - [100 MHz through OpenXC7](#100-mhz-through-openxc7)
@@ -89,7 +87,7 @@ The user runs the hardware checks, on two boards as they are wired for StreamSoC
 |---|---|---|
 | [#318](issues_inventory.md#issue-318) | Vivado can remove logic that it treats as a timing loop | Check each Vivado log for `TIMING LOOPS!` |
 | [#457](issues_inventory.md#issue-457) | Vivado can keep registers whose only use is simulation control | Keep observer state out of synthesized hardware |
-| [#381](issues_inventory.md#issue-381) | After the sweep meets timing, it can keep a failed trim trial | With [a latency the build picks](#a-latency-the-build-picks), check the verdict against `sweep_history.json` |
+| [#381](issues_inventory.md#issue-381) | After the sweep meets timing, it can keep a failed trim trial | Matters only with [a latency the build picks](../include/pypeline/riscv/pypeline_riscv_guide.md#a-latency-the-build-picks) |
 | [#379](issues_inventory.md#issue-379) | After a build, native simulation runs a `@pipeline_latency` function unpipelined, when a `@MAIN` of an imported module reaches it | Matters only if the SoC's `soc()` reaches one. `make_stream_ram` is not one |
 | [#122](issues_inventory.md#issue-122) | A `ready` or clock enable into an `AUTO_PIPELINE`d function is delayed with the data, so it can't stall a result already in the pipeline | `make_pipelined_unit` holds one request and buffers a result not taken |
 | [#192](issues_inventory.md#issue-192) | A `Feedback` assigned on one arm of a runtime `if` is undriven on the other in VHDL only | Give it its idle value before the `if`s |
@@ -155,7 +153,7 @@ is a reference for the multi-cycle cores, not a candidate.
 
 | Milestone | Delivers | Before it starts | Done when |
 |---|---|---|---|
-| [M6](#m6-multi-cycle-cores-at-the-boards-pin-clocks) | Two multi-cycle RV32I cores whose clock edges fall where a configuration puts them, searched for the most instructions per second | M5, done | Goal 1 is met and goal 2's search is done, latencies the build picks and latencies for any block are tried, and the winners pass the ISA tests in both styles, natively and in GHDL, and a test device that responds late |
+| [M6](#m6-multi-cycle-cores-at-the-boards-pin-clocks) | Two multi-cycle RV32I cores whose clock edges fall where a configuration puts them, searched for the most instructions per second | M5, done | Goal 1 is met and goal 2's search is done, and the winners pass the ISA tests in both styles, natively and in GHDL, and a test device that responds late |
 | [M7](#m7-one-command-board-bitstreams) | RISC-V board tops on an M6 core and the boards' pin clocks, built to bitstreams by one command | M6 done, and bitstream planning's pico-ice and Arty phases | One command per board, with the board's pin file, builds the bitstream for the same firmware on Arty and on pico-ice, with no hand-written wrapper |
 | [M8](#m8-final-review-and-what-was-put-off) | The user's final review of the whole CPU, then a decision on each item put off | M7 done | The review's notes are acted on, and every item put off is pursued, kept deferred or dropped |
 
@@ -166,7 +164,7 @@ The [FSM core](../include/pypeline/riscv/pypeline_riscv_guide.md#the-fsm-core) a
 same named
 [configurations](../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations).
 Goal 1 and goal 2's search are complete. The [phases](#phases) list the remaining
-latency work and full CPU qualification.
+full CPU qualification.
 
 ### Goals
 
@@ -230,8 +228,7 @@ The Arty's `--pins` builds go through OpenXC7, where those three-cycle lines rea
 90.84 MHz. Its lines put a register before and after execute, four inside it and one after
 write-back, ten cycles, [found through OpenXC7](#100-mhz-through-openxc7). The three-cycle
 lines do meet 100 MHz in Vivado, on both cores, at 33.3 million instructions per second. The Arty takes the
-FSM core: the staged core reaches 67.17 MHz at ten cycles and 97.41 MHz at nine. Phases 14
-and 15 update the table if they find a better configuration.
+FSM core: the staged core reaches 67.17 MHz at ten cycles and 97.41 MHz at nine.
 
 ### Goal 2's result
 
@@ -316,27 +313,6 @@ example's and the boards' READMEs, and
 with their conditions, and bench checks are the user's. When a phase lands, its entry
 leaves this list, with any text here that no later phase uses. Every phase below is M6.
 
-14. **[A latency the build picks](#a-latency-the-build-picks).**
-    - The parser takes `EXE$start * EXE$end`. A build fills in the register stages from
-      its `latency_profile.json`, checked against the request-to-response cycles of a
-      simulation of the built hardware.
-    - Sweep passes re-parse the design and print the configuration log each time: print
-      it once per build.
-    - Each winner of both goals gets a named twin with `*`. The fixed-latency
-      configurations stay, and a board top uses a twin only if it wins.
-    - At each pin clock, record the latency the build picks beside the fixed scan's,
-      checking `sweep_history.json` for [#381](issues_inventory.md#issue-381). For goal 2,
-      sweep clock goals around the best estimate and compare instructions per second. A
-      shortfall that comes from the sweep gets an issue and a reproducer.
-15. **[A latency for any block](#a-latency-for-any-block).**
-    - The parser takes a block's `$start` and `$end`. `DECODE` and `WRITE_BACK` take
-      execute's wrapper. If a path runs through `TRAP`, split its pure decision from its
-      CSR update first, and repeat
-      [the reference comparison](#measuring-and-testing).
-    - The FSM core uses its `is_start` flag, and the staged core gets a stage of the
-      block's own from the stage factory.
-    - Only configurations named for it give a block a latency. Each block's latency joins
-      both goals' searches.
 16. **Qualify the winners and land M6.**
     - Each distinct configuration chosen, for either goal on either board, runs the full
       ISA set in both styles, natively and in GHDL: 40 programs without traps and 52 with
@@ -345,8 +321,7 @@ leaves this list, with any text here that no later phase uses. Every phase below
       stalled load with the test device that responds late.
     - Route goal 2's winners with board pins at their PLL clocks, the Arty's in Vivado and
       the pico-ice's in nextpnr. If one fails at its clock, try the next candidate. The pin
-      clocks' choices [are routed](#goal-1s-result) already: repeat theirs only if a later
-      phase changes them.
+      clocks' choices [are routed](#goal-1s-result) already.
     - Docs: the guide's Cores and configurations covers every form of line, and the
       example's README gives `CORE` and `CORE_CONFIG`. This file then keeps only what M7
       uses.
@@ -417,54 +392,6 @@ false-path constraint: no tool checks that no instruction takes the path.
 
 Only the longest line counts, so a register on shorter lines costs nothing in the
 measure. Build a split only when a measured path calls for it.
-
-### A latency the build picks
-
-Execute's latency is fixed in the lines, as `AUTO_PIPELINE(latency=N)`. Without
-`latency=`, an `AUTO_PIPELINE` gets the fewest registers that meet the clock goal
-([Controlling the latency](pypeline_guide.md#controlling-the-latency-latency-start_latency-max_latency)).
-A line written `EXE$start * EXE$end` leaves the count to the build.
-
-- Cores and firmware don't change: both cores wait for execute's `valid`, nothing reads
-  `.latency`, and the build needs no extra elaboration pass. One configuration can serve
-  both boards.
-- The cycle count is known only after the build, from
-  [`latency_profile.json`](SWEEP_DESIGN.md#5-latency-memory).
-- Goal 1 takes one build per board, itself several synthesis runs, since it retries with
-  fewer registers ([`--pipeline_min_effort`](SWEEP_DESIGN.md#6-command-line)). That
-  doesn't prove the fewest.
-- For goal 2 the knob becomes the clock goal, and each one tried is a sweep, so a scan of
-  fixed latencies is cheaper.
-- The build adds registers only inside execute. When the path is elsewhere, it stops and
-  names the function.
-- A plain native run reads a picked latency as 0, so its cycle counts differ from the
-  hardware's. A bench comparison needs
-  [a simulation of the built hardware](README.md#simulating-a-testbench-on-built-hardware).
-- `sweep_fsm_auto_pipeline_test.py` sweeps an FSM with an `AUTO_PIPELINE` region inside.
-  No CPU-sized design has been tried.
-
-### A latency for any block
-
-`DECODE`, `WRITE_BACK`, `TRAP` and `NEXT_PC` are combinational. A line can give a block a
-latency as execute has:
-
-```text
-PC FETCH$start | FETCH$end DECODE$start | DECODE$end REG_RD$start | REG_RD$end EXE WRITE_BACK TRAP NEXT_PC
-```
-
-- The block's pure function goes in execute's wrapper, an `AUTO_PIPELINE(latency=N)`
-  behind stream ports, and the core waits for its `valid`. A picked latency then applies
-  to it too.
-- Only pure logic takes the wrapper. `DECODE` and `WRITE_BACK` are pure. `TRAP` holds the
-  CSRs, so its pure decision is split from the one CSR update first. `NEXT_PC` has no
-  logic to pipeline.
-- In the FSM core the block's code splits around the wrapper: `$start` sends the request
-  and `$end` waits, using the state's `is_start` flag. The staged core gets a stage of the
-  block's own.
-- A line that lists a block without `$start` and `$end` keeps it combinational.
-- The register read then waits for `DECODE$end`, since lines list blocks in order.
-  Overlapping the two is a change of its own, made only if a measured configuration calls
-  for it.
 
 ### Standard compiler estimates
 
@@ -656,9 +583,8 @@ decide each one:
     [future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work);
   - the [StreamSoC gaps](pypeline_stream_soc_gaps.md);
   - the [known issues on the CPU's path](#known-issues-on-the-cpus-path) still open;
-  - the M6 steps taken only if a measured configuration calls for them, such as
-    [a register stage on only some lines](#register-stages-on-only-some-lines) and a
-    register read that overlaps a decode with a latency, whichever M6 didn't build;
+  - the M6 step taken only if a measured configuration calls for it,
+    [a register stage on only some lines](#register-stages-on-only-some-lines);
   - notes in the READMEs and the code that name work for later: a search for
     `future work`, `deferred` and `not yet`.
 - **For each item:**
@@ -724,7 +650,8 @@ moving what users need to the guide and READMEs.
   registers by memory-map name.
 - **The guide's [future work](../include/pypeline/riscv/pypeline_riscv_guide.md#future-work):**
   the table-driven decoder, the extension plugins (M first), a custom-instruction
-  plugin, the optimized decoder netlist and the single-cycle datapath review.
+  plugin, the optimized decoder netlist, the single-cycle datapath review, a latency the
+  build picks and a latency for any block.
   - A manual trial of the optimized netlist on a radix-2 divider step (sky130,
     `abc -fast`) cut cells from 1,249 to 754 and delay from 10.7 ns to 5.8 ns.
     Hand-written flat VHDL gave 449 cells and 5.3 ns.
