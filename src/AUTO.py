@@ -615,7 +615,7 @@ def PREPARE_CONSTANT_SPECIALIZATIONS(tag, parser_state, elaborator):
         # The scheduling purity check owns the diagnostic. A global input has
         # no local driver to trace while preparing optional specializations.
         return
-    types = _TypeResolver()
+    types = _TypeResolver(parser_state)
     types.seed_callable(tag.func)
     for parent in sorted(_subtree_entities(parser_state, root)):
         logic = parser_state.FuncLogicLookupTable[parent]
@@ -694,6 +694,7 @@ def PREPARE_CONSTANT_SPECIALIZATIONS(tag, parser_state, elaborator):
                 )
             else:
                 em = _Emitter()
+                em.type_resolver = types
                 em.inj_named(pypeline.hw_func, "hw_func")
                 args = [
                     f"a{i}: {em.inj(types.resolve(node['port_types'][i]), 't')}"
@@ -1130,7 +1131,7 @@ def delay_implementation_seeds(func, entity, dag, parser_state, elaborator):
     from operators.soft_cmp import make_soft_cmp_prefix
     from operators.soft_mult import make_soft_mult_shift_add, make_soft_mult_karatsuba
 
-    types = _TypeResolver()
+    types = _TypeResolver(parser_state)
     types.seed_callable(func)
     seeds, replacements = [], {}
     ranges = value_ranges(dag, parser_state, entity)
@@ -1394,7 +1395,8 @@ class TimingModel:
                 weights = [arcs.get(p) for p in ports]
                 sources.update(provenance)
             elif kind == "mux":
-                weights = [_mux_delay_du(self.parser, _TypeResolver(), n["out_type"], 2, {})] * 3
+                types = _TypeResolver(self.parser)
+                weights = [_mux_delay_du(self.parser, types, n["out_type"], 2, {})] * 3
                 sources.add("mux model")
             else:
                 raise ValueError("unresolved HLS timing node " + n["entity"])
@@ -1601,21 +1603,24 @@ class _TypeResolver:
     Scalars are reconstructible from the name alone, and so is any array whose
     element type is (recursively) reconstructible -- 'uint16_t[16]' is just
     'uint16_t' plus a dimension, regardless of whether anything in the design
-    ever carried that exact array type standalone. Only a struct genuinely
-    cannot be rebuilt from its name, so those are seeded from the live objects
-    actually in play: the AUTO_FSM'd function's own input/output types, every
-    unit callable's annotations, and (see _Codegen.__init__) every entity in
-    its elaborated subtree, including ones fully consumed by descent. Any
+    ever carried that exact array type standalone. Only a struct or an enum
+    genuinely cannot be rebuilt from its name, so those are seeded from the
+    live objects actually in play: the AUTO_FSM'd function's own input/output
+    types, every unit callable's annotations, and (see _Codegen.__init__) every
+    entity in its elaborated subtree, including ones fully consumed by descent.
+    A type no signature names, such as a local variable's, comes from the types
+    the elaborator registered (`parser_state`'s pypeline_live_types). Any
     struct type reaching generated source came from one of those, so an
     unresolvable name at that point is a genuine gap -- raise rather than
     guess.
     """
 
-    def __init__(self):
+    def __init__(self, parser_state):
         import pypeline
 
         self._pypeline = pypeline
         self._by_name = {}
+        self._registered = getattr(parser_state, "pypeline_live_types", {})
 
     def seed(self, t):
         if t is None:
@@ -1661,6 +1666,11 @@ class _TypeResolver:
         if scalar is not None:
             self._by_name[ctype_str] = scalar
             return scalar
+        if ctype_str == "char":
+            return self._pypeline.char_t
+        if ctype_str in self._registered:
+            self.seed(self._registered[ctype_str])
+            return self._registered[ctype_str]
         # BASE[d1][d2]... is reconstructible whenever BASE is: rebuild it by
         # indexing BASE with each dimension in source (outer-to-inner) order,
         # matching how _CTypeMeta.__getitem__ builds the name in the first
@@ -1678,9 +1688,8 @@ class _TypeResolver:
         raise AutoError(
             f"AUTO_FSM: cannot reconstruct a live Python type for C type "
             f"{ctype_str!r} needed by the generated FSM. Only scalar integer "
-            f"types, arrays of a reconstructible type, and struct types "
-            f"reachable from the AUTO_FSM'd function's own elaborated subtree "
-            f"can be regenerated."
+            f"types, arrays of a reconstructible type, and the struct and enum "
+            f"types of the design can be regenerated."
         )
 
 
@@ -1994,7 +2003,10 @@ def _trace_operand(logic, port_wire):
     Returns (ref, cast_types) where ref is a ValueRef:
         ["node", inst]      another operation's result
         ["in", name]        one of this function's inputs, by port name
-        ["const", text]     a literal
+        ["const", text]     an integer literal
+        ["const", text, t]  any other constant, with its C type t: an enum
+                            member, a string, or the value a local declared
+                            without one starts from
     and cast_types is the list of intermediate wire types between the producer
     and this port. Those matter because assigning a wire narrows to the
     destination's width: a value that passed through a narrower intermediate
@@ -2024,7 +2036,15 @@ def _trace_operand(logic, port_wire):
             inst = driver.rsplit(LOGIC.SUBMODULE_MARKER, 1)[0]
             return ["node", inst], _clean_cast_chain(chain, port_type)
         if LOGIC.WIRE_IS_CONSTANT(driver):
-            return ["const", driver], _clean_cast_chain(chain, port_type)
+            ref = ["const", driver]
+            ctype = logic.wire_to_c_type[driver]
+            if _scalar_ctype_to_type(ctype) is None or driver.startswith(
+                LOGIC.CONST_PREFIX + LOGIC.COMPOUND_NULL
+            ):
+                # The text alone does not say the type, and a call site that
+                # opens this function keeps only the ref.
+                ref.append(ctype)
+            return ref, _clean_cast_chain(chain, port_type)
         if driver in logic.inputs:
             # Named, not positional: a descended function may have several
             # inputs (a float multiplier takes two), and the name is what maps
@@ -3233,8 +3253,9 @@ class _Emitter:
         self.globals = {}
         self._by_obj_key = {}
         self._n = 0
-        # One seeded resolver per source emission, including indexed reads.
-        self.type_resolver = _TypeResolver()
+        # One seeded resolver per source emission, including indexed reads. An
+        # emission that renders operations (_render_op) sets it.
+        self.type_resolver = None
 
     def inj_named(self, obj, name):
         """Inject a live object under an EXACT name, for the few callees the
@@ -3441,11 +3462,13 @@ class _GraphCodegen:
         chain = list(node["casts"][i])
         if at_port_type:
             port_type = node["port_types"][i]
-            # Scalar integer ports only: width is the whole point, and a
-            # compound port carries its value through unreinterpreted anyway.
+            # Scalar integer and char ports only: width is the whole point, and
+            # a compound port carries its value through unreinterpreted anyway.
             if (
                 port_type is not None
-                and _scalar_ctype_to_type(port_type) is not None
+                and (
+                    port_type == "char" or _scalar_ctype_to_type(port_type) is not None
+                )
                 and self._expr_ctype(node, i, chain) != port_type
             ):
                 chain.append(port_type)
@@ -3472,10 +3495,14 @@ class _GraphCodegen:
         t = self.em.inj(self.types.resolve(ctype), "t")
         self.em.line(f"    {name}: {t} = {expr}")
         return name
-    def _render_const(self, wire_name):
+    def _render_const(self, ref):
         """A literal operand, recovered from the constant wire's name (the
         compiler encodes the literal text there; see
-        LOGIC.GET_VAL_STR_FROM_CONST_WIRE)."""
+        LOGIC.GET_VAL_STR_FROM_CONST_WIRE). One that is not an integer needs
+        the type the ref carries: an enum member is read from its enum, a
+        string goes into a typed local, and the value a local declared without
+        one starts from is another such local."""
+        wire_name = ref[1]
         logic = self.parser_state.FuncLogicLookupTable.get(self.func_entity)
         try:
             val = LOGIC.GET_VAL_STR_FROM_CONST_WIRE(
@@ -3486,6 +3513,19 @@ class _GraphCodegen:
                 f"AUTO_FSM: cannot recover the value of constant {wire_name!r}: {e}"
             )
         text = str(val).strip()
+        if len(ref) > 2:
+            if text == LOGIC.COMPOUND_NULL:
+                name = f"unset{self._tmp_n}"
+                self._tmp_n += 1
+                self.em.line(
+                    f"    {name}: {self.em.inj(self.types.resolve(ref[2]), 't')}"
+                )
+                return name
+            enum = self.parser_state.enum_info_dict.get(ref[2])
+            if enum is not None and text in enum.id_to_int_val:
+                return f"{self.em.inj(self.types.resolve(ref[2]), 't')}.{text}"
+            if len(text) > 1 and text[0] == text[-1] == '"':
+                return self._cast_local(repr(text[1:-1]), ref[2])
         try:
             return repr(int(text, 0))
         except ValueError:

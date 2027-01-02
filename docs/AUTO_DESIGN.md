@@ -59,6 +59,7 @@ elaborated pure function into a dataflow graph:
       "op": {...},                   # DECODE_OP's description of the construct
       "entity": "...",               # the elaborated entity it instantiates
       "operands": [ValueRef, ...],   # ["node", id] | ["in", port] | ["const", text]
+                                     # | ["const", text, ctype] (not an integer literal)
       "casts": [[ctype, ...], ...],  # per operand: the narrowing/widening chain
                                      # between producer and port, producer first
       "port_types": [ctype, ...],
@@ -97,7 +98,9 @@ elaborated pure function into a dataflow graph:
   through each halving's own narrower built-ins.
 - **Types.** The graph carries C type *names*. `_TypeResolver` maps them back
   to live pypeline types for generated annotations, seeded from every callable
-  in the subtree (`_subtree_entities`); `_ctype_width` prices a type by bit
+  in the subtree (`_subtree_entities`). A struct or enum that no signature names, such
+  as a local variable's, comes from `pypeline_live_types`, where the elaborator records
+  the class of each type it registers. `_ctype_width` prices a type by bit
   width, summing struct fields recorded by `_seed_struct_widths`.
 
 ## 2. Graph utilities and the candidate search
@@ -228,7 +231,10 @@ calibrated, is in [`AUTO_FSM_DESIGN.md`](AUTO_FSM_DESIGN.md#38-consuming-real-sk
   so low-first bounds reverse the bits in both the folded and the emitted result.
 - **`_GraphCodegen`** renders DAG nodes without any scheduler: operand cast
   chains (`_render_operand`, `_cast_local`), glue (`_render_glue`), compound
-  assembly (`_render_assemble`) and constants (`_render_const`). A subclass
+  assembly (`_render_assemble`) and constants (`_render_const`). An integer constant is
+  written as a literal. The others need the type their reference carries: an enum member
+  is read from its enum, a string is assigned to a typed local, and the value that a
+  local declared without one starts from is another such local. A subclass
   supplies `_render_ref` — `AUTO_COMB_OPT.CombEmitter` gives each node one local;
   `AUTO_FSM._Codegen` reads per-state registers and shared-unit outputs — and the
   attributes listed in the class docstring.

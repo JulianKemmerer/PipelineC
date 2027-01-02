@@ -8277,6 +8277,7 @@ def _register_struct_recursive(obj, parser_state, visited=None):
     if c_name in visited:
         return
     visited.add(c_name)
+    parser_state.pypeline_live_types.setdefault(c_name, obj)
     full_c_name = getattr(obj, "_pypeline_ctype_canonical", None)
     if full_c_name is not None and full_c_name != c_name:
         parser_state.pypeline_type_canonical[c_name] = full_c_name
@@ -8335,6 +8336,7 @@ def _register_enum(ctype_obj, parser_state):
         _record_user_name(parser_state, ctype_name, info, ctype_obj)
     if not ctype_name or ctype_name in parser_state.enum_info_dict:
         return
+    parser_state.pypeline_live_types[ctype_name] = ctype_obj
     full_ctype_name = getattr(ctype_obj, "_pypeline_ctype_canonical", None)
     if full_ctype_name is not None and full_ctype_name != ctype_name:
         parser_state.pypeline_type_canonical[ctype_name] = full_ctype_name
@@ -11874,6 +11876,9 @@ def _new_parser_state(module_globals):
     # _register_struct_recursive/_register_enum from _pypeline_ctype_canonical.
     parser_state.pypeline_name_full = {}
     parser_state.pypeline_type_canonical = {}
+    # C type name -> the live @struct or @enum class registered under it, so
+    # AUTO (_TypeResolver) can annotate with a type no signature names.
+    parser_state.pypeline_live_types = {}
     parser_state.pypeline_name_descriptions = {}
     # logical key -> (kind, user name, the key it replaced, "file:line") for
     # every function and type given a name= (SYN's name_index.log USER NAMES)
@@ -12983,7 +12988,7 @@ def PREPARE_PIPELINE_LATENCY_SIM(roots, build_timing=None):
                 if name in build_timing:
                     placement, tp.logic.delay = build_timing[name]
                     AUTO_PIPELINE.SET_REGISTER_PLACEMENT(tp, placement)
-        types = AUTO._TypeResolver()
+        types = AUTO._TypeResolver(state)
         for fn in state.pypeline_entity_callables.values():
             types.seed_callable(fn)
             for value in inspect.unwrap(fn).__globals__.values():

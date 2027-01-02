@@ -2359,7 +2359,7 @@ def main():
         a: pypeline.uint8_t
         b: pypeline.uint8_t
 
-    resolver = AUTO._TypeResolver()
+    resolver = AUTO._TypeResolver(None)
     t1 = resolver.resolve("uint16_t[16]")
     check(
         t1 is not None and pypeline.ctype_name(t1) == "uint16_t[16]",

@@ -90,7 +90,7 @@ def make_test_fused_pair():
     )
     key = AUTO.fingerprint((producer, consumer, 0))
     return fsm_compiler._pair_function(
-        key, producer, consumer, 0, parser, AUTO._TypeResolver()
+        key, producer, consumer, 0, parser, AUTO._TypeResolver(parser)
     )
 
 

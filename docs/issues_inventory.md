@@ -148,7 +148,6 @@ example to place the entry.
 | [#358](#issue-358) | Python | `@enum` members named like a VHDL reserved word, or like a port of a function that uses them, produce invalid VHDL | Yes, GHDL |
 | [#491](#issue-491) | Python | The `@enum` field of a struct that Python computes (a module-level constant, a list element, a plain function's result) produces invalid VHDL | Yes, GHDL |
 | [#359](#issue-359) | Python | An array of a different length, or a plain integer, written to an array or struct target is accepted and produces invalid VHDL | Yes, GHDL |
-| [#493](#issue-493) | Python | `AUTO_FSM`, `AUTO_COMB_AREA_OPT` and `AUTO_COMB_DELAY_OPT` stop on an enum member, and on a struct or array local not written in full | Yes |
 | [#402](#issue-402) | Python | A module-level struct or array constant used directly in a hardware function does not elaborate | Yes |
 | [#458](#issue-458) | Python | A plain Python helper called inside an expression, or as an annotated local's value, elaborates as a hardware function and stops the build | Yes |
 | [#464](#issue-464) | Python | A struct constructor as the value of a runtime-index element write stops the build | Yes |
@@ -1437,30 +1436,6 @@ example to place the entry.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t compound_target_type_known_issue -j 1` (XFAIL while the bug is present). [`inst/compound_target_type_test.py`](../src/tests/pypeline_tests/inst/compound_target_type_test.py) parses each form in process and asserts an error naming the target and its type.
 - **Workaround:** keep array lengths equal. For a zero of an array or struct type, read a local declared without a value, which starts at zero for any type (`zero: pair_t`, then `s = zero`). A library factory can zero a value of the caller's type that way: `make_serializer` and `make_deserializer` zero their lanes with `zero_elem: elem_t`.
 
-### Issue #493
-
-**[`AUTO_FSM` and `AUTO_COMB_AREA_OPT` stop on an enum member, and on a struct not written in full][i493]**
-
-- **Front end:** Python. Native simulation runs these functions.
-- **Intended behavior:** the function builds, as it does without the wrapper.
-- **What happens** (on `7975831f`): the build stops with `AUTO_FSM: constant ... has
-  non-integer value ..., which cannot be regenerated as a literal yet`, for
-  `AUTO_COMB_AREA_OPT` and `AUTO_COMB_DELAY_OPT` too. The value is:
-  - `COMPOUND_NULL`, the zero that a struct or array local starts from, unless every path
-    writes all of it: a field or element never written, one written only inside an `if`, or a
-    field left out of the constructor.
-  - an enum member's name: storing one (`r.mode = mode_t.SLOW`) or comparing with one
-    (`if r.op == op_t.MUL`).
-- **Where to look:** `_render_const` in `src/AUTO.py`, which the three share, writes only
-  integers into the source it generates. Rendering `COMPOUND_NULL` as a local declared
-  without a value, and a member as its integer value, makes every form of the reproducer
-  match GHDL (tried).
-- **Reproduce:** `run_all.py --category known_issues -k auto_fsm_constant -j 2` (XFAIL while the
-  bug is present; needs GHDL), forms `unwritten`, `branch`, `enum` and `area` of
-  `inst/auto_fsm_constant_design.py`.
-- **Workaround:** start the local with every field (`r: point_t = point_t(x=0, y=0)`), and
-  write a member as an integer (`if r.op == int(op_t.MUL)`).
-
 ### Issue #402
 
 **[a module-level struct or array constant used directly in a hardware function does not elaborate][i402]**
@@ -2033,7 +2008,6 @@ example to place the entry.
 [i489]: https://github.com/JulianKemmerer/PipelineC/issues/489
 [i491]: https://github.com/JulianKemmerer/PipelineC/issues/491
 [i492]: https://github.com/JulianKemmerer/PipelineC/issues/492
-[i493]: https://github.com/JulianKemmerer/PipelineC/issues/493
 [i494]: https://github.com/JulianKemmerer/PipelineC/issues/494
 [i495]: https://github.com/JulianKemmerer/PipelineC/issues/495
 [i496]: https://github.com/JulianKemmerer/PipelineC/issues/496

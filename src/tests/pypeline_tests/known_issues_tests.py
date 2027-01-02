@@ -377,30 +377,6 @@ def get_tests() -> list:
             requires=["ghdl"],
         )
     )
-    # AUTO_FSM and AUTO_COMB_AREA_OPT stop on a constant whose text isn't an integer:
-    # the zero of a struct local not written in full (`unwritten`, `branch`), and an
-    # enum member (`enum`). `area` is `unwritten` through AUTO_COMB_AREA_OPT. Each
-    # stops the build. Issue #493.
-    for form in ("unwritten", "branch", "enum", "area"):
-        tests.append(
-            Test(
-                name=f"auto_fsm_constant_{form}_known_issue",
-                category="known_issues",
-                cmd=[
-                    PYPELINE_SIM_DEBUG,
-                    INST_DIR / "auto_fsm_constant_design.py",
-                    "--sim",
-                    "--comb",
-                    "--run",
-                    "all",
-                    "-D",
-                    f"FORM={form}",
-                ],
-                needs_out_dir=True,
-                expect_fail=True,
-                requires=["ghdl"],
-            )
-        )
     # C float-format conversion (float -> float_5_10_t) is the inline VHDL
     # function resize_float_e_m_t, not an operator: out-of-range values wrap
     # (GHDL), and its logic sits in user function bodies where no delay
