@@ -89,7 +89,7 @@ CONFIGURATIONS = {
         "other:       PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | EXE$end | WRITE_BACK TRAP NEXT_PC\n"
         "load, store: PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE$start | | EXE$end | MEM$start | MEM$end | WRITE_BACK TRAP NEXT_PC"
     ),
-    # MOST_REGISTERS with a combinational execute, which the pico-ice can build (#446).
+    # MOST_REGISTERS with a combinational execute.
     "MOST_REGISTERS_COMB_EXE": (
         "other:       PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE | WRITE_BACK TRAP NEXT_PC\n"
         "load, store: PC$start | PC$end FETCH$start | FETCH$end | DECODE REG_RD$start | REG_RD$end | | EXE | MEM$start | MEM$end | WRITE_BACK TRAP NEXT_PC"

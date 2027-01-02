@@ -20,7 +20,14 @@ sys.path[:0] = [
 import AUTO
 import AUTO_FSM
 import PY_TO_LOGIC
+import SYN
 import pypeline
+
+# Pieces of a split adder cost what an adder of their width does, which a tool would
+# time: here half the bits take half the time of the 16-bit ones, 3 ns.
+SYN.OPERATOR_WIDTH_DELAYS = lambda narrower, _parser: {
+    (op, bits): 3.0 * bits / 16 for op, bits in narrower
+}
 
 # Scope pins the written chain while keeping ordinary unsigned arithmetic.
 DESIGN = textwrap.dedent("""
@@ -459,8 +466,6 @@ def test_next_pass_reschedules_only_the_blamed_fsm():
 
 
 def test_unit_characterization_counts_repeated_serial_operations():
-    import SYN
-
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "profile_design.py")
         Path(path).write_text(DESIGN)

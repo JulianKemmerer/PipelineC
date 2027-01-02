@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-# In-process unit tests for SWEEP.AT_PLATEAU, the planned sweep's
-# prediction-independent plateau stop.
+# In-process unit tests for SWEEP.AT_PLATEAU and SWEEP.STOPPED_IMPROVING, the
+# planned sweep's prediction-independent stops.
 #
 # The bug: under sky130, sweep_floor_detect_design.py at a 100 MHz goal sat
 # flat at 51.42 MHz while the cut count grew 25 -> 64, but its soft-floor
 # prediction (~37 MHz) was too pessimistic for AT_PREDICTED_FLOOR's band, and
 # nothing else stopped a flat run: all 12 iterations ran (iteration_limit).
 #
+# The second bug: on the same design with a Yosys lacking `abc -fast`, the clock
+# moved by more than AT_PLATEAU's 1% from build to build while registers grew
+# 3 -> 199, so the sweep ran large builds up to its limit (STOPPED_IMPROVING).
+#
 # The build-level wiring (stop reason in sweep_history.json, TIMING NOT MET)
 # is covered end to end by sweep_floor_detect_test.py; these cases pin the
-# detector's semantics.
+# detectors' semantics, and one scripted sweep that STOPPED_IMPROVING's count
+# (--pipeline_give_up_after) ends it.
 import os
 import sys
 
@@ -18,6 +23,13 @@ sys.path.insert(
 )
 
 import SWEEP
+from scripted_sweep_backend import (
+    ELABORATED,
+    SCRIPTED_SWEEP,
+    ScriptedBackend,
+    make_steps,
+    path,
+)
 
 
 def rec(mhz, cuts, met=False):
@@ -90,6 +102,71 @@ def test_streak_parameter():
     history = [rec(50.0, 5)]
     assert SWEEP.AT_PLATEAU(history, 50.0, 6, 100.0, streak=2)
     assert not SWEEP.AT_PLATEAU(history, 50.0, 6, 100.0, streak=1)
+
+
+# sweep_floor_detect_design.py at 100 MHz with plain abc: (MHz, registers)
+PLAIN_ABC_TRACE = [rec(81.5, 3), rec(74.5, 4), rec(75.7, 5), rec(75.2, 9)]
+# A float32 multiply-add at 200 MHz with OpenXC7 that met at its 8th build
+SLOW_STARTER = [
+    rec(mhz, cuts)
+    for cuts, mhz in enumerate([98.1, 101.7, 113.1, 194.7, 145.7, 176.5, 150.4], 1)
+]
+
+
+def test_gives_up_when_nothing_beats_an_earlier_result():
+    assert SWEEP.STOPPED_IMPROVING(PLAIN_ABC_TRACE, 77.4, 15, 4) is PLAIN_ABC_TRACE[0]
+    # Too early, and a count of 0 never gives up
+    assert SWEEP.STOPPED_IMPROVING(PLAIN_ABC_TRACE[:3], 75.2, 9, 4) is None
+    assert SWEEP.STOPPED_IMPROVING(PLAIN_ABC_TRACE, 77.4, 15, 0) is None
+    # One of the last builds is faster than any before them
+    assert SWEEP.STOPPED_IMPROVING(PLAIN_ABC_TRACE, 82.0, 15, 4) is None
+    # No more registers than the best build had
+    assert SWEEP.STOPPED_IMPROVING(PLAIN_ABC_TRACE, 77.4, 3, 4) is None
+
+
+def test_default_count_lets_a_slow_starter_go_on():
+    # Three builds under 194.7 MHz, then 213: a count of 3 would have stopped it
+    assert SWEEP.STOPPED_IMPROVING(SLOW_STARTER[:6], 150.4, 7, 3) is not None
+    default = SWEEP.PIPELINE_GIVE_UP_AFTER
+    assert SWEEP.STOPPED_IMPROVING(SLOW_STARTER[:6], 150.4, 7, default) is None
+
+
+def test_reused_measurements_and_met_results_do_not_count():
+    reused = dict(rec(75.2, 9), observation_origin="reused_observation")
+    history = PLAIN_ABC_TRACE[:3] + [reused]
+    assert SWEEP.STOPPED_IMPROVING(history, 77.4, 15, 4) is None
+    met = [rec(101.0, 3, met=True)] + PLAIN_ABC_TRACE[1:]
+    assert SWEEP.STOPPED_IMPROVING(met, 77.4, 15, 4) is None
+
+
+def test_the_sweep_gives_up_after_the_count():
+    # Each build slower than the first, and never flat. The goal is low enough
+    # for the registers to keep growing over many builds.
+    measured = [20.4, 18.6, 19.3, 18.2, 19.0, 18.0, 19.5, 18.8] * 2
+    from pypeline import uint32_t
+
+    steps = make_steps(64)
+
+    def main(x: uint32_t) -> uint32_t:
+        return steps(x)
+
+    def sweep(give_up_after):
+        state = ELABORATED([main], {"BIN_OP_XOR": 2.0}, goal_mhz=25)
+        (inst,) = state.main_mhz
+
+        def rule(*_):
+            return [path(inst, 1000 / measured[len(backend.calls) - 1])]
+
+        backend = ScriptedBackend(rule, True)
+        extra = [(SWEEP, "PIPELINE_GIVE_UP_AFTER", give_up_after)]
+        failures = SCRIPTED_SWEEP(state, backend, extra).sweep_timing_failures
+        ((_, _, achieved, reason),) = failures
+        return reason.split(":")[0], len(backend.calls), achieved
+
+    assert sweep(4) == ("plateau", 5, 20.4)
+    assert sweep(2) == ("plateau", 3, 20.4)
+    reason, builds, achieved = sweep(0)
+    assert builds > 5 and achieved == 20.4, (reason, builds, achieved)
 
 
 if __name__ == "__main__":

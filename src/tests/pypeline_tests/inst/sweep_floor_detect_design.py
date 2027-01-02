@@ -11,9 +11,11 @@
 #    pessimistic soft-floor prediction (~37 MHz), outside
 #    SWEEP.AT_PREDICTED_FLOOR's band, so the sweep stops on the
 #    prediction-independent "plateau" stop (SWEEP.AT_PLATEAU). At 50 MHz
-#    sky130 simply meets the goal.
-#  - PyRTL, 50 MHz: the predicted soft floor (~16 MHz) matches the measured
-#    plateau, so the sweep stops at the "empirical_floor".
+#    sky130 simply meets the goal. Under plain `abc` the results need not be
+#    flat, and SWEEP.STOPPED_IMPROVING ends the sweep with the same reason.
+#  - PyRTL, 50 MHz: the measured plateau (~16 MHz) ends the sweep the same way.
+#    The stop at a predicted floor ("empirical_floor") has a scripted test in
+#    floor_and_bits_cap_unit_test.py.
 import sys, os
 
 # Path for pypeline import

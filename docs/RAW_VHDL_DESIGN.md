@@ -2,12 +2,12 @@
 
 `src/RAW_VHDL.py` renders the built-in, leaf-most operations used by both the
 C and Pypeline front ends. A raw leaf has no submodule instances: its VHDL
-generator is the final authority on whether a requested pipeline placement
-can divide logic, can only register an operation boundary, or is illegal.
+generator is the final authority on whether registers can divide its logic,
+can only stand before or after the operation, or are illegal.
 
-This document describes that lowering contract. The planner which chooses
-placements is documented in [`SWEEP_DESIGN.md`](SWEEP_DESIGN.md); how placements
-become slices, stages and entities is documented in
+This document describes that lowering contract. The
+[scheduler](AUTO_PIPELINE_DESIGN.md#9-registers-by-schedule) decides which leaves are
+divided; how slices become stages and entities is documented in
 [`AUTO_PIPELINE_DESIGN.md`](AUTO_PIPELINE_DESIGN.md) and
 [`VHDL_DESIGN.md`](VHDL_DESIGN.md).
 
@@ -46,51 +46,38 @@ described here.
 
 `TimingParams._slices` contains register placements local to one entity. A
 leaf with `N` slices has latency `N` clocks and `N + 1` combinational stages.
-The floating-point values identify relative positions for planning and entity
+The floating-point values identify relative positions for entity
 hashing, but their exact meaning depends on the split kind below.
 
-`GET_LEAF_SPLIT_KIND` is the shared legality source for the planner and the
-lowering backstop:
+`GET_LEAF_SPLIT_KIND` is the shared legality source for the scheduler and the
+generators:
 
 | kind | current operations | generated structure |
 |---|---|---|
 | `SPLIT_KIND_BITS` | `PLUS`, `MINUS`, `EQ`, `NEQ`, `GT`, `GTE`, `LT`, `LTE`, accumulator | genuinely partitions the operator's bit work across stages |
-| `SPLIT_KIND_MUX_BITS` | every built-in mux | partitions the packed output bits when a physical bit placement is selected (a selected bank at least `SWEEP.DEFAULT_MUX_CHUNK_MIN_WIDTH` bits wide gets this by default now), while remaining atomic in the initial planner landscape |
+| `SPLIT_KIND_MUX_BITS` | every built-in mux | partitions the packed output bits across stages |
 | `SPLIT_KIND_1LL` | bitwise `AND`/`OR`/`XOR`, `NOT`, `NEGATE`, multiply | keeps the whole operation in one stage and moves registers to its boundaries |
 | `SPLIT_KIND_NONE` | zero-delay bit manipulation, casts and other unsupported interiors | accepts no pipeline slice |
 
 These are implementation facts, not estimates. Timing measurements may
-change where the planner prefers to place a boundary, but may not override a
+change what the scheduler prefers, but may not override a
 generator's legal structure.
 
 ## Genuine bit-internal splits
 
-For ordinary `SPLIT_KIND_BITS` placement,
 `GET_BITS_PER_STAGE_DICT` divides the operator width as evenly as possible
-across `len(_slices) + 1` chunks.
+across `len(_slices) + 1` chunks; the values in `_slices` select no bits.
 `GET_EQUAL_WIDTH_BIT_BOUNDARIES` is the shared, side-effect-free source for
-those emitted boundaries. During planning, nominal raster sites select the
-number and ordering of cuts in a leaf; before lowering they are replaced by
-physical ordinal/count-aware placements at the exact equal-width bit
-boundaries. The placement trace therefore distinguishes nonphysical requests
-from emitted coordinates rather than implying that an arbitrary fraction
-selects an uneven bit coordinate. Equal-width chunks minimize the widest stage
-for the current carry/comparison generators.
+those emitted boundaries: the scheduler prices the pieces it gives, and writes
+them into `_slices` as fractions of the width. Equal-width chunks minimize the widest
+stage for the current carry/comparison generators.
 
-A typed exact placement instead installs a strictly increasing integer
-boundary group in `TimingParams._exact_bit_boundaries`. The group, not merely
-its fractional projection in `_slices`, participates in copying, validation,
-entity hashing, lowering, and placement traces. This internal mechanism can
-emit uneven chunks without changing the legacy equal-width behavior. It is
-used by controlled QoR experiments and by the bounded packed-MUX refinement
-described below.
-
-`GET_LEAF_BIT_WIDTH` gives the planner the same effective packed width the
+`GET_LEAF_BIT_WIDTH` gives the scheduler the same effective packed width the
 generators use. Binary arithmetic is sized from its inputs, so a widened carry
 output is not mistaken for another splittable operand bit. An `N`-bit
-operation has at most `N - 1` useful internal registers. Both the placement
-candidate inventory and
-`GET_BITS_PER_STAGE_DICT` reject schedules that would create an interior
+operation has at most `N - 1` useful internal registers. The scheduler
+never uses more pieces than bits, and
+`GET_BITS_PER_STAGE_DICT` raises an error for an interior
 zero-bit stage. Leading or trailing zero-bit work can be meaningful when it
 represents an operation-boundary register; an empty stage in the interior is
 padding and is not legal.
@@ -106,6 +93,19 @@ Unsplit additions and all wider/chunkier additions retain the existing
 inferred-add lowering. The additional prefix fields are part of the normal raw
 leaf pipeline record, so hashing and stage transfer include them exactly like
 the existing carry and partial-result fields.
+
+A split `MINUS` takes the carry of the bits below a piece in one of two forms
+(`_MINUS_PIECE_TEXT`), decided by `SYN.TOOL_USES_YOSYS()`. Yosys builds the third
+operand of `left - right - carry` as a full row of logic in front of the carry
+chain, so in its flows the carry is one extra low bit of a single subtract:
+`(left & '0') - (right & carry)`, halved. A small design around one 32-bit
+subtract split in two takes 76 instead of 88 LUTs on an iCE40 that way, 44
+instead of 59 on an XC7 part and 11 instead of 41 on an ECP5; on sky130 the
+longest stage falls from 3.66 to 3.11 ns with 2% less logic area. Vivado folds
+the third operand into the carry chain itself, so the other tools keep it. A
+piece with no bits below it has no carry and is the same in both forms, which
+keeps unsplit subtracts and their cached delays unchanged. Split `PLUS` leaves
+and the accumulator need neither: Yosys folds an unsigned carry in.
 
 ## Packed MUX bit chunks and one-logic-level leaves
 
@@ -127,43 +127,37 @@ carries them across the leaf stages. The conversion preserves the canonical
 `c_structs_pkg` field/element packing order; the splitter does not invent a
 second type layout.
 
-The initial landscape still treats a MUX interior as atomic so the fewest-stage
-planner retains the established operation-boundary geometry. After a
-full-design timing miss, the sweep may try one typed midpoint-chunk neighbor
-before selecting a denser schedule. The exact/equal boundary rules are shared
-with integer MUXes; no user-type-specific placement rule is involved.
+The scheduler splits a MUX, of any data type, only where the tool's delays depend on
+its width ([Limits of the scheduler](AUTO_PIPELINE_DESIGN.md#limits-of-the-scheduler)).
 
 The repeated `stage_for_1ll`/`stage_for_op` generators put all of a 1LL
 operation in exactly one stage. With one slice, the fraction chooses which
 side of the operation is registered. With two slices, the operation sits
-between input and output registers. A third slice cannot shorten the logic,
-so `LEAF_MAX_SPLIT_SLICES` caps these leaves at two and the typed planner
-normally exposes their useful output boundary directly. This remains the
-contract for the remaining 1LL operations. MUXes do not use this generator
+between input and output registers. A third slice cannot shorten the logic. The
+scheduler gives these leaves no slices at all: it registers between two operators by
+starting the second one a stage later. MUXes do not use this generator
 path once pipelined; they use the packed-bit lowering above.
 
 ## Operation-boundary lowering
 
-An `instance_output` placement is lowered by setting the target instance's
-output-register flag. It does not get projected recursively into every child.
-A `bit_internal` placement is legal only for a `SPLIT_KIND_BITS` or
-`SPLIT_KIND_MUX_BITS` leaf and is lowered into that leaf's `_slices` plus,
-for exact mode, `_exact_bit_boundaries`. The normal VHDL pipeline map then
-delays other live wires as needed to keep dependencies aligned.
+A register between two operators is no leaf's business. The caller holds the second
+operator until the next stage (`TimingParams._submodule_to_start_stage`), and the
+pipeline map registers what drives it, along with any other live wire that has to
+stay aligned.
 
 This distinction is important for ordinary user code. A user need not write
 helper functions that are approximately one stage long: elaboration already
 turns operations in a flat expression or statement sequence into instances,
-and their legal output boundaries are candidates. Source hierarchy remains
-useful metadata and a tie-break, not a requirement for finding stages.
+and any of them can be the first of a stage. Source hierarchy is not a requirement
+for finding stages.
 
 ## Invariants and tests
 
 Fast tests under `src/tests/pypeline_tests/inst/` cover leaf split
-classification, the 1LL cap, width caps, equal-width and exact allocation,
-typed bit-internal placement, chunked packed-MUX refinement, composite SLV
+classification, width caps, equal-width allocation, composite SLV
 conversion/reconstruction, the two-stage two-bit carry-prefix structure, and
-the absence of padding-only interior stages. Any
+the absence of padding-only interior stages. `split_minus_test.py` compares split
+and unsplit subtracts in GHDL, in both forms of the carry. Any
 new generator or classification change should add both structure assertions
 and a generated-VHDL elaboration/simulation case. Real sky130 comparisons are
 opt-in benchmarks because they are too expensive for the normal unit suite.

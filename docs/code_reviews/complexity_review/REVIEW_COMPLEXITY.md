@@ -154,7 +154,7 @@ Start with small records for types, values, operations, instances, source origin
 
 Add a verifier and a narrow compatibility view for current consumers. Move one AUTO combinational transform to emit this graph directly, deleting the corresponding generated-Python/elaboration detour when equivalence is established. Scheduled FSM lowering can follow once state, clock enables and storage lifetimes have explicit representation.
 
-Do not put every graph-shaped object in one IR. AUTO's expression DAG, the instance hierarchy, a physical pipeline landscape and a timing-path graph have different nodes, edges and invariants. Share stable IDs and queries; retain purpose-specific analysis results. Evidence: [LOGIC](LOGIC_COMPLEXITY_REVIEW.md), [AUTO](AUTO_COMPLEXITY_REVIEW.md), [AUTO_FSM](AUTO_FSM_COMPLEXITY_REVIEW.md), [AUTO_PIPELINE](AUTO_PIPELINE_COMPLEXITY_REVIEW.md).
+Do not put every graph-shaped object in one IR. AUTO's expression DAG, the instance hierarchy, a pipeline's schedule and a timing-path graph have different nodes, edges and invariants. Share stable IDs and queries; retain purpose-specific analysis results. Evidence: [LOGIC](LOGIC_COMPLEXITY_REVIEW.md), [AUTO](AUTO_COMPLEXITY_REVIEW.md), [AUTO_FSM](AUTO_FSM_COMPLEXITY_REVIEW.md), [AUTO_PIPELINE](AUTO_PIPELINE_COMPLEXITY_REVIEW.md).
 
 ### Shared semantics and simulation
 

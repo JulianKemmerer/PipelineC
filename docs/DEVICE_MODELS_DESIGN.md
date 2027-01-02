@@ -437,8 +437,8 @@ counts).
 model version 4, `early_flatten_noabc`, the liberty data, and all timing
 coefficients held byte-identical, the latchup-style
 `--no_sweep --no_hier_syn` candidate remains 700.640825 MHz at 31 stages for
-a 700 MHz request and reaches 909.794952 MHz at 60 stages for a 701 MHz
-request (the 720/905 MHz probes produce a 61-stage candidate at the same
+a 700 MHz request and reaches 909.794952 MHz at 60 stages for a 701 or 720 MHz
+request (the 905 MHz probe produces a 61-stage candidate at the same
 measured fmax). That 29.852% gain is attributable to planner/RAW-VHDL
 structure, not a different STA calibration; the full mechanism and evidence
 are recorded in [`SYN_DESIGN.md`](SYN_DESIGN.md)'s History section.
@@ -480,21 +480,17 @@ These are collected with the sweep planner's modeling gaps in [#352](https://git
   fresh and reused logs alike, matching PYRTL's `NO_TIMING_PATHS_MARKER` rule
   (see `SYN_DESIGN.md`). Intentionally path-free logic belongs under `@wires`.
 
-- **Component-aware register overhead is gated on complete evidence.** Full
+- **Launch and setup come from each operator's own report.** Full
   registered paths report measured clk-to-Q, combinational, and setup fields
-  in both text and JSON. When every active landscape segment has those fields,
-  the planner normalizes relative weights to the measured combinational root,
-  subtracts one root launch-plus-setup cost from each proposed stage's period,
-  and adds that cost back once in the predicted stage delay. Incomplete
-  sidecar coverage falls back to the legacy full register-to-register weights
-  for the entire landscape rather than mixing cost conventions. This is not
-  the rejected fixed planner-wide subtraction: the old
+  in both text and JSON. The scheduler counts one launch and one setup per
+  stage: behind other logic, an operator adds its measured delay without its
+  own ([operator delays](AUTO_PIPELINE_DESIGN.md#operator-delays)). This is not
+  a fixed planner-wide subtraction: the old
   `GET_REGISTER_OVERHEAD_NS()` hook used one `dfxtp_1` clk-to-Q plus setup
   constant regardless of path evidence. It was tried and reverted because a
   Divider sweep spiraled past 270 slices instead of converging in 4-6
-  iterations. The remaining limitation is coverage: a newly measured backend
-  without complete component sidecars retains legacy over-prediction until
-  those fields are available.
+  iterations. The remaining limitation is coverage: an operator cached without
+  those fields is taken to have a lightly loaded register's.
 - **A "bits"-kind raw HDL leaf's own delay is real and concave in width**
   (measured here: `D(10)=2.607ns`, `D(34)=3.851ns` for `BIN_OP_MINUS`, far
   from linear) but `RAW_VHDL.GET_BITS_PER_STAGE_DICT` does not try to fit or
@@ -504,26 +500,24 @@ These are collected with the sweep planner's modeling gaps in [#352](https://git
   stage boundary is registered, that stage's own delay depends on its own
   chunk width, not on cumulative position along the leaf's *unregistered*
   delay axis — a cumulative-curve inversion models the wrong quantity). The
-  concave shape above is still worth knowing as context for why splitting
-  helps at all and why gains taper off with more stages; it just isn't
-  something the bit-allocation decision needs to fit a curve to.
-- **Packed-MUX bit chunking is now a default at plan-build time for wide
-  banks, but the initial landscape stays atomic.** A 1-bit MUX select versus
+  concave shape above is why splitting helps at all and why gains taper off
+  with more stages: the scheduler prices an equal piece with the delay of the
+  same operator at the piece's width. It isn't something the bit-allocation
+  decision needs to fit a curve to.
+- **A MUX's price knows only its own load.** A 1-bit MUX select versus
   a 32-bit one carries different measured delay here (`MUX_uint1_t` 0.983 ns
   versus `MUX_uint32_t` 3.268 ns), and the raw generator can split the
-  packed output bank for scalars and aggregates. The landscape's own
-  fewest-stage geometry is preserved (chunking never changes cut count or
-  latency), but a selected bank at least `SWEEP.DEFAULT_MUX_CHUNK_MIN_WIDTH`
-  (32) bits wide is chunked unconditionally once selected. A narrower
-  selected bank, or the still-unregistered terminal MUX, still only gets
-  chunked after a whole-design miss (one bounded midpoint-chunk neighbor);
-  isolated-leaf ranking did not predict full-design fanout QoR for those,
-  hence the bound.
+  packed output bank for scalars and aggregates. With this model the scheduler
+  therefore splits a MUX like an adder, each piece at the delay of a MUX of its
+  width ([a schedule for one budget](AUTO_PIPELINE_DESIGN.md#a-schedule-for-one-budget)).
+  Isolated-leaf ranking doesn't always predict full-design fanout QoR: a signal
+  that selects several MUXes is priced for the load of one
+  ([limits](AUTO_PIPELINE_DESIGN.md#limits-of-the-scheduler)).
 - **Mux select-fanout cliff.** A register on a short parallel branch can be
-  free in pipeline depth but ruinous in fanout, and planning did not always
-  catch it — the fix (`SWEEP.DROP_NON_DEEPENING_PLACEMENTS`) and the
-  measured cliff it closes live in [`SWEEP_DESIGN.md`](SWEEP_DESIGN.md#mux-select-fanout-cliff)'s
-  History section, since the fix itself is in the planner, not this model.
+  free in pipeline depth but ruinous in fanout. The measured cliff, and why the
+  scheduler can't build such a register, live in
+  [`SWEEP_DESIGN.md`](SWEEP_DESIGN.md#mux-select-fanout-cliff)'s
+  History section, since placing registers isn't this model's job.
 - **`--no_hier_syn` sums isolated per-leaf delays, which runs high on a mux
   chain specifically.** On `soft_shift_rot`, `--no_hier_syn` reports 38.2 ns
   comb delay (`MUX_uint64_t` 5.363 ns/leaf) where hierarchical synthesis
@@ -533,18 +527,18 @@ These are collected with the sweep planner's modeling gaps in [#352](https://git
   per-leaf isolated measurement (see the fanout-sharing bullet below). Not
   fixed here: `--no_hier_syn` is a deliberate flag choice, and the
   mismatched floor is just a misleading number, not a build failure.
-- **`--no_sweep`'s own pipelining guess has drifted from a past calibration
-  point.** Two of the four latchup-matched designs (§3) no longer reproduce
-  latchup's slice count under the current planner: designs latchup built at
-  33 and 64 slices now come out at 65 and 97 slices under
-  `--no_sweep --no_hier_syn`, rebuilt from the identical `solution.py`
-  sources at commit `9fb4be5`. This drift is in the planner's own
-  pipelining guess, unrelated to this file's delay/area model — recorded
-  rather than silently worked around
-  (`latchup_area_match_matrix.json`'s `planner_drift_note`); only the two
-  designs that still reproduce latchup's slice count carry a scored area
-  comparison, since comparing area at a different slice count than latchup
-  measured would be apples to oranges.
+- **`--no_sweep` doesn't give latchup's slice counts.** For the four
+  latchup-matched designs (§3), built from the identical `solution.py` sources
+  under `--no_sweep --no_hier_syn`, the scheduler
+  ([`AUTO_PIPELINE_DESIGN.md` §9](AUTO_PIPELINE_DESIGN.md#9-registers-by-schedule))
+  asks for 14, 32, 64 and 97 slices where latchup built 16, 32, 33 and 64. The
+  number comes from the clock goal and the summed operator delays, not from
+  this file's delay/area model. The area comparison below used the builds of
+  commit `9fb4be5`, whose planner gave 16, 32, 65 and 97
+  (`latchup_area_match_matrix.json`'s `planner_drift_note`): only the two
+  that have latchup's slice count carry a scored area comparison, since
+  comparing area at a different slice count than latchup measured would be
+  apples to oranges.
 - **No net/interconnect delay.** Matches the sky130 flows measured against
   (all report zero net delay), but is therefore a pre-PnR estimate, not a
   post-route number — say so plainly wherever this tool's output is surfaced.
@@ -633,8 +627,8 @@ there was nothing to gain by disturbing it.
 **Measured area** (a real mapped netlist exists — mode 2's whole-design
 confirmation synthesis, or mode 1's forced per-leaf remeasure, both below)
 is highly accurate: **2.87% MAE** against latchup's real reported area, on
-the two divider designs (16 and 32 slices) whose slice count this repo's
-current `--no_sweep` planner still reproduces exactly from latchup's own
+the two divider designs (16 and 32 slices) whose slice count `--no_sweep`
+builds of commit `9fb4be5` reproduced exactly from latchup's own
 `solution.py` at latchup's own target MHz. This is in the same range as the
 delay engine's own ~5% residual (§3) and for the same reason — a real
 mapped netlist, summed exactly.
@@ -703,8 +697,7 @@ in.
 1. **latchup.app's own usage** (`--no_hier_syn --no_sweep`): every leaf
    either hits a warm `cache/area` entry, or — when its `.delay` is cached
    but its `.area` is missing — `ADD_PATH_DELAY_TO_LOOKUP` forces one real
-   synthesis to fill both, mirroring the existing clause that does the same
-   for a missing combinational-planner-weights sidecar. A primitive whose
+   synthesis to fill both. A primitive whose
    delay the width model estimates is the exception
    ([Limitations](#5-limitations-and-future-work)). The hierarchy above
    the leaves is the cheap estimate, except for a function whose exact

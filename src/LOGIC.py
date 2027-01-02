@@ -593,19 +593,19 @@ class Logic:
         # For timing, delay integer units (tenths of nanosec probably)
         # this is populated by vendor tool
         self.delay = None
+        # The measured or modeled delay in ns, before it was cut to whole delay
+        # units. Read through SYN.DELAY_NS.
+        self.delay_ns = None
         # True when delay was derived from the zero clock pipeline map
         # (submodule delays) instead of measured by a real synthesis run
         self.delay_is_estimated = False
         # Error bound (delay units) of a SYN.PrimitiveDelayModel estimate;
         # meaningful only while delay_is_estimated
         self.delay_model_error = None
-        # Optional measured path decomposition supplied by timing backends
-        # that can distinguish launch clock-to-Q, combinational, and setup
-        # delay. ``planner_delay`` is the combinational component in the same
-        # integer units as ``delay``. It is diagnostic by default; SYN's
-        # internal experimental gate decides whether a planner consumes it.
+        # Launch clock-to-Q and setup inside the measured delay, for timing
+        # backends that report them, and combinational_delay_ns where the three
+        # are the whole path (SYN._PATH_REPORT_DELAY_COMPONENTS).
         self.delay_components = None
-        self.planner_delay = None
         # (value, unit) combinational cell area from a synthesis run of exactly
         # this function, when the backend measures area (DEVICE_MODELS); see
         # SYN.MEASURED_AREA
@@ -726,12 +726,12 @@ class Logic:
         )  # alias -> [ref,toks]
         rv.wire_to_c_type = dict(self.wire_to_c_type)  # IMMUTABLE
         rv.delay = self.delay
+        rv.delay_ns = self.delay_ns
         rv.delay_is_estimated = self.delay_is_estimated
         rv.delay_model_error = self.delay_model_error
         rv.delay_components = (
             dict(self.delay_components) if self.delay_components is not None else None
         )
-        rv.planner_delay = self.planner_delay
         rv.measured_area = getattr(self, "measured_area", None)
         rv.c_code_text = self.c_code_text
         rv.containing_funcs = set(self.containing_funcs)
@@ -972,9 +972,10 @@ class Logic:
                 raise Exception("Mismatch delay!")
         elif self.delay is None:
             self.delay = logic_b.delay
+            self.delay_ns = logic_b.delay_ns
 
-        # Optional planner-only timing diagnostics follow the same merge
-        # contract as measured delay. In ordinary frontend merges both sides
+        # The optional parts of a measured delay follow the same merge
+        # contract as the delay. In ordinary frontend merges both sides
         # are None; this also makes post-measurement copies deterministic.
         if (
             self.delay_components is not None
@@ -988,14 +989,6 @@ class Logic:
                 if logic_b.delay_components is not None
                 else None
             )
-        if (
-            self.planner_delay is not None
-            and logic_b.planner_delay is not None
-            and self.planner_delay != logic_b.planner_delay
-        ):
-            raise Exception("Mismatch planner delay!")
-        if self.planner_delay is None:
-            self.planner_delay = logic_b.planner_delay
         measured_area = getattr(self, "measured_area", None)
         measured_area_b = getattr(logic_b, "measured_area", None)
         if (

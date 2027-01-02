@@ -131,12 +131,10 @@ def test_gowin_cache_dir_is_safe_and_committed():
     # renaming the directory without sanitizing the lookup (or vice versa)
     # would silently orphan it and re-synthesize every leaf.
     old_tool = SYN.SYN_TOOL
-    old_planner = SYN.USE_COMBINATIONAL_PLANNER_WEIGHTS
     old_pnr = GOWIN.DO_PNR
     old_cache_env = os.environ.get("PYPELINEC_CACHE_DIR")
     try:
         SYN.SYN_TOOL = GOWIN
-        SYN.USE_COMBINATIONAL_PLANNER_WEIGHTS = False
         GOWIN.DO_PNR = None
         os.environ.pop("PYPELINEC_CACHE_DIR", None)
         cache_dir = SYN.GET_PATH_DELAY_CACHE_DIR(
@@ -144,7 +142,6 @@ def test_gowin_cache_dir_is_safe_and_committed():
         )
     finally:
         SYN.SYN_TOOL = old_tool
-        SYN.USE_COMBINATIONAL_PLANNER_WEIGHTS = old_planner
         GOWIN.DO_PNR = old_pnr
         _restore_env("PYPELINEC_CACHE_DIR", old_cache_env)
 

@@ -164,10 +164,7 @@ the generated clock rate to stand for a PLL output. The top builds
 of IMEM and 2 KiB of DMEM. Other values for the program, traps or sizes stop the
 build with an error. Select a multi-cycle core with `-D CORE=fsm` or `-D CORE=staged`.
 Select its [configuration](../../../../include/pypeline/riscv/pypeline_riscv_guide.md#cores-and-configurations)
-with `-D CORE_CONFIG=NAME`. A configuration with registers inside execute, between
-`EXE$start` and `EXE$end`, stops the build with an error: timing execute's pipeline
-needs more pins than the SG48 has ([#446](../../../../docs/issues_inventory.md#issue-446)).
-`MOST_REGISTERS_COMB_EXE` keeps every other register stage of `MOST_REGISTERS`.
+with `-D CORE_CONFIG=NAME`.
 The multi-cycle SoC registers map requests, adding one cycle to an MMIO access.
 
 The shortest configuration found that meets the 12 MHz pin clock is

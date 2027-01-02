@@ -14,13 +14,13 @@
 #     that measured 244.72 MHz against a 147.00 MHz target and still exit
 #     TIMING NOT MET, because met_timing was last written by a later,
 #     worse iteration (e.g. one a floor-stop landed on afterward).
-#   - RAW_VHDL.GET_LEAF_BIT_WIDTH + SWEEP's SLICEABLE legal-unit cap (3c):
+#   - RAW_VHDL.GET_LEAF_BIT_WIDTH, the most pieces a leaf is split into (3c):
 #     a narrow "bits"-kind leaf used to accept far more cuts than its own
-#     width could usefully support (a 4-bit op with 15 legal units accepted
+#     width could usefully support (a 4-bit op accepted
 #     14 cuts), producing interior zero-bit stages - bare registers around
-#     no logic. Fixed by capping legal units to width-1 in
-#     SWEEP.SliceLandscape.finalize(), backstopped by a hard error in
-#     RAW_VHDL.GET_BITS_PER_STAGE_DICT if one ever slips through anyway.
+#     no logic. The scheduler asks for at most one piece per bit
+#     (auto_pipeline_schedule_test.py), backstopped by a hard error in
+#     RAW_VHDL.GET_BITS_PER_STAGE_DICT if more ever slip through anyway.
 import os
 import sys
 
@@ -117,6 +117,42 @@ def test_hard_floor_stop_needs_the_failing_path_to_reach_the_span():
     assert SWEEP.AT_EVIDENCED_HARD_FLOOR(plan, 45.0, 80.0, chacha, ps, delays_measured=False)
 
 
+def test_soft_floor_stops_a_sweep_that_repeats_a_result_near_it():
+    # No register can split the 20 ns adder in an accumulator: 50 MHz. The same result
+    # twice near that ends the sweep. Far from it the prediction is wrong, and the
+    # sweep only ends at a plateau, one build later.
+    from pypeline import Reg, hw_func, uint32_t
+    from scripted_sweep_backend import (
+        ELABORATED,
+        SCRIPTED_SWEEP,
+        ScriptedBackend,
+        make_steps,
+        path,
+    )
+
+    steps = make_steps(8)
+
+    @hw_func
+    def accumulate(x: uint32_t) -> uint32_t:
+        total: Reg[uint32_t]
+        total = total + x
+        return total
+
+    def main(x: uint32_t) -> uint32_t:
+        return accumulate(steps(x))
+
+    def stop_at(measured_mhz):
+        delays_ns = {"BIN_OP_XOR": 2.0, "BIN_OP_PLUS": 20.0, "accumulate": 20.0}
+        state = ELABORATED([main], delays_ns, goal_mhz=100)
+        (inst,) = state.main_mhz
+        backend = ScriptedBackend(lambda *_: [path(inst, 1000 / measured_mhz)], True)
+        ((_, _, _, reason),) = SCRIPTED_SWEEP(state, backend).sweep_timing_failures
+        return reason.split(":")[0], len(backend.calls)
+
+    assert stop_at(51) == ("empirical_floor", 2)
+    assert stop_at(80) == stop_at(25) == ("plateau", 3)
+
+
 # ─── 3b: BEST_SNAPSHOT_MET_ALL_GOALS ─────────────────────────────────────
 
 
@@ -138,7 +174,7 @@ def test_best_score_none_did_not_meet():
     assert not SWEEP.BEST_SNAPSHOT_MET_ALL_GOALS(None)
 
 
-# ─── 3c: leaf bit-width cap on legal SLICEABLE units ─────────────────────
+# ─── 3c: leaf bit-width cap on the pieces of a split ─────────────────────
 
 
 class FakeLogic:
@@ -174,58 +210,6 @@ def test_get_leaf_bit_width_none_when_no_types_resolve():
     assert RAW_VHDL.GET_LEAF_BIT_WIDTH(logic, None) is None
 
 
-def _landscape_with_one_sliceable_segment(span_units, max_legal_units):
-    landscape = SWEEP.SliceLandscape("synthetic", span_units, 1.0)
-    seg = SWEEP.Segment(
-        "leaf", "BIN_OP_MINUS", 0.0, float(span_units), SWEEP.Segment.SLICEABLE
-    )
-    seg.max_legal_units = max_legal_units
-    landscape.segments.append(seg)
-    landscape.finalize({})
-    return landscape
-
-
-def test_narrow_leaf_caps_internal_units_to_width_minus_one():
-    # The plan's own documented bad case: a 4-bit op spread over 15 units
-    # used to offer all 15 as internal sites. It now exposes exactly three
-    # nonempty bit-internal sites plus the distinct operation-output boundary.
-    landscape = _landscape_with_one_sliceable_segment(15, max_legal_units=4)
-    legal_count = sum(1 for l in landscape.legal if l)
-    assert legal_count == 4, legal_count
-    internal_count = sum(
-        isinstance(p, SWEEP.BitPlacementRequest) for p in landscape.candidates
-    )
-    assert internal_count == 3, internal_count
-
-
-def test_two_bit_leaf_keeps_one_internal_and_one_output_boundary():
-    landscape = _landscape_with_one_sliceable_segment(14, max_legal_units=2)
-    kinds = [p.kind for p in landscape.candidates]
-    assert kinds.count(SWEEP.PipelinePlacement.BIT_INTERNAL) == 1, kinds
-    assert kinds.count(SWEEP.PipelinePlacement.INSTANCE_OUTPUT) == 1, kinds
-
-
-def test_wide_leaf_uncapped_when_width_exceeds_span():
-    # A 64-bit op over only 10 units: the cap (63) exceeds the span, so
-    # every unit stays legal exactly like before this fix.
-    landscape = _landscape_with_one_sliceable_segment(10, max_legal_units=64)
-    legal_count = sum(1 for l in landscape.legal if l)
-    assert legal_count == 10, legal_count
-
-
-def test_unknown_width_exposes_only_truthful_output_boundary():
-    # Without a resolved width, no internal raster position can be mapped to
-    # the equal-width bit boundary raw VHDL will emit. Keep the concrete
-    # operation-output boundary, but do not fabricate internal placements.
-    landscape = _landscape_with_one_sliceable_segment(15, max_legal_units=None)
-    legal_count = sum(1 for l in landscape.legal if l)
-    assert legal_count == 1, legal_count
-    assert all(
-        p.kind == SWEEP.PipelinePlacement.INSTANCE_OUTPUT
-        for p in landscape.candidates
-    )
-
-
 def test_bits_per_stage_dict_rejects_interior_zero_bit_stage():
     class FakeTimingParams:
         def __init__(self, slices):
@@ -254,8 +238,8 @@ def test_bits_per_stage_dict_allows_leading_trailing_zero_bit_stage():
 
 
 def test_bits_per_stage_dict_within_cap_never_raises():
-    # Landscape's own cap (width-1 legal units) should keep every request
-    # it actually produces safely under the hard-error threshold.
+    # One piece per bit, the most the scheduler asks for, stays safely
+    # under the hard-error threshold.
     for num_bits in range(1, 40):
         class FakeTimingParams:
             def __init__(self, slices):
@@ -275,6 +259,7 @@ if __name__ == "__main__":
     test_none_floor_never_triggers()
     test_at_predicted_floor_stress_symmetry()
     test_hard_floor_stop_needs_the_failing_path_to_reach_the_span()
+    test_soft_floor_stops_a_sweep_that_repeats_a_result_near_it()
     test_best_score_above_one_met_all_goals()
     test_best_score_exactly_one_met_all_goals()
     test_best_score_below_one_did_not_meet()
@@ -282,10 +267,6 @@ if __name__ == "__main__":
     test_get_leaf_bit_width_uses_widest_wire()
     test_get_leaf_bit_width_none_when_no_types_resolve()
     test_get_leaf_bit_width_uses_binary_inputs_not_carry_output()
-    test_narrow_leaf_caps_internal_units_to_width_minus_one()
-    test_two_bit_leaf_keeps_one_internal_and_one_output_boundary()
-    test_wide_leaf_uncapped_when_width_exceeds_span()
-    test_unknown_width_exposes_only_truthful_output_boundary()
     test_bits_per_stage_dict_rejects_interior_zero_bit_stage()
     test_bits_per_stage_dict_allows_leading_trailing_zero_bit_stage()
     test_bits_per_stage_dict_within_cap_never_raises()

@@ -980,7 +980,7 @@ def test_no_cut_advice_says_what_stopped_the_trace():
         "look into: accumulate (has feedback and has registers of its own)"
     ), SYN._TIMING_ADVICE_TEXT(advice)
     for status, words in (
-        ("no_legal_slice_landscape", "crosses no AUTO_PIPELINE call"),
+        ("cannot_take_registers", "crosses no AUTO_PIPELINE call"),
         ("planner_unavailable", "has no plan for timing_feedback (KeyError)"),
     ):
         advice = {"status": status, "root_instance": MAIN, "reason": "KeyError"}

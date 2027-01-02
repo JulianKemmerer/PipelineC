@@ -18,24 +18,13 @@ import LOGIC
 import SWEEP
 import SYN
 import VHDL
+from scripted_sweep_backend import EMPTY_TABLE
 
 
 def _logic(name):
     logic = LOGIC.Logic()
     logic.func_name = name
     return logic
-
-
-def test_predicted_stage_delays_keep_each_stage_and_worst_stage_api():
-    landscape = SimpleNamespace(
-        total_units=8,
-        weight=[1.0, 2.0, 3.0, 4.0, 1.0, 2.0, 1.0, 1.0],
-        units_to_ns=1.0,
-        stage_overhead_ns=0.5,
-    )
-    stage_delays = SWEEP.PREDICTED_STAGE_DELAYS_NS([2, 5], landscape)
-    assert stage_delays == [6.5, 7.5, 2.5], stage_delays
-    assert SWEEP.PREDICTED_STAGE_NS([2, 5], landscape) == 7.5
 
 
 def test_measured_path_stage_estimate_requires_complete_ordered_accounting():
@@ -72,37 +61,24 @@ def test_measured_path_stage_estimate_requires_complete_ordered_accounting():
         },
         "components": {"routing_ns": 0.0},
     }
-    landscape = SimpleNamespace(
-        uses_combinational_stage_budget=True,
-        stage_overhead_ns=0.5,
-    )
-    estimate = SWEEP.MEASURED_PATH_STAGE_DELAYS_NS(
-        path_evidence,
-        [
-            SimpleNamespace(
-                kind=SWEEP.PipelinePlacement.INSTANCE_OUTPUT,
-                inst_path=first,
-            )
-        ],
-        landscape,
-    )
+    registers = [{"kind": "instance_output", "instance": first}]
+    estimate = SWEEP.MEASURED_PATH_STAGE_DELAYS_NS(path_evidence, registers, 0.5)
     assert estimate["status"] == "available", estimate
     assert estimate["stage_delays_ns"] == [2.5, 7.5], estimate
     assert estimate["scope"] == "measured_path_only"
 
     routed = dict(path_evidence, components={"routing_ns": 0.4})
-    unavailable = SWEEP.MEASURED_PATH_STAGE_DELAYS_NS(
-        routed,
-        [
-            SimpleNamespace(
-                kind=SWEEP.PipelinePlacement.INSTANCE_OUTPUT,
-                inst_path=first,
-            )
-        ],
-        landscape,
-    )
-    assert unavailable["status"] == "unavailable", unavailable
-    assert unavailable["reason"] == "routing_delay_not_assigned_to_stages"
+    inside = [{"kind": "bit_internal", "instance": first}]
+    for evidence, registers, overhead_ns, reason in (
+        (routed, registers, 0.5, "routing_delay_not_assigned_to_stages"),
+        (path_evidence, registers, 0.0, "launch_setup_overhead_unknown"),
+        (path_evidence, inside, 0.5, "internal_split_bit_alignment_unknown"),
+    ):
+        unavailable = SWEEP.MEASURED_PATH_STAGE_DELAYS_NS(
+            evidence, registers, overhead_ns
+        )
+        assert unavailable["status"] == "unavailable", unavailable
+        assert unavailable["reason"] == reason, unavailable
 
 
 def test_path_hierarchy_keeps_source_origins_and_unmatched_suffix():
@@ -241,13 +217,12 @@ def test_graph_advice_uses_verified_state_and_output_aliases():
     with (
         patch.object(VHDL, "GET_ENTITY_NAME", return_value="top_entity"),
         patch.object(VHDL, "WIRE_TO_VHDL_NAME", side_effect=lambda name, _logic: name),
-        patch.object(SWEEP, "BUILD_SLICE_LANDSCAPE", return_value=None),
     ):
         advice = SWEEP.ANALYZE_TIMING_EVIDENCE(
             SYN.TIMING_REPORT_PATHS(report), context, [serialized_path]
         )
     interval = advice[0]["graph_interval"]
-    assert advice[0]["status"] == "no_legal_slice_landscape", advice
+    assert advice[0]["status"] == "cannot_take_registers", advice
     assert interval["status"] == "confirmed_interval", interval
     assert interval["start_node"] == "main" + marker + "@state:cycle", interval
 
@@ -451,100 +426,6 @@ def test_intermediate_wrapper_is_distinct_from_a_step_in_its_core():
             assert ("Wrapper names alone" in text) is (not inside)
 
 
-def test_graph_advice_falls_back_to_one_auto_pipeline_region():
-    marker = LOGIC.SUBMODULE_MARKER
-    main = _logic("top")
-    main.outputs = ["return_output"]
-    main.state_regs = {"cycle": object()}
-    main.submodule_instances = {"pipeline": "pipeline"}
-    main.sub_inst_to_auto_pipeline_latency = {"pipeline": object()}
-    main.wire_driven_by = {
-        "pipeline" + marker + "in": "cycle",
-        "return_output": "pipeline" + marker + "out",
-    }
-    pipeline = _logic("pipeline")
-    pipeline.inputs = ["in"]
-    pipeline.outputs = ["out"]
-    pipeline.submodule_instances = {"work": "work"}
-    pipeline.wire_driven_by = {
-        "work" + marker + "in": "in",
-        "out": "work" + marker + "out",
-    }
-    work = _logic("work")
-    work.inputs = ["in"]
-    work.outputs = ["out"]
-    parser_state = SimpleNamespace(
-        LogicInstLookupTable={
-            "main": main,
-            "main" + marker + "pipeline": pipeline,
-            "main" + marker + "pipeline" + marker + "work": work,
-        },
-        main_mhz={"main": 100},
-    )
-    path = SimpleNamespace(
-        path_group="clk",
-        start_reg_name="$auto$ff$start",
-        end_reg_name="$auto$ff$end",
-        start_aliases=["top_entity.cycle"],
-        end_aliases=["top_entity_return_output_output_reg"],
-        path_elements=[],
-    )
-    report = SimpleNamespace(path_reports={"clk": path})
-    context = {
-        "_parser_state": parser_state,
-        "_timing_lookup": {
-            "main" + marker + "pipeline": SimpleNamespace(
-                _has_input_regs=False, _has_output_regs=False, _slices=[]
-            )
-        },
-        "clock_targets": [
-            {"main": "main", "constrained_name": "clk", "target_mhz": 100}
-        ],
-    }
-    placement = SWEEP.PipelinePlacement(
-        SWEEP.PipelinePlacement.INSTANCE_OUTPUT,
-        "main" + marker + "pipeline" + marker + "work",
-        "work",
-        0,
-        0.5,
-    )
-    landscape = SimpleNamespace(
-        total_units=1,
-        candidates=[],
-        stage_overhead_ns=0.5,
-        budget_units_for_period=lambda _period: 1.0,
-    )
-    serialized_path = {
-        "clock": "clk",
-        "timing": {"check": None, "cycles": None, "slack_ns": -1.0, "delay_ns": 11.0},
-    }
-
-    def build_landscape(root, *_args):
-        return landscape if root == "main" + marker + "pipeline" else None
-
-    with (
-        patch.object(VHDL, "GET_ENTITY_NAME", return_value="top_entity"),
-        patch.object(VHDL, "WIRE_TO_VHDL_NAME", side_effect=lambda name, _logic: name),
-        patch.object(SWEEP, "BUILD_SLICE_LANDSCAPE", side_effect=build_landscape),
-        patch.object(
-            SWEEP, "PLAN_PIPELINE_PLACEMENTS", return_value=([0.5], [placement])
-        ),
-        patch.object(SWEEP, "PREDICTED_STAGE_DELAYS_NS", return_value=[5.5, 5.5]),
-        patch.object(AUTO_PIPELINE, "ADDED_LATENCY_BLOCKER", return_value=None),
-    ):
-        advice = SWEEP.ANALYZE_TIMING_EVIDENCE(
-            SYN.TIMING_REPORT_PATHS(report), context, [serialized_path]
-        )
-    assert advice[0]["analysis_scope"] == "automatic_pipeline_region", advice
-    assert advice[0]["path_root_instance"] == "main", advice
-    assert advice[0]["root_instance"] == "main" + marker + "pipeline", advice
-    assert advice[0]["placements"][0]["instance"] == placement.inst_path, advice
-    assert advice[0]["prediction_scope"] == (
-        "automatic_pipeline_region_planner_estimate_surrounding_logic_unpriced"
-    ), advice
-    assert advice[0]["measured_path_meets_target"] is None, advice
-
-
 def test_unconnected_auto_pipeline_wrapper_does_not_offer_a_cut():
     marker = LOGIC.SUBMODULE_MARKER
     producer = "main" + marker + "producer"
@@ -588,9 +469,11 @@ def test_unconnected_auto_pipeline_wrapper_does_not_offer_a_cut():
         path_elements=None,
     )
     report = SimpleNamespace(path_reports={"clk_100": path})
+    lookup = EMPTY_TABLE(parser_state)
+    del lookup[wrapper]  # Not known to have no registers
     context = {
         "_parser_state": parser_state,
-        "_timing_lookup": {main: object(), producer: object(), consumer: object()},
+        "_timing_lookup": lookup,
         "clock_targets": [
             {"main": "main", "constrained_name": "clk_100", "target_mhz": 100}
         ],
@@ -813,7 +696,6 @@ def test_pipeline_boundary_snapshot_uses_existing_stage_and_register_lifetimes()
     params = SimpleNamespace(
         _has_input_regs=True,
         _slices=[0.5],
-        _exact_bit_boundaries={"return_output": [8, 16]},
         _has_output_regs=True,
         params_are_fixed=True,
         GET_TOTAL_LATENCY=lambda *_args: 3,
@@ -899,16 +781,10 @@ def test_graph_interval_keeps_reconvergent_routes():
         "main" + marker + "right",
     ]
     assert len(interval["route_branches"]) == 1, interval["route_branches"]
-    placements = [
-        SimpleNamespace(inst_path="main" + marker + "left"),
-        SimpleNamespace(inst_path="main" + marker + "right"),
-    ]
-    assert SWEEP.TIMING_GRAPH_CUTS_INTERVAL(interval, placements, parser_state)
     left = "main" + marker + "left"
     right = "main" + marker + "right"
     assert SWEEP.TIMING_GRAPH_MINIMUM_CUTSET(interval, {left, right}) == [left, right]
     assert SWEEP.TIMING_GRAPH_MINIMUM_CUTSET(interval, {left}) is None
-    assert not SWEEP.TIMING_GRAPH_CUTS_INTERVAL(interval, placements[:1], parser_state)
 
 
 def test_graph_arrivals_and_ranked_cut_cover_parallel_routes():
@@ -1256,12 +1132,7 @@ def test_nested_graph_tracks_operation_routes_and_output_cuts():
     assert interval["status"] == "confirmed_interval", interval
     assert middle in interval["instances"], interval
     assert interval["dependency_model"].startswith("recursive_hierarchy_"), interval
-    placement = SimpleNamespace(kind="instance_output", inst_path=middle)
-    assert SWEEP.TIMING_GRAPH_CUTS_INTERVAL(interval, [placement], parser_state)
-    bit_placement = SimpleNamespace(
-        kind=SWEEP.PipelinePlacement.BIT_INTERNAL, inst_path=middle
-    )
-    assert not SWEEP.TIMING_GRAPH_CUTS_INTERVAL(interval, [bit_placement], parser_state)
+    assert SWEEP.TIMING_GRAPH_MINIMUM_CUTSET(interval, {middle}) == [middle]
 
     logic_by_instance[middle].state_regs = {"saved": object()}
     blocked = SWEEP.TIMING_GRAPH_INTERVAL("main", first, last, parser_state)
@@ -1407,7 +1278,7 @@ def test_graph_uses_concrete_auto_pipeline_boundaries():
             "main" + marker + "capture": capture,
         }
     )
-    params = SimpleNamespace(_has_input_regs=False, _has_output_regs=False, _slices=[])
+    params = AUTO_PIPELINE.TimingParams("main" + marker + "pipeline", pipeline)
     lookup = {"main" + marker + "pipeline": params}
     graph = SWEEP.TIMING_DEPENDENCY_GRAPH("main", parser_state, lookup)
     interval = SWEEP.TIMING_GRAPH_INTERVAL(
@@ -1420,7 +1291,7 @@ def test_graph_uses_concrete_auto_pipeline_boundaries():
     assert interval["status"] == "confirmed_interval", interval
     assert "main" + marker + "pipeline" not in graph["barriers"], graph
 
-    params._slices = [0.5]
+    params.SET_SLICES([0.5])
     graph = SWEEP.TIMING_DEPENDENCY_GRAPH("main", parser_state, lookup)
     interval = SWEEP.TIMING_GRAPH_INTERVAL(
         "main",
@@ -1435,13 +1306,16 @@ def test_graph_uses_concrete_auto_pipeline_boundaries():
     ], graph
 
     root.sub_inst_to_auto_pipeline_latency.clear()
-    for boundary in (
-        {"_has_output_regs": True},
-        {"_has_input_regs": True},
-        {"_slices": [0.5]},
-        {"_exact_bit_boundaries": (8,)},
+    for add_registers in (
+        lambda params: params.SET_HAS_OUT_REGS(True),
+        lambda params: params.SET_HAS_IN_REGS(True),
+        lambda params: params.SET_SLICES([0.5]),
+        lambda params: params.SET_SUBMODULE_START_STAGES({"inside": 1}),
+        lambda params: params.SET_LEAST_STAGES(2),
     ):
-        lookup["main" + marker + "pipeline"] = SimpleNamespace(**boundary)
+        params = AUTO_PIPELINE.TimingParams("main" + marker + "pipeline", pipeline)
+        add_registers(params)
+        lookup["main" + marker + "pipeline"] = params
         interval = SWEEP.TIMING_GRAPH_INTERVAL(
             "main",
             "main" + marker + "launch",
@@ -1449,7 +1323,8 @@ def test_graph_uses_concrete_auto_pipeline_boundaries():
             parser_state,
             timing_lookup=lookup,
         )
-        assert interval["status"] == "no_confirmed_dataflow_route", boundary
+        registers = AUTO_PIPELINE.REGISTER_PLACEMENT(params)
+        assert interval["status"] == "no_confirmed_dataflow_route", registers
         assert interval["barriers"]["main" + marker + "pipeline"] == [
             "pipeline_registers"
         ]
@@ -1691,9 +1566,12 @@ def test_state_held_only_mux_path_does_not_suggest_live_result_bypass():
     assert not candidates, candidates
 
 
-def test_timing_report_publishes_graph_supported_mux_bypass():
-    parser_state, producer, mux, sink = _state_mux_parser()
+def _advice_for_schedule(parser_state, start, end, evidence, stages, longest_paths):
+    """The advice on a path between two instances, for a goal of 100 MHz and a schedule
+    with these stages per instance of the MAIN"""
+    lookup = parser_state.LogicInstLookupTable
     parser_state.main_mhz = {"main": 100}
+    lookup["main"].delay = 120
     path = SimpleNamespace(
         tool_clock_name="clk_100",
         check_type="setup",
@@ -1706,46 +1584,44 @@ def test_timing_report_publishes_graph_supported_mux_bypass():
     report = SimpleNamespace(path_reports={"clk_100": path})
     context = {
         "_parser_state": parser_state,
-        "_timing_lookup": {
-            "main": object(),
-            producer: object(),
-            mux: object(),
-            sink: object(),
-        },
+        "_timing_lookup": EMPTY_TABLE(parser_state),
         "clock_targets": [
             {"main": "main", "constrained_name": "clk_100", "target_mhz": 100}
         ],
     }
-    placement = SWEEP.PipelinePlacement(
-        SWEEP.PipelinePlacement.INSTANCE_OUTPUT,
-        mux,
-        "MUX_uint8_t",
-        4,
-        4.5,
-        registered_bits=8,
+    schedule = AUTO_PIPELINE.FunctionSchedule()
+    schedule.stages = stages
+    schedule.latency = len(longest_paths) - 1
+    schedule.longest_paths = longest_paths
+    scheduler = SimpleNamespace(
+        at_budget=lambda _budget_ns: schedule, delays=SimpleNamespace(functions=())
     )
-    landscape = SimpleNamespace(
-        candidates=[placement],
-        floor_blame=SimpleNamespace(inst_path=mux, func_name="MUX_uint8_t"),
-        floor_ns=12.0,
-        budget_units_for_period=lambda _period: 8.0,
-    )
-    rows = {"main": {"cells": [("start", producer), ("end", sink)]}}
-    evidence = [{"clock": "clk_100", "timing": {"check": "setup", "delay_ns": 12.0}}]
+    rows = {"main": {"cells": [("start", start), ("end", end)]}}
     with (
         patch.object(SYN, "PATH_CELLS_BY_MAIN", return_value=rows),
-        patch.object(SWEEP, "BUILD_SLICE_LANDSCAPE", return_value=landscape),
-        patch.object(
-            SWEEP, "PLAN_PIPELINE_PLACEMENTS", return_value=([4], [placement])
-        ),
-        patch.object(SWEEP, "PREDICTED_STAGE_DELAYS_NS", return_value=[8.0]),
+        patch.object(AUTO_PIPELINE, "PipelineScheduler", return_value=scheduler),
+        patch.object(SYN, "LEAST_LAUNCH_AND_SETUP_NS", return_value=(0.3, 0.2)),
         patch.object(AUTO_PIPELINE, "ADDED_LATENCY_BLOCKER", return_value=None),
         patch.object(SYN, "TIMING_INSTANCE_SOURCE_LOCATIONS", return_value={}),
     ):
-        advice = SWEEP.ANALYZE_TIMING_EVIDENCE(
-            SYN.TIMING_REPORT_PATHS(report), context, evidence
+        return SWEEP.ANALYZE_TIMING_EVIDENCE(
+            SYN.TIMING_REPORT_PATHS(report), context, [evidence]
         )[0]
+
+
+def test_timing_report_publishes_graph_supported_mux_bypass():
+    parser_state, producer, mux, sink = _state_mux_parser()
+    evidence = {"clock": "clk_100", "timing": {"check": "setup", "delay_ns": 12.0}}
+    advice = _advice_for_schedule(
+        parser_state,
+        producer,
+        sink,
+        evidence,
+        stages={"producer": (0, 0), "mux": (0, 0), "sink": (1, 1)},
+        longest_paths=[(8.0, ("mux",)), (4.0, ("sink",))],
+    )
     assert advice["status"] == "graph_interval_planner_estimate", advice
+    assert [row["instance"] for row in advice["placements"]] == [mux], advice
     assert advice["bypass_analysis"] == "graph_supported_candidate", advice
     assert advice["bypass_candidates"][0]["status"] == ("possible_live_result_bypass")
     assert advice["bypass_candidates"][0]["state_derived_value"]["state_sources"] == [
@@ -1790,194 +1666,49 @@ def test_timing_advice_explains_possible_non_transfer_path():
 
 def test_timing_report_finds_minimum_graph_cutset_outside_root_plan():
     parser_state, producer, mux, sink = _state_mux_parser()
-    parser_state.main_mhz = {"main": 100}
-    path = SimpleNamespace(
-        tool_clock_name="clk_100",
-        check_type="setup",
-        ncycles=None,
-        slack_ns=-2.0,
-        path_delay_ns=12.0,
-        start_reg_name="start",
-        end_reg_name="end",
-    )
-    report = SimpleNamespace(path_reports={"clk_100": path})
-    context = {
-        "_parser_state": parser_state,
-        "_timing_lookup": {
-            "main": object(),
-            producer: object(),
-            mux: object(),
-            sink: object(),
-        },
-        "clock_targets": [
-            {"main": "main", "constrained_name": "clk_100", "target_mhz": 100}
+    parser_state.LogicInstLookupTable[mux].delay = 30
+    evidence = {
+        "clock": "clk_100",
+        "timing": {"check": "setup", "delay_ns": 12.0},
+        "steps": [
+            {"instance": "producer/add", "delay_ns": 2.0},
+            {"instance": "mux/mux", "delay_ns": 3.0},
+            {"instance": "sink/enable", "delay_ns": 4.0},
         ],
-    }
-    bit_placement = SWEEP.PipelinePlacement(
-        SWEEP.PipelinePlacement.BIT_INTERNAL,
-        mux,
-        "MUX_uint8_t",
-        4,
-        4.5,
-        registered_bits=8,
-        bit_width=8,
-        bit_split_ordinal=1,
-        bit_split_count=1,
-        bit_boundary=4,
-        bit_boundaries=(4,),
-        leaf_axis_start=4.0,
-        leaf_axis_end=5.0,
-    )
-    output_placement = SWEEP.PipelinePlacement(
-        SWEEP.PipelinePlacement.INSTANCE_OUTPUT,
-        mux,
-        "MUX_uint8_t",
-        4,
-        4.5,
-        registered_bits=8,
-    )
-    landscape = SimpleNamespace(
-        candidates=[bit_placement, output_placement],
-        floor_blame=SimpleNamespace(inst_path=mux, func_name="MUX_uint8_t"),
-        floor_ns=12.0,
-        uses_combinational_stage_budget=True,
-        stage_overhead_ns=0.5,
-        budget_units_for_period=lambda _period: 8.0,
-    )
-    rows = {"main": {"cells": [("start", producer), ("end", sink)]}}
-    evidence = [
-        {
-            "clock": "clk_100",
-            "timing": {"check": "setup", "delay_ns": 12.0},
+        "attribution": {
             "steps": [
-                {"instance": "producer/add", "delay_ns": 2.0},
-                {"instance": "mux/mux", "delay_ns": 3.0},
-                {"instance": "sink/enable", "delay_ns": 4.0},
-            ],
-            "attribution": {
-                "steps": [
-                    {"index": 0, "match": {"matches": [{"instance": producer}]}},
-                    {"index": 1, "match": {"matches": [{"instance": mux}]}},
-                    {"index": 2, "match": {"matches": [{"instance": sink}]}},
-                ]
-            },
-            "contributions": {
-                "status": "available",
-                "other_delay_ns": 0.0,
-                "routing_steps_ns": 0.0,
-                "ordered_step_total_ns": 9.0,
-                "accounting_status": "reconciled_to_reported_logic_component",
-            },
-            "components": {"routing_ns": 0.0},
-        }
-    ]
-    with (
-        patch.object(SYN, "PATH_CELLS_BY_MAIN", return_value=rows),
-        patch.object(SWEEP, "BUILD_SLICE_LANDSCAPE", return_value=landscape),
-        patch.object(SWEEP, "PLAN_PIPELINE_PLACEMENTS", return_value=([], [])),
-        patch.object(SWEEP, "PREDICTED_STAGE_DELAYS_NS", return_value=[12.0]),
-        patch.object(AUTO_PIPELINE, "ADDED_LATENCY_BLOCKER", return_value=None),
-        patch.object(SYN, "TIMING_INSTANCE_SOURCE_LOCATIONS", return_value={}),
-    ):
-        advice = SWEEP.ANALYZE_TIMING_EVIDENCE(
-            SYN.TIMING_REPORT_PATHS(report), context, evidence
-        )[0]
+                {"index": 0, "match": {"matches": [{"instance": producer}]}},
+                {"index": 1, "match": {"matches": [{"instance": mux}]}},
+                {"index": 2, "match": {"matches": [{"instance": sink}]}},
+            ]
+        },
+        "contributions": {
+            "status": "available",
+            "other_delay_ns": 0.0,
+            "routing_steps_ns": 0.0,
+            "ordered_step_total_ns": 9.0,
+            "accounting_status": "reconciled_to_reported_logic_component",
+        },
+        "components": {"routing_ns": 0.0},
+    }
+    # The schedule sees no need for a register: it estimates that the path fits
+    advice = _advice_for_schedule(
+        parser_state,
+        producer,
+        sink,
+        evidence,
+        stages={"producer": (0, 0), "mux": (0, 0), "sink": (0, 0)},
+        longest_paths=[(9.0, ("sink",))],
+    )
     assert advice["status"] == "graph_cutset_all_routes_estimate", advice
     assert advice["minimum_added_boundaries"] == 1
     cut = advice["minimum_graph_cutset"][0]
     assert cut["instance"] == mux
-    assert cut["placements"][0]["kind"] == SWEEP.PipelinePlacement.INSTANCE_OUTPUT
-    assert cut["unverified_internal_split_options"][0]["bit_boundaries"] == [4]
     assert cut["stage_delay_ns"] == 5.5
     assert advice["graph_ranked_cutset"]["stage_delays_ns"] == [5.5, 4.5]
     assert advice["measured_path_stage_estimate"]["stage_delays_ns"] == [5.5, 4.5]
     assert advice["prediction_scope"] == "all_represented_routes_latest_arrival"
-
-
-def test_failed_path_uses_graph_supported_read_only_slice_planner():
-    marker = LOGIC.SUBMODULE_MARKER
-    producer = "main" + marker + "producer"
-    consumer = "main" + marker + "consumer"
-    start = "top_entity/producer/input_reg/Q"
-    end = "top_entity/consumer/output_reg/D"
-    path = SimpleNamespace(
-        path_group="clk_100",
-        tool_clock_name="clk_100",
-        check_type="setup",
-        ncycles=None,
-        slack_ns=-2.0,
-        path_delay_ns=12.0,
-        start_reg_name=start,
-        end_reg_name=end,
-        path_elements=None,
-    )
-    report = SimpleNamespace(path_reports={"clk_100": path})
-    root_logic = _logic("top")
-    root_logic.outputs = ["return"]
-    root_logic.submodule_instances = {"producer": "producer", "consumer": "consumer"}
-    root_logic.wire_driven_by = {
-        "consumer" + marker + "in": "producer" + marker + "out",
-        "return": "consumer" + marker + "out",
-    }
-    producer_logic = _logic("producer")
-    producer_logic.outputs = ["out"]
-    consumer_logic = _logic("consumer")
-    consumer_logic.inputs = ["in"]
-    consumer_logic.outputs = ["out"]
-    parser_state = SimpleNamespace(
-        LogicInstLookupTable={
-            "main": root_logic,
-            producer: producer_logic,
-            consumer: consumer_logic,
-        }
-    )
-    placement = SimpleNamespace(
-        kind="instance_output",
-        inst_path=producer,
-        func_name="producer",
-        candidate_id="producer-output",
-        axis_unit=3,
-        registered_bits=32,
-    )
-    landscape = SimpleNamespace(
-        floor_blame=SimpleNamespace(inst_path=producer, func_name="producer"),
-        floor_ns=12.0,
-        budget_units_for_period=lambda _period: 8.0,
-    )
-    context = {
-        "_parser_state": parser_state,
-        "_timing_lookup": {"main": object(), producer: object(), consumer: object()},
-        "clock_targets": [
-            {"main": "main", "constrained_name": "clk_100", "target_mhz": 100}
-        ],
-        "invocation_directory": os.getcwd(),
-    }
-    evidence = [{"clock": "clk_100", "timing": {"check": "setup", "delay_ns": 12.0}}]
-    rows = {"main": {"cells": [(start, producer), (end, consumer)]}}
-    with (
-        patch.object(SYN, "PATH_CELLS_BY_MAIN", return_value=rows),
-        patch.object(SWEEP, "BUILD_SLICE_LANDSCAPE", return_value=landscape),
-        patch.object(
-            SWEEP, "PLAN_PIPELINE_PLACEMENTS", return_value=([3], [placement])
-        ),
-        patch.object(SWEEP, "PREDICTED_STAGE_DELAYS_NS", return_value=[7.25]),
-        patch.object(AUTO_PIPELINE, "ADDED_LATENCY_BLOCKER", return_value=None),
-        patch.object(SYN, "TIMING_INSTANCE_SOURCE_LOCATIONS", return_value={}),
-    ):
-        advice = SWEEP.ANALYZE_TIMING_EVIDENCE(
-            SYN.TIMING_REPORT_PATHS(report), context, evidence
-        )[0]
-    assert advice["status"] == "graph_interval_planner_estimate", advice
-    assert advice["root_instance"] == "main"
-    assert advice["target_period_ns"] == 10.0
-    assert advice["planner_predicted_root_stage_ns"] == 7.25
-    assert advice["planner_stage_delays_ns"] == [7.25]
-    assert advice["prediction_scope"] == "graph_cutset_found_but_interval_cost_unknown"
-    assert advice["added_cut_count"] == 1
-    assert advice["graph_interval"]["status"] == "confirmed_interval"
-    assert advice["placements"][0]["affected_outputs"] == ["out"]
-    assert advice["placements"][0]["latency_blocker"] is None
-    assert advice["bypass_analysis"] == "not_established"
+    assert advice["planner_predicted_root_stage_ns"] == 9.0
 
 
 if __name__ == "__main__":

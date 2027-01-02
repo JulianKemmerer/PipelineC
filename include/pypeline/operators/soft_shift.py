@@ -27,8 +27,8 @@ order, VAR_REF_RD array-index select) at every cut count, and reaches the
 1-mux-delay slicing floor one full clock sooner than the extra-stage shape.
 Masking tricks that avoid the MUX entity looked competitive on *comb* delay
 alone but priced worse once sliced, because PyRTL's per-op delay model
-under-predicts them relative to what real synthesis measures, which throws
-off the coarse slicer's even-fraction cut placement -- a reminder that comb
+under-predicts them relative to what real synthesis measures, which threw
+off where registers were placed -- a reminder that comb
 delay alone is not the decision metric (see docs/SYN_DESIGN.md#9-operator-qor-benchmark's
 "pipelined per-stage delay at n_cuts >= 1, not comb delay" rule, which
 applies here too).

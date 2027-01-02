@@ -3,7 +3,8 @@
 # (no auto-pipeline tag) -> comb logic B, with a timing goal that forces cuts
 # near S's span. Cuts must stop at S's boundary instead of descending into it
 # and silently vanishing (regression test for the old "Finding #1" descend
-# predicate bug - the CHECK_CUTS_VS_LATENCY invariant raises if cuts are lost).
+# predicate bug - AUTO_PIPELINE._PLACE_PIPELINE raises if a pipeline doesn't take
+# the clocks it was scheduled in).
 import sys, os
 
 # Path for pypeline import

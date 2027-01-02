@@ -43,6 +43,7 @@ sys.path.insert(
 )
 
 import SWEEP
+from scripted_sweep_backend import FakeLogic, FakeParserState, M
 
 
 class FakePathReport:
@@ -52,73 +53,33 @@ class FakePathReport:
         self.netlist_resources = set(netlist_resources)
 
 
-class FakeLogic:
-    def __init__(
-        self,
-        func_name,
-        can_have_added_latency=True,
-        feedback_vars=(),
-        uses_nonvolatile_state_regs=False,
-        submodule_instances=None,
-        is_new_style_bit_manip=False,
-        is_c_built_in=False,
-    ):
-        self.func_name = func_name
-        self._can_have_added_latency = can_have_added_latency
-        self.feedback_vars = list(feedback_vars)
-        self.uses_nonvolatile_state_regs = uses_nonvolatile_state_regs
-        self.submodule_instances = dict(submodule_instances or {})
-        # WHY_NOT_SLICEABLE / LOGIC_IS_ZERO_DELAY mirror fields
-        self.is_new_style_bit_manip = is_new_style_bit_manip
-        self.is_c_built_in = is_c_built_in
-        self.is_clock_crossing = False
-        self.is_vhdl_func = False
-        self.is_vhdl_expr = False
-        self.vhdl_module_text = None
-        self.state_regs = {}
+def _plan(main_func, functions, target_mhz=100.0):
+    """The plan of a MAIN that calls each of these functions, given as names or
+    FakeLogics. RANK_PATH_FUNC_CANDIDATES only compares the names of what
+    SWEEP.PLANNED_CALLS finds, so nothing is nested as in the real designs."""
+    main = FakeLogic(main_func)
+    insts = {"main": main}
 
-    def CAN_HAVE_ADDED_LATENCY(self, _parser_state):
-        return self._can_have_added_latency
+    def called(inst, logic):
+        logic.delay = 10
+        insts[inst] = logic
+        return logic
 
-    def CAN_USE_AUTOPIPELINING(self, parser_state):
-        return self._can_have_added_latency
-
-
-class FakeParserState:
-    def __init__(self, inst_to_logic, extra_func_logics=()):
-        self.LogicInstLookupTable = dict(inst_to_logic)
-        self.FuncLogicLookupTable = {
-            logic.func_name: logic for logic in inst_to_logic.values()
-        }
-        for logic in extra_func_logics:
-            self.FuncLogicLookupTable[logic.func_name] = logic
-        self.func_fixed_latency = {}
-        self.func_marked_blackbox = set()
-        self.func_marked_wires = set()
-
-
-def _plan(main_func, ancestor_func_sets, extra_func_logics=(), target_mhz=100.0):
-    """One-subtree plan whose landscape carries one ATOMIC Segment per given
-    ancestor_funcs set. RANK_PATH_FUNC_CANDIDATES only reads plan.main_inst,
-    plan.subtrees, and landscape.segments[*].ancestor_funcs."""
-    main_inst = "main"
-    plan = SWEEP.MainSweepPlan(main_inst, target_mhz)
-    plan.subtrees = [main_inst]
-    landscape = SWEEP.SliceLandscape(main_inst, 100, 1.0)
-    for i, ancestor_funcs in enumerate(ancestor_func_sets):
-        seg = SWEEP.Segment(
-            f"{main_inst}__seg{i}",
-            f"seg{i}_func",
-            float(i),
-            float(i + 1),
-            SWEEP.Segment.ATOMIC,
-            "not_sliceable",
-        )
-        seg.ancestor_funcs = set(ancestor_funcs)
-        landscape.segments.append(seg)
-    plan.landscapes = {main_inst: landscape}
-    ps = FakeParserState({main_inst: FakeLogic(main_func)}, extra_func_logics)
-    return plan, ps
+    for i, callee in enumerate(functions):
+        if isinstance(callee, str):
+            callee = FakeLogic(callee)
+        main.CALL(f"call_{i}", called(f"main{M}call_{i}", callee))
+        if (
+            callee.func_name == "helper_shared"
+            and not callee.uses_nonvolatile_state_regs
+        ):
+            # Its built-in adder is what makes it sliceable
+            add = FakeLogic("BIN_OP_PLUS_uint32_t_uint32_t")
+            add.is_c_built_in = True
+            callee.CALL("add", called(f"main{M}call_{i}{M}add", add))
+    plan = SWEEP.MainSweepPlan("main", target_mhz)
+    plan.subtrees = ["main"]
+    return plan, FakeParserState(insts)
 
 
 # ─── Real wireguard-fpga decrypt path (source data for the bug report) ───
@@ -195,7 +156,7 @@ _WG_HOTSPOT = "chacha20_chacha20_block_step"
 
 def test_wireguard_decrypt_blames_chacha_not_the_interface_wrapper():
     path_report = FakePathReport(_WG_START_REG, _WG_END_REG)
-    plan, ps = _plan("decrypt_dataflow_decrypt_dataflow", [_WG_ANCESTOR_FUNCS])
+    plan, ps = _plan("decrypt_dataflow_decrypt_dataflow", _WG_ANCESTOR_FUNCS)
     ranked = SWEEP.RANK_PATH_FUNC_CANDIDATES(path_report, plan, ps)
     assert len(ranked) > 0, "expected at least one attribution candidate"
     assert ranked[0] == _WG_HOTSPOT, (
@@ -264,7 +225,7 @@ _PR_HOTSPOT = "chacha20_block_step"
 
 def test_post_rename_shapes_still_blame_chacha_not_the_interface_wrapper():
     path_report = FakePathReport(_PR_START_REG, _PR_END_REG)
-    plan, ps = _plan("decrypt_dataflow", [_PR_ANCESTOR_FUNCS])
+    plan, ps = _plan("decrypt_dataflow", _PR_ANCESTOR_FUNCS)
     ranked = SWEEP.RANK_PATH_FUNC_CANDIDATES(path_report, plan, ps)
     assert len(ranked) > 0, "expected at least one attribution candidate"
     assert ranked[0] == _PR_HOTSPOT, (
@@ -281,7 +242,7 @@ def test_netlist_resources_cannot_outvote_a_deeper_endpoint_match():
     # even consult resources when it already found a match.
     resources = {f"{_WG_WRAPPER}_net_{i}" for i in range(50)}
     path_report = FakePathReport(_WG_START_REG, _WG_END_REG, resources)
-    plan, ps = _plan("decrypt_dataflow_decrypt_dataflow", [_WG_ANCESTOR_FUNCS])
+    plan, ps = _plan("decrypt_dataflow_decrypt_dataflow", _WG_ANCESTOR_FUNCS)
     ranked = SWEEP.RANK_PATH_FUNC_CANDIDATES(path_report, plan, ps)
     assert ranked[0] == _WG_HOTSPOT
 
@@ -289,7 +250,7 @@ def test_netlist_resources_cannot_outvote_a_deeper_endpoint_match():
 def test_missing_end_reg_name_falls_back_to_the_single_endpoint():
     # DEVICE_MODELS' primary-output endpoint case: end_reg_name is None.
     path_report = FakePathReport(_WG_START_REG, None)
-    plan, ps = _plan("decrypt_dataflow_decrypt_dataflow", [_WG_ANCESTOR_FUNCS])
+    plan, ps = _plan("decrypt_dataflow_decrypt_dataflow", _WG_ANCESTOR_FUNCS)
     ranked = SWEEP.RANK_PATH_FUNC_CANDIDATES(path_report, plan, ps)
     assert ranked[0] == _WG_HOTSPOT
 
@@ -319,7 +280,7 @@ def test_sky130_divider_attribution_is_unchanged():
     # "solution" (the MAIN) must be excluded even though it's a substring
     # of both endpoints too.
     path_report = FakePathReport(_DIV_START_REG, _DIV_END_REG)
-    plan, ps = _plan("solution", [_DIV_ANCESTOR_FUNCS])
+    plan, ps = _plan("solution", _DIV_ANCESTOR_FUNCS)
     ranked = SWEEP.RANK_PATH_FUNC_CANDIDATES(path_report, plan, ps)
     assert ranked[0] == "radix2_div"
 
@@ -333,7 +294,7 @@ def test_no_endpoint_match_falls_back_to_resource_scoring():
         f"path/through/{_WG_HOTSPOT}/net",
     }
     path_report = FakePathReport("totally_unrelated_mangled_name", None, resources)
-    plan, ps = _plan("decrypt_dataflow_decrypt_dataflow", [_WG_ANCESTOR_FUNCS])
+    plan, ps = _plan("decrypt_dataflow_decrypt_dataflow", _WG_ANCESTOR_FUNCS)
     ranked = SWEEP.RANK_PATH_FUNC_CANDIDATES(path_report, plan, ps)
     assert len(ranked) > 0
     # Longer name wins under the unchanged Tier C formula.
@@ -350,7 +311,7 @@ def _tie_scenario():
     start = "top_prefix_" + names[0] + "_middle"
     end = "top_prefix_" + names[1] + "_middle"
     path_report = FakePathReport(start, end)
-    plan, ps = _plan("top", [set(names)])
+    plan, ps = _plan("top", set(names))
     return path_report, plan, ps
 
 
@@ -395,25 +356,9 @@ def test_unsliceable_wrapper_defers_to_a_deeper_sliceable_func():
     start = "top__helper_shared__wrapper_deep__leaf_a"
     end = "top__helper_shared__wrapper_deep__leaf_b"
     path_report = FakePathReport(start, end)
-    plan, ps = _plan(
-        "top",
-        [{"top", "helper_shared", "wrapper_deep"}],
-        extra_func_logics=[
-            FakeLogic(
-                "wrapper_deep",
-                can_have_added_latency=False,
-                feedback_vars=["early_out_ready"],
-                is_new_style_bit_manip=True,
-            ),
-            # Its built-in adder leaf is what makes it sliceable.
-            FakeLogic(
-                "helper_shared",
-                can_have_added_latency=True,
-                submodule_instances={"add": "BIN_OP_PLUS_uint8_t_uint8_t"},
-            ),
-            FakeLogic("BIN_OP_PLUS_uint8_t_uint8_t", is_c_built_in=True),
-        ],
-    )
+    wrapper_deep = FakeLogic("wrapper_deep")
+    wrapper_deep.feedback_vars = ["early_out_ready"]
+    plan, ps = _plan("top", ["helper_shared", wrapper_deep])
     ranked = SWEEP.RANK_PATH_FUNC_CANDIDATES(path_report, plan, ps)
     assert ranked[0] == "wrapper_deep", f"test setup assumption broken: {ranked}"
     assert SWEEP.WHY_HOTSPOT_NOT_PIPELINABLE("wrapper_deep", ps) == "feedback_vars"
@@ -433,24 +378,10 @@ def test_stops_when_nothing_on_the_path_is_sliceable():
     start = "top__helper_shared__wrapper_deep__leaf_a"
     end = "top__helper_shared__wrapper_deep__leaf_b"
     path_report = FakePathReport(start, end)
-    plan, ps = _plan(
-        "top",
-        [{"top", "helper_shared", "wrapper_deep"}],
-        extra_func_logics=[
-            FakeLogic(
-                "wrapper_deep",
-                can_have_added_latency=False,
-                feedback_vars=["early_out_ready"],
-                is_new_style_bit_manip=True,
-            ),
-            FakeLogic(
-                "helper_shared",
-                can_have_added_latency=False,
-                uses_nonvolatile_state_regs=True,
-                is_new_style_bit_manip=True,
-            ),
-        ],
-    )
+    wrapper_deep = FakeLogic("wrapper_deep")
+    wrapper_deep.feedback_vars = ["early_out_ready"]
+    helper_shared = FakeLogic("helper_shared", state=True)
+    plan, ps = _plan("top", [helper_shared, wrapper_deep])
     hotspot_func, reason, _stage_info = SWEEP.RESOLVE_PIPELINABLE_HOTSPOT(
         path_report, plan, ps
     )

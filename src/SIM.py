@@ -204,13 +204,7 @@ def NATIVE_SIM_HARDWARE(parser_state, multimain_timing_params):
         # Plain placement data crosses the normal design reimport.
         # Only run_sim's reachability gate may import the evaluator.
         pipeline_timing = {
-            name: (
-                list(tp._slices),
-                tp._has_input_regs,
-                tp._has_output_regs,
-                tp._exact_bit_boundaries,
-                tp.logic.delay,
-            )
+            name: (AUTO_PIPELINE.REGISTER_PLACEMENT(tp), tp.logic.delay)
             for name, tp in multimain_timing_params.TimingParamsLookupTable.items()
         }
     ap_latencies = None

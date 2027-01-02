@@ -159,46 +159,6 @@ def _looks_like_vpi_abi_failure(text):
     )
 
 
-def _placement_request(extra_ids=(), hand_equivalent=False):
-    assert len(extra_ids) <= 16
-    if hand_equivalent:
-        # The source's divide-by-zero select precedes the repeated division
-        # steps. Register it, then the first 31 step outputs; the 32nd step is
-        # the final comb region rather than an empty trailing stage.
-        selectors = [
-            {
-                "kind": "instance_output",
-                "func_name": "MUX_uint32_t",
-                "ancestor_func": "radix2_div_gates",
-                "fixed": True,
-            },
-            {
-                "kind": "instance_output",
-                "func_name": "step_gates",
-                "limit": 31,
-                "fixed": True,
-            },
-        ]
-    else:
-        selectors = [
-            {
-                "kind": "instance_output",
-                "func_name": "step_gates",
-                "all": True,
-                "fixed": True,
-            }
-        ]
-    return {
-        "version": 1,
-        "mode": "replace",
-        "selectors": selectors,
-        "placements": [
-            {"candidate_id": candidate_id, "fixed": True}
-            for candidate_id in extra_ids
-        ],
-    }
-
-
 def _write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
@@ -400,44 +360,31 @@ def _mapped_netlist_metrics(path):
 
 
 def _placement_trace_summary(run_dir):
-    paths = sorted(run_dir.glob("top/placement_trace.json"))
-    if not paths:
+    """What placement_trace.json (SWEEP.WRITE_PIPELINE_PLACEMENT_TRACE) says was built"""
+    path = run_dir / "top" / "placement_trace.json"
+    if not path.is_file():
         return None, {}
-    path = paths[-1]
     data = json.loads(path.read_text())
-    mains = data.get("mains", {})
-    if isinstance(mains, dict) and mains:
-        candidate_entries = []
-        selected_entries = []
-        iteration_count = 0
-        for main in mains.values():
-            candidate_entries.extend(main.get("candidates", []))
-            selected_entries.extend(main.get("final_selected", []))
-            iteration_count += len(main.get("iterations", []))
-    else:
-        candidate_entries = data.get("placements", data.get("candidates", []))
-        if not isinstance(candidate_entries, list):
-            candidate_entries = []
-        selected_entries = [
-            e for e in candidate_entries if e.get("selected") or e.get("planned")
-        ]
-        iteration_count = len(data.get("iterations", []))
+    if data["schema_version"] != 8:
+        # A frozen run of an earlier compiler: its trace has other fields
+        return path, {"schema_version": data["schema_version"]}
+    mains = data["mains"].values()
+    pipelines = [pipeline for main in mains for pipeline in main["pipelines"]]
     kinds = {}
-    for entry in candidate_entries:
-        kind = entry.get("kind", "unknown")
-        kinds[kind] = kinds.get(kind, 0) + 1
-    realized = [e for e in selected_entries if e.get("realized")]
+    for pipeline in pipelines:
+        for placement in pipeline["placements"]:
+            kind = placement.split(":", 1)[0]
+            kinds[kind] = kinds.get(kind, 0) + 1
     return path, {
-        "schema_version": data.get("schema_version"),
-        "planner": data.get("planner"),
-        "forced_mode": data.get("internal_forced_mode"),
-        "mains": len(mains) if isinstance(mains, dict) else None,
-        "iterations": iteration_count,
-        "candidates": len(candidate_entries),
-        "selected": len(selected_entries),
-        "realized": len(realized),
-        "fixed": sum(bool(e.get("fixed")) for e in selected_entries),
-        "registered_bits": sum(int(e.get("registered_bits") or 0) for e in realized),
+        "schema_version": data["schema_version"],
+        "mains": len(mains),
+        "iterations": sum(len(main["iterations"]) for main in mains),
+        "estimated_ffs": sum(main["final_estimated_total_ffs"] for main in mains),
+        # The whole Divider is one pipeline, so its clocks are the design's slices
+        "realized_latency": (
+            pipelines[0]["realized_latency"] if len(pipelines) == 1 else None
+        ),
+        "locked_instances": sum(len(main["locked_instances"]) for main in mains),
         "kinds": dict(sorted(kinds.items())),
     }
 
@@ -1040,7 +987,6 @@ def _manifest(
     run_dir,
     variant,
     recipe,
-    placement,
     build_cmd,
     build_rc,
     build_seconds,
@@ -1098,7 +1044,7 @@ def _manifest(
             slices is not None
             and metrics["stages"] == slices + 1
             and functional.get("latency_slices") == slices
-            and trace_summary.get("realized") == slices
+            and trace_summary.get("realized_latency") == slices
         ),
         "exact_final_frozen_remap": exact_final_evidence is not None,
         "mapped_json_preserved": (
@@ -1107,12 +1053,10 @@ def _manifest(
             and mapped_path.is_file()
         ),
         "zero_unmapped_cells": (
-            exact_final_evidence is not None
-            and timing.get("n_unmapped_cells") == 0
+            exact_final_evidence is not None and timing.get("n_unmapped_cells") == 0
         ),
         "complete_timing_topology": (
-            exact_final_evidence is not None
-            and timing.get("incomplete_topo") is False
+            exact_final_evidence is not None and timing.get("incomplete_topo") is False
         ),
         "mapping_identity_verified": (
             exact_final_evidence is not None
@@ -1158,7 +1102,6 @@ def _manifest(
         "created_utc": _datetime.datetime.now(_datetime.timezone.utc).isoformat(),
         "variant": variant,
         "recipe": recipe,
-        "placement": placement,
         "acceptance": {
             "slice_limit": limit,
             "strict_fmax_mhz": GOAL_MHZ,
@@ -1348,9 +1291,8 @@ def _run_frozen_recipe(args, variant, evidence_dir, frozen_source=None):
         "slice_limit": slices <= SLICE_LIMITS[variant],
         "stage_semantics": (
             functional.get("latency_slices") == slices
-            and trace_summary.get("realized") == slices
-            and (generator_provenance.get("metrics") or {}).get("stages")
-            == slices + 1
+            and trace_summary.get("realized_latency") == slices
+            and (generator_provenance.get("metrics") or {}).get("stages") == slices + 1
         ),
         "source_unchanged_through_simulation_and_mapping": True,
         "mapped_json_preserved": mapped_path.is_file(),
@@ -1366,8 +1308,7 @@ def _run_frozen_recipe(args, variant, evidence_dir, frozen_source=None):
             timing.get("model_cache_identity") == model_record["cache_identity"]
         ),
         "timing_vhdl_bytes_match_snapshot": (
-            timing_vhdl_hashes == snapshot_vhdl_hashes
-            and len(timing_vhdl_hashes) > 0
+            timing_vhdl_hashes == snapshot_vhdl_hashes and len(timing_vhdl_hashes) > 0
         ),
         "mapper_sources_unchanged_through_mapping": mapper_sources_unchanged,
     }
@@ -1474,21 +1415,6 @@ def _build_one(args, variant, run_dir):
     }
     env = os.environ.copy()
     env["PYPELINEC_INTERNAL_SKY130_RECIPE"] = args.recipe
-    placement_label = args.placement
-    if args.placement in ("step-boundaries", "step-boundaries-div0"):
-        if variant != "gate":
-            raise ValueError("step-boundaries placement is only valid for the gate fixture")
-        request_path = run_dir / "placement_request.json"
-        _write_json(
-            request_path,
-            _placement_request(
-                args.extra_placement_id,
-                hand_equivalent=args.placement == "step-boundaries-div0",
-            ),
-        )
-        env["PYPELINEC_INTERNAL_PLACEMENT_FILE"] = str(request_path.resolve())
-        if args.extra_placement_id:
-            placement_label += f"+{len(args.extra_placement_id)}"
 
     build_cmd = [
         PYPELINEC,
@@ -1548,8 +1474,7 @@ def _build_one(args, variant, run_dir):
     functional = {"passed": False, "skipped": not final_vhdl_exists}
     exact_final_evidence = None
     # A timing miss makes pypelinec return nonzero after deliberately writing
-    # its best VHDL.  That artifact still needs cycle verification, especially
-    # for the forced 32-boundary physical-control experiment.
+    # its best VHDL.  That artifact still needs cycle verification.
     if final_vhdl_exists and not args.elaborate_only:
         try:
             exact_final_evidence = _run_frozen_recipe(
@@ -1597,7 +1522,6 @@ def _build_one(args, variant, run_dir):
         run_dir,
         variant,
         args.recipe,
-        placement_label,
         build_cmd,
         build_rc,
         build_seconds,
@@ -1607,7 +1531,7 @@ def _build_one(args, variant, run_dir):
     )
     status = "PASS" if manifest["acceptance"]["passed"] else "FAIL"
     print(
-        f"[{status}] {variant} recipe={args.recipe} placement={placement_label}: "
+        f"[{status}] {variant} recipe={args.recipe}: "
         f"fmax={manifest['metrics']['fmax_mhz']} MHz, "
         f"slices={manifest['metrics']['slices']}, stages={manifest['metrics']['stages']}, "
         f"functional={functional.get('passed')}"
@@ -1621,18 +1545,6 @@ def _parse_args(argv=None):
     parser.add_argument("--variant", choices=("gate", "arithmetic", "all"), default="all")
     parser.add_argument("--out_dir", type=Path, required=True)
     parser.add_argument("--recipe", choices=RECIPES, default=DEFAULT_RECIPE)
-    parser.add_argument(
-        "--placement",
-        choices=("auto", "step-boundaries", "step-boundaries-div0"),
-        default="auto",
-    )
-    parser.add_argument(
-        "--extra-placement-id",
-        action="append",
-        default=[],
-        help="Add a deterministic candidate_id from placement_trace.json to the "
-        "fixed gate schedule (repeat at most 16 times).",
-    )
     parser.add_argument("--pipeline_min_effort", type=int, default=None)
     parser.add_argument(
         "--elaborate-only",
@@ -1686,10 +1598,6 @@ def _parse_args(argv=None):
         help="Write the manifest but return success even when acceptance is not met.",
     )
     args = parser.parse_args(argv)
-    if len(args.extra_placement_id) > 16:
-        parser.error("at most 16 --extra-placement-id values are allowed")
-    if args.extra_placement_id and not args.placement.startswith("step-boundaries"):
-        parser.error("--extra-placement-id requires a step-boundaries placement")
     if args.existing_build and args.variant == "all":
         parser.error("--existing-build requires one explicit --variant")
     if args.existing_runtime_seconds is not None and not args.existing_build:
@@ -1717,8 +1625,6 @@ def _parse_args(argv=None):
         parser.error("--frozen-vhdl-source and --existing-build are mutually exclusive")
     if args.frozen_vhdl_source is not None and args.elaborate_only:
         parser.error("--frozen-vhdl-source and --elaborate-only are mutually exclusive")
-    if args.frozen_vhdl_source is not None and args.placement != "auto":
-        parser.error("frozen recipe runs inherit placement from their VHDL source")
     if args.elaborate_only and not args.diagnostic:
         parser.error("--elaborate-only is diagnostic-only; also pass --diagnostic")
     return args
@@ -1734,7 +1640,7 @@ def main(argv=None):
     for variant in variants:
         run_dir = args.out_dir
         if len(variants) > 1:
-            run_dir = run_dir / f"{variant}__{args.placement}__{args.recipe}"
+            run_dir = run_dir / f"{variant}__{args.recipe}"
         manifests.append(_build_one(args, variant, run_dir.resolve()))
     passed = all(m["acceptance"]["passed"] for m in manifests)
     return 0 if passed or args.diagnostic else 1

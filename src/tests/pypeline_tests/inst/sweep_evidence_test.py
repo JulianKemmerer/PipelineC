@@ -14,7 +14,21 @@ import LOGIC
 import SWEEP
 import SYN
 import VIVADO
-from typed_pipeline_placement_test import FakeLogic, FakeParserState
+from pypeline import AUTO_PIPELINE as AUTO_PIPELINE_TAG
+from pypeline import Reg, hw_func, uint32_t
+from scripted_sweep_backend import (
+    CLOCKS,
+    ELABORATED,
+    EMPTY_TABLE,
+    FAKE_LOCK,
+    SCRIPTED_SWEEP,
+    FakeLogic,
+    FakeParserState,
+    ScriptedBackend,
+    make_steps,
+    one_step,
+    path,
+)
 
 
 def test_concrete_lock_replays_identical_descendants_after_model_refresh():
@@ -42,6 +56,9 @@ def test_concrete_lock_replays_identical_descendants_after_model_refresh():
     expected = table["main"].GET_HASH_EXT(table, ps)
     snapshot = AUTO_PIPELINE.CAPTURE_CONCRETE_PIPELINE("main", table, ps)
     old_model = SWEEP.SUBTREE_MODEL_FINGERPRINT("main", ps)
+    # An earlier run of the helper may have measured it for a later build: same model
+    root.delay, root.delay_is_estimated = 10000, not root.delay_is_estimated
+    assert old_model == SWEEP.SUBTREE_MODEL_FINGERPRINT("main", ps)
     reducer.delay = 10000
     assert old_model != SWEEP.SUBTREE_MODEL_FINGERPRINT("main", ps)
     fresh = {
@@ -49,20 +66,11 @@ def test_concrete_lock_replays_identical_descendants_after_model_refresh():
     }
     plan = SWEEP.MainSweepPlan("main", 80)
     plan.locked["main"] = SWEEP.MiniSweepLock(
-        [0.2, 0.4, 0.6, 0.8],
-        concrete=snapshot,
-        model_fingerprint=old_model,
-        winner_hash=expected,
+        4, snapshot, model_fingerprint=old_model, winner_hash=expected
     )
     from unittest.mock import patch
 
-    with patch.object(AUTO_PIPELINE, "CHECK_ADDED_LATENCY_CONTEXT"), patch.object(
-        SWEEP, "APPLY_PIPELINE_PLACEMENTS", side_effect=lambda _, ps, t: t
-    ), patch.object(
-        AUTO_PIPELINE,
-        "ADD_SLICES_DOWN_HIERARCHY_TIMING_PARAMS_AND_WRITE_VHDL_PACKAGES",
-        side_effect=AssertionError("fractional replay"),
-    ):
+    with patch.object(AUTO_PIPELINE, "CHECK_ADDED_LATENCY_CONTEXT"):
         SWEEP.APPLY_LOCKS(plan, ps, fresh)
     assert fresh["main"].GET_HASH_EXT(fresh, ps) == expected
     assert [len(fresh["main" + marker + x]._slices) for x in ("m", "a", "r")] == [
@@ -309,9 +317,6 @@ def test_region_latency_changes_survive_renamed_wrappers():
 
 def test_scripted_shared_clock_freezes_unimplicated_and_skips_noops():
     from unittest.mock import patch
-    from contextlib import ExitStack
-    from scripted_sweep_backend import ScriptedBackend, path
-    import SYN
 
     marker = SWEEP.LOGIC.SUBMODULE_MARKER
 
@@ -320,178 +325,78 @@ def test_scripted_shared_clock_freezes_unimplicated_and_skips_noops():
         # the helper, never on the MAIN/subtree root (see LOCK_BLOCKED_REASON).
         insts = {}
         for m in order:
-            main = FakeLogic(m)
-            main.submodule_instances = {"h": "h_" + m}
+            main, called = FakeLogic(m), FakeLogic("h_" + m)
+            main.CALL("h", called)
             insts[m] = main
-            insts[m + marker + "h"] = FakeLogic("h_" + m)
+            insts[m + marker + "h"] = called
         ps = FakeParserState(insts)
         ps.main_mhz = {m: 100 for m in order}
-        ps.FuncToInstances = {l.func_name: {i} for i, l in insts.items()}
         for logic in ps.LogicInstLookupTable.values():
             logic.delay = 200
             logic.delay_is_estimated = False
         helper = {m: m + marker + "h" for m in order}
-
-        def fresh(_):
-            return {
-                i: AUTO_PIPELINE.TimingParams(i, l)
-                for i, l in ps.LogicInstLookupTable.items()
-            }
-
-        params = SimpleNamespace(
-            TimingParamsLookupTable=fresh(ps), auto_multi_cycle_ncycles={}
-        )
         built = []
 
         def rule(ps, params):
-            cuts = {m: len(params.TimingParamsLookupTable[helper[m]]._slices) for m in order}
-            built.append(cuts)
+            clocks = {m: CLOCKS(helper[m], ps, params) for m in order}
+            built.append(clocks)
             return [
-                path(m, 15 if m != "quiet" and cuts[m] == 0 else 5)
+                path(m, 15 if m != "quiet" and clocks[m] == 0 else 5)
                 for m in sorted(order)
             ]
 
         backend = ScriptedBackend(rule, multiple)
 
-        def landscape(root, *args):
-            view = SWEEP.SliceLandscape(root, 20, 0.1)
-            view.finalize({})
-            return view
-
         def mini(func, plan, ps):
-            table = fresh(ps)
             target = helper[plan.main_inst]
-            table[target].SET_SLICES([0.5])
-            plan.locked[target] = SWEEP.MiniSweepLock(
-                [0.5],
-                concrete=AUTO_PIPELINE.CAPTURE_CONCRETE_PIPELINE(target, table, ps),
-                model_fingerprint=SWEEP.SUBTREE_MODEL_FINGERPRINT(target, ps),
-            )
+            plan.locked[target] = FAKE_LOCK(target, ps)
             return True
 
-        noop = lambda *a, **k: None
-        with tempfile.TemporaryDirectory() as out, ExitStack() as stack:
-            patches = [
-                (SYN, "SYN_TOOL", backend),
-                (SYN, "SYN_OUTPUT_DIRECTORY", out),
-                (SYN, "GET_TARGET_MHZ", lambda m, p: 100),
-                (SYN, "LOGIC_IS_ZERO_DELAY", lambda *a, **k: False),
-                (SYN, "WRITE_REGISTERS_ESTIMATE_FILE", noop),
-                (SYN, "WRITE_AREA_ESTIMATE_FILE", noop),
-                (SYN, "ESTIMATE_DESIGN_AREA", lambda *a: {"total_area": 0}),
-                (SYN, "PRINT_MEASURED_AREA_IF_AVAILABLE", noop),
-                (LOGIC, "FUNC_SRC_LOC_STR", lambda *a: ""),
-                (AUTO_PIPELINE, "GET_ZERO_ADDED_CLKS_TIMING_PARAMS_LOOKUP", fresh),
-                (AUTO_PIPELINE, "COLLECT_AUTO_PIPELINE_REGIONS", lambda *a: []),
-                (AUTO_PIPELINE, "CHECK_ADDED_LATENCY_CONTEXT", noop),
-                (AUTO_PIPELINE, "WRITE_ALL_NON_ZERO_CLK_VHDL_FILES", noop),
-                (
-                    AUTO_PIPELINE,
-                    "INVALIDATE_MODIFIED_INST_ANCESTOR_CACHES",
-                    lambda *a: set(),
-                ),
-                (AUTO_PIPELINE, "CHECK_AUTO_PIPELINE_CONSTRAINTS_REALIZED", noop),
-                (AUTO_PIPELINE, "ADDED_LATENCY_BLOCKER", lambda *a: None),
-                (
-                    AUTO_PIPELINE.TimingParams,
-                    "GET_TOTAL_LATENCY",
-                    lambda self, _ps, t: sum(
-                        len(t[i]._slices)
-                        for i in t
-                        if i == self.inst_name or i.startswith(self.inst_name + marker)
-                    ),
-                ),
-                (
-                    AUTO_PIPELINE,
-                    "FUNC_HAS_HIER_ALLOWING_ADDED_LATENCY_TO_RAW_VHDL",
-                    lambda *a: True,
-                ),
-                (AUTO_PIPELINE, "COLLECT_CUT_SUBTREES", lambda m, p: [m]),
-                (SWEEP, "BUILD_SLICE_LANDSCAPE", landscape),
-                (SWEEP, "PLAN_PIPELINE_PLACEMENTS", lambda *a, **k: ([], [])),
-                (
-                    SWEEP,
-                    "RESOLVE_PIPELINABLE_HOTSPOT",
-                    lambda path, plan, ps: ("h_" + plan.main_inst, None, ""),
-                ),
-                (SWEEP, "RUN_HOTSPOT_MINISWEEP", mini),
-                (SWEEP, "RUN_AS_WRITTEN_CHECKS", lambda *a: {}),
-                (
-                    SWEEP,
-                    "GET_MAIN_INSTS_FOR_PATH_REPORT",
-                    lambda p, *a: {p.start_reg_name.split("/")[0]},
-                ),
-                (
-                    SWEEP,
-                    "SUMMARIZE_SUBTREE_PIPELINE",
-                    lambda m, st, t, p: (False, [], len(t[helper[m]]._slices)),
-                ),
-                (
-                    SWEEP,
-                    "GET_SUBTREE_PIPELINE_STAGES",
-                    lambda plan, t, p: len(t[helper[plan.main_inst]]._slices),
-                ),
-                (SWEEP, "WRITE_PIPELINE_PLACEMENT_TRACE", noop),
-                (SWEEP, "WRITE_SWEEP_HISTORY", noop),
-                (SWEEP, "LOAD_INTERNAL_PLACEMENT_CONFIG", lambda: None),
-                (SWEEP, "PRINT_FLOOR_REPORT", noop),
-                (SWEEP, "SWEEP_HISTORY", {}),
-                (SWEEP, "SWEEP_OUTCOMES", {}),
-                (SWEEP, "SYNTHESIS_OBSERVATIONS", []),
-                (SWEEP, "CARRIED_LOCKS", {}),
-                (SWEEP, "PIPELINE_MIN_EFFORT", 0),
-            ]
-            for obj, key, value in patches:
-                stack.enter_context(patch.object(obj, key, value))
-            result = SWEEP.DO_PLANNED_THROUGHPUT_SWEEP(ps, params)
-            assert not result.sweep_timing_failures, result.sweep_timing_failures
-            assert all(row["quiet"] == 0 for row in built), built
-            assert all(
-                len(result.TimingParamsLookupTable[helper[m]]._slices) == 1
-                for m in ("a", "b")
-            )
-            # The initial densify realizes no change, so the mini-sweep ladder
-            # consumes the same observation instead of asking the backend again.
-            attempts = max(
-                r["iter"]
-                for records in SWEEP.SWEEP_HISTORY.values()
-                for r in records["iterations"]
-            )
-            assert attempts > len(backend.calls)
-            hashes = {
-                m: result.TimingParamsLookupTable[m].GET_HASH_EXT(
-                    result.TimingParamsLookupTable, ps
-                )
-                for m in order
-            }
-            # A fresh re-elaboration gets the same concrete locks without
-            # rediscovering them. No stale Logic object is carried over.
-            second = ScriptedBackend(rule, multiple)
-            params2 = SimpleNamespace(
-                TimingParamsLookupTable=fresh(ps), auto_multi_cycle_ncycles={}
-            )
-            with patch.object(SYN, "SYN_TOOL", second), patch.object(
+        def hashes(result):
+            table = result.TimingParamsLookupTable
+            return {m: table[m].GET_HASH_EXT(table, ps) for m in order}
+
+        history, carried_locks = {}, {}
+        patches = [
+            (AUTO_PIPELINE, "ADDED_LATENCY_BLOCKER", lambda *a: None),
+            (
                 SWEEP,
-                "RUN_HOTSPOT_MINISWEEP",
-                side_effect=AssertionError("lock rediscovered"),
-            ):
-                result2 = SWEEP.DO_PLANNED_THROUGHPUT_SWEEP(ps, params2)
-            assert len(second.calls) == 1
-            assert hashes == {
-                m: result2.TimingParamsLookupTable[m].GET_HASH_EXT(
-                    result2.TimingParamsLookupTable, ps
-                )
-                for m in order
-            }
-            return len(backend.calls), hashes, built, backend.calls
+                "RESOLVE_PIPELINABLE_HOTSPOT",
+                lambda path, plan, ps: ("h_" + plan.main_inst, None, ""),
+            ),
+            (SWEEP, "SWEEP_HISTORY", history),
+            (SWEEP, "CARRIED_LOCKS", carried_locks),
+        ]
+        result = SCRIPTED_SWEEP(
+            ps, backend, patches + [(SWEEP, "RUN_HOTSPOT_MINISWEEP", mini)]
+        )
+        assert not result.sweep_timing_failures, result.sweep_timing_failures
+        assert all(row["quiet"] == 0 for row in built), built
+        assert all(CLOCKS(helper[m], ps, result) == 1 for m in ("a", "b"))
+        # The initial densify realizes no change, so the mini-sweep ladder
+        # consumes the same observation instead of asking the backend again.
+        attempts = max(
+            r["iter"] for records in history.values() for r in records["iterations"]
+        )
+        assert attempts > len(backend.calls)
+        # A fresh re-elaboration gets the same concrete locks without
+        # rediscovering them. No stale Logic object is carried over.
+        second = ScriptedBackend(rule, multiple)
+        with patch.object(
+            SWEEP,
+            "RUN_HOTSPOT_MINISWEEP",
+            side_effect=AssertionError("lock rediscovered"),
+        ):
+            result2 = SCRIPTED_SWEEP(ps, second, patches)
+        assert len(second.calls) == 1
+        assert hashes(result2) == hashes(result)
+        return len(backend.calls), hashes(result), built, backend.calls
 
     single = run(["quiet", "a", "b"], False)
     multi = run(["quiet", "a", "b"], True)
     reversed_multi = run(["b", "a", "quiet"], True)
     assert multi[0] < single[0]
     assert multi == reversed_multi
-    import json
-
     print(
         "TRAJECTORIES " + json.dumps(dict(single=single, multi=multi), sort_keys=True)
     )
@@ -500,7 +405,6 @@ def test_scripted_shared_clock_freezes_unimplicated_and_skips_noops():
 def test_mcp_only_confirmation_repairs_all_groups_in_one_feedback_round():
     from unittest.mock import patch
     from contextlib import ExitStack
-    from scripted_sweep_backend import ScriptedBackend, path
     import SYN, VHDL, AUTO_MULTI_CYCLE as mcp
 
     ps = FakeParserState({m: FakeLogic(m) for m in ("a", "b", "quiet")})
@@ -594,7 +498,7 @@ def test_locked_internal_endpoints_skip_boundary_policies():
         {"main": FakeLogic("main"), "main" + marker + "hot": FakeLogic("hot")}
     )
     plan = SWEEP.MainSweepPlan("main", 80)
-    plan.locked["main" + marker + "hot"] = SWEEP.MiniSweepLock([0.5])
+    plan.locked["main" + marker + "hot"] = FAKE_LOCK("main" + marker + "hot", ps)
     path = SimpleNamespace(
         start_reg_name="main_entity/hot/mul/register_a[0]",
         end_reg_name="main_entity/hot/mul/register_b[0]",
@@ -635,7 +539,6 @@ assert original != mcp.MCP_SHAPE(group2, ps2)
 def test_mcp_provisional_confirm_down_once_restores_failed_trial():
     from unittest.mock import patch
     import AUTO_MULTI_CYCLE as mcp
-    from scripted_sweep_backend import path
 
     logic = FakeLogic(
         "holder", wire_to_c_type={"launch": "uint32_t", "capture": "uint32_t"}
@@ -728,7 +631,6 @@ def test_optional_tcl_is_caught_and_mcp_pairs_use_constraint_pins():
 def test_failing_evidence_sorts_first_and_planless_keeps_worst():
     from unittest.mock import patch
     import AUTO_MULTI_CYCLE as mcp
-    from scripted_sweep_backend import path
 
     fast = path("fast", 6.0, period=5.0)  # 200 MHz goal: failing
     slow = path("slow", 8.0)  # 100 MHz goal: passing, larger delay
@@ -747,91 +649,38 @@ def test_failing_evidence_sorts_first_and_planless_keeps_worst():
     assert results["m"] == (90.0, False, 100)
 
 
-def _scripted_sweep_patches(backend, fresh, extra=()):
-    import SYN
-
-    noop = lambda *a, **k: None
-
-    def landscape(root, *args):
-        view = SWEEP.SliceLandscape(root, 20, 0.1)
-        view.finalize({})
-        return view
-
-    return [
-        (SYN, "SYN_TOOL", backend),
-        (SYN, "GET_TARGET_MHZ", lambda m, p: 100),
-        (SYN, "LOGIC_IS_ZERO_DELAY", lambda *a, **k: False),
-        (SYN, "WRITE_REGISTERS_ESTIMATE_FILE", noop),
-        (SYN, "WRITE_AREA_ESTIMATE_FILE", noop),
-        (SYN, "ESTIMATE_DESIGN_AREA", lambda *a: {"total_area": 0}),
-        (SYN, "PRINT_MEASURED_AREA_IF_AVAILABLE", noop),
-        (LOGIC, "FUNC_SRC_LOC_STR", lambda *a: ""),
-        (AUTO_PIPELINE, "GET_ZERO_ADDED_CLKS_TIMING_PARAMS_LOOKUP", fresh),
-        (AUTO_PIPELINE, "COLLECT_AUTO_PIPELINE_REGIONS", lambda *a: []),
-        (AUTO_PIPELINE, "CHECK_ADDED_LATENCY_CONTEXT", noop),
-        (AUTO_PIPELINE, "WRITE_ALL_NON_ZERO_CLK_VHDL_FILES", noop),
-        (AUTO_PIPELINE, "INVALIDATE_MODIFIED_INST_ANCESTOR_CACHES", lambda *a: set()),
-        (AUTO_PIPELINE, "CHECK_AUTO_PIPELINE_CONSTRAINTS_REALIZED", noop),
-        (AUTO_PIPELINE, "COLLECT_CUT_SUBTREES", lambda m, p: [m]),
-        (SWEEP, "BUILD_SLICE_LANDSCAPE", landscape),
-        (SWEEP, "PLAN_PIPELINE_PLACEMENTS", lambda *a, **k: ([], [])),
-        (SWEEP, "RESOLVE_PIPELINABLE_HOTSPOT", lambda path, plan, ps: (None, None, "")),
-        (SWEEP, "RUN_AS_WRITTEN_CHECKS", lambda *a: {}),
-        (SWEEP, "GET_MAIN_INSTS_FOR_PATH_REPORT", lambda p, *a: {p.start_reg_name.split("/")[0]}),
-        (SWEEP, "SUMMARIZE_SUBTREE_PIPELINE", lambda m, st, t, p: (False, [], len(t[m]._slices))),
-        (SWEEP, "GET_SUBTREE_PIPELINE_STAGES", lambda plan, t, p: len(t[plan.main_inst]._slices)),
-        (SWEEP, "WRITE_PIPELINE_PLACEMENT_TRACE", noop),
-        (SWEEP, "WRITE_SWEEP_HISTORY", noop),
-        (SWEEP, "LOAD_INTERNAL_PLACEMENT_CONFIG", lambda: None),
-        (SWEEP, "PRINT_FLOOR_REPORT", noop),
-        (SWEEP, "SWEEP_HISTORY", {}),
-        (SWEEP, "SWEEP_OUTCOMES", {}),
-        (SWEEP, "SYNTHESIS_OBSERVATIONS", []),
-        (SWEEP, "CARRIED_LOCKS", {}),
-        (SWEEP, "PIPELINE_MIN_EFFORT", 0),
-    ] + list(extra)
-
-
 def test_passing_optional_path_never_erases_a_capped_mcp_failure():
-    from unittest.mock import patch
-    from contextlib import ExitStack
-    from scripted_sweep_backend import ScriptedBackend, path
-    import SYN, AUTO_MULTI_CYCLE as mcp
+    import AUTO_MULTI_CYCLE as mcp
 
-    order = ["a", "b"]
-    ps = FakeParserState({m: FakeLogic(m) for m in order})
-    ps.main_mhz = {m: 100 for m in order}
-    ps.FuncToInstances = {m: {m} for m in order}
+    ps = FakeParserState({m: FakeLogic(m) for m in ("a", "b")})
+    ps.main_mhz = {"a": 100, "b": 100}
     for logic in ps.LogicInstLookupTable.values():
         logic.delay = 5
         logic.delay_is_estimated = False
 
-    def fresh(_):
-        return {m: AUTO_PIPELINE.TimingParams(m, ps.LogicInstLookupTable[m]) for m in order}
-
     group = mcp.AutoMultiCycleGroup("g", SWEEP.LOGIC.AutoMultiCycleConstraint("g"))
     group.constraint.max_latency = 1  # capped: the failure cannot be repaired
-    params = SimpleNamespace(TimingParamsLookupTable=fresh(ps), auto_multi_cycle_ncycles={"g": 1})
+
+    def seed(ps, params):
+        params.auto_multi_cycle_ncycles["g"] = 1
 
     def rule(ps, params):
         return [path("a", 30.0, pair="mcp"), path("a", 5.0), path("b", 5.0)]
 
-    backend = ScriptedBackend(rule, multiple=True)
-    with tempfile.TemporaryDirectory() as out, ExitStack() as stack:
-        extra = [
-            (SYN, "SYN_OUTPUT_DIRECTORY", out),
+    result = SCRIPTED_SWEEP(
+        ps,
+        ScriptedBackend(rule, multiple=True),
+        [
             (mcp, "COLLECT_AUTO_MULTI_CYCLE_GROUPS", lambda p: {"g": group}),
-            (mcp, "SEED_COUNTS", lambda *a: None),
+            (mcp, "SEED_COUNTS", seed),
             (mcp, "PROPOSE_CONFIRM_DOWN", lambda *a: {}),
             (
                 mcp,
                 "AUTO_MULTI_CYCLE_GROUP_FOR_PATH_REPORT",
                 lambda p, *a: group if "/mcp/" in p.start_reg_name else None,
             ),
-        ]
-        for obj, key, value in _scripted_sweep_patches(backend, fresh, extra):
-            stack.enter_context(patch.object(obj, key, value))
-        result = SWEEP.DO_PLANNED_THROUGHPUT_SWEEP(ps, params)
+        ],
+    )
     failing = {f[0]: f[3] for f in result.sweep_timing_failures}
     assert "a" in failing and failing["a"].startswith("auto_multi_cycle_latency_limit"), failing
     assert "b" not in failing, failing
@@ -843,19 +692,14 @@ def test_carried_locks_belong_to_their_main_and_obey_lock_rules():
     m = SWEEP.LOGIC.SUBMODULE_MARKER
     helper = FakeLogic("helper")
     enc, dec = FakeLogic("enc"), FakeLogic("dec")
-    enc.submodule_instances = dec.submodule_instances = {"h": "helper"}
+    enc.CALL("h", helper)
+    dec.CALL("h", helper)
     ps = FakeParserState({"enc": enc, "dec": dec, "enc" + m + "h": helper, "dec" + m + "h": helper})
-    ps.FuncToInstances = {"helper": {"enc" + m + "h", "dec" + m + "h"}}
     helper.delay, helper.delay_is_estimated = 5, False
-    zero = lambda: {i: AUTO_PIPELINE.TimingParams(i, l) for i, l in ps.LogicInstLookupTable.items()}
-    built = zero()
-    built["dec" + m + "h"].SET_SLICES([0.5])
+    zero = lambda: EMPTY_TABLE(ps)
     inst = "dec" + m + "h"
-    lock = SWEEP.MiniSweepLock(
-        [0.5],
-        concrete=AUTO_PIPELINE.CAPTURE_CONCRETE_PIPELINE(inst, built, ps),
-        model_fingerprint=SWEEP.SUBTREE_MODEL_FINGERPRINT(inst, ps),
-    )
+    lock = FAKE_LOCK(inst, ps)
+    built = AUTO_PIPELINE.RESTORE_CONCRETE_PIPELINE(inst, lock.concrete, zero(), ps)
     with patch.object(SWEEP, "CARRIED_LOCKS", {}), patch.object(
         AUTO_PIPELINE, "ADDED_LATENCY_BLOCKER", return_value=None
     ), patch.object(
@@ -904,7 +748,7 @@ def test_locked_interior_match_uses_marker_prefix_and_hotspot():
     marker = SWEEP.LOGIC.SUBMODULE_MARKER
     ps = FakeParserState({"main": FakeLogic("main"), "main" + marker + "_hot_": FakeLogic("hot")})
     plan = SWEEP.MainSweepPlan("main", 80)
-    plan.locked["main" + marker + "_hot_"] = SWEEP.MiniSweepLock([0.5])
+    plan.locked["main" + marker + "_hot_"] = FAKE_LOCK("main" + marker + "_hot_", ps)
     local = VHDL.WIRE_TO_VHDL_NAME("_hot_", ps)
     path = SimpleNamespace(
         start_reg_name=f"main_entity/{local}/mul/register_a[0]",
@@ -919,7 +763,6 @@ def test_locked_interior_match_uses_marker_prefix_and_hotspot():
 def test_mcp_confirmation_repair_is_bounded():
     from unittest.mock import patch
     from contextlib import ExitStack
-    from scripted_sweep_backend import ScriptedBackend, path
     import SYN, VHDL, AUTO_MULTI_CYCLE as mcp
 
     ps = FakeParserState({"a": FakeLogic("a")})
@@ -970,7 +813,6 @@ def test_mcp_confirmation_repair_is_bounded():
 def test_confirm_down_reuses_an_observed_candidate():
     from unittest.mock import patch
     import AUTO_MULTI_CYCLE as mcp
-    from scripted_sweep_backend import path
 
     trial = SimpleNamespace(path_reports={"clk": path("a", 11.0)}, extra_paths=[])
     report = SimpleNamespace(path_reports={"clk": path("a", 4.0)}, extra_paths=[])
@@ -996,7 +838,6 @@ def test_confirm_down_reuses_an_observed_candidate():
 def test_isolated_mcp_evidence_keeps_the_worst_replica():
     from unittest.mock import patch
     import VHDL, AUTO_MULTI_CYCLE as mcp
-    from scripted_sweep_backend import path
 
     group = mcp.AutoMultiCycleGroup("g", SWEEP.LOGIC.AutoMultiCycleConstraint("g"))
     group.paths = [("top", "launch", "capture")]
@@ -1102,11 +943,11 @@ for root in roots:
                     and a.LogicInstLookupTable[i].func_name == "seed_step")
     assert len(leaves) == 2, leaves
     ta[leaves[0]].SET_HAS_OUT_REGS(True)
-    # One exact bit split in the final add must also survive.
+    # A bit split in the final add must also survive.
     adds = [i for i in ta if i.startswith(root + m)
             and a.LogicInstLookupTable[i].func_name.startswith("BIN_OP_PLUS")]
     assert len(adds) == 1, adds
-    ta[adds[0]].SET_EXACT_BIT_BOUNDARIES((9,), 32)
+    ta[adds[0]].SET_SLICES([0.5])
     ta[adds[0]].params_are_fixed = True
 latencies, divergent = AUTO_PIPELINE.HARVEST_AUTO_PIPELINE_LATENCIES(a, ta)
 assert not divergent
@@ -1142,7 +983,6 @@ def test_confirmation_prints_one_worst_value_per_main():
     import io
     from contextlib import redirect_stdout
     from unittest.mock import patch
-    from scripted_sweep_backend import path
     import SYN
     ps = SimpleNamespace(LogicInstLookupTable={"m": FakeLogic("m")})
     rows = [path("m", 12.0), path("m", 11.0), path("m", 13.0)]
@@ -1207,15 +1047,18 @@ def test_final_run_fails_on_any_late_clock():
 def test_estimated_unsliceable_span_is_not_an_impossibility_verdict():
     import io
     from contextlib import redirect_stdout
-    blame = SimpleNamespace(inst_path="main____mux", reason="inside_state_regs_container", hard=True)
-    landscape = SimpleNamespace(total_units=2361, units_to_ns=0.1,
-        floor_mhz=lambda: 46.5, floor_blame=blame, floor_ns=21.5)
-    plan = SimpleNamespace(main_inst="main", subtrees=["main"], landscapes={"main":landscape},
-        target_period_ns=12.5, target_mhz=80)
-    ps = SimpleNamespace(LogicInstLookupTable={"main":FakeLogic("main")})
+
+    main = FakeLogic("main")
+    main.delay = 2361
+    plan = SWEEP.MainSweepPlan("main", 80)
+    blame = SWEEP.WholeOperator(
+        "main____mux", "mux", 21.5, "inside_state_regs_container", True
+    )
+    plan.whole_operators = {"main": (blame, blame)}
     with redirect_stdout(io.StringIO()) as captured:
-        SWEEP.PRINT_FLOOR_REPORT(plan, ps)
+        SWEEP.PRINT_FLOOR_REPORT(plan, FakeParserState({"main": main}))
     text = captured.getvalue()
+    assert "comb delay ~236.1 ns" in text and "~46.5 MHz due to mux" in text, text
     assert "estimated frequency ceiling" in text and "not a timing verdict" in text
     assert "cannot be met" not in text and "predicted floor" not in text
 
@@ -1223,7 +1066,6 @@ def test_estimated_unsliceable_span_is_not_an_impossibility_verdict():
 def test_pipelined_confirmation_failure_preserves_unaffected_mains():
     from unittest.mock import patch
     from contextlib import ExitStack
-    from scripted_sweep_backend import ScriptedBackend, path
     import SYN, VHDL, AUTO_MULTI_CYCLE as mcp
 
     ps = FakeParserState({m: FakeLogic(m) for m in ("a", "b")})
@@ -1280,7 +1122,6 @@ def test_confirmation_skipped_when_mcp_seed_changes_consumed_count():
     count that matches the consumed hardware is worth a confirmation."""
     from unittest.mock import patch
     from contextlib import ExitStack
-    from scripted_sweep_backend import ScriptedBackend, path
     import SYN, VHDL, AUTO_MULTI_CYCLE as mcp
 
     def run(seeded):
@@ -1324,94 +1165,69 @@ def test_confirmation_skipped_when_mcp_seed_changes_consumed_count():
     assert run({"k": 3}) == (True, 1)
 
 
-def _run_trim_sweep(stage_delays_by_cuts, effort=2, uncut_delay=None, initial_cuts=4,
-                    report_hook=None, extra_patches=()):
+def two_pipelines(count):
+    """The parser state of a MAIN with two call sites, a row of `count` 2 ns operators
+    and a single one, at a goal of 10 ns; and the instances of the two"""
+    pipe = AUTO_PIPELINE_TAG(make_steps(count))
+    side = AUTO_PIPELINE_TAG(one_step)
+
+    def a(x: uint32_t, y: uint32_t) -> uint32_t:
+        pipe_result: Reg[uint32_t]
+        side_result: Reg[uint32_t]
+        result: uint32_t = pipe_result ^ side_result
+        pipe_result = pipe(x)
+        side_result = side(y)
+        return result
+
+    ps = ELABORATED([a], {"BIN_OP_XOR": 2.0})
+    regions = AUTO_PIPELINE.COLLECT_AUTO_PIPELINE_REGIONS(ps)
+    side_inst, pipe_inst = sorted(
+        (region.inst for region in regions),
+        key=lambda inst: "steps" in ps.LogicInstLookupTable[inst].func_name,
+    )
+    return ps, pipe_inst, side_inst
+
+
+def _run_trim_sweep(
+    stage_delays_by_cuts,
+    effort=2,
+    uncut_delay=None,
+    initial_cuts=4,
+    report_hook=None,
+    extra_patches=lambda ps, pipe: (),
+):
     """Script stage delays independently of cut count, with a second uncut
-    subtree in the same MAIN. Use real path attribution over both landscapes.
-    Only the planner/lowering and backend are replaced; trimming, retention,
-    implementation identity and the synthesis budget use the real sweep loop.
+    call site in the same MAIN. Only the backend is replaced: placement, trimming,
+    retention, implementation identity and the synthesis budget are the real ones.
     """
-    from unittest.mock import patch
-    from contextlib import ExitStack
-    from scripted_sweep_backend import ScriptedBackend, path
-    import SYN
-
-    marker = SWEEP.LOGIC.SUBMODULE_MARKER
-    pipe, side = "a" + marker + "pipe", "a" + marker + "side"
-    main, pipe_logic, side_logic = FakeLogic("a"), FakeLogic("pipe_root"), FakeLogic("side_root")
-    main.submodule_instances = {"pipe": "pipe_root", "side": "side_root"}
-    ps = FakeParserState({"a": main, pipe: pipe_logic, side: side_logic})
-    ps.main_mhz = {"a": 100}
-    ps.FuncToInstances = {l.func_name: {i} for i, l in ps.LogicInstLookupTable.items()}
-    for logic in ps.FuncLogicLookupTable.values():
-        logic.delay, logic.delay_is_estimated = 40, False
-
-    def fresh(_):
-        return {i: AUTO_PIPELINE.TimingParams(i, l) for i, l in ps.LogicInstLookupTable.items()}
-
-    def landscape(root, *args):
-        view = SWEEP.SliceLandscape(root, 20, 0.1)
-        func = "pipe_op" if root == pipe else "side_op"
-        segment = SWEEP.Segment(root + marker + "op", func, 0, 20, SWEEP.Segment.SLICEABLE)
-        segment.ancestor_funcs = {ps.LogicInstLookupTable[root].func_name, func}
-        view.segments.append(segment)
-        view.finalize({})
-        return view
-
-    def placements(view, budget, fixed_placements=()):
-        if view.subtree_root_inst == side:
-            return [], []
-        # Give the real loop distinct candidates at successively lower budgets.
-        n = max(0, min(initial_cuts, round(initial_cuts * view.budget_units_for_period(10.0) / budget)))
-        cuts = [round(20 * (i + 1) / (n + 1)) for i in range(n)]
-        return cuts, [SimpleNamespace(axis_unit=c, to_dict=lambda c=c: {"axis_unit": c}) for c in cuts]
-
-    def apply(placed, ps_, tpl, **kw):
-        tpl[pipe].SET_SLICES([(i + 1) / (len(placed) + 1.0) for i in range(len(placed))])
-        return tpl
-
+    # Five operators fill a stage
+    ps, pipe, side = two_pipelines(5 * (initial_cuts + 1))
+    (main,) = ps.main_mhz
     observed_cuts = []
 
     def rule(ps_, params_):
-        table = params_.TimingParamsLookupTable
-        n = len(table[pipe]._slices)
-        assert table[side].IS_EMPTY(), table[side]._slices
+        assert CLOCKS(side, ps_, params_) == 0
+        n = CLOCKS(pipe, ps_, params_)
         observed_cuts.append(n)
-        reports = [path("a", max(stage_delays_by_cuts[n]), pair="pipe/pipe_op")]
+        reports = [path(main, max(stage_delays_by_cuts[n]), pair="pipe/steps")]
         if uncut_delay is not None:
-            reports.append(path("a", uncut_delay, pair="side/side_op"))
+            reports.append(path(main, uncut_delay, pair="side/one_step"))
         if report_hook is not None:
-            report_hook(n, params_, reports)
+            report_hook(n, params_, reports, main)
         return reports
 
     backend = ScriptedBackend(rule, multiple=report_hook is not None)
-    params = SimpleNamespace(TimingParamsLookupTable=fresh(ps), auto_multi_cycle_ncycles={})
-    with tempfile.TemporaryDirectory() as out, ExitStack() as stack:
-        extra = [
-            (SYN, "SYN_OUTPUT_DIRECTORY", out),
-            (SWEEP, "PIPELINE_MIN_EFFORT", effort),
-            (AUTO_PIPELINE, "COLLECT_CUT_SUBTREES", lambda *a: [pipe, side]),
-            (SWEEP, "BUILD_SLICE_LANDSCAPE", landscape),
-            (SWEEP, "PLAN_PIPELINE_PLACEMENTS", placements),
-            (SWEEP, "CHUNK_SELECTED_MUX_OUTPUT_BANKS", lambda placed, *a: placed),
-            (SWEEP, "APPLY_PIPELINE_PLACEMENTS", apply),
-            (SWEEP, "CHECK_PIPELINE_PLACEMENTS_REALIZED", lambda *a: None),
-            (SWEEP, "DROP_NON_DEEPENING_PLACEMENTS", lambda root, cuts, placed, *a: (cuts, placed)),
-            (SWEEP, "PIPELINE_PLACEMENT_FINGERPRINT", lambda placed, locked: repr(sorted((k, len(v)) for k, v in placed.items()))),
-            (SWEEP, "SUMMARIZE_SUBTREE_PIPELINE", lambda m, st, t, p: (False, [], len(t[pipe]._slices))),
-            (SWEEP, "GET_SUBTREE_PIPELINE_STAGES", lambda plan, t, p: len(t[pipe]._slices)),
-            (AUTO_PIPELINE, "ADDED_LATENCY_BLOCKER", lambda *a: None),
-            (AUTO_PIPELINE.TimingParams, "GET_TOTAL_LATENCY", lambda self, ps_, t: sum(
-                len(t[i]._slices) for i in t if i == self.inst_name or i.startswith(self.inst_name + marker))),
-        ]
-        for obj, key, value in _scripted_sweep_patches(backend, fresh, extra + list(extra_patches)):
-            stack.enter_context(patch.object(obj, key, value))
-        result = SWEEP.DO_PLANNED_THROUGHPUT_SWEEP(ps, params)
-        signature = SWEEP.IMPLEMENTATION_SIGNATURE(ps, result)
+    result = SCRIPTED_SWEEP(
+        ps,
+        backend,
+        [(SWEEP, "PIPELINE_MIN_EFFORT", effort), *extra_patches(ps, pipe)],
+    )
     assert not result.sweep_timing_failures, result.sweep_timing_failures
-    retained_cuts = len(result.TimingParamsLookupTable[pipe]._slices)
+    retained_cuts = CLOCKS(pipe, ps, result)
     # Restoration must use the actual passing implementation, not just its count.
-    assert signature in [sig for n, sig in zip(observed_cuts, backend.calls) if n == retained_cuts]
+    assert backend.returned in [
+        sig for n, sig in zip(observed_cuts, backend.calls) if n == retained_cuts
+    ]
     # Snapshots share the parse's Logic rather than copying a Logic graph per
     # instance (SWEEP_DESIGN.md#floor, restoring the best-seen result).
     for inst, timing_params in result.TimingParamsLookupTable.items():
@@ -1452,118 +1268,51 @@ def test_trim_failed_zero_cut_probe_restores_the_passing_registers():
     assert _run_trim_sweep(stages, initial_cuts=1) == ([1, 0], 1)
 
 
-def test_infinite_budget_needs_no_optional_cut_before_an_atomic_tail():
-    view = SWEEP.SliceLandscape("a", 20, 0.1)
-    view.segments = [
-        SWEEP.Segment("a____op", "op", 0, 10, SWEEP.Segment.SLICEABLE),
-        SWEEP.Segment("a____tail", "tail", 10, 20, SWEEP.Segment.ATOMIC),
-    ]
-    view.finalize({})
-    assert SWEEP.PLAN_CUTS(view, float("inf")) == []
-
-
-def test_infinite_budget_retains_required_placement_units():
-    view = SWEEP.SliceLandscape("a", 20, 0.1)
-    view.segments = [
-        SWEEP.Segment("a____op1", "op1", 0, 6, SWEEP.Segment.SLICEABLE_1LL),
-        SWEEP.Segment("a____op2", "op2", 6, 13, SWEEP.Segment.SLICEABLE_1LL),
-        SWEEP.Segment("a____op3", "op3", 13, 20, SWEEP.Segment.SLICEABLE_1LL),
-    ]
-    view.finalize({})
-    assert SWEEP.PLAN_CUTS(view, float("inf"), required_units={5, 12}) == [5, 12]
-
-
-def test_zero_density_trim_preserves_fixed_latency_region_count():
-    region = SimpleNamespace(constraint=SimpleNamespace(is_fixed=lambda: True, latency=2))
-    assert AUTO_PIPELINE._AUTO_PIPELINE_REGION_COUNT(region, 10.0, 1.0, zero_cut_probe=True) == (2, False)
-
-
-def test_zero_density_trim_removes_optional_region_cuts():
-    view = SWEEP.SliceLandscape("a", 20, 0.1)
-    view.segments = [SWEEP.Segment("a____op", "op", 0, 20, SWEEP.Segment.SLICEABLE)]
-    view.finalize({})
-    region = SimpleNamespace(
-        constraint=SimpleNamespace(is_fixed=lambda: False, max_latency=None),
-        landscape=view, start_pending=False, scale=1.0,
-    )
-    assert AUTO_PIPELINE._AUTO_PIPELINE_REGION_COUNT(region, 10.0, 1.0, zero_cut_probe=True) == (0, False)
-
-
-def test_unresolved_region_keeps_zero_cut_probe_during_mcp_repair():
+def test_a_met_main_is_not_planned_again_when_delays_change():
+    """The measured fallback changes the delays while a met MAIN replays its last
+    build. Planning it again on the new delays would move registers of hardware
+    that has met."""
     from unittest.mock import patch
 
-    region = AUTO_PIPELINE.AutoPipelineRegion(
-        "a", SWEEP.LOGIC.AutoPipelineLatency(max_latency=3), None, "core"
-    )
-    region.count = 0
-    view = SWEEP.SliceLandscape("a", 20, 0.1)
-    view.segments = [SWEEP.Segment("a____op", "op", 0, 20, SWEEP.Segment.SLICEABLE)]
-    view.finalize({})
-    lowered_counts = []
+    @hw_func
+    def ten_steps(x: uint32_t) -> uint32_t:
+        for i in range(10):
+            x = one_step(x)
+        return x
 
-    def lower(region, count, ps, tpl, *args, **kwargs):
-        lowered_counts.append(count)
-        return tpl
+    def met(x: uint32_t) -> uint32_t:
+        return ten_steps(x)
 
-    with patch.object(SWEEP, "BUILD_SLICE_LANDSCAPE", return_value=view), patch.object(
-        AUTO_PIPELINE, "_ENFORCE_ONE_AUTO_PIPELINE_REGION", side_effect=lower
-    ):
-        AUTO_PIPELINE.ENFORCE_AUTO_PIPELINE_REGIONS(
-            [region], None, {"a": SimpleNamespace(params_are_fixed=False)},
-            period_ns=10.0, zero_cut_probe=True, unresolved=True,
-        )
-    # An unrelated MCP count may need another iteration before the trim can
-    # finish. Keep testing the zero-cut implementation in that iteration.
-    assert lowered_counts == [0], lowered_counts
+    def failing(x: uint32_t) -> uint32_t:
+        return ten_steps(one_step(x))
 
+    ps = ELABORATED([met, failing], {"BIN_OP_XOR": 2.0})
+    is_met = {main: "met" in main for main in ps.main_mhz}
+    planned = []  # (MAIN, clocks) of every pipeline scheduled
+    place = AUTO_PIPELINE.PLACE_SCHEDULE
 
-def test_replayed_plan_keeps_the_landscape_its_cuts_came_from():
-    """A met MAIN replays its snapshot while a delay-model refresh shrinks the
-    landscape (the measured fallback). Its cut offsets must not be evaluated
-    against the rebuilt axis (the 40 MHz WireGuard run's IndexError)."""
-    from unittest.mock import patch
-    from contextlib import ExitStack
-    from scripted_sweep_backend import ScriptedBackend, path
-    import SYN
+    def placed(schedule, inst, clocks, *args):
+        planned.append((inst, clocks))
+        # As the measured fallback does
+        for name, logic in ps.FuncLogicLookupTable.items():
+            if name.startswith("BIN_OP_XOR"):
+                logic.delay, logic.delay_ns = 10, 1.0
+        return place(schedule, inst, clocks, *args)
 
-    order = ["a", "b"]
-    ps = FakeParserState({m: FakeLogic(m) for m in order})
-    ps.main_mhz = {m: 100 for m in order}
-    ps.FuncToInstances = {m: {m} for m in order}
-    for logic in ps.LogicInstLookupTable.values():
-        logic.delay, logic.delay_is_estimated = 5, False
+    built = []
 
-    def fresh(_):
-        return {m: AUTO_PIPELINE.TimingParams(m, ps.LogicInstLookupTable[m]) for m in order}
+    def rule(ps_, params):
+        built.append({main: CLOCKS(main, ps_, params) for main in ps_.main_mhz})
+        return [path(main, 5.0 if met else 15.0) for main, met in is_met.items()]
 
-    built = {}
-
-    def landscape(root, *args):
-        # First build per root: 20 units; after a "model refresh": 5 units.
-        units = 20 if root not in built else 5
-        built[root] = built.get(root, 0) + 1
-        view = SWEEP.SliceLandscape(root, units, 0.1)
-        view.finalize({})
-        return view
-
-    def planner(landscape, budget, **kwargs):
-        return [landscape.total_units - 2], []
-
-    backend = ScriptedBackend(lambda ps, p: [path("a", 15.0), path("b", 5.0)], True)
-    params = SimpleNamespace(TimingParamsLookupTable=fresh(ps), auto_multi_cycle_ncycles={})
-    with tempfile.TemporaryDirectory() as out, ExitStack() as stack:
-        extra = [
-            (SYN, "SYN_OUTPUT_DIRECTORY", out),
-            (SWEEP, "BUILD_SLICE_LANDSCAPE", landscape),
-            (SWEEP, "PLAN_PIPELINE_PLACEMENTS", planner),
-        ]
-        for obj, key, value in _scripted_sweep_patches(backend, fresh, extra):
-            stack.enter_context(patch.object(obj, key, value))
-        result = SWEEP.DO_PLANNED_THROUGHPUT_SWEEP(ps, params)
-    assert built["b"] == 1, built  # the replaying MAIN kept its first landscape
-    assert built["a"] > 1, built  # the failing MAIN replanned on the new model
-    failing = {f[0] for f in result.sweep_timing_failures}
-    assert failing == {"a"}, result.sweep_timing_failures
+    with patch.object(AUTO_PIPELINE, "PLACE_SCHEDULE", placed):
+        result = SCRIPTED_SWEEP(ps, ScriptedBackend(rule, True))
+    (met_main,) = [main for main, met in is_met.items() if met]
+    (failing_main,) = [main for main, met in is_met.items() if not met]
+    assert [clocks for main, clocks in planned if main == met_main] == [1], planned
+    assert all(row[met_main] == 1 for row in built), built
+    assert len({row[failing_main] for row in built}) > 1, built  # replanned
+    assert {f[0] for f in result.sweep_timing_failures} == {failing_main}
 
 
 def test_fresh_concrete_candidate_is_tried_before_measured_fallback():
@@ -1571,32 +1320,17 @@ def test_fresh_concrete_candidate_is_tried_before_measured_fallback():
     stagnant: the lock is synthesized first, and the broad measured fallback
     runs only if stagnation persists (the 40 MHz run measured 25 functions
     before trying two fresh locks that then met)."""
-    from unittest.mock import patch
-    from contextlib import ExitStack
-    from scripted_sweep_backend import ScriptedBackend, path
-    import SYN
-
     marker = SWEEP.LOGIC.SUBMODULE_MARKER
     main, helper = FakeLogic("a"), FakeLogic("h_a")
-    main.submodule_instances = {"h": "h_a"}
+    main.CALL("h", helper)
     child = "a" + marker + "h"
     ps = FakeParserState({"a": main, child: helper})
     ps.main_mhz = {"a": 100}
-    ps.FuncToInstances = {"a": {"a"}, "h_a": {child}}
     main.delay, main.delay_is_estimated = 200, False
     helper.delay, helper.delay_is_estimated = 150, True  # an estimate is in play
 
-    def fresh(_):
-        return {i: AUTO_PIPELINE.TimingParams(i, l) for i, l in ps.LogicInstLookupTable.items()}
-
     def mini(func, plan, ps_):
-        table = fresh(ps_)
-        table[child].SET_SLICES([0.5])
-        plan.locked[child] = SWEEP.MiniSweepLock(
-            [0.5],
-            concrete=AUTO_PIPELINE.CAPTURE_CONCRETE_PIPELINE(child, table, ps_),
-            model_fingerprint=SWEEP.SUBTREE_MODEL_FINGERPRINT(child, ps_),
-        )
+        plan.locked[child] = FAKE_LOCK(child, ps_)
         return True
 
     measured = []
@@ -1607,48 +1341,30 @@ def test_fresh_concrete_candidate_is_tried_before_measured_fallback():
             ps_.FuncLogicLookupTable[f].delay_is_estimated = False
         return set(funcs)
 
-    def rule(ps_, params):
-        locked = len(params.TimingParamsLookupTable[child]._slices) > 0
-        return [path("a", 5.0 if locked else 15.0)]
-
-    backend = ScriptedBackend(rule, True)
-    params = SimpleNamespace(TimingParamsLookupTable=fresh(ps), auto_multi_cycle_ncycles={})
-    with tempfile.TemporaryDirectory() as out, ExitStack() as stack:
-        extra = [
-            (SYN, "SYN_OUTPUT_DIRECTORY", out),
+    backend = ScriptedBackend(
+        lambda ps_, params: [path("a", 5.0 if CLOCKS(child, ps_, params) else 15.0)],
+        True,
+    )
+    result = SCRIPTED_SWEEP(
+        ps,
+        backend,
+        [
             (SYN, "MEASURE_DELAYS", measure),
             # Scheduling policy is covered by synthesis_scope_test; this
             # scripted fixture tests when an eligible fallback is attempted.
             (SYN, "PATH_DELAY_IS_MEASURABLE", lambda l, ps_: l is helper),
             (SYN, "HIER_SYN_MODE", "leaf"),
             (SWEEP, "RUN_HOTSPOT_MINISWEEP", mini),
-            (SWEEP, "RESOLVE_PIPELINABLE_HOTSPOT", lambda p_, plan, ps_: ("h_a", None, "")),
+            (
+                SWEEP,
+                "RESOLVE_PIPELINABLE_HOTSPOT",
+                lambda p_, plan, ps_: ("h_a", None, ""),
+            ),
             (AUTO_PIPELINE, "ADDED_LATENCY_BLOCKER", lambda *a: None),
-            (AUTO_PIPELINE, "FUNC_HAS_HIER_ALLOWING_ADDED_LATENCY_TO_RAW_VHDL", lambda *a: True),
-            (
-                AUTO_PIPELINE.TimingParams,
-                "GET_TOTAL_LATENCY",
-                lambda self, _ps, t: sum(
-                    len(t[i]._slices) for i in t
-                    if i == self.inst_name or i.startswith(self.inst_name + marker)
-                ),
-            ),
-            (
-                SWEEP,
-                "SUMMARIZE_SUBTREE_PIPELINE",
-                lambda m, st, t, p_: (False, [], len(t[child]._slices)),
-            ),
-            (
-                SWEEP,
-                "GET_SUBTREE_PIPELINE_STAGES",
-                lambda plan, t, p_: len(t[child]._slices),
-            ),
-        ]
-        for obj, key, value in _scripted_sweep_patches(backend, fresh, extra):
-            stack.enter_context(patch.object(obj, key, value))
-        result = SWEEP.DO_PLANNED_THROUGHPUT_SWEEP(ps, params)
+        ],
+    )
     assert not result.sweep_timing_failures, result.sweep_timing_failures
-    assert len(result.TimingParamsLookupTable[child]._slices) == 1
+    assert CLOCKS(child, ps, result) == 1
     # The fresh lock met: the broad fallback was never needed.
     assert measured == [], measured
     assert len(backend.calls) == 2, backend.calls

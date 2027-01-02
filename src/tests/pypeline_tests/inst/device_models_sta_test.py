@@ -359,10 +359,8 @@ def test_syn_disk_caches_are_recipe_scoped():
 
     old_tool = SYN.SYN_TOOL
     old_recipe = DEVICE_MODELS._SELECTED_SYNTHESIS_RECIPE
-    old_comb_weights = SYN.USE_COMBINATIONAL_PLANNER_WEIGHTS
     try:
         SYN.SYN_TOOL = DEVICE_MODELS
-        SYN.USE_COMBINATIONAL_PLANNER_WEIGHTS = False
         DEVICE_MODELS._SELECTED_SYNTHESIS_RECIPE = (
             DEVICE_MODELS._DEFAULT_SYNTHESIS_RECIPE
         )
@@ -372,13 +370,9 @@ def test_syn_disk_caches_are_recipe_scoped():
         flatten_period_path = SYN.GET_PATH_DELAY_CACHE_DIR(
             ParserState(), "pipeline_min_period"
         )
-        SYN.USE_COMBINATIONAL_PLANNER_WEIGHTS = True
-        comb_planner_suffix = SYN.GET_PLANNER_DELAY_CACHE_SUFFIX()
-        comb_planner_path = SYN.GET_PATH_DELAY_CACHE_DIR(ParserState())
     finally:
         SYN.SYN_TOOL = old_tool
         DEVICE_MODELS._SELECTED_SYNTHESIS_RECIPE = old_recipe
-        SYN.USE_COMBINATIONAL_PLANNER_WEIGHTS = old_comb_weights
 
     suffix = DEVICE_MODELS.GET_SYNTHESIS_RECIPE_CACHE_SUFFIX("synth_flatten")
     # Delay lives under the one combined cache root as a sibling of the area
@@ -390,8 +384,6 @@ def test_syn_disk_caches_are_recipe_scoped():
     assert suffix in flatten_path, flatten_path
     assert suffix in flatten_period_path, flatten_period_path
     assert production_path != flatten_path
-    assert comb_planner_suffix == "__comb_planner_v1"
-    assert comb_planner_suffix in comb_planner_path, comb_planner_path
 
 
 def test_mux_cache_keys_canonicalize_packed_types_by_width():
@@ -479,7 +471,7 @@ def test_struct_mux_reads_plain_uint_cache_entry():
             SYN.GET_PATH_DELAY_CACHE_DIR = original_cache_dir
 
 
-def test_planner_component_weight_is_optional_and_deepcopied():
+def test_delay_components_of_a_path_without_routing_are_deepcopied():
     class PathReport:
         path_delay_ns = 1.5
         launch_clock_to_q_ns = 0.4
@@ -487,11 +479,6 @@ def test_planner_component_weight_is_optional_and_deepcopied():
         setup_ns = 0.2
 
     components = SYN._PATH_REPORT_DELAY_COMPONENTS(PathReport())
-    # A backend that also reports routing (Vivado, nextpnr) gives no planner
-    # decomposition, even if the three fields happen to add up.
-    routed = PathReport()
-    routed.routing_delay_ns = 0.0
-    assert SYN._PATH_REPORT_DELAY_COMPONENTS(routed) is None
     assert components == {
         "path_delay_ns": 1.5,
         "launch_clock_to_q_ns": 0.4,
@@ -501,54 +488,110 @@ def test_planner_component_weight_is_optional_and_deepcopied():
     logic = LOGIC.Logic()
     logic.delay = 15
     SYN._SET_LOGIC_DELAY_COMPONENTS(logic, components)
-    assert logic.planner_delay == 9
-
-    old_comb_weights = SYN.USE_COMBINATIONAL_PLANNER_WEIGHTS
-    try:
-        SYN.USE_COMBINATIONAL_PLANNER_WEIGHTS = False
-        assert SYN.GET_PLANNER_DELAY(logic) == 15
-        SYN.USE_COMBINATIONAL_PLANNER_WEIGHTS = True
-        assert SYN.GET_PLANNER_DELAY(logic) == 9
-    finally:
-        SYN.USE_COMBINATIONAL_PLANNER_WEIGHTS = old_comb_weights
-
     copied = logic.DEEPCOPY()
-    assert copied.planner_delay == logic.planner_delay
-    assert copied.delay_components == logic.delay_components
+    assert copied.delay_components == logic.delay_components == components
     assert copied.delay_components is not logic.delay_components
 
 
-def test_component_cache_sidecar_round_trip_and_validation():
-    logic = LOGIC.Logic()
-    logic.func_name = "cache_test"
-    logic.is_c_built_in = True
+def test_launch_and_setup_of_a_routed_path():
+    """Vivado and nextpnr report launch and setup beside routing, which belongs to
+    none of the three components: the combinational one is left out, even if the
+    three happen to add up."""
 
+    class PathReport:
+        path_delay_ns = 1.5
+        launch_clock_to_q_ns = 0.4
+        combinational_delay_ns = 0.9
+        setup_ns = 0.2
+        routing_delay_ns = 0.0
+
+    components = SYN._PATH_REPORT_DELAY_COMPONENTS(PathReport())
+    assert components == {
+        "path_delay_ns": 1.5,
+        "launch_clock_to_q_ns": 0.4,
+        "setup_ns": 0.2,
+    }
+    logic = LOGIC.Logic()
+    logic.delay = 15
+    SYN._SET_LOGIC_DELAY_COMPONENTS(logic, components)
+    assert logic.delay_components == components
+
+    # Backends that name neither (Quartus, Gowin, ...) have no components
+    del PathReport.setup_ns
+    assert SYN._PATH_REPORT_DELAY_COMPONENTS(PathReport()) is None
+
+
+def _cached_test_logic(name, components):
+    logic = LOGIC.Logic()
+    logic.func_name = name
+    logic.is_c_built_in = True
+    if components is not None:
+        logic.delay = int(components["path_delay_ns"] * SYN.DELAY_UNIT_MULT)
+        SYN._SET_LOGIC_DELAY_COMPONENTS(logic, components)
+    return logic
+
+
+def test_component_cache_sidecar_round_trip_and_validation():
     class ParserState:
         part = DEVICE_MODELS.SELECTED_LIBRARY
 
-    components = {
+    decomposed = {
         "path_delay_ns": 2.0,
         "launch_clock_to_q_ns": 0.5,
         "combinational_delay_ns": 1.25,
         "setup_ns": 0.25,
     }
-    original_cache_dir = SYN.GET_PATH_DELAY_CACHE_DIR
+    routed = {"path_delay_ns": 3.0, "launch_clock_to_q_ns": 0.4, "setup_ns": 0.3}
+    state = ParserState()
     with tempfile.TemporaryDirectory(prefix="pipelinec_component_cache_unit_") as td:
-        try:
-            SYN.GET_PATH_DELAY_CACHE_DIR = lambda parser_state, dir_name="delay": td
+        with patch.object(SYN, "GET_PATH_DELAY_CACHE_DIR", lambda *_args: td):
+            for components in (decomposed, routed):
+                logic = _cached_test_logic("cache_test", components)
+                SYN._WRITE_CACHED_PATH_DELAY_COMPONENTS(logic, state, components)
+                total_ns = components["path_delay_ns"]
+                read = SYN.GET_CACHED_PATH_DELAY_COMPONENTS
+                assert read(logic, state, expected_delay_ns=total_ns) == components
+                assert read(logic, state, expected_delay_ns=total_ns + 0.1) is None
+
+
+def test_least_launch_and_setup_of_a_part():
+    """From the functions asked for, or if none of them has any, from every operator
+    in the delay cache. A search that read those is done again after they change."""
+
+    class ParserState:
+        part = DEVICE_MODELS.SELECTED_LIBRARY
+
+    def components(launch_ns, setup_ns):
+        return {
+            "path_delay_ns": 2.0,
+            "launch_clock_to_q_ns": launch_ns,
+            "setup_ns": setup_ns,
+        }
+
+    state = ParserState()
+    state.FuncLogicLookupTable = {
+        "old_cache_entry": _cached_test_logic("old_cache_entry", None),
+        "loaded": _cached_test_logic("loaded", components(1.9, 0.2)),
+        "light": _cached_test_logic("light", components(0.5, 0.3)),
+    }
+    state.FuncLogicLookupTable["old_cache_entry"].delay = 20
+    least = SYN.LEAST_LAUNCH_AND_SETUP_NS
+    with tempfile.TemporaryDirectory(prefix="pipelinec_component_cache_unit_") as td:
+        with patch.object(SYN, "GET_PATH_DELAY_CACHE_DIR", lambda *_args: td):
+            assert least(["old_cache_entry"], state) == (0.0, 0.0)
+            for name, launch_ns in (("a", 0.6), ("b", 0.4)):
+                SYN._WRITE_CACHED_PATH_DELAY_COMPONENTS(
+                    _cached_test_logic(name, None), state, components(launch_ns, 0.1)
+                )
+            with SYN.RECORDED_READS() as reads:
+                assert least(["old_cache_entry"], state) == (0.4, 0.1)
+            assert least(["old_cache_entry", "loaded"], state) == (1.9, 0.2)
+            assert least(["loaded", "light"], state) == (0.5, 0.2)
+            assert SYN.CACHE_FILES_UNCHANGED(reads)
             SYN._WRITE_CACHED_PATH_DELAY_COMPONENTS(
-                logic, ParserState(), components
+                _cached_test_logic("c", None), state, components(0.3, 0.1)
             )
-            loaded = SYN.GET_CACHED_PATH_DELAY_COMPONENTS(
-                logic, ParserState(), expected_delay_ns=2.0
-            )
-            mismatched = SYN.GET_CACHED_PATH_DELAY_COMPONENTS(
-                logic, ParserState(), expected_delay_ns=2.1
-            )
-        finally:
-            SYN.GET_PATH_DELAY_CACHE_DIR = original_cache_dir
-    assert loaded == components
-    assert mismatched is None
+            assert not SYN.CACHE_FILES_UNCHANGED(reads)
 
 
 def test_log_and_structured_report_round_trip():
@@ -600,14 +643,6 @@ def test_log_and_structured_report_round_trip():
         DEVICE_MODELS.GET_MODEL_CACHE_IDENTITY(recipe_name="synth_flatten")
     )
     assert structured["critical_path"][0]["instance"] == "logic"
-    assert DEVICE_MODELS._timing_report_has_components(
-        DEVICE_MODELS.ParsedTimingReport(cached_log_text)
-    )
-    assert not DEVICE_MODELS._timing_report_has_components(
-        DEVICE_MODELS.ParsedTimingReport(
-            "Worst period (ns): 1.000000\nStart reg: None\nEnd reg: None\n"
-        )
-    )
 
 
 def test_cached_timing_requires_exact_inputs_model_and_mapped_json_hash():

@@ -1,9 +1,11 @@
 # pyright: reportInvalidTypeForm=none
-"""Arithmetic module of region_root_minisweep_design.py: the ChaCha-shaped
-`step` of auto_pipeline_region_minisweep_design.py. Imported by
-region_root_minisweep_chain.py, so its calls there are labeled with their bare
-names while its functions are named region_root_minisweep_math_*: nothing in
-it matches a register name by function name."""
+"""Arithmetic module of region_root_minisweep_design.py: a ChaCha-shaped
+`step`. It runs four quarter rounds written in series on the whole 4-word state,
+but every word passes through only two of them (a column pair then a diagonal
+pair). Imported by region_root_minisweep_chain.py, so its calls there are labeled
+with their bare names while its functions are named region_root_minisweep_math_*:
+nothing in it matches a register name by function name."""
+
 from pypeline import NamedTuple, hw_func, rotl, struct, uint32_t
 
 

@@ -1788,27 +1788,35 @@ def _unit_isolated_tree(parser_state, entity, delays):
     return isolated, root
 
 
+# A placement recipe's field names for AUTO_PIPELINE.REGISTER_PLACEMENT's. The
+# recipe's own names are in placement digests, so in generated unit names.
+_RECIPE_PLACEMENT_FIELDS = {
+    "slices": "slices",
+    "input_regs": "input",
+    "output_regs": "output",
+    "start_stages": "start_stages",
+    "least_stages": "least_stages",
+}
+
+
+def _unit_timing_row(path, params):
+    import AUTO_PIPELINE
+
+    placement = AUTO_PIPELINE.REGISTER_PLACEMENT(params)
+    return {"path": path} | {
+        name: placement[field]
+        for name, field in _RECIPE_PLACEMENT_FIELDS.items()
+        if field in placement
+    }
+
+
 def _unit_timing_recipe(root, table):
     """Concrete choices relative to the region; omitted descendants are unsliced."""
     return [
-        {
-            "path": inst[len(root) :],
-            "slices": list(params._slices),
-            "input_regs": params._has_input_regs,
-            "output_regs": params._has_output_regs,
-            "bit_boundaries": params._exact_bit_boundaries,
-        }
+        _unit_timing_row(inst[len(root) :], params)
         for inst, params in sorted(table.items())
         if inst == root
-        or (
-            inst.startswith(root + LOGIC.SUBMODULE_MARKER)
-            and (
-                params._slices
-                or params._has_input_regs
-                or params._has_output_regs
-                or params._exact_bit_boundaries is not None
-            )
-        )
+        or (inst.startswith(root + LOGIC.SUBMODULE_MARKER) and not params.IS_EMPTY())
     ]
 
 
@@ -1878,11 +1886,10 @@ def _unit_profiles(
 
     Depths are planned in order, and the cache resumes where an earlier call
     stopped. Without a limit the walk runs to K*: the first count whose
-    predicted worst stage stops improving, or the legal end. `through_latency`
+    predicted worst stage stops improving. `through_latency`
     stops once that count is planned; `until(profiles)` stops once it is true.
     """
     import AUTO_PIPELINE
-    import SWEEP
 
     node = dict(node, out_type=node.get("physical_out_type", node["out_type"]))
     unit = _unit_function(parser_state, key, node, selection_rows)
@@ -1910,7 +1917,8 @@ def _unit_profiles(
         )
     context = _unit_recipe_digest((_target_context(parser_state), geometry))
     state = parser_state.pypeline_auto_fsm_unit_profiles.setdefault(
-        context, {"profiles": [], "count": 1, "previous_ns": None, "done": False}
+        context,
+        {"profiles": [], "count": 1, "previous_ns": None, "done": False, "reads": {}},
     )
 
     def satisfied():
@@ -1923,6 +1931,7 @@ def _unit_profiles(
         return False
 
     if satisfied():
+        SYN.REPLAY_READS(state["reads"])
         return state["profiles"]
     # Advanced as a new object, never in place, so a forked characterization
     # returns it as a changed cache entry (_map_forked).
@@ -1935,65 +1944,51 @@ def _unit_profiles(
         inst: AUTO_PIPELINE.TimingParams(inst, logic)
         for inst, logic in isolated.LogicInstLookupTable.items()
     }
-    landscape = SWEEP.BUILD_SLICE_LANDSCAPE(root, isolated, zero, {})
-    if landscape is None:
-        state["done"] = True
-        return state["profiles"]
+    with SYN.RECORDED_READS() as state["reads"]:
+        scheduler = AUTO_PIPELINE.PipelineScheduler(unit["entity"], isolated)
     if state["previous_ns"] is None:
-        state["previous_ns"] = SWEEP.PREDICTED_STAGE_NS([], landscape)
+        state["previous_ns"] = scheduler.for_latency(0).longest_stage_ns()
     # The existing estimator keys by entity and realized placement hash. Reuse
     # unchanged child estimates across depths of this same isolated hierarchy.
     register_estimates = {}
     while not satisfied():
         count = state["count"]
-        try:
-            cuts, placements, _budget = AUTO_PIPELINE.COUNT_TARGETED_PLACEMENTS(
-                landscape, count
-            )
-        except AUTO_PIPELINE.AutoPipelineLatencyInfeasible:
-            state["done"] = True
+        schedule = scheduler.for_latency(count)
+        if schedule.latency < count:
+            state["done"] = True  # One more register has no use
             break
         table = AUTO_PIPELINE.COPY_TIMING_PARAMS_LOOKUP(zero)
-        table = SWEEP.APPLY_PIPELINE_PLACEMENTS(placements, isolated, table)
-        SWEEP.CHECK_PIPELINE_PLACEMENTS_REALIZED(placements, isolated, table)
-        AUTO_PIPELINE._INVALIDATE_REGION_CACHES(root, table)
-        realized = table[root].GET_TOTAL_LATENCY(isolated, table)
-        predicted = SWEEP.PREDICTED_STAGE_NS(cuts, landscape)
-        if realized == count:
-            boundaries = [-1] + list(cuts) + [landscape.total_units - 1]
-            stages = [
-                sum(landscape.weight[a + 1 : b + 1]) * landscape.units_to_ns
-                + landscape.stage_overhead_ns
-                for a, b in zip(boundaries, boundaries[1:])
-            ]
-            recipe = _unit_timing_recipe(root, table)
-            _text, bits = SYN.GET_REGISTERS_ESTIMATE_TEXT_AND_FFS(
-                isolated.FuncLogicLookupTable[unit["entity"]],
-                root,
-                isolated,
-                table,
-                register_estimates,
-            )
-            state["profiles"].append(
-                {
-                    "base_entity": node["entity"],
-                    "unit_entity": unit["entity"],
-                    "kind": "pipelined",
-                    "latency": count,
-                    "ii": 1,
-                    "registered_selection": selection_rows is not None,
-                    "selection_rows": selection_rows,
-                    "input_stage_du": int(round(stages[0] * SYN.DELAY_UNIT_MULT)),
-                    "output_stage_du": int(round(stages[-1] * SYN.DELAY_UNIT_MULT)),
-                    "worst_stage_du": int(round(predicted * SYN.DELAY_UNIT_MULT)),
-                    "register_bits": bits,
-                    "timing": recipe,
-                    "register_bits_source": "lowered pipeline storage estimate",
-                    "placement_digest": _unit_recipe_digest(recipe),
-                    "context": context,
-                    "evidence": "AUTO_PIPELINE count-targeted placement estimate",
-                }
-            )
+        AUTO_PIPELINE.PLACE_SCHEDULE(schedule, root, count, isolated, table)
+        stages = [ns for ns, _path in schedule.longest_paths]
+        predicted = schedule.longest_stage_ns()
+        recipe = _unit_timing_recipe(root, table)
+        _text, bits = SYN.GET_REGISTERS_ESTIMATE_TEXT_AND_FFS(
+            isolated.FuncLogicLookupTable[unit["entity"]],
+            root,
+            isolated,
+            table,
+            register_estimates,
+        )
+        state["profiles"].append(
+            {
+                "base_entity": node["entity"],
+                "unit_entity": unit["entity"],
+                "kind": "pipelined",
+                "latency": count,
+                "ii": 1,
+                "registered_selection": selection_rows is not None,
+                "selection_rows": selection_rows,
+                "input_stage_du": int(round(stages[0] * SYN.DELAY_UNIT_MULT)),
+                "output_stage_du": int(round(stages[-1] * SYN.DELAY_UNIT_MULT)),
+                "worst_stage_du": int(round(predicted * SYN.DELAY_UNIT_MULT)),
+                "register_bits": bits,
+                "timing": recipe,
+                "register_bits_source": "lowered pipeline storage estimate",
+                "placement_digest": _unit_recipe_digest(recipe),
+                "context": context,
+                "evidence": "AUTO_PIPELINE schedule estimate",
+            }
+        )
         state["count"] = count + 1
         if predicted >= state["previous_ns"]:
             state["done"] = True
@@ -2034,15 +2029,16 @@ def _make_unit_tag(parser_state, key, node, implementation):
 
 def RESTORE_UNIT_PLACEMENT(root, implementation, parser_state, table):
     """Reapply the already-lowered recipe; surrounding sweeps cannot move it."""
+    import AUTO_PIPELINE
+
     # Sparse recipes describe a fully fixed hierarchy: restore their implicit
     # zero placements too, including registers added by an enclosing sweep.
     for inst, params in table.items():
         if inst == root or inst.startswith(root + LOGIC.SUBMODULE_MARKER):
-            params.SET_SLICES([])
-            params._has_input_regs = False
-            params._has_output_regs = False
-            params._exact_bit_boundaries = None
-            params.INVALIDATE_CACHE()
+            AUTO_PIPELINE.SET_REGISTER_PLACEMENT(
+                params,
+                {"slices": [], "input": False, "output": False},
+            )
             params.params_are_fixed = True
     for row in implementation["timing"]:
         inst = root + row["path"]
@@ -2051,13 +2047,14 @@ def RESTORE_UNIT_PLACEMENT(root, implementation, parser_state, table):
                 "AUTO_FSM: pinned pipeline hierarchy changed: " + inst
             )
         params = table[inst]
-        params.SET_SLICES(list(row["slices"]))
-        params._has_input_regs = row["input_regs"]
-        params._has_output_regs = row["output_regs"]
-        params._exact_bit_boundaries = (
-            list(row["bit_boundaries"]) if row["bit_boundaries"] is not None else None
+        AUTO_PIPELINE.SET_REGISTER_PLACEMENT(
+            params,
+            {
+                field: row[name]
+                for name, field in _RECIPE_PLACEMENT_FIELDS.items()
+                if name in row
+            },
         )
-        params.INVALIDATE_CACHE()
         params.params_are_fixed = True
     CHECK_UNIT_PLACEMENT(root, implementation, parser_state, table)
     return table
@@ -5021,7 +5018,7 @@ def _period_du(parser_state, key):
 
 
 # Version of the persistent search cache's key and record format.
-_SEARCH_CACHE_VERSION = 2
+_SEARCH_CACHE_VERSION = 3
 
 # Candidate tables a search looks up by key: a built-in operator entity, or a
 # constant, selection or pair shape. Each call site's elaboration fills the
@@ -5100,7 +5097,7 @@ def _search_closure(parser_state, func_entity):
 def _entity_fingerprints(parser_state, entities):
     """What an area search reads from each of `entities`: its graph, its
     effects and HDL flags, the delay it carries (estimated flag, model error,
-    planner delay) and, under DEVICE_MODELS, the area a synthesis run of it
+    launch and setup) and, under DEVICE_MODELS, the area a synthesis run of it
     measured. [name, None] for an entity the table does not hold. Delays an
     entity has none of are resolved from cache files, which the search records
     (SYN.RECORDED_READS)."""
@@ -5133,9 +5130,10 @@ def _entity_fingerprints(parser_state, entities):
                 ],
                 [
                     logic.delay,
+                    logic.delay_ns,
                     bool(logic.delay_is_estimated),
                     logic.delay_model_error,
-                    logic.planner_delay,
+                    logic.delay_components,
                 ],
                 SYN.MEASURED_AREA(logic, parser_state)
                 if SYN.SYN_TOOL is DEVICE_MODELS
@@ -5187,6 +5185,7 @@ def _search_inputs(parser_state, key, tag, func_entity):
             SYN._mux_cache_key_is_width_collapsed(),
             AUTO.FORCE_ABSTRACT_AREA,
             SWEEP.PIPELINE_MIN_EFFORT,
+            SWEEP.PIPELINE_GIVE_UP_AFTER,
         ],
         _entity_fingerprints(parser_state, closure),
         sorted(_type_layouts(parser_state, ctypes).items()),
@@ -6182,62 +6181,17 @@ def _needs_measurement(parser_state, entity):
 
 
 def _measure_entities(parser_state, entities):
-    """Standalone measurements for entities the design's delay scope cannot reach.
-
-    The delay scope walks instances under a MAIN. Generated candidates (decode
-    proxies, constant wrappers) are never instantiated there, and neither is
-    anything inside a pure function once its scheduled FSM replaces it. Each
-    entity gets an isolated root instance instead, reaching the backend's
-    ordinary per-function run with its output-directory and --syn_cache reuse.
-    The design's own instance tables are untouched; the shared Logic objects
-    receive the measurements.
+    """Standalone measurements for entities the design's delay scope cannot reach
+    (SYN.MEASURE_UNINSTANTIATED_FUNCTIONS): generated candidates (decode proxies,
+    constant wrappers), and anything inside a pure function once its scheduled
+    FSM replaces it.
     """
-    import AUTO_PIPELINE
     import SYN
-    import VHDL
 
-    pending = sorted(entities)
-    if not pending:
-        return parser_state
-    isolated = copy.copy(parser_state)
-    isolated.LogicInstLookupTable = {}
-    isolated.FuncToInstances = {}
-    isolated.main_mhz = {}
-    isolated.main_syn_mhz = {}
-    isolated.main_clk_group = {}
-
-    def visit(inst, name):
-        logic = parser_state.FuncLogicLookupTable[name]
-        isolated.LogicInstLookupTable[inst] = logic
-        isolated.FuncToInstances.setdefault(name, set()).add(inst)
-        for local, child in sorted(logic.submodule_instances.items()):
-            visit(inst + LOGIC.SUBMODULE_MARKER + local, child)
-
-    for entity in pending:
-        root = "auto_fsm_measure_" + hashlib.sha256(entity.encode()).hexdigest()[:20]
-        isolated.main_mhz[root] = None
-        visit(root, entity)
-        # Per-function runs only measure what has no delay yet.
-        parser_state.FuncLogicLookupTable[entity].delay = None
-    # Per-function runs read their submodules' entity files, which the design
-    # wrote only for what it instantiates.
-    timing = AUTO_PIPELINE.GET_ZERO_ADDED_CLKS_TIMING_PARAMS_LOOKUP(isolated)
-    for name, insts in sorted(isolated.FuncToInstances.items()):
-        logic = isolated.FuncLogicLookupTable[name]
-        if (
-            logic.is_vhdl_func
-            or logic.is_vhdl_expr
-            or logic.func_name == LOGIC.VHDL_FUNC_NAME
-            or logic.is_clock_crossing
-            or logic.is_fsm_clk_func
-        ):
-            continue
-        out_dir = SYN.GET_OUTPUT_DIRECTORY(logic)
-        os.makedirs(out_dir, exist_ok=True)
-        VHDL.WRITE_LOGIC_ENTITY(sorted(insts)[0], logic, out_dir, isolated, timing)
-    SYN.ADD_PATH_DELAY_TO_LOOKUP(isolated, root_func_names=set(pending))
-    # Resolved delays derived from the old estimates are stale now.
-    parser_state.pypeline_auto_fsm_delay_memo.clear()
+    if entities:
+        SYN.MEASURE_UNINSTANTIATED_FUNCTIONS(entities, parser_state)
+        # Resolved delays derived from the old estimates are stale now.
+        parser_state.pypeline_auto_fsm_delay_memo.clear()
     return parser_state
 
 
@@ -6257,11 +6211,15 @@ def _measure_schedule_inputs(parser_state, budget_scales, previous, keys=None):
     state is not measured: the whole cannot be faster, so the decision stands
     (this keeps a kernel's whole parallel body from being synthesized). A
     measurement can move a descent and expose new decisions, so this repeats
-    until none rests on an estimate.
+    until none rests on an estimate. Last come the narrower operators that a
+    pipelined unit's split ones are priced by.
     """
+    import AUTO_PIPELINE
+
     tried = set()
     while True:
         descents = set()
+        entities = set()
         # Bound entity -> the tightest state budget it is scheduled against.
         bound = {}
         for key, tag in sorted(GET_TAGS(parser_state).items()):
@@ -6319,7 +6277,9 @@ def _measure_schedule_inputs(parser_state, budget_scales, previous, keys=None):
             cleaned, _stats, _identity = _clean_schedule_graph(
                 parser_state, func_entity, delays, budget_du, (), [], (), (), None
             )
+            AUTO._subtree_entities(parser_state, func_entity, entities)
             for node in cleaned["nodes"].values():
+                AUTO._subtree_entities(parser_state, node["entity"], entities)
                 if node["delay_du"] > 0 and node["entity"] not in measured:
                     bound[node["entity"]] = min(
                         budget_du, bound.get(node["entity"], budget_du)
@@ -6338,6 +6298,9 @@ def _measure_schedule_inputs(parser_state, budget_scales, previous, keys=None):
                 and _estimate_could_decide(parser_state, entity, budget_du)
             }
         if not pending:
+            # Here, not where a unit is characterized: the area search does that in
+            # forked workers, and records the cache files it reads
+            AUTO_PIPELINE.TIME_NARROWER_OPERATORS(entities, parser_state)
             return parser_state
         tried |= pending
         print(
@@ -6736,8 +6699,8 @@ def _synthesize_placements(parser_state, jobs):
 def _measure_unit_placements(parser_state, schedules):
     """Synthesize each chosen pinned placement once, on its own.
 
-    The landscape predicts stages from the cut positions it plans, and a
-    hierarchy measured as a whole can realize its registers elsewhere (§3.2,
+    A schedule predicts stages from delays measured one operator at a time, and
+    a hierarchy measured as a whole can have its longest path elsewhere (§3.2,
     "Measured stages"). One synthesis of the pinned unit, its operand
     selection included, measures its worst register-to-register stage before
     a whole-design build relies on it. Results land in each schedule's
@@ -8875,8 +8838,8 @@ _FUNC_SUBTREE_HAS_AUTO_FSM_cache = {}
 def FUNC_SUBTREE_HAS_AUTO_FSM(func_name, parser_state):
     # Does this func (or anything below it) contain an AUTO_FSM-tagged call site?
     # Such funcs need their subtree delays resolved for the same reason
-    # AUTO_PIPELINE ones do, though for a different consumer: not the slicer, but
-    # AUTO_FSM's scheduler, which decides how many operations fit in one state
+    # AUTO_PIPELINE ones do, though for a different consumer: not the pipeline
+    # scheduler, but AUTO_FSM's own, which decides how many operations fit in one state
     # from the per-operation delays measured/estimated here. Without this, a
     # stateful MAIN containing an AUTO_FSM would otherwise have no delay
     # consumer. COLLECT_PATH_DELAY_REQUIREMENTS explicitly includes its

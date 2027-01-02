@@ -2,30 +2,24 @@
 """
 Throughput sweeps: using the synthesis API (SYN.py) to iterate toward a timing
 goal. This is the machinery common to every temporal AUTO feature -- the
-planned sweep (a static delay model, the "slice landscape", plus synthesis
-feedback attribution), the coarse sweep, the seeded confirm-or-sweep used by
+planned sweep (registers placed by schedule from measured operator delays, plus
+synthesis feedback attribution), the coarse sweep, the seeded confirm-or-sweep used by
 the `.latency` pin-and-confirm loop, hotspot mini-sweeps, and
 sweep_history.json. Feature-specific feedback lives with its feature:
-AUTO_PIPELINE.py (independent tag regions), AUTO_MULTI_CYCLE.py (cycle counts),
-AUTO_FSM.py (schedule-and-confirm).
+AUTO_PIPELINE.py (schedules, independent tag regions), AUTO_MULTI_CYCLE.py (cycle
+counts), AUTO_FSM.py (schedule-and-confirm).
 
 Terminology (see docs/SWEEP_DESIGN.md):
-  cut         - a planned register position along a module's combinational
-                delay. Cuts select typed physical placements: an operation's
-                output boundary or a genuine bit-internal leaf split. The
-                number of cuts requested and the pipeline latency that
-                results are related but intentionally NOT the same number.
+  cut         - one of the registers in a row that a plan gives a pipeline (a cut
+                subtree or an AUTO_PIPELINE region): the clocks of its schedule,
+                without those of the @pipeline_latency calls and mini-sweep locks
+                inside. `cuts=` in the logs adds up a plan's pipelines.
   cut subtree - a maximal subtree of the instance hierarchy that can accept
                 added latency: either a sliceable pure-comb function, or a
                 region reached through AUTO_PIPELINE tagged call sites
                 underneath stateful (feedback/state reg) containers.
-  landscape   - the flattened delay axis of one cut subtree, each delay unit
-                tagged legal (a cut resolves to an operation-output boundary
-                or a true bit-splittable raw-leaf site) or illegal (only
-                unsliceable/locked logic here), with weights used for stage
-                budgeting and calibration.
   floor       - the predicted maximum achievable fmax of a subtree: set by its
-                longest run of illegal (unsliceable) delay. Reported up front,
+                longest operator that no register can split. Reported up front,
                 before any synthesis runs.
 
 The refinement loop runs ONE full-design synthesis per iteration and reacts
@@ -100,6 +94,10 @@ NO_SWEEP = False
 # fewest-registers solution). 0 = accept the first met result (fastest).
 # --pipeline_min_effort cmd line flag.
 PIPELINE_MIN_EFFORT = 2
+# Builds in a row that may add registers without beating the best clock before
+# them, while the goal is unmet, before the sweep gives up (see STOPPED_IMPROVING).
+# 0 never gives up for this. --pipeline_give_up_after cmd line flag.
+PIPELINE_GIVE_UP_AFTER = 4
 
 
 def AT_PREDICTED_FLOOR(curr_mhz, floor, target_mhz, tolerance=FLOOR_TOLERANCE):
@@ -197,9 +195,38 @@ def AT_PLATEAU(prev_history, curr_mhz, curr_cuts, target_mhz, streak=PLATEAU_STR
     return curr_cuts > window[0]["cuts"]
 
 
+def STOPPED_IMPROVING(prev_history, curr_mhz, curr_cuts, builds):
+    """The best earlier result, if none of the last `builds` results (the tail
+    of prev_history plus the current one) beat it, the current one has more
+    registers than it, and none met the goal. Otherwise None, and always for
+    builds=0.
+
+    Unlike AT_PLATEAU the results need not be flat: from one placement to the
+    next the clock moves by more than AT_PLATEAU's 1%, so a sweep whose added
+    registers buy nothing could otherwise run to its build limit. prev_history as
+    for AT_PLATEAU; a decision that reused an earlier build's measurement is not
+    a build."""
+    window = [
+        h for h in prev_history if h.get("observation_origin") != "reused_observation"
+    ]
+    if builds <= 0 or len(window) < builds:
+        return None
+    if any(
+        h.get("met") or h.get("achieved_mhz") is None or h.get("cuts") is None
+        for h in window
+    ):
+        return None
+    first_recent = len(window) - (builds - 1)
+    best = max(window[:first_recent], key=lambda h: h["achieved_mhz"])
+    recent = [h["achieved_mhz"] for h in window[first_recent:]] + [curr_mhz]
+    if max(recent) > best["achieved_mhz"] or curr_cuts <= best["cuts"]:
+        return None
+    return best
+
+
 def BEST_SNAPSHOT_MET_ALL_GOALS(best_score):
     """True if best_score - the worst-case achieved/target ratio from
-    whichever iteration best_tpl/best_plan_cuts were captured from (both
+    whichever iteration best_tpl/best_plan_pipelines were captured from (both
     are only ever updated together, at the same point in the sweep loop) -
     shows every reported clock group in that snapshot actually met its
     goal. Used when restoring best_tpl as the final result: without this
@@ -244,1823 +271,22 @@ def WHY_NOT_SLICEABLE(logic, parser_state):
     return "not_sliceable"
 
 
-# Atomic segment reasons that make only a SOFT floor: a stateful module's
+# Why an operator stays whole (WholeOperator.reason) when that makes only a SOFT
+# floor: a stateful module's
 # measured delay mixes internal reg-to-reg paths (uncuttable) with IO paths
-# that pipeline registers at the module's boundary CAN cut - so its span is
+# that pipeline registers at the module's boundary CAN cut - so its delay is
 # not a guaranteed fmax ceiling (the wireguard append_auth_tag case: 31 ns
-# module delay yet the design met 12.5 ns). Hard floors are pure comb spans
+# module delay yet the design met 12.5 ns). Hard floors are pure comb logic
 # no register can ever land in (raw VHDL text leaves, comb logic trapped
-# inside a stateful container between its registers). Estimated widths are
+# inside a stateful container between its registers). Estimated delays are
 # always soft, regardless of their reason.
 #
-# "mux_packed_bank" (a SPLIT_KIND_MUX_BITS leaf's SLICEABLE_1LL span) is
-# soft for a different reason than the others: it is not stateful, but its
-# floor is only the *unchunked* estimate. CHUNK_SELECTED_MUX_OUTPUT_BANKS
-# beats it at the same cut count (measured 105.95 -> 292.48 MHz on a real
-# 64-bit bank chunked alone, unchanged depth), so it must not stop the
-# sweep the way a genuine comb span does. A plain SPLIT_KIND_1LL span
-# (AND/OR/XOR/NOT/NEGATE/MULT) has no such escape and stays hard.
-SOFT_FLOOR_REASONS = ("state_regs", "feedback_vars", "fixed_latency", "mux_packed_bank")
-
-
-class Segment:
-    """One leaf-most piece of a cut subtree's delay axis."""
-
-    # kind values
-    SLICEABLE = "sliceable"  # raw HDL leaf that can hold added registers anywhere
-    # raw HDL leaf whose own generator only ever places its logic in ONE
-    # stage no matter the latency (RAW_VHDL.SPLIT_KIND_1LL: MUX/AND/OR/XOR/
-    # NOT/NEGATE/MULT). The typed planner exposes its output boundary; its
-    # interior is atomic like a genuinely unsliceable span. The legacy raw
-    # VHDL splitter can still represent input/output boundary slices when
-    # used directly outside this planner. See SliceLandscape.finalize().
-    SLICEABLE_1LL = "sliceable_1ll"
-    ATOMIC = "atomic"  # unsliceable logic, cuts cannot land inside
-    LOCKED = "locked"  # params_are_fixed (ex. mini sweep result), no new cuts
-
-    def __init__(self, inst_path, func_name, start, end, kind, reason=""):
-        self.inst_path = inst_path
-        self.func_name = func_name
-        self.start = start  # float, subtree root zero clk pipeline map units
-        self.end = end  # float, exclusive
-        self.kind = kind
-        self.reason = reason
-        self.hard = reason not in SOFT_FLOOR_REASONS
-        # func names of this segment's ancestors within the subtree (incl. own)
-        # used for approximate attribution and calibration
-        self.ancestor_funcs = set()
-        # SLICEABLE only: RAW_VHDL.GET_LEAF_BIT_WIDTH(sub_logic, ...), or
-        # None if unavailable (uncapped, matching pre-existing behavior).
-        # An N-bit leaf can hold at most N-1 interior registers (N stages) -
-        # SliceLandscape.finalize() uses this to cap how many of this
-        # segment's units are ever marked legal, so PLAN_CUTS can't request
-        # more cuts than GET_BITS_PER_STAGE_DICT can usefully honor without
-        # producing interior zero-bit (bare register, no logic) stages.
-        self.max_legal_units = None
-        # Optional planner-only relative delay (e.g. isolated combinational
-        # component instead of full clk-to-q + logic + setup).  It is
-        # normalized across the landscape before feedback scales are applied,
-        # so the measured frontier total and initial cut-count budget stay
-        # unchanged while relative placement geometry may move.
-        self.planner_scale = 1.0
-        # Exact leaf timing decomposition, when supplied by the active backend.
-        # Kept separate from Logic.delay so DEVICE_MODELS remains untouched.
-        self.delay_components = None
-        self.registered_bits = None
-
-    def __str__(self):
-        return f"[{self.start:.1f},{self.end:.1f}) {self.kind} {self.inst_path.split(LOGIC.SUBMODULE_MARKER)[-1]}({self.reason})"
-
-
-class PipelinePlacement:
-    """One concrete, physically lowerable pipeline-register position.
-
-    The old landscape planner returned only an integer position on a flattened
-    delay axis.  Lowering that position recursively projected a fractional cut
-    through every descendant overlapping the axis position.  That is useful as
-    a fallback representation, but it loses the distinction between two very
-    different pieces of hardware:
-
-      * a register on a combinational operation instance's outputs; and
-      * a genuine internal split in a bit-splittable raw-HDL leaf.
-
-    A PipelinePlacement preserves that distinction all the way through
-    lowering.  ``fixed`` means the placement was supplied by the internal
-    experiment hook and must be retained while the remaining positions are
-    planned; it does *not* freeze the whole instance subtree.
-    """
-
-    INSTANCE_INPUT = "instance_input"
-    INSTANCE_OUTPUT = "instance_output"
-    BIT_INTERNAL = "bit_internal"
-
-    def __init__(
-        self,
-        kind,
-        inst_path,
-        func_name,
-        axis_unit,
-        axis_position,
-        local_slice=None,
-        registered_bits=None,
-        hierarchy_depth=0,
-        span_units=0.0,
-        coherent_boundary=False,
-        ancestor_funcs=None,
-        fixed=False,
-        source="planner",
-        bit_width=None,
-        bit_split_ordinal=None,
-        bit_split_count=None,
-        bit_boundary=None,
-        bit_boundary_mode="equal_width",
-        bit_boundaries=None,
-        leaf_axis_start=None,
-        leaf_axis_end=None,
-        requested_axis_unit=None,
-        requested_axis_position=None,
-        requested_local_slice=None,
-        placement_group_id=None,
-        placement_group_kind=None,
-        placement_group_members=None,
-        placement_group_registered_bits=None,
-        placement_group_axis_unit=None,
-    ):
-        if kind not in (
-            self.INSTANCE_INPUT,
-            self.INSTANCE_OUTPUT,
-            self.BIT_INTERNAL,
-        ):
-            raise ValueError(f"Unknown pipeline placement kind: {kind}")
-        if kind == self.BIT_INTERNAL:
-            required = {
-                "bit_width": bit_width,
-                "bit_split_ordinal": bit_split_ordinal,
-                "bit_split_count": bit_split_count,
-                "bit_boundary": bit_boundary,
-                "leaf_axis_start": leaf_axis_start,
-                "leaf_axis_end": leaf_axis_end,
-            }
-            missing = [name for name, value in required.items() if value is None]
-            if missing:
-                raise ValueError(
-                    "Physical BIT_INTERNAL placement requires "
-                    + ", ".join(missing)
-                )
-            bit_width = int(bit_width)
-            bit_split_ordinal = int(bit_split_ordinal)
-            bit_split_count = int(bit_split_count)
-            bit_boundary = int(bit_boundary)
-            if bit_boundary_mode not in ("equal_width", "exact"):
-                raise ValueError(
-                    f"Unknown bit-boundary mode: {bit_boundary_mode}"
-                )
-            if bit_width <= 0 or bit_split_count <= 0:
-                raise ValueError(
-                    f"Invalid physical bit split width/count: "
-                    f"{bit_width}/{bit_split_count}"
-                )
-            if not 1 <= bit_split_ordinal <= bit_split_count:
-                raise ValueError(
-                    f"Invalid physical bit split ordinal "
-                    f"{bit_split_ordinal}/{bit_split_count}"
-                )
-            if bit_boundary_mode == "exact":
-                if bit_boundaries is None:
-                    raise ValueError(
-                        "Exact BIT_INTERNAL placement requires bit_boundaries"
-                    )
-                expected_boundaries = tuple(int(b) for b in bit_boundaries)
-                if (
-                    len(expected_boundaries) != bit_split_count
-                    or expected_boundaries != tuple(sorted(set(expected_boundaries)))
-                    or any(b <= 0 or b >= bit_width for b in expected_boundaries)
-                ):
-                    raise ValueError(
-                        f"Invalid exact bit-boundary group {expected_boundaries} "
-                        f"for {bit_width}-bit leaf"
-                    )
-            else:
-                expected_boundaries = tuple(
-                    RAW_VHDL.GET_EQUAL_WIDTH_BIT_BOUNDARIES(
-                        bit_width, bit_split_count
-                    )
-                )
-            expected_boundary = expected_boundaries[bit_split_ordinal - 1]
-            if bit_boundary != expected_boundary:
-                raise ValueError(
-                    f"BIT_INTERNAL boundary {bit_boundary} does not match "
-                    f"{bit_boundary_mode} boundary {expected_boundary} for ordinal "
-                    f"{bit_split_ordinal}/{bit_split_count} of {bit_width} bits"
-                )
-            expected_local_slice = bit_boundary / float(bit_width)
-            if (
-                local_slice is not None
-                and not math.isclose(
-                    float(local_slice), expected_local_slice, rel_tol=0.0, abs_tol=1e-15
-                )
-            ):
-                raise ValueError(
-                    f"BIT_INTERNAL local slice {local_slice} does not match "
-                    f"emitted bit boundary {bit_boundary}/{bit_width}"
-                )
-            local_slice = expected_local_slice
-            leaf_axis_start = float(leaf_axis_start)
-            leaf_axis_end = float(leaf_axis_end)
-            if leaf_axis_end <= leaf_axis_start:
-                raise ValueError(
-                    f"Invalid BIT_INTERNAL leaf axis span "
-                    f"[{leaf_axis_start}, {leaf_axis_end})"
-                )
-            expected_axis_position = leaf_axis_start + local_slice * (
-                leaf_axis_end - leaf_axis_start
-            )
-            expected_axis_unit = int(math.ceil(expected_axis_position)) - 1
-            if not math.isclose(
-                float(axis_position), expected_axis_position, rel_tol=0.0, abs_tol=1e-12
-            ):
-                raise ValueError(
-                    f"BIT_INTERNAL axis position {axis_position} does not match "
-                    f"physical boundary position {expected_axis_position}"
-                )
-            if int(axis_unit) != expected_axis_unit:
-                raise ValueError(
-                    f"BIT_INTERNAL axis unit {axis_unit} does not contain "
-                    f"physical boundary position {expected_axis_position} "
-                    f"(expected unit {expected_axis_unit})"
-                )
-        self.kind = kind
-        self.inst_path = inst_path
-        self.func_name = func_name
-        self.axis_unit = int(axis_unit)
-        self.axis_position = float(axis_position)
-        self.local_slice = (
-            None if local_slice is None else float(local_slice)
-        )
-        self.registered_bits = registered_bits
-        self.hierarchy_depth = int(hierarchy_depth)
-        self.span_units = float(span_units)
-        self.coherent_boundary = bool(coherent_boundary)
-        self.ancestor_funcs = tuple(sorted(ancestor_funcs or ()))
-        self.fixed = bool(fixed)
-        self.source = source
-        self.bit_width = bit_width
-        self.bit_split_ordinal = bit_split_ordinal
-        self.bit_split_count = bit_split_count
-        self.bit_boundary = bit_boundary
-        self.bit_boundary_mode = bit_boundary_mode
-        self.bit_boundaries = (
-            None if bit_boundaries is None else tuple(int(b) for b in bit_boundaries)
-        )
-        self.leaf_axis_start = leaf_axis_start
-        self.leaf_axis_end = leaf_axis_end
-        self.requested_axis_unit = requested_axis_unit
-        self.requested_axis_position = requested_axis_position
-        self.requested_local_slice = requested_local_slice
-        self.placement_group_id = placement_group_id
-        self.placement_group_kind = placement_group_kind
-        self.placement_group_members = (
-            None
-            if placement_group_members is None
-            else tuple(sorted(placement_group_members))
-        )
-        self.placement_group_registered_bits = placement_group_registered_bits
-        self.placement_group_axis_unit = placement_group_axis_unit
-
-    @property
-    def is_physical(self):
-        return True
-
-    @property
-    def bits_per_stage(self):
-        if self.kind != self.BIT_INTERNAL:
-            return None
-        if self.bit_boundary_mode == "exact":
-            previous = 0
-            chunks = []
-            for boundary in self.bit_boundaries + (self.bit_width,):
-                chunks.append(boundary - previous)
-                previous = boundary
-            return tuple(chunks)
-        return tuple(RAW_VHDL.GET_EQUAL_WIDTH_BITS_PER_STAGE_DICT(
-            self.bit_width, self.bit_split_count
-        ).values())
-
-    @property
-    def candidate_id(self):
-        # Instance paths are elaboration-stable.  Use a decimal representation
-        # with enough precision to distinguish every legal local slice while
-        # remaining byte-stable across runs/Python versions.
-        rv = f"{self.kind}:{self.inst_path}"
-        if self.kind == self.BIT_INTERNAL:
-            rv += (
-                f"#{self.bit_split_ordinal}/{self.bit_split_count}"
-                f"@bit{self.bit_boundary}/{self.bit_width}"
-            )
-        elif self.local_slice is not None:
-            rv += f"@{self.local_slice:.15g}"
-        return rv
-
-    def copy_with(self, fixed=None, source=None):
-        rv = copy.copy(self)
-        if fixed is not None:
-            rv.fixed = bool(fixed)
-        if source is not None:
-            rv.source = source
-        return rv
-
-    def to_dict(self):
-        rv = {
-            "candidate_id": self.candidate_id,
-            "kind": self.kind,
-            "placement_role": "physical",
-            "physical": True,
-            "instance_path": self.inst_path,
-            "function": self.func_name,
-            "axis_unit": self.axis_unit,
-            "axis_position": round(self.axis_position, 12),
-            "local_slice": (
-                None if self.local_slice is None else round(self.local_slice, 12)
-            ),
-            "registered_bits": self.registered_bits,
-            "registered_bits_scope": (
-                "leaf_width_proxy"
-                if self.kind == self.BIT_INTERNAL
-                else (
-                    "local_input_bank"
-                    if self.kind == self.INSTANCE_INPUT
-                    else "local_output_bank"
-                )
-            ),
-            "hierarchy_depth": self.hierarchy_depth,
-            "span_units": round(self.span_units, 6),
-            "coherent_boundary": self.coherent_boundary,
-            "ancestor_functions": list(self.ancestor_funcs),
-            "fixed": self.fixed,
-            "source": self.source,
-        }
-        if self.kind == self.BIT_INTERNAL:
-            rv.update(
-                {
-                    "bit_width": self.bit_width,
-                    "bit_boundary": self.bit_boundary,
-                    "bit_boundary_mode": self.bit_boundary_mode,
-                    "bit_boundaries": (
-                        None
-                        if self.bit_boundaries is None
-                        else list(self.bit_boundaries)
-                    ),
-                    "bit_split_ordinal": self.bit_split_ordinal,
-                    "bit_split_count": self.bit_split_count,
-                    "bits_per_stage": list(self.bits_per_stage),
-                    "leaf_axis_start": round(self.leaf_axis_start, 12),
-                    "leaf_axis_end": round(self.leaf_axis_end, 12),
-                    "requested_axis_unit": self.requested_axis_unit,
-                    "requested_axis_position": (
-                        None
-                        if self.requested_axis_position is None
-                        else round(self.requested_axis_position, 12)
-                    ),
-                    "requested_local_slice": (
-                        None
-                        if self.requested_local_slice is None
-                        else round(self.requested_local_slice, 12)
-                    ),
-                }
-            )
-        if self.placement_group_id is not None:
-            rv.update(
-                {
-                    "placement_group_id": self.placement_group_id,
-                    "placement_group_kind": self.placement_group_kind,
-                    "placement_group_members": list(self.placement_group_members),
-                    "placement_group_member_count": len(self.placement_group_members),
-                    "placement_group_registered_bits": self.placement_group_registered_bits,
-                    "placement_group_axis_unit": self.placement_group_axis_unit,
-                }
-            )
-        return rv
-
-    def __repr__(self):
-        return f"PipelinePlacement({self.candidate_id})"
-
-
-class BitPlacementRequest:
-    """A provisional raster site used only while choosing a stage budget.
-
-    A raw bit-splittable leaf does not honor an arbitrary fractional slice:
-    its VHDL generator balances the *final count* of selected splits into
-    equal-width chunks.  Consequently a raster crossing cannot truthfully be
-    called a physical placement until all requests for that leaf are known.
-    PLAN_PIPELINE_PLACEMENTS materializes these requests into ordinal/count-
-    aware :class:`PipelinePlacement` objects before returning to lowering.
-    """
-
-    kind = PipelinePlacement.BIT_INTERNAL
-
-    def __init__(
-        self,
-        inst_path,
-        func_name,
-        axis_unit,
-        axis_position,
-        requested_local_slice,
-        bit_width,
-        leaf_axis_start,
-        leaf_axis_end,
-        registered_bits=None,
-        hierarchy_depth=0,
-        span_units=0.0,
-        coherent_boundary=False,
-        ancestor_funcs=None,
-        fixed=False,
-        source="planner",
-        placement_group_id=None,
-        placement_group_kind=None,
-        placement_group_members=None,
-        placement_group_registered_bits=None,
-        placement_group_axis_unit=None,
-    ):
-        self.inst_path = inst_path
-        self.func_name = func_name
-        self.axis_unit = int(axis_unit)
-        self.axis_position = float(axis_position)
-        self.local_slice = None
-        self.requested_local_slice = float(requested_local_slice)
-        self.bit_width = None if bit_width is None else int(bit_width)
-        self.leaf_axis_start = float(leaf_axis_start)
-        self.leaf_axis_end = float(leaf_axis_end)
-        self.registered_bits = registered_bits
-        self.hierarchy_depth = int(hierarchy_depth)
-        self.span_units = float(span_units)
-        self.coherent_boundary = bool(coherent_boundary)
-        self.ancestor_funcs = tuple(sorted(ancestor_funcs or ()))
-        self.fixed = bool(fixed)
-        self.source = source
-        self.placement_group_id = placement_group_id
-        self.placement_group_kind = placement_group_kind
-        self.placement_group_members = (
-            None
-            if placement_group_members is None
-            else tuple(sorted(placement_group_members))
-        )
-        self.placement_group_registered_bits = placement_group_registered_bits
-        self.placement_group_axis_unit = placement_group_axis_unit
-
-    @property
-    def is_physical(self):
-        return False
-
-    @property
-    def candidate_id(self):
-        return (
-            f"bit_internal_request:{self.inst_path}"
-            f"@{self.requested_local_slice:.15g}"
-        )
-
-    def copy_with(self, fixed=None, source=None):
-        rv = copy.copy(self)
-        if fixed is not None:
-            rv.fixed = bool(fixed)
-        if source is not None:
-            rv.source = source
-        return rv
-
-    def to_dict(self):
-        rv = {
-            "candidate_id": self.candidate_id,
-            "kind": self.kind,
-            "placement_role": "planning_site",
-            "physical": False,
-            "instance_path": self.inst_path,
-            "function": self.func_name,
-            "requested_axis_unit": self.axis_unit,
-            "requested_axis_position": round(self.axis_position, 12),
-            "requested_local_slice": round(self.requested_local_slice, 12),
-            "bit_width": self.bit_width,
-            "registered_bits": self.registered_bits,
-            "registered_bits_scope": "leaf_width_proxy",
-            "hierarchy_depth": self.hierarchy_depth,
-            "span_units": round(self.span_units, 6),
-            "coherent_boundary": self.coherent_boundary,
-            "ancestor_functions": list(self.ancestor_funcs),
-            "fixed": self.fixed,
-            "source": self.source,
-        }
-        if self.placement_group_id is not None:
-            rv.update(
-                {
-                    "placement_group_id": self.placement_group_id,
-                    "placement_group_kind": self.placement_group_kind,
-                    "placement_group_members": list(self.placement_group_members),
-                    "placement_group_member_count": len(self.placement_group_members),
-                    "placement_group_registered_bits": self.placement_group_registered_bits,
-                    "placement_group_axis_unit": self.placement_group_axis_unit,
-                }
-            )
-        return rv
-
-    def __repr__(self):
-        return f"BitPlacementRequest({self.candidate_id})"
-
-
-class SliceLandscape:
-    """Flattened delay axis of one cut subtree with per-unit legality/weight."""
-
-    def __init__(
-        self,
-        subtree_root_inst,
-        total_units,
-        units_to_ns,
-        root_delay_components=None,
-    ):
-        self.subtree_root_inst = subtree_root_inst
-        self.total_units = total_units  # int number of delay units
-        self.units_to_ns = units_to_ns  # ns per (unweighted) delay unit
-        self.root_delay_components = root_delay_components
-        self.uses_combinational_stage_budget = False
-        self.stage_overhead_ns = 0.0
-        self.segments = []
-        # Rasterized per delay unit (filled by finalize()):
-        self.legal = None  # bool per unit: cut here produces >= 1 register
-        self.weight = None  # float per unit: stage budget cost (calibrated)
-        self.blame = None  # Segment or None per unit (atomic cause)
-        self.floor_ns = 0.0  # predicted min stage delay = worst illegal run
-        self.floor_blame = None  # Segment causing the floor
-        # Hard floor: worst illegal run of HARD atomic units only (soft
-        # stateful spans break the run - their boundaries can take registers)
-        self.hard_floor_ns = 0.0
-        self.hard_floor_blame = None
-        # Candidate inventory. Operation outputs are concrete physical
-        # placements. Bit-internal entries are explicitly provisional raster
-        # requests: their physical equal-width boundaries depend on how many
-        # requests ultimately target the same leaf.
-        self.candidates = []
-        self.candidates_by_unit = {}
-
-    def add_candidate(self, placement):
-        if not isinstance(placement, (PipelinePlacement, BitPlacementRequest)):
-            raise TypeError(type(placement))
-        self.candidates.append(placement)
-
-    def _add_segment_candidates(self, seg, lo, hi, bits_cap_units):
-        if hi <= lo or seg.kind in (Segment.ATOMIC, Segment.LOCKED):
-            return
-        depth = seg.inst_path.count(LOGIC.SUBMODULE_MARKER) - (
-            self.subtree_root_inst.count(LOGIC.SUBMODULE_MARKER)
-        )
-        # Every sliceable operation has a deterministic output boundary.
-        # For raw 1LL leaves this is the one useful side of the old two-edge
-        # representation; the other side is normally the preceding
-        # operation's output boundary (or an enclosing function's input).
-        out_u = hi - 1
-        self.add_candidate(
-            PipelinePlacement(
-                PipelinePlacement.INSTANCE_OUTPUT,
-                seg.inst_path,
-                seg.func_name,
-                out_u,
-                out_u + 0.5,
-                registered_bits=seg.registered_bits,
-                hierarchy_depth=max(0, depth),
-                span_units=max(0.0, seg.end - seg.start),
-                coherent_boundary=False,
-                ancestor_funcs=seg.ancestor_funcs,
-            )
-        )
-        if seg.kind != Segment.SLICEABLE:
-            return
-        # Without a resolved leaf width there is no way to name or validate
-        # the equal-width bit boundary RAW VHDL will emit. Keep the concrete
-        # operation-output boundary above, but do not fabricate internal
-        # physical candidates from an arbitrary fractional raster position.
-        if seg.max_legal_units is None:
-            return
-        for u in range(lo, hi):
-            if bits_cap_units is not None and u not in bits_cap_units:
-                continue
-            span = seg.end - seg.start
-            if span <= 0.0:
-                continue
-            local_slice = ((u + 0.5) - seg.start) / span
-            # It must describe logic on both sides.  Rounding at a segment's
-            # raster edge can otherwise produce exactly 0/1, which is a
-            # boundary register rather than a genuine bit-internal cut.
-            local_slice = max(1.0e-12, min(1.0 - 1.0e-12, local_slice))
-            self.add_candidate(
-                BitPlacementRequest(
-                    seg.inst_path,
-                    seg.func_name,
-                    u,
-                    u + 0.5,
-                    requested_local_slice=local_slice,
-                    bit_width=seg.max_legal_units,
-                    leaf_axis_start=seg.start,
-                    leaf_axis_end=seg.end,
-                    registered_bits=seg.max_legal_units,
-                    hierarchy_depth=max(0, depth),
-                    span_units=max(0.0, span),
-                    coherent_boundary=False,
-                    ancestor_funcs=seg.ancestor_funcs,
-                )
-            )
-
-    def finalize(self, func_delay_scale):
-        n = self.total_units
-        component_segments = [
-            seg
-            for seg in self.segments
-            if seg.kind != Segment.LOCKED and seg.end > seg.start
-        ]
-        self.uses_combinational_stage_budget = bool(component_segments) and all(
-            seg.delay_components is not None for seg in component_segments
-        )
-        if self.uses_combinational_stage_budget:
-            overhead_source = self.root_delay_components
-            if overhead_source is None:
-                self.stage_overhead_ns = max(
-                    float(seg.delay_components["launch_clock_to_q_ns"])
-                    + float(seg.delay_components["setup_ns"])
-                    for seg in component_segments
-                )
-            else:
-                self.stage_overhead_ns = (
-                    float(overhead_source["launch_clock_to_q_ns"])
-                    + float(overhead_source["setup_ns"])
-                )
-        self.legal = [False] * n
-        covered = [False] * n
-        locked_only = [True] * n
-        self.blame = [None] * n
-        # Zero while covered segments contribute their relative component
-        # weights.  Starting at 1.0 would clamp every normal comb/full ratio
-        # (<1) back to 1 and make the experiment a no-op.
-        planner_scale = [0.0] * n
-        feedback_scale = [1.0] * n
-        for seg in self.segments:
-            lo = max(0, int(math.floor(seg.start)))
-            hi = min(n, int(math.ceil(seg.end)))
-            # An N-bit SLICEABLE leaf can hold at most N-1 interior
-            # registers (N stages) - more legal positions than that lets
-            # PLAN_CUTS request cuts GET_BITS_PER_STAGE_DICT can only honor
-            # with interior zero-bit (bare register, no logic) stages.
-            # Evenly spread the allowed cap across the segment's own span
-            # (None = uncapped: width unavailable, or no cap needed).
-            bits_cap_units = None
-            if (
-                seg.kind == Segment.SLICEABLE
-                and seg.max_legal_units is not None
-                and seg.max_legal_units - 1 < hi - lo
-            ):
-                # The width cap applies to INTERNAL bit boundaries only:
-                # W input bits permit W-1 nonempty interior splits.  The
-                # operation-output boundary is an additional graph boundary
-                # after all W bits and can separate downstream logic; counting
-                # it against the interior cap incorrectly leaves a two-bit
-                # adder with no legal midpoint at all.
-                cap = max(0, seg.max_legal_units - 1)
-                span = hi - lo
-                bits_cap_units = set()
-                for k in range(1, cap + 1):
-                    u = lo + int(round(k * span / float(cap + 1))) - 1
-                    bits_cap_units.add(max(lo, min(hi - 1, u)))
-            self._add_segment_candidates(seg, lo, hi, bits_cap_units)
-            seg_scale = 1.0
-            for f in seg.ancestor_funcs:
-                if f in func_delay_scale:
-                    seg_scale = max(seg_scale, func_delay_scale[f])
-            for u in range(lo, hi):
-                covered[u] = True
-                if seg.kind != Segment.LOCKED:
-                    locked_only[u] = False
-                if seg.kind == Segment.SLICEABLE:
-                    # Legal positions are finalized from concrete candidates
-                    # below.  Keep only the atomic-floor attribution here.
-                    pass
-                elif seg.kind == Segment.SLICEABLE_1LL:
-                    # The whole operation remains atomic; only its output
-                    # boundary is exposed as a typed position.
-                    if u != hi - 1 and self.blame[u] is None:
-                        self.blame[u] = seg
-                elif seg.kind == Segment.ATOMIC and self.blame[u] is None:
-                    self.blame[u] = seg
-                if self.uses_combinational_stage_budget:
-                    seg_planner_scale = seg.planner_scale
-                elif (
-                    seg.delay_components is None
-                    or SYN.USE_COMBINATIONAL_PLANNER_WEIGHTS
-                ):
-                    # Preserve explicit/test-only relative scales. Real partial
-                    # sidecar coverage remains legacy unless the old opt-in is set.
-                    seg_planner_scale = seg.planner_scale
-                else:
-                    seg_planner_scale = 1.0
-                planner_scale[u] = max(planner_scale[u], seg_planner_scale)
-                feedback_scale[u] = max(feedback_scale[u], seg_scale)
-        # Deduplicate positions added both as hierarchical child boundaries
-        # and leaf-segment boundaries, then make legality derive from what the
-        # typed lowering can actually materialize.
-        by_id = {}
-        for candidate in self.candidates:
-            if 0 <= candidate.axis_unit < n:
-                old = by_id.get(candidate.candidate_id)
-                if old is None or candidate.coherent_boundary:
-                    by_id[candidate.candidate_id] = candidate
-        self.candidates = sorted(
-            by_id.values(), key=lambda p: (p.axis_unit, p.candidate_id)
-        )
-        # A candidate is only a real stage boundary if NOTHING uncuttable
-        # straddles its position. Segments on the axis are not a serial
-        # chain: parallel branches overlap (the divider's UNARY_OP_NOT reads
-        # BIN_OP_MINUS's output and feeds q_out, so it runs alongside the MUX
-        # that feeds remainder, not after it). Registering the NOT's output
-        # therefore lands strictly INSIDE the parallel MUX's atomic span -
-        # the NOT branch gets a register while the MUX path crosses the same
-        # depth uncut, so no pipeline stage is actually created. Left
-        # unchecked this silently inflates the cut count without deepening
-        # the pipeline: the real divider planned 48 cuts and built 32 slices,
-        # 16 of them wasted on NOT outputs. Compare exact positions, not
-        # units - a preceding operation's output boundary rounds into the
-        # same unit as the next segment's start and must stay legal.
-        # (start, end, boundary_unit). A blocker never blocks a candidate
-        # sitting at its OWN end boundary: that candidate is this operation's
-        # output register (its own, or an enclosing function's whose last
-        # child it is), not a cut through its middle. Keyed on the rounded
-        # end unit rather than instance paths so it holds regardless of how
-        # a segment's span rounds onto the raster - a 1LL segment [lo, hi)
-        # places its own output boundary at hi - 0.5, i.e. inside itself.
-        blockers = sorted(
-            (
-                seg.start,
-                seg.end,
-                min(n, int(math.ceil(seg.end))) - 1,
-            )
-            for seg in self.segments
-            if seg.kind in (Segment.ATOMIC, Segment.SLICEABLE_1LL)
-            and seg.end > seg.start
-        )
-        blocker_starts = [s for s, _, _ in blockers]
-        max_end = []
-        running = float("-inf")
-        for _, e, _u in blockers:
-            running = max(running, e)
-            max_end.append(running)
-
-        def _straddled(candidate):
-            position = candidate.axis_position
-            i = bisect.bisect_left(blocker_starts, position)
-            for j in range(i - 1, -1, -1):
-                if max_end[j] <= position:
-                    break  # nothing starting this early reaches past it
-                start, end, boundary_unit = blockers[j]
-                # One raster unit of slack at the near edge. A candidate's
-                # nominal position is its unit + 0.5, while the boundary it
-                # stands for is the segment's exact .end - so an operation
-                # output whose true edge is where this blocker BEGINS can
-                # round to a hair inside it. Without the slack that deletes
-                # a legitimate boundary (both branches start there, so a
-                # register at that depth cuts every path): on the divider it
-                # removed half of the BIN_OP_MINUS outputs and left the
-                # planner nothing to use between whole iterations.
-                if (
-                    start + 1.0 < position < end
-                    and candidate.axis_unit != boundary_unit
-                ):
-                    return True
-            return False
-
-        self.candidates = [c for c in self.candidates if not _straddled(c)]
-        self.candidates_by_unit = {}
-        for candidate in self.candidates:
-            self.candidates_by_unit.setdefault(candidate.axis_unit, []).append(
-                candidate
-            )
-            self.legal[candidate.axis_unit] = True
-        planner_weight = [0.0] * n
-        for u in range(n):
-            if covered[u] and locked_only[u]:
-                # Internally pipelined already - costs no stage budget
-                planner_weight[u] = 0.0
-            else:
-                planner_weight[u] = planner_scale[u] if covered[u] else 1.0
-        # With complete component evidence, stage packing uses the measured
-        # combinational path and reserves launch/setup once per proposed stage.
-        # A measured root supplies the exact combinational frontier total;
-        # otherwise the leaf graph composes it. Incomplete evidence retains
-        # the legacy full register-to-register cost byte-for-byte.
-        old_total = sum(1.0 for w in planner_weight if w > 0.0)
-        planner_total = sum(planner_weight)
-        if self.uses_combinational_stage_budget:
-            root_components = self.root_delay_components
-            if root_components is None:
-                target_total = planner_total
-            else:
-                target_total = (
-                    float(root_components["combinational_delay_ns"])
-                    / self.units_to_ns
-                )
-        else:
-            target_total = old_total
-        planner_norm = (
-            target_total / planner_total if planner_total > 0.0 else 1.0
-        )
-        self.weight = [
-            planner_weight[u] * planner_norm * feedback_scale[u]
-            for u in range(n)
-        ]
-        # Predicted floor = worst weighted run of illegal units
-        # (and the hard-only variant used for the give-up decision)
-        run_w = 0.0
-        run_blame = None
-        best_w = 0.0
-        best_blame = None
-        hard_run_w = 0.0
-        hard_run_blame = None
-        hard_best_w = 0.0
-        hard_best_blame = None
-        for u in range(n):
-            if (not self.legal[u] and self.weight[u] > 0.0
-                    and not getattr(self.blame[u], "adjustable_mcp", False)):
-                run_w += self.weight[u]
-                if self.blame[u] is not None:
-                    run_blame = self.blame[u]
-                if run_w > best_w:
-                    best_w = run_w
-                    best_blame = run_blame
-                if self.blame[u] is not None and self.blame[u].hard:
-                    hard_run_w += self.weight[u]
-                    hard_run_blame = self.blame[u]
-                    if hard_run_w > hard_best_w:
-                        hard_best_w = hard_run_w
-                        hard_best_blame = hard_run_blame
-                else:
-                    hard_run_w = 0.0
-                    hard_run_blame = None
-            else:
-                run_w = 0.0
-                run_blame = None
-                hard_run_w = 0.0
-                hard_run_blame = None
-        self.floor_ns = best_w * self.units_to_ns
-        if best_w > 0.0:
-            self.floor_ns += self.stage_overhead_ns
-        self.floor_blame = best_blame
-        self.hard_floor_ns = hard_best_w * self.units_to_ns
-        if hard_best_w > 0.0:
-            self.hard_floor_ns += self.stage_overhead_ns
-        self.hard_floor_blame = hard_best_blame
-
-    def budget_units_for_period(self, period_ns):
-        combinational_ns = float(period_ns) - self.stage_overhead_ns
-        return max(0.0, combinational_ns) / self.units_to_ns
-
-    def floor_mhz(self):
-        if self.floor_ns <= 0.0:
-            return None
-        return 1000.0 / self.floor_ns
-
-    def hard_floor_mhz(self):
-        if self.hard_floor_ns <= 0.0:
-            return None
-        return 1000.0 / self.hard_floor_ns
-
-
-def BUILD_SLICE_LANDSCAPE(
-    subtree_root_inst, parser_state, TimingParamsLookupTable, func_delay_scale
-):
-    root_logic = parser_state.LogicInstLookupTable[subtree_root_inst]
-    if root_logic.delay is None or root_logic.delay <= 0:
-        return None
-    root_map = AUTO_PIPELINE.GET_ZERO_ADDED_CLKS_PIPELINE_MAP(
-        subtree_root_inst, root_logic, parser_state
-    )
-    total_units_f = float(root_map.zero_clk_max_delay)
-    if total_units_f <= 0.0:
-        return None
-    # SLICE_DOWN maps fraction f to offset floor(f*map_total); real time size of
-    # one map unit follows from the root's (possibly measured) delay
-    units_to_ns = (root_logic.delay / SYN.DELAY_UNIT_MULT) / total_units_f
-    landscape = SliceLandscape(
-        subtree_root_inst,
-        int(round(total_units_f)),
-        units_to_ns,
-        root_delay_components=getattr(root_logic, "delay_components", None),
-    )
-
-    def output_register_bits(logic):
-        bits = 0
-        try:
-            for output in logic.outputs:
-                bits += VHDL.C_TYPE_STR_TO_VHDL_SLV_LEN_NUM(
-                    logic.wire_to_c_type[output], parser_state
-                )
-        except Exception:
-            return None
-        return bits
-
-    def rec(inst, logic, abs_start, unit_scale, ancestor_funcs, absorbing, blocker):
-        pm = AUTO_PIPELINE.GET_ZERO_ADDED_CLKS_PIPELINE_MAP(inst, logic, parser_state)
-        for sub_inst_local in pm.zero_clk_submodule_start_offset:
-            start_off = pm.zero_clk_submodule_start_offset[sub_inst_local]
-            sub_func = logic.submodule_instances[sub_inst_local]
-            sub_logic = parser_state.FuncLogicLookupTable[sub_func]
-            if sub_logic.delay is None or sub_logic.delay <= 0:
-                continue
-            child_inst = inst + LOGIC.SUBMODULE_MARKER + sub_inst_local
-            s = abs_start + unit_scale * start_off
-            e = s + unit_scale * sub_logic.delay
-            child_ancestors = ancestor_funcs | {sub_logic.func_name}
-
-            child_timing_params = TimingParamsLookupTable[child_inst]
-            # Traversal toward a deeper tag does not authorize registers in
-            # this child's own logic. Only a direct tag resets the context.
-            child_can = sub_logic.CAN_HAVE_ADDED_LATENCY(parser_state)
-            tagged = sub_inst_local in getattr(
-                logic, "sub_inst_to_auto_pipeline_latency", {}
-            )
-            child_absorbing = child_can and (tagged or absorbing)
-            child_blocker = (
-                None if child_absorbing else child_inst if not child_can else blocker
-            )
-            descend_ok = logic.SUB_HAS_AUTO_PIPELINE_IN_HIER(
-                sub_inst_local, parser_state
-            ) or (absorbing and child_can)
-
-            # A child output is a concrete legal stage boundary in its own
-            # right.  Record this before deciding whether the child is a raw
-            # leaf or a hierarchy to recurse through: helper-function
-            # boundaries (one whole divider step, for example) are exactly
-            # what disappeared when the old fractional cut was recursively
-            # pushed into all of the helper's descendants.  Flat user code is
-            # covered too because each elaborated operator is itself a child.
-            if (
-                child_absorbing
-                and not child_timing_params.params_are_fixed
-                and len(sub_logic.outputs) > 0
-            ):
-                axis_u = min(
-                    landscape.total_units - 1,
-                    max(0, int(math.ceil(e)) - 1),
-                )
-                depth = child_inst.count(LOGIC.SUBMODULE_MARKER) - (
-                    subtree_root_inst.count(LOGIC.SUBMODULE_MARKER)
-                )
-                landscape.add_candidate(
-                    PipelinePlacement(
-                        PipelinePlacement.INSTANCE_OUTPUT,
-                        child_inst,
-                        sub_logic.func_name,
-                        axis_u,
-                        axis_u + 0.5,
-                        registered_bits=output_register_bits(sub_logic),
-                        hierarchy_depth=max(0, depth),
-                        span_units=max(0.0, e - s),
-                        coherent_boundary=len(sub_logic.submodule_instances) > 0,
-                        ancestor_funcs=child_ancestors,
-                    )
-                )
-
-            seg = None
-            if child_timing_params.params_are_fixed:
-                seg = Segment(child_inst, sub_logic.func_name, s, e, Segment.LOCKED)
-            elif not descend_ok:
-                # Child may itself be sliceable comb but blocked by its
-                # stateful container (which can't absorb the added latency)
-                if child_can:
-                    reason, _ = AUTO_PIPELINE.DESCRIBE_ADDED_LATENCY_BLOCKER(
-                        child_inst, child_blocker, parser_state
-                    )
-                else:
-                    reason = WHY_NOT_SLICEABLE(sub_logic, parser_state)
-                seg = Segment(
-                    child_inst,
-                    sub_logic.func_name,
-                    s,
-                    e,
-                    Segment.ATOMIC,
-                    reason,
-                )
-            elif len(sub_logic.submodule_instances) == 0:
-                # Raw HDL leaf
-                if child_absorbing:
-                    split_kind = RAW_VHDL.GET_LEAF_SPLIT_KIND(sub_logic)
-                    seg_kind = (
-                        Segment.SLICEABLE_1LL
-                        if split_kind
-                        in (
-                            RAW_VHDL.SPLIT_KIND_1LL,
-                            RAW_VHDL.SPLIT_KIND_MUX_BITS,
-                        )
-                        else Segment.SLICEABLE
-                    )
-                    # A real reason string, not "" -- PRINT_FLOOR_REPORT and
-                    # SOFT_FLOOR_REASONS both key off this. A packed MUX
-                    # bank's floor is beatable by chunking (see
-                    # CHUNK_SELECTED_MUX_OUTPUT_BANKS); a genuine 1LL span
-                    # is not.
-                    seg_reason = (
-                        "mux_packed_bank"
-                        if split_kind == RAW_VHDL.SPLIT_KIND_MUX_BITS
-                        else "1ll_atomic"
-                        if seg_kind == Segment.SLICEABLE_1LL
-                        else ""
-                    )
-                    seg = Segment(
-                        child_inst, sub_logic.func_name, s, e, seg_kind, seg_reason
-                    )
-                    if seg_kind == Segment.SLICEABLE:
-                        seg.max_legal_units = RAW_VHDL.GET_LEAF_BIT_WIDTH(
-                            sub_logic, parser_state
-                        )
-                else:
-                    seg = Segment(
-                        child_inst,
-                        sub_logic.func_name,
-                        s,
-                        e,
-                        Segment.ATOMIC,
-                        AUTO_PIPELINE.DESCRIBE_ADDED_LATENCY_BLOCKER(
-                            child_inst, child_blocker, parser_state
-                        )[0],
-                    )
-            elif sub_logic.vhdl_module_text is not None:
-                seg = Segment(
-                    child_inst,
-                    sub_logic.func_name,
-                    s,
-                    e,
-                    Segment.ATOMIC,
-                    "vhdl_module_text",
-                )
-            else:
-                # Hierarchical - recurse with rescale into child map coordinates
-                child_map = AUTO_PIPELINE.GET_ZERO_ADDED_CLKS_PIPELINE_MAP(
-                    child_inst, sub_logic, parser_state
-                )
-                child_total = float(child_map.zero_clk_max_delay)
-                if child_total <= 0.0:
-                    continue
-                rec(
-                    child_inst,
-                    sub_logic,
-                    s,
-                    unit_scale * sub_logic.delay / child_total,
-                    child_ancestors,
-                    child_absorbing,
-                    child_blocker,
-                )
-                continue
-            # An estimated atomic width guides placement, but cannot prove a
-            # hard timing floor (including comb helpers in blocked callers).
-            if sub_logic.delay_is_estimated:
-                seg.hard = False
-            # A scalar delay for a stateful MCP wrapper mixes cycle-normalized
-            # data paths with single-cycle control. It cannot bound stage Fmax.
-            seg.adjustable_mcp = any(getattr(parser_state.FuncLogicLookupTable[name], "auto_multi_cycle_tuples", None)
-                                     for name in SUBTREE_FUNCTIONS(child_inst, parser_state))
-            seg.ancestor_funcs = child_ancestors
-            seg.registered_bits = output_register_bits(sub_logic)
-            components = getattr(sub_logic, "delay_components", None)
-            if (
-                components is not None
-                and sub_logic.delay is not None
-                and sub_logic.delay > 0
-            ):
-                full_delay_ns = sub_logic.delay / float(SYN.DELAY_UNIT_MULT)
-                combinational_ns = float(components["combinational_delay_ns"])
-                seg.delay_components = dict(components)
-                seg.planner_scale = combinational_ns / full_delay_ns
-            landscape.segments.append(seg)
-
-    root_blocker = AUTO_PIPELINE.ADDED_LATENCY_BLOCKER(subtree_root_inst, parser_state)
-    rec(
-        subtree_root_inst,
-        root_logic,
-        0.0,
-        1.0,
-        {root_logic.func_name},
-        root_blocker is None,
-        root_blocker,
-    )
-    landscape.finalize(func_delay_scale)
-    return landscape
-
-
-def _RUN_BOUNDARY_UNITS(landscape):
-    """Unit positions marking 'just before the next wide SLICEABLE ("bits")
-    leaf begins' - i.e. one unit before each SLICEABLE segment's own start.
-    Deliberately NOT derived by walking landscape.segments in list order:
-    that list is appended in a structural/recursive traversal order, not
-    sorted by position, and real designs have PARALLEL branches (e.g. one
-    divider loop iteration's NOT and MUX both read MINUS's output directly
-    and don't depend on each other, so their segments overlap on the axis
-    instead of following one another) - "the next segment in the list"
-    is not reliably "the next thing at this position". Anchoring on
-    SLICEABLE segment START positions instead sidesteps that entirely: it
-    doesn't matter how many small (SLICEABLE_1LL/ATOMIC/LOCKED) segments,
-    serial or parallel/overlapping, occupy the gap before the next wide
-    leaf - only where that next wide leaf itself begins. The very end of
-    the landscape also always qualifies (nothing further to skip)."""
-    n = landscape.total_units
-    starts = sorted(
-        seg.start for seg in landscape.segments if seg.kind == Segment.SLICEABLE
-    )
-    units = set()
-    for s in starts:
-        # ceil(s) - 1, not floor(s) - 1: a segment's own legal boundary
-        # unit (finalize()'s "hi - 1") is built from ceil(that segment's
-        # OWN .end), and a directly-adjacent preceding segment's .end
-        # equals this SLICEABLE segment's .start - so matching finalize()'s
-        # own rounding (ceil, not floor) here is what makes the two line
-        # up bit-for-bit instead of landing one unit apart.
-        b = min(int(math.ceil(s)) - 1, n - 1)
-        while b >= 0 and not landscape.legal[b]:
-            b -= 1
-        if b >= 0:
-            units.add(b)
-    # A coherent hierarchical operation output is an even stronger physical
-    # boundary than the leaf-run heuristic above: it registers the helper as
-    # a unit instead of projecting a diagonal fractional cut through all of
-    # its descendants.  This is what makes repeated one-step helpers and
-    # ordinary flat operation chains use the same typed mechanism.
-    coherent_outputs = [
-        p
-        for p in landscape.candidates
-        if p.kind == PipelinePlacement.INSTANCE_OUTPUT and p.coherent_boundary
-    ]
-    for p in coherent_outputs:
-        units.add(p.axis_unit)
-    if coherent_outputs:
-        # Also retain direct sibling operations immediately before/after each
-        # coherent helper region (setup/result muxes are a common shape).
-        # Grouping by the helper's PARENT instance is important: an outer
-        # wrapper is often shallower than both the repeated helpers and their
-        # setup op.  Comparing everything with one global minimum hierarchy
-        # depth would then hide precisely that setup boundary.  Do not admit
-        # primitive boundaries *inside* a coherent helper; those would
-        # reintroduce the diagonal/mid-helper choices this representation is
-        # designed to avoid.
-        outputs = [
-            p
-            for p in landscape.candidates
-            if p.kind == PipelinePlacement.INSTANCE_OUTPUT
-        ]
-        marker = LOGIC.SUBMODULE_MARKER
-
-        def parent_inst(placement):
-            return placement.inst_path.rsplit(marker, 1)[0]
-
-        coherent_spans_by_parent = {}
-        for p in coherent_outputs:
-            coherent_spans_by_parent.setdefault(parent_inst(p), []).append(
-                (p.axis_position - p.span_units, p.axis_position)
-            )
-        for p in outputs:
-            coherent_spans = coherent_spans_by_parent.get(parent_inst(p))
-            if coherent_spans is None:
-                continue
-            inside_helper = any(lo < p.axis_position <= hi for lo, hi in coherent_spans)
-            if not inside_helper:
-                units.add(p.axis_unit)
-    # A completely flat function has no hierarchical helper boundary.  Its
-    # shallowest operation outputs are the coherent boundaries available.
-    else:
-        outputs = [
-            p
-            for p in landscape.candidates
-            if p.kind == PipelinePlacement.INSTANCE_OUTPUT
-        ]
-        if outputs:
-            shallowest = min(p.hierarchy_depth for p in outputs)
-            units.update(p.axis_unit for p in outputs if p.hierarchy_depth == shallowest)
-    if n - 1 >= 0 and landscape.legal[n - 1]:
-        units.add(n - 1)
-    return sorted(units)
-
-
-def _OP_OUTPUT_UNITS(landscape):
-    """Units carrying a real operation-output boundary (an INSTANCE_OUTPUT
-    candidate) as opposed to only a provisional bit-internal raster site.
-
-    The distinction is physical, not cosmetic. A BitPlacementRequest is later
-    snapped by MATERIALIZE_BIT_PLACEMENT_REQUESTS to an EQUAL-WIDTH bit
-    boundary of its leaf, so a request landing one delay unit past an
-    operation's edge does not become a register on that edge - it becomes a
-    split through the MIDDLE of the next operation. See PLAN_CUTS pass 3.
-    """
-    return {
-        unit
-        for unit, candidates in landscape.candidates_by_unit.items()
-        if any(
-            getattr(c, "kind", None) == PipelinePlacement.INSTANCE_OUTPUT
-            for c in candidates
-        )
-    }
-
-
-def _GREEDY_CUTS(landscape, budget, required_units, op_output_units=None):
-    """Pass 1 of PLAN_CUTS: the FEWEST cuts that keep every stage within
-    ``budget``.
-
-    Walk the delay axis and cut at the FURTHEST legal unit whose stage still
-    fits the budget; overshoot only when no legal unit fits at all (a genuine
-    atomic run - that stage sets the floor, exactly as before). This is the
-    classic exchange-argument greedy and is optimal for the cut COUNT:
-    starting a stage later can never make the remainder easier, so there is
-    nothing to gain from cutting earlier than necessary and no lookahead is
-    needed.
-    """
-    n = landscape.total_units
-    legal = landscape.legal
-    weight = landscape.weight
-    cuts = []
-    start = 0
-    while start < n:
-        acc = 0.0
-        best = None
-        best_op_output = None
-        u = start
-        while u < n:
-            acc += weight[u]
-            if u in required_units:
-                # A fixed physical placement ends the stage regardless of
-                # whether the budget has filled yet.
-                best = u
-                best_op_output = u
-                break
-            if legal[u]:
-                if acc <= budget:
-                    best = u  # fits - remember it and keep looking further
-                    if op_output_units is not None and u in op_output_units:
-                        best_op_output = u
-                elif best is None:
-                    best = u  # nothing fits: forced overshoot (the floor)
-                    break
-                else:
-                    break
-            elif acc > budget and best is not None:
-                break
-            u += 1
-        chosen = best if best_op_output is None else best_op_output
-        if chosen is None:
-            break  # no legal position remains anywhere ahead
-        cuts.append(chosen)
-        start = chosen + 1
-    return cuts
-
-
-def PLAN_CUTS(landscape, budget_units, required_units=None):
-    """Place cuts along the landscape, in three passes.
-
-    Pass 1 (``_GREEDY_CUTS``) finds the fewest cuts K that keep every stage
-    within the budget. Pass 2 then binary-searches the SMALLEST budget W that
-    still needs only K cuts, and returns pass 1's plan at W - "use no more
-    registers than the goal requires, then make the stages as tight as that
-    number of registers allows, for free". Cut count is monotone
-    non-increasing in W, so the predicate is monotone and the search is valid;
-    ``hi`` only moves down when the predicate holds, so the returned plan
-    always satisfies it.
-
-    Pass 3 prefers an operation-output position when doing so preserves both
-    the tightened budget and cut count.
-
-    Pass 2 is not polish, it is what makes pass 1 safe to use. Pass 1 alone
-    minimizes the cut COUNT but not the worst stage AT that count, and the
-    difference is real hardware: on the radix-2 divider at a 7.4 ns budget the
-    furthest fitting position sits ~0.23 ns PAST the iteration boundary (a
-    legal bit-internal site 2 bits into a 34-bit subtractor), so pass 1 alone
-    would keep the same 32 cuts but place them as ragged mid-operation
-    register banks instead of on the clean MUX boundary. Pass 2 recovers the
-    boundary by itself, with no notion of "boundary" in it.
-
-    This replaced a walk that cut when the budget filled and then, via a
-    ``PLAN_CUTS_BOUNDARY_SNAP_FRAC`` tolerance, allowed itself to accumulate
-    up to 0.85 of an EXTRA budget in order to reach a ``_RUN_BOUNDARY_UNITS``
-    position. That tolerance existed for a real reason - without any snap, a
-    low cut count left a SLICEABLE_1LL segment (a MUX between two repeated
-    loop iterations) with no cut near it and merged one iteration's tail, the
-    MUX, and the next iteration's head into a single ~11 ns stage. But being
-    a fraction of the budget, it scaled with the budget, and in the regime
-    where the budget is SMALLER than one repeated unit it did the opposite of
-    its job: on that divider a 4.7 ns budget (214 MHz) snapped forward to the
-    7.119 ns iteration boundary - a 51% overrun - and reported 33 cuts where
-    64 were needed. Every target from 167 to 250 MHz produced the identical
-    33-cut plan. The rule here cannot do that: a stage is never allowed to
-    exceed the budget when a legal position inside it would have fit, so the
-    ~11 ns merge is forbidden outright rather than by tolerance, and the
-    budget genuinely maps onto a cut count again.
-    """
-    n = landscape.total_units
-    if n <= 0:
-        return []
-    required_units = set(required_units or ())
-    for u in required_units:
-        if u < 0 or u >= n or not landscape.legal[u]:
-            raise ValueError(
-                f"Required cut unit {u} is not a legal typed placement in "
-                f"{landscape.subtree_root_inst}"
-            )
-    if budget_units == math.inf:
-        # A zero-density trim probes no optional registers, including before
-        # an atomic tail. Explicit placements remain part of the contract.
-        return sorted(required_units)
-    budget = max(budget_units, 0.5)
-
-    cuts = _GREEDY_CUTS(landscape, budget, required_units)
-    if len(cuts) > 0:
-        # Pass 2: tighten the budget as far as it goes at no extra cost in
-        # cuts. 50 bisections resolves W far finer than one delay unit.
-        target_count = len(cuts)
-        lo = 0.0
-        hi = budget
-        for _ in range(50):
-            mid = 0.5 * (lo + hi)
-            if mid <= lo or mid >= hi:
-                break
-            tightened = _GREEDY_CUTS(landscape, mid, required_units)
-            if len(tightened) <= target_count:
-                hi = mid
-                cuts = tightened
-            else:
-                lo = mid
-        # Pass 3: among positions that fit the TIGHTENED budget, prefer a
-        # real operation-output boundary over a provisional bit-internal
-        # raster site. Both can be equally good on the worst-stage metric
-        # while being completely different hardware: on the divider at a
-        # 7.4 ns goal, pass 2's furthest-fitting choice sat ONE delay unit
-        # past each MUX boundary, and a bit-internal request there does not
-        # become a register on the MUX edge - MATERIALIZE_BIT_PLACEMENT_
-        # REQUESTS snaps it to the equal-width MIDDLE of the following
-        # 34-bit subtractor instead. Guarded by the cut count so it can
-        # never trade registers for tidiness: an op boundary is taken only
-        # when preferring them costs no extra cuts, which is what keeps the
-        # intermediate plans (the whole point of the first two passes) from
-        # collapsing back onto operation boundaries.
-        preferred = _GREEDY_CUTS(
-            landscape,
-            hi,
-            required_units,
-            op_output_units=_OP_OUTPUT_UNITS(landscape),
-        )
-        if 0 < len(preferred) <= target_count:
-            cuts = preferred
-
-    # Drop a trailing cut that leaves a nearly empty final stage
-    if (
-        len(cuts) > 0
-        and cuts[-1] >= n - 1
-        and cuts[-1] not in required_units
-    ):
-        cuts = cuts[:-1]
-    return cuts
-
-
-def _PLACEMENT_RANK_KEY(placement):
-    """Deterministic tie-break among physical candidates at one axis point.
-
-    PLAN_CUTS has already minimized predicted worst-stage delay by choosing
-    the axis unit.  At that unit prefer a coherent/high-level operation
-    boundary before consulting the *local* output width.  Local width is not
-    the materialized register cost: a one-bit leaf boundary can force a huge
-    bank of alignment registers in its parent, while one helper-output bank
-    keeps all of those values coherent.  Until the graph-wide live-bit cost is
-    available, treating local width as the primary score recreates exactly
-    that pathology.  It remains a useful tie-break among equally coherent
-    candidates; unknown widths sort last.
-    """
-    bits = placement.registered_bits
-    if bits is None:
-        bits = float("inf")
-    return (
-        0 if placement.coherent_boundary else 1,
-        placement.hierarchy_depth,
-        -placement.span_units,
-        bits,
-        0 if placement.kind == PipelinePlacement.INSTANCE_OUTPUT else 1,
-        placement.candidate_id,
-    )
-
-
-def _IS_INST_ANCESTOR(ancestor, descendant):
-    """True when ``ancestor`` is a strict instance-path ancestor."""
-    marker = LOGIC.SUBMODULE_MARKER
-    return descendant.startswith(ancestor + marker)
-
-
-def _PARALLEL_BIT_FRONTIER(candidates, axis_unit):
-    """Return one synchronized bit-cut group for a parallel timing frontier.
-
-    A delay-axis unit is one *logical* stage boundary, but multiple independent
-    operations can cross it.  Choosing only one such operation is not a cut of
-    the graph frontier: the unsliced peers retain the old critical path.  Group
-    every genuine bit-internal request that strictly crosses the unit center
-    when all members' one-cut physical boundaries materialize in that same
-    unit.  Serial operations cannot both strictly cross one point, so this is
-    an antichain without requiring design- or operator-specific knowledge.
-
-    A coherent instance-output boundary that contains every member already
-    cuts the complete frontier with one register bank and remains preferable.
-    """
-    frontier = axis_unit + 0.5
-    requests_by_inst = {}
-    for candidate in candidates:
-        if not isinstance(candidate, BitPlacementRequest):
-            continue
-        if not (
-            candidate.leaf_axis_start < frontier < candidate.leaf_axis_end
-        ):
-            continue
-        requests_by_inst.setdefault(candidate.inst_path, candidate)
-    requests = sorted(requests_by_inst.values(), key=lambda p: p.candidate_id)
-    if len(requests) < 2:
-        return None
-
-    # Defensive antichain check. Leaves normally make this automatic, but keep
-    # it explicit so future candidate kinds cannot silently turn one logical
-    # frontier into multiple serial stages.
-    paths = [request.inst_path for request in requests]
-    for index, left in enumerate(paths):
-        for right in paths[index + 1:]:
-            if _IS_INST_ANCESTOR(left, right) or _IS_INST_ANCESTOR(right, left):
-                return None
-
-    physical_units = set()
-    for request in requests:
-        if request.bit_width is None or request.bit_width < 2:
-            return None
-        boundary = RAW_VHDL.GET_EQUAL_WIDTH_BIT_BOUNDARIES(
-            request.bit_width, 1
-        )[0]
-        local_slice = boundary / float(request.bit_width)
-        position = request.leaf_axis_start + local_slice * (
-            request.leaf_axis_end - request.leaf_axis_start
-        )
-        physical_units.add(int(math.ceil(position)) - 1)
-    # The raster site is only a request.  Equal-width lowering can move every
-    # member to another unit (for example, a provisional crossing can round
-    # into the unit before the leaf's exact equal-width midpoint). That
-    # movement is safe when the whole frontier
-    # moves together to one physical unit; requiring it to remain in the
-    # provisional unit silently reduced the frontier to one arbitrary leaf.
-    #
-    # This check (and placement_group_axis_unit below) assume each leaf
-    # collects exactly one request -- the only count known at formation time.
-    # A leaf that goes on to collect more than one (this group's own sibling
-    # group, e.g.) moves ALL of its requests together to a different but
-    # still common equal-width boundary once MATERIALIZE_BIT_PLACEMENT_
-    # REQUESTS sees the real count. That later, better-informed move is
-    # legitimate; SUMMARIZE_PLACEMENT_GROUPS records it (moved_from_planned)
-    # but does not require the realized unit to match this one-cut guess.
-    if len(physical_units) != 1:
-        return None
-    physical_axis_unit = next(iter(physical_units))
-
-    # Do not replace a cheaper coherent boundary that encloses the whole
-    # frontier. A branch-local helper boundary encloses only some members and
-    # therefore cannot stand in for this synchronized cut.
-    for candidate in candidates:
-        if not (
-            isinstance(candidate, PipelinePlacement)
-            and candidate.kind == PipelinePlacement.INSTANCE_OUTPUT
-            and candidate.coherent_boundary
-        ):
-            continue
-        if all(
-            candidate.inst_path == request.inst_path
-            or _IS_INST_ANCESTOR(candidate.inst_path, request.inst_path)
-            for request in requests
-        ):
-            return None
-
-    member_ids = tuple(request.candidate_id for request in requests)
-    digest = hashlib.sha256("\n".join(member_ids).encode("utf-8")).hexdigest()[:16]
-    group_id = f"parallel_bit_frontier:{physical_axis_unit}:{digest}"
-    registered_bits = sum(
-        request.bit_width
-        if request.registered_bits is None
-        else request.registered_bits
-        for request in requests
-    )
-    selected = []
-    for request in requests:
-        grouped = request.copy_with(source="parallel_bit_frontier")
-        grouped.placement_group_id = group_id
-        grouped.placement_group_kind = "parallel_bit_frontier"
-        grouped.placement_group_members = member_ids
-        grouped.placement_group_registered_bits = registered_bits
-        grouped.placement_group_axis_unit = physical_axis_unit
-        selected.append(grouped)
-    return selected
-
-def _PARALLEL_OUTPUT_FRONTIER(candidates, axis_unit, landscape):
-    """Return synchronized raw-operation outputs for one graph frontier.
-
-    Multiple parallel gates may end in the same delay-axis unit. Registering
-    only one leaves a reconvergent sibling combinational, so it is not a graph
-    cut. Group the largest set whose real segment intervals overlap strictly;
-    strict overlap excludes serial operations merely quantized into one unit.
-    A coherent ancestor output that covers the set remains the cheaper choice.
-    """
-    segments_by_inst = {
-        seg.inst_path: seg
-        for seg in landscape.segments
-        if seg.end > seg.start
-    }
-    outputs = {
-        candidate.inst_path: candidate
-        for candidate in candidates
-        if (
-            isinstance(candidate, PipelinePlacement)
-            and candidate.kind == PipelinePlacement.INSTANCE_OUTPUT
-            and candidate.inst_path in segments_by_inst
-        )
-    }
-    if len(outputs) < 2:
-        return None
-
-    groups = []
-    for end in sorted(
-        {segments_by_inst[inst].end for inst in outputs}
-    ):
-        probe = end - max(1.0e-12, abs(end) * 1.0e-12)
-        group = [
-            outputs[inst]
-            for inst in sorted(outputs)
-            if (
-                segments_by_inst[inst].start < probe
-                and probe < segments_by_inst[inst].end
-                and int(math.ceil(segments_by_inst[inst].end)) - 1 == axis_unit
-            )
-        ]
-        if len(group) >= 2:
-            groups.append(group)
-    if not groups:
-        return None
-
-    def group_rank(group):
-        known_bits = sum(
-            candidate.registered_bits or 0 for candidate in group
-        )
-        return (-len(group), known_bits, tuple(p.candidate_id for p in group))
-
-    selected = min(groups, key=group_rank)
-    for candidate in candidates:
-        if not (
-            isinstance(candidate, PipelinePlacement)
-            and candidate.kind == PipelinePlacement.INSTANCE_OUTPUT
-            and candidate.coherent_boundary
-        ):
-            continue
-        if all(
-            candidate.inst_path == member.inst_path
-            or _IS_INST_ANCESTOR(candidate.inst_path, member.inst_path)
-            for member in selected
-        ):
-            return [candidate]
-
-    member_ids = tuple(member.candidate_id for member in selected)
-    digest = hashlib.sha256("\n".join(member_ids).encode("utf-8")).hexdigest()[:16]
-    group_id = f"parallel_output_frontier:{axis_unit}:{digest}"
-    registered_bits = None
-    if all(member.registered_bits is not None for member in selected):
-        registered_bits = sum(member.registered_bits for member in selected)
-    grouped_outputs = []
-    for member in selected:
-        grouped = member.copy_with(source="parallel_output_frontier")
-        grouped.placement_group_id = group_id
-        grouped.placement_group_kind = "parallel_output_frontier"
-        grouped.placement_group_members = member_ids
-        grouped.placement_group_registered_bits = registered_bits
-        grouped.placement_group_axis_unit = axis_unit
-        grouped_outputs.append(grouped)
-    return grouped_outputs
-
-
-def MATERIALIZE_BIT_PLACEMENT_REQUESTS(
-    placements, landscape, exact_requested=False
-):
-    """Convert provisional bit raster sites to emitted equal-width boundaries.
-
-    RAW VHDL chooses bit chunks from the final number of slices in a leaf, not
-    from the fractional values stored in ``TimingParams``. Grouping first is
-    therefore essential: for K selected sites on a W-bit leaf, the only
-    truthful physical placements are ordinals 1..K of the K+1 equal-width
-    chunks. The requested raster coordinates remain diagnostic metadata.
-    """
-    physical = []
-    requests_by_inst = {}
-    for placement in placements:
-        if isinstance(placement, BitPlacementRequest):
-            requests_by_inst.setdefault(placement.inst_path, []).append(placement)
-        elif isinstance(placement, PipelinePlacement):
-            physical.append(placement)
-        else:
-            raise TypeError(type(placement))
-
-    for inst_path in sorted(requests_by_inst):
-        requests = sorted(
-            requests_by_inst[inst_path],
-            key=lambda p: (p.axis_position, p.candidate_id),
-        )
-        unique = []
-        seen_ids = set()
-        for request in requests:
-            if request.candidate_id not in seen_ids:
-                unique.append(request)
-                seen_ids.add(request.candidate_id)
-        requests = unique
-        count = len(requests)
-        widths = {request.bit_width for request in requests}
-        if None in widths or len(widths) != 1:
-            raise ValueError(
-                f"Cannot materialize bit placements for {inst_path}: "
-                f"inconsistent/unresolved widths {sorted(str(w) for w in widths)}"
-            )
-        width = widths.pop()
-        if count >= width:
-            raise ValueError(
-                f"Cannot materialize {count} internal bit placements in "
-                f"{width}-bit leaf {inst_path}; at least one bit of logic is "
-                "required in every emitted chunk"
-            )
-        starts = {request.leaf_axis_start for request in requests}
-        ends = {request.leaf_axis_end for request in requests}
-        if len(starts) != 1 or len(ends) != 1:
-            raise ValueError(
-                f"Cannot materialize bit placements for {inst_path}: "
-                "requests disagree on the leaf's delay-axis span"
-            )
-        leaf_start = starts.pop()
-        leaf_end = ends.pop()
-        if exact_requested:
-            # Honor the planner's requested physical coordinates.  Clamp in
-            # sorted order so every chunk retains at least one bit even when
-            # two nearby raster requests round to the same integer boundary.
-            boundaries = []
-            for index, request in enumerate(requests):
-                remaining = count - index - 1
-                boundary = int(round(request.requested_local_slice * width))
-                minimum = 1 if not boundaries else boundaries[-1] + 1
-                maximum = width - remaining - 1
-                boundaries.append(max(minimum, min(maximum, boundary)))
-            boundary_mode = "exact"
-        else:
-            boundaries = RAW_VHDL.GET_EQUAL_WIDTH_BIT_BOUNDARIES(width, count)
-            boundary_mode = "equal_width"
-        boundary_group = tuple(boundaries)
-        for ordinal, (request, boundary) in enumerate(
-            zip(requests, boundaries), start=1
-        ):
-            local_slice = boundary / float(width)
-            axis_position = leaf_start + local_slice * (leaf_end - leaf_start)
-            axis_unit = int(math.ceil(axis_position)) - 1
-            if not 0 <= axis_unit < landscape.total_units:
-                raise ValueError(
-                    f"Physical bit boundary for {inst_path} fell outside "
-                    f"landscape: unit {axis_unit} of {landscape.total_units}"
-                )
-            physical.append(
-                PipelinePlacement(
-                    PipelinePlacement.BIT_INTERNAL,
-                    request.inst_path,
-                    request.func_name,
-                    axis_unit,
-                    axis_position,
-                    local_slice=local_slice,
-                    registered_bits=(
-                        width
-                        if request.registered_bits is None
-                        else request.registered_bits
-                    ),
-                    hierarchy_depth=request.hierarchy_depth,
-                    span_units=request.span_units,
-                    coherent_boundary=request.coherent_boundary,
-                    ancestor_funcs=request.ancestor_funcs,
-                    fixed=request.fixed,
-                    source=request.source,
-                    bit_width=width,
-                    bit_split_ordinal=ordinal,
-                    bit_split_count=count,
-                    bit_boundary=boundary,
-                    bit_boundary_mode=boundary_mode,
-                    bit_boundaries=(
-                        boundary_group if exact_requested else None
-                    ),
-                    leaf_axis_start=leaf_start,
-                    leaf_axis_end=leaf_end,
-                    requested_axis_unit=request.axis_unit,
-                    requested_axis_position=request.axis_position,
-                    requested_local_slice=request.requested_local_slice,
-                    placement_group_id=request.placement_group_id,
-                    placement_group_kind=request.placement_group_kind,
-                    placement_group_members=request.placement_group_members,
-                    placement_group_registered_bits=(
-                        request.placement_group_registered_bits
-                    ),
-                    placement_group_axis_unit=request.placement_group_axis_unit,
-                )
-            )
-    return sorted(physical, key=lambda p: (p.axis_position, p.candidate_id))
-
-
-def _LANDSCAPE_WITH_EQUAL_WIDTH_BIT_SITES(landscape, counts_by_inst):
-    """Landscape view whose bit sites are the boundaries RAW VHDL will emit.
-
-    The planner's raster bit sites are provisional fictions: a leaf with K
-    selected cuts emits ordinals 1..K of K+1 EQUAL-WIDTH chunks, wherever the
-    requests actually were. So a plan costed on raster positions can be a
-    different pipeline once lowered - on the divider a 50-cut plan costed at
-    5.20ns had 20 of its 31 bit cuts relocated (unit 142 -> 161, ~1.9ns) and
-    realized 7.20ns, blowing the budget it was chosen to meet. Every
-    intermediate depth between "one cut per loop iteration" and "two" died
-    that way, which is why the fmax goal could only reach 32 or 64 cuts.
-
-    Given how many cuts the previous round put in each leaf, this rebuilds
-    that leaf's sites AT the equal-width boundaries for that count, so the
-    next round plans against positions that survive lowering unchanged.
-    Leaves the caller iterates to a fixed point; two or three rounds is
-    plenty because the count per leaf is almost always 1 or 2.
-    """
-    view = copy.copy(landscape)
-    kept = []
-    for candidate in landscape.candidates:
-        if not isinstance(candidate, BitPlacementRequest):
-            kept.append(candidate)
-    for inst_path, count in sorted(counts_by_inst.items()):
-        template = next(
-            (
-                c
-                for c in landscape.candidates
-                if isinstance(c, BitPlacementRequest)
-                and c.inst_path == inst_path
-            ),
-            None,
-        )
-        if template is None or count <= 0 or count >= template.bit_width:
-            continue
-        span = template.leaf_axis_end - template.leaf_axis_start
-        if span <= 0.0:
-            continue
-        for boundary in RAW_VHDL.GET_EQUAL_WIDTH_BIT_BOUNDARIES(
-            template.bit_width, count
-        ):
-            local_slice = boundary / float(template.bit_width)
-            position = template.leaf_axis_start + local_slice * span
-            unit = int(math.ceil(position)) - 1
-            if not 0 <= unit < landscape.total_units:
-                continue
-            kept.append(
-                BitPlacementRequest(
-                    template.inst_path,
-                    template.func_name,
-                    unit,
-                    position,
-                    requested_local_slice=local_slice,
-                    bit_width=template.bit_width,
-                    leaf_axis_start=template.leaf_axis_start,
-                    leaf_axis_end=template.leaf_axis_end,
-                    registered_bits=template.registered_bits,
-                    hierarchy_depth=template.hierarchy_depth,
-                    span_units=template.span_units,
-                    coherent_boundary=template.coherent_boundary,
-                    ancestor_funcs=template.ancestor_funcs,
-                )
-            )
-    view.candidates = sorted(
-        {c.candidate_id: c for c in kept}.values(),
-        key=lambda c: (c.axis_unit, c.candidate_id),
-    )
-    view.legal = [False] * landscape.total_units
-    view.candidates_by_unit = {}
-    for candidate in view.candidates:
-        view.candidates_by_unit.setdefault(candidate.axis_unit, []).append(
-            candidate
-        )
-        view.legal[candidate.axis_unit] = True
-    return view
-
-
-def _PLAN_RANK(cuts, landscape, budget_ns):
-    """Sort key for choosing between two lowered plans. Lower is better.
-
-    Meeting the goal is the whole point of a budget, so a plan that meets it
-    is never beaten by one that is merely faster: among plans that meet it,
-    the fewest cuts wins (registers are cost, and the extra speed was not
-    asked for). Only when NOTHING meets the budget - the goal sits below the
-    design's floor - does raw speed decide, and cut count breaks that tie.
-
-    Ranking on worst stage first instead is what collapsed the divider's
-    entire 32..64 cut range onto 64: a 48-cut plan meeting a 190 MHz goal at
-    5.19ns kept losing to a 64-cut plan at 3.85ns.
-    """
-    worst = PREDICTED_STAGE_NS(cuts, landscape)
-    meets = worst <= budget_ns + 1e-9
-    if meets:
-        return (0, len(cuts), worst)
-    return (1, worst, len(cuts))
-
-
-def _LANDSCAPE_WITHOUT_BIT_SITES(landscape):
-    """Shallow view of ``landscape`` offering only real operation-output
-    boundaries - no provisional bit-internal raster sites.
-
-    Used to sanity-check a bit-splitting plan against the simpler plan that
-    uses only physical operation boundaries. See PLAN_PIPELINE_PLACEMENTS.
-    """
-    view = copy.copy(landscape)
-    view.candidates = [
-        c
-        for c in landscape.candidates
-        if getattr(c, "kind", None) == PipelinePlacement.INSTANCE_OUTPUT
-    ]
-    view.legal = [False] * landscape.total_units
-    view.candidates_by_unit = {}
-    for candidate in view.candidates:
-        view.candidates_by_unit.setdefault(candidate.axis_unit, []).append(
-            candidate
-        )
-        view.legal[candidate.axis_unit] = True
-    return view
+# "mux" is soft for a different reason than the others: it is not stateful, but
+# a MUX stays whole only where one delay is measured for MUXes of every width
+# (SYN.GET_MUX_CACHE_KEY), so the floor isn't measured for this one. One logic
+# level (SPLIT_KIND_1LL: AND/OR/XOR/NOT/NEGATE/MULT) is measured at its own
+# width and stays hard.
+SOFT_FLOOR_REASONS = ("state_regs", "feedback_vars", "fixed_latency", "mux")
 
 
 def TIMING_DEPENDENCY_GRAPH(root_inst, parser_state, timing_lookup=None):
@@ -2123,15 +349,9 @@ def TIMING_DEPENDENCY_GRAPH(root_inst, parser_state, timing_lookup=None):
                 timing_lookup.get(child_inst) if timing_lookup is not None else None
             )
             automatic = local in getattr(logic, "sub_inst_to_auto_pipeline_latency", {})
-            if automatic and (
-                child_params is None
-                or getattr(child_params, "_slices", ())
-                or AUTO_PIPELINE.HAS_PHYSICAL_REGISTERS(child_logic, child_params)
-            ):
+            if automatic and (child_params is None or not child_params.IS_EMPTY()):
                 reasons.append("automatic_latency_boundary")
-            elif child_params is not None and AUTO_PIPELINE.HAS_PHYSICAL_REGISTERS(
-                child_logic, child_params
-            ):
+            elif child_params is not None and not child_params.IS_EMPTY():
                 reasons.append("pipeline_registers")
             if local in getattr(logic, "sub_inst_to_auto_fsm_key", {}):
                 reasons.append("automatic_fsm_boundary")
@@ -2946,103 +1166,71 @@ def EARLY_LOGIC(launch, capture, contributions, run_context):
     }
 
 
-def TIMING_GRAPH_CUTS_INTERVAL(graph_interval, placements, parser_state, graph=None):
-    """Whether selected instance-output placements separate every measured route."""
-    if graph_interval.get("status") != "confirmed_interval":
-        return False
-    root = graph_interval["root_instance"]
-    start = graph_interval["start_node"]
-    end = graph_interval["end_node"]
-    allowed_nodes = set(graph_interval.get("path_nodes", ()))
-    selected = set()
-    for placement in placements:
-        inst = placement.inst_path
-        if inst == root or inst == end or inst not in allowed_nodes:
+def _SCHEDULED_REGISTERS(graph_interval, inst, schedule, parser_state):
+    """The registers that a schedule of `inst` places on the routes of an interval, as
+    rows by stage: after the calls whose outputs a later stage uses, and inside split
+    operators. No rows if both ends of the interval are in one stage."""
+    marker = LOGIC.SUBMODULE_MARKER
+    logics = parser_state.LogicInstLookupTable
+    stages = AUTO_PIPELINE.INSTANCE_STAGES(inst, schedule)
+
+    def stages_of(node):
+        """The stage in which a value arrives at this node, and the one it leaves in"""
+        call, _, port = node.partition(marker + "@")
+        while call != inst and call not in stages:
+            call = LOGIC.GET_CONTAINER_INST(call)  # Inside one that was placed whole
+        first, last = stages.get(call, (0, schedule.latency))
+        if port:
+            return (last, last) if port.startswith("output") else (first, first)
+        # The node of a call that the graph goes into stands for its outputs
+        return (last, last) if logics[call].submodule_instances else (first, last)
+
+    start, end = graph_interval["start_node"], graph_interval["end_node"]
+    if stages_of(end)[0] <= stages_of(start)[1]:
+        return []
+    drivers = {}
+    for source, target in graph_interval["path_edges"]:
+        drivers.setdefault(target, []).append(source)
+    rows = {}
+    for source, target in graph_interval["path_edges"]:
+        stage = stages_of(source)[1]
+        if stage >= stages_of(target)[0]:
             continue
-        kind = getattr(placement, "kind", None)
-        if kind not in (
-            None,
-            PipelinePlacement.INSTANCE_OUTPUT,
-            "instance_output",
-        ):
-            continue
-        selected.add(inst)
-    if not selected:
-        return False
-    graph = graph or TIMING_DEPENDENCY_GRAPH(root, parser_state)
-    outgoing = {}
-    for source, target in graph["edges"]:
-        if source not in selected:
-            outgoing.setdefault(source, set()).add(target)
-    todo = [start]
-    visited = {start}
-    while todo:
-        node = todo.pop()
-        if node == end:
-            return False
-        for neighbor in outgoing.get(node, ()):
-            if neighbor not in visited:
-                visited.add(neighbor)
-                todo.append(neighbor)
-    return True
+        # An input port only passes on the output that drives it
+        outputs = [source]
+        for node in outputs:  # Grows in the loop
+            if node in logics:
+                rows[node] = {"kind": "instance_output", "instance": node, "stage": stage}
+            else:
+                outputs.extend(drivers.get(node, ()))
+    for call in graph_interval["instances"]:
+        first, last = stages_of(call)
+        if first < last:
+            width = RAW_VHDL.GET_LEAF_BIT_WIDTH(logics[call], parser_state)
+            rows[call] = {
+                "kind": "bit_internal",
+                "instance": call,
+                "stage": first,
+                "bit_width": width,
+                "bit_boundaries": RAW_VHDL.GET_EQUAL_WIDTH_BIT_BOUNDARIES(
+                    width, last - first
+                ),
+            }
+    return sorted(rows.values(), key=lambda row: (row["stage"], row["instance"]))
 
 
-def _TIMING_GRAPH_CANDIDATE_PLACEMENTS(
-    graph_interval, landscape, planner_placements, parser_state
-):
-    """Collect standalone legal output and one-boundary bit split options."""
-    path_nodes = set(graph_interval.get("path_nodes", ()))
-    endpoint_instances = {
-        graph_interval.get("start_node"),
-        graph_interval.get("end_node"),
-        graph_interval.get("root_instance"),
-    }
-    candidates = list(getattr(landscape, "candidates", ()) or ())
-    candidates.extend(planner_placements)
-    by_instance = {}
-    seen = set()
-    for candidate in candidates:
-        if isinstance(candidate, BitPlacementRequest):
-            if candidate.placement_group_id is not None:
-                continue
-            try:
-                physical = MATERIALIZE_BIT_PLACEMENT_REQUESTS([candidate], landscape)
-            except (TypeError, ValueError):
-                continue
-        elif isinstance(candidate, PipelinePlacement):
-            physical = [candidate]
-        else:
-            continue
-        for placement in physical:
-            if placement.candidate_id in seen:
-                continue
-            seen.add(placement.candidate_id)
-            if placement.kind not in (
-                PipelinePlacement.INSTANCE_OUTPUT,
-                PipelinePlacement.BIT_INTERNAL,
-            ):
-                continue
-            if placement.inst_path not in path_nodes:
-                continue
-            if placement.inst_path in endpoint_instances:
-                continue
-            if getattr(placement, "placement_group_id", None) is not None:
-                continue
-            if (
-                placement.kind == PipelinePlacement.BIT_INTERNAL
-                and placement.bit_split_count != 1
-            ):
-                continue
-            if (
-                AUTO_PIPELINE.ADDED_LATENCY_BLOCKER(placement.inst_path, parser_state)
-                is not None
-            ):
-                continue
-            by_instance.setdefault(placement.inst_path, []).append(placement)
-    return {
-        instance: sorted(options, key=_PLACEMENT_RANK_KEY)
-        for instance, options in sorted(by_instance.items())
-    }
+def _TIMING_GRAPH_CUT_CANDIDATES(graph_interval, parser_state):
+    """The calls on an interval's routes whose outputs the compiler can register"""
+    ends = [graph_interval[name] for name in ("start_node", "end_node")]
+    logics = parser_state.LogicInstLookupTable
+    return [
+        inst
+        for inst in graph_interval["instances"]
+        if inst not in ends
+        and logics[inst].delay
+        and logics[inst].outputs
+        and AUTO_PIPELINE.ADDED_LATENCY_BLOCKER(inst, parser_state) is None
+    ]
 
 
 def _MINIMUM_CUT_SOURCE_SIDE(arcs, source, sink):
@@ -3613,8 +1801,9 @@ def TIMING_GRAPH_RANK_PLACEMENT_SETS(
     return ranked
 
 
-def MEASURED_PATH_STAGE_DELAYS_NS(path_evidence, placements, landscape):
-    """Price ordered measured path increments across known instance outputs."""
+def MEASURED_PATH_STAGE_DELAYS_NS(path_evidence, registers, stage_overhead_ns):
+    """Price ordered measured path increments across registers (_SCHEDULED_REGISTERS)
+    after known instance outputs. A stage's launch and setup are 0 if unknown."""
 
     def unavailable(reason):
         return {
@@ -3643,10 +1832,7 @@ def MEASURED_PATH_STAGE_DELAYS_NS(path_evidence, placements, landscape):
         for value in (routing_delay, routing_steps)
     ):
         return unavailable("routing_delay_not_assigned_to_stages")
-    if not getattr(landscape, "uses_combinational_stage_budget", False):
-        return unavailable("launch_setup_overhead_unknown")
-    overhead_ns = getattr(landscape, "stage_overhead_ns", None)
-    if not isinstance(overhead_ns, (int, float)) or overhead_ns < 0.0:
+    if not stage_overhead_ns:
         return unavailable("launch_setup_overhead_unknown")
 
     attribution = path_evidence.get("attribution") or {}
@@ -3685,10 +1871,10 @@ def MEASURED_PATH_STAGE_DELAYS_NS(path_evidence, placements, landscape):
 
     marker = LOGIC.SUBMODULE_MARKER
     boundary_indices = {}
-    for placement in placements:
-        if placement.kind != PipelinePlacement.INSTANCE_OUTPUT:
+    for register in registers:
+        if register["kind"] != "instance_output":
             return unavailable("internal_split_bit_alignment_unknown")
-        instance = placement.inst_path
+        instance = register["instance"]
         matching_indices = [
             index
             for index, _delay, owner in ordered
@@ -3706,10 +1892,10 @@ def MEASURED_PATH_STAGE_DELAYS_NS(path_evidence, placements, landscape):
     for index, delay, _owner in ordered:
         current_ns += delay
         if index in boundary_indices:
-            stage_delays.append(current_ns + overhead_ns)
+            stage_delays.append(current_ns + stage_overhead_ns)
             current_ns = 0.0
     if current_ns > 0.0:
-        stage_delays.append(current_ns + overhead_ns)
+        stage_delays.append(current_ns + stage_overhead_ns)
     return {
         "status": "available",
         "scope": "measured_path_only",
@@ -3785,10 +1971,10 @@ def TIMING_ADVICE_INPUTS(evidence):
 def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
     """Return read-only cut advice for failing, same-clock setup paths.
 
-    This runs after synthesis through SYN's public callback. It reuses the
-    existing legal slice landscape and placement planner and never edits live
-    timing parameters or sweep state. Paths with the same endpoint instances,
-    goal and TIMING_ADVICE_INPUTS get the same record object.
+    This runs after synthesis through SYN's public callback. It schedules the
+    function around a path for the path's goal, as AUTO_PIPELINE would. It runs no
+    tool, and never edits live timing parameters or sweep state. Paths with the same
+    endpoint instances, goal and TIMING_ADVICE_INPUTS get the same record object.
     """
     parser_state = run_context.get("_parser_state")
     lookup = run_context.get("_timing_lookup")
@@ -3804,7 +1990,7 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
     mcp_groups = None
     graph_by_root = {}
     intervals = {}
-    landscapes = {}
+    schedulers = {}
 
     def graph_interval_for(root, start, end):
         key = root, start, end
@@ -3818,13 +2004,19 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
             )
         return graph_by_root[root], intervals[key]
 
-    def landscape_for(root):
-        if root not in landscapes:
-            try:
-                landscapes[root] = BUILD_SLICE_LANDSCAPE(root, parser_state, lookup, {})
-            except (AttributeError, KeyError, TypeError, ValueError, RuntimeError):
-                landscapes[root] = None
-        return landscapes[root]
+    def scheduler_for(root):
+        """Of an instance that was timed and can take registers, else None"""
+        if root not in schedulers:
+            logic = parser_state.LogicInstLookupTable[root]
+            schedulers[root] = None
+            if (
+                logic.delay
+                and AUTO_PIPELINE.ADDED_LATENCY_BLOCKER(root, parser_state) is None
+            ):
+                schedulers[root] = AUTO_PIPELINE.PipelineScheduler(
+                    logic.func_name, parser_state, run_tool=False
+                )
+        return schedulers[root]
 
     for index, (path, evidence) in enumerate(zip(paths, serialized_paths, strict=True)):
         timing = evidence.get("timing", {})
@@ -4005,35 +2197,35 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
                 if connection.get("instance") == instance
             ]
 
-        landscape = landscape_for(root)
-        if landscape is None:
-            regional_landscapes = []
+        scheduler = scheduler_for(root)
+        if scheduler is None:
+            timed_regions = []
             for region in _TIMING_GRAPH_AUTO_PIPELINE_ROOTS(
                 measured_path_graph_interval, parser_state
             ):
-                region_landscape = landscape_for(region)
-                if region_landscape is None:
+                region_scheduler = scheduler_for(region)
+                if region_scheduler is None:
                     continue
                 region_graph, region_interval = graph_interval_for(
                     region, region, region
                 )
                 if region_interval.get("status") == "confirmed_interval":
-                    regional_landscapes.append(
-                        (region, region_graph, region_interval, region_landscape)
+                    timed_regions.append(
+                        (region, region_graph, region_interval, region_scheduler)
                     )
             selected_region = None
-            if len(regional_landscapes) == 1:
-                selected_region = regional_landscapes[0]
-            elif len(regional_landscapes) > 1:
-                outermost = regional_landscapes[0][0]
+            if len(timed_regions) == 1:
+                selected_region = timed_regions[0]
+            elif len(timed_regions) > 1:
+                outermost = timed_regions[0][0]
                 if all(
                     region == outermost
                     or region.startswith(outermost + LOGIC.SUBMODULE_MARKER)
-                    for region, _graph, _interval, _landscape in regional_landscapes
+                    for region, _graph, _interval, _scheduler in timed_regions
                 ):
-                    selected_region = regional_landscapes[0]
+                    selected_region = timed_regions[0]
             if selected_region is not None:
-                root, graph, graph_interval, landscape = selected_region
+                root, graph, graph_interval, scheduler = selected_region
                 analysis_scope = "automatic_pipeline_region"
                 bypass_candidates = TIMING_GRAPH_BYPASS_CANDIDATES(
                     graph_interval,
@@ -4046,15 +2238,15 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
                 advice_by_index[index] = {
                     "status": (
                         "multiple_auto_pipeline_regions"
-                        if regional_landscapes
-                        else "no_legal_slice_landscape"
+                        if timed_regions
+                        else "cannot_take_registers"
                     ),
                     "path_root_instance": path_root,
                     "target_period_ns": target_period_ns,
                     "graph_interval": measured_path_graph_interval,
                     "candidate_region_instances": [
                         region
-                        for region, _graph, _interval, _landscape in regional_landscapes
+                        for region, _graph, _interval, _scheduler in timed_regions
                     ],
                     "bypass_analysis": (
                         "graph_supported_candidate"
@@ -4064,11 +2256,8 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
                     "bypass_candidates": bypass_candidates,
                 }
                 continue
-        budget_units = landscape.budget_units_for_period(target_period_ns)
         try:
-            cuts, placements = PLAN_PIPELINE_PLACEMENTS(landscape, budget_units)
-            stage_delays_ns = PREDICTED_STAGE_DELAYS_NS(cuts, landscape)
-            predicted_ns = max(stage_delays_ns, default=0.0)
+            schedule = scheduler.at_budget(target_period_ns)
         except (KeyError, TypeError, ValueError, RuntimeError) as error:
             advice_by_index[index] = {
                 "status": "planner_unavailable",
@@ -4087,42 +2276,20 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
                 "bypass_candidates": bypass_candidates,
             }
             continue
-        relevant_instances = set(graph_interval["instances"])
-        relevant_instances.add(graph_interval["start_node"])
-        graph_placements = []
-        for placement in placements:
-            placement_inst = placement.inst_path
-            blocker = AUTO_PIPELINE.ADDED_LATENCY_BLOCKER(placement_inst, parser_state)
-            if placement_inst in relevant_instances and blocker is None:
-                graph_placements.append(placement)
-        if not TIMING_GRAPH_CUTS_INTERVAL(
-            graph_interval, graph_placements, parser_state, graph=graph
-        ):
-            candidate_options = _TIMING_GRAPH_CANDIDATE_PLACEMENTS(
-                graph_interval, landscape, placements, parser_state
-            )
-            output_options = {
-                instance: [
-                    placement
-                    for placement in options
-                    if placement.kind == PipelinePlacement.INSTANCE_OUTPUT
-                ]
-                for instance, options in candidate_options.items()
-            }
-            output_options = {
-                instance: options
-                for instance, options in output_options.items()
-                if options
-            }
-            minimum_cutset = TIMING_GRAPH_MINIMUM_CUTSET(graph_interval, output_options)
+        stage_delays_ns = [ns for ns, _operator in schedule.longest_paths]
+        predicted_ns, slowest_operator = schedule.longest_path()
+        stage_overhead_ns = sum(
+            SYN.LEAST_LAUNCH_AND_SETUP_NS(scheduler.delays.functions, parser_state)
+        )
+        cut_candidates = _TIMING_GRAPH_CUT_CANDIDATES(graph_interval, parser_state)
+        registers = _SCHEDULED_REGISTERS(graph_interval, root, schedule, parser_state)
+        if not registers:
+            minimum_cutset = TIMING_GRAPH_MINIMUM_CUTSET(graph_interval, cut_candidates)
             graph_arrivals = TIMING_GRAPH_ARRIVAL_ESTIMATE(
                 graph_interval, parser_state, inputs
             )
             ranked_cutset = TIMING_GRAPH_BEST_SINGLE_STAGE_CUTSET(
-                graph_interval,
-                output_options,
-                graph_arrivals,
-                getattr(landscape, "stage_overhead_ns", 0.0),
+                graph_interval, cut_candidates, graph_arrivals, stage_overhead_ns
             )
             graph_candidate_sets = []
             if ranked_cutset is not None:
@@ -4140,7 +2307,7 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
                 graph_interval,
                 graph_candidate_sets,
                 graph_arrivals,
-                getattr(landscape, "stage_overhead_ns", 0.0),
+                stage_overhead_ns,
                 target_period_ns,
             )
             graph_cutset_stage_estimate = (
@@ -4150,24 +2317,14 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
             )
             if graph_candidate_ranking:
                 minimum_cutset = graph_candidate_ranking[0]["cut_instances"]
-            internal_options = {
-                instance: [
-                    placement
-                    for placement in options
-                    if placement.kind == PipelinePlacement.BIT_INTERNAL
-                ]
-                for instance, options in candidate_options.items()
-                if any(
-                    placement.kind == PipelinePlacement.BIT_INTERNAL
-                    for placement in options
-                )
-            }
             if minimum_cutset:
-                chosen_output_placements = [
-                    output_options[instance][0] for instance in minimum_cutset
-                ]
                 measured_cut_estimate = MEASURED_PATH_STAGE_DELAYS_NS(
-                    inputs, chosen_output_placements, landscape
+                    inputs,
+                    [
+                        {"kind": "instance_output", "instance": instance}
+                        for instance in minimum_cutset
+                    ],
+                    stage_overhead_ns,
                 )
                 estimate_available = measured_cut_estimate["status"] == "available"
                 graph_estimate_available = (
@@ -4228,14 +2385,6 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
                             "function": parser_state.LogicInstLookupTable[
                                 instance
                             ].func_name,
-                            "placements": [
-                                placement.to_dict()
-                                for placement in output_options[instance]
-                            ],
-                            "unverified_internal_split_options": [
-                                placement.to_dict()
-                                for placement in internal_options.get(instance, ())
-                            ],
                             "source": SYN.TIMING_INSTANCE_SOURCE_LOCATIONS(
                                 instance,
                                 parser_state,
@@ -4295,20 +2444,6 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
                 "graph_interval": graph_interval,
                 "measured_path_graph_interval": measured_path_graph_interval,
                 "planner_predicted_root_stage_ns": predicted_ns,
-                "unverified_internal_split_candidates": [
-                    {
-                        "instance": instance,
-                        "placements": [placement.to_dict() for placement in options],
-                        "source": SYN.TIMING_INSTANCE_SOURCE_LOCATIONS(
-                            instance,
-                            parser_state,
-                            run_context.get("invocation_directory"),
-                        ),
-                        "reason": "bit_level_route_alignment_unknown",
-                        "designer_review_required": True,
-                    }
-                    for instance, options in sorted(internal_options.items())
-                ],
                 "bypass_analysis": (
                     "graph_supported_candidate"
                     if bypass_candidates
@@ -4318,53 +2453,24 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
             }
             continue
         placement_rows = []
-        for placement in graph_placements:
-            logic = parser_state.LogicInstLookupTable.get(placement.inst_path)
-            blocker = AUTO_PIPELINE.ADDED_LATENCY_BLOCKER(
-                placement.inst_path, parser_state
-            )
+        for register in registers:
+            instance = register["instance"]
+            logic = parser_state.LogicInstLookupTable[instance]
             placement_rows.append(
                 {
-                    "kind": placement.kind,
-                    "instance": placement.inst_path,
-                    "function": placement.func_name,
-                    "candidate_id": placement.candidate_id,
-                    "axis_unit": placement.axis_unit,
-                    "registered_bits": placement.registered_bits,
-                    "affected_outputs": list(getattr(logic, "outputs", ()) or ()),
-                    "connected_inputs": connected_inputs_for(placement.inst_path),
+                    **register,
+                    "function": logic.func_name,
+                    "affected_outputs": list(logic.outputs),
+                    "connected_inputs": connected_inputs_for(instance),
                     "alignment_review_required": True,
                     "source": SYN.TIMING_INSTANCE_SOURCE_LOCATIONS(
-                        placement.inst_path,
-                        parser_state,
-                        run_context.get("invocation_directory"),
-                    ),
-                    "latency_blocker": blocker,
-                    "bit_width": getattr(placement, "bit_width", None),
-                    "bit_boundaries": (
-                        list(placement.bit_boundaries)
-                        if getattr(placement, "bit_boundaries", None) is not None
-                        else None
-                    ),
-                    "bits_per_stage": (
-                        list(placement.bits_per_stage)
-                        if getattr(placement, "bits_per_stage", None) is not None
-                        else None
-                    ),
-                    "placement_group_id": getattr(
-                        placement, "placement_group_id", None
-                    ),
-                    "placement_group_members": (
-                        list(placement.placement_group_members)
-                        if getattr(placement, "placement_group_members", None)
-                        is not None
-                        else None
+                        instance, parser_state, run_context.get("invocation_directory")
                     ),
                     "designer_review_required": True,
                 }
             )
         measured_path_stage_estimate = MEASURED_PATH_STAGE_DELAYS_NS(
-            inputs, graph_placements, landscape
+            inputs, registers, stage_overhead_ns
         )
         graph_arrivals = TIMING_GRAPH_ARRIVAL_ESTIMATE(
             graph_interval, parser_state, inputs
@@ -4372,20 +2478,16 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
         measured_interval_arrivals = TIMING_GRAPH_ARRIVAL_ESTIMATE(
             measured_path_graph_interval, parser_state, inputs
         )
+        planner_output_instances = sorted(
+            register["instance"]
+            for register in registers
+            if register["kind"] == "instance_output"
+        )
         measured_interval_stage_estimate = TIMING_GRAPH_PLACEMENT_STAGE_ESTIMATE(
             measured_path_graph_interval,
-            [
-                placement.inst_path
-                for placement in graph_placements
-                if placement.kind == PipelinePlacement.INSTANCE_OUTPUT
-            ],
+            planner_output_instances,
             measured_interval_arrivals,
-            getattr(landscape, "stage_overhead_ns", 0.0),
-        )
-        planner_output_instances = sorted(
-            placement.inst_path
-            for placement in graph_placements
-            if placement.kind == PipelinePlacement.INSTANCE_OUTPUT
+            stage_overhead_ns,
         )
         graph_candidate_sets = []
         if planner_output_instances:
@@ -4395,25 +2497,8 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
                     "instances": planner_output_instances,
                 }
             )
-        candidate_options = _TIMING_GRAPH_CANDIDATE_PLACEMENTS(
-            graph_interval, landscape, graph_placements, parser_state
-        )
-        output_options = {
-            instance: [
-                placement
-                for placement in options
-                if placement.kind == PipelinePlacement.INSTANCE_OUTPUT
-            ]
-            for instance, options in candidate_options.items()
-        }
-        output_options = {
-            instance: options for instance, options in output_options.items() if options
-        }
         ranked_single_stage = TIMING_GRAPH_BEST_SINGLE_STAGE_CUTSET(
-            graph_interval,
-            output_options,
-            graph_arrivals,
-            getattr(landscape, "stage_overhead_ns", 0.0),
+            graph_interval, cut_candidates, graph_arrivals, stage_overhead_ns
         )
         if ranked_single_stage is not None:
             graph_candidate_sets.append(
@@ -4426,7 +2511,7 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
             graph_interval,
             graph_candidate_sets,
             graph_arrivals,
-            getattr(landscape, "stage_overhead_ns", 0.0),
+            stage_overhead_ns,
             target_period_ns,
         )
         planner_graph_stage_estimate = next(
@@ -4448,6 +2533,7 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
             prediction_scope = "measured_path_only"
         else:
             prediction_scope = "graph_cutset_found_but_interval_cost_unknown"
+        bottleneck = LOGIC.SUBMODULE_MARKER.join((root,) + slowest_operator)
         advice_by_index[index] = {
             "status": "graph_interval_planner_estimate",
             "root_instance": root,
@@ -4478,14 +2564,14 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
                 and analysis_scope != "automatic_pipeline_region"
                 else None
             ),
-            "planner_added_stage_boundary_count": len(cuts),
-            "added_cut_count": len(graph_placements),
+            "planner_added_stage_boundary_count": schedule.latency,
+            "added_cut_count": len(registers),
             "placements": placement_rows,
             "bottleneck": (
                 {
-                    "instance": getattr(landscape.floor_blame, "inst_path", None),
-                    "function": getattr(landscape.floor_blame, "func_name", None),
-                    "floor_ns": landscape.floor_ns,
+                    "instance": bottleneck,
+                    "function": parser_state.LogicInstLookupTable[bottleneck].func_name,
+                    "floor_ns": predicted_ns,
                 }
                 if predicted_ns > target_period_ns
                 else None
@@ -4495,7 +2581,7 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
             ),
             "bypass_candidates": bypass_candidates,
             "assumptions": [
-                "existing SWEEP delay-axis model",
+                "AUTO_PIPELINE's schedule of the measured operator delays",
                 "one target clock and same-clock setup path",
                 "parallel/control alignment requires designer review",
                 "memory request, state update, and protocol semantics are not inferred; MUX bypass candidates require designer review",
@@ -4505,392 +2591,6 @@ def ANALYZE_TIMING_EVIDENCE(paths, run_context, serialized_paths):
         if first in advice_by_index:
             advice_by_index[index] = advice_by_index[first]
     return advice_by_index
-
-
-def PLAN_PIPELINE_PLACEMENTS(landscape, budget_units, fixed_placements=None):
-    """Plan concrete physical placements while retaining PLAN_CUTS's budget.
-
-    ``fixed_placements`` is used only by the internal experiment hook.  Their
-    axis units become required stage boundaries; the budget walk fills any
-    remaining long intervals with normal typed candidates.  Multiple fixed
-    placements at one unit are all retained (the axis has one logical cut,
-    while the graph may need more than one physical register bank there).
-
-    Returns ``(cuts, placements)``.  Keeping cuts explicit preserves the
-    existing prediction/history machinery while callers lower placements.
-    """
-    fixed_placements = list(fixed_placements or ())
-    fixed_by_unit = {}
-    for placement in fixed_placements:
-        candidates = {
-            p.candidate_id: p
-            for p in landscape.candidates_by_unit.get(placement.axis_unit, ())
-        }
-        if placement.candidate_id not in candidates:
-            raise ValueError(
-                f"Fixed pipeline placement is not legal in this landscape: "
-                f"{placement.candidate_id}"
-            )
-        fixed_by_unit.setdefault(placement.axis_unit, []).append(placement)
-
-    def _lower_at(view, budget, exact_requested=False):
-        cuts = PLAN_CUTS(
-            view,
-            budget,
-            required_units=set(fixed_by_unit),
-        )
-        placements = []
-        used_ids = set()
-        for unit in cuts:
-            if unit in fixed_by_unit:
-                selected = sorted(
-                    fixed_by_unit[unit], key=lambda p: p.candidate_id
-                )
-            else:
-                candidates = [
-                    p
-                    for p in view.candidates_by_unit.get(unit, ())
-                    if p.candidate_id not in used_ids
-                ]
-                if not candidates:
-                    raise RuntimeError(
-                        f"PLAN_CUTS chose legal unit {unit} in "
-                        f"{view.subtree_root_inst}, but no typed physical "
-                        "candidate exists there"
-                    )
-                selected = None
-                if not exact_requested:
-                    selected = _PARALLEL_OUTPUT_FRONTIER(
-                        candidates, unit, view
-                    )
-                    if selected is None:
-                        selected = _PARALLEL_BIT_FRONTIER(candidates, unit)
-                if selected is None:
-                    selected = [min(candidates, key=_PLACEMENT_RANK_KEY)]
-            for placement in selected:
-                if placement.candidate_id in used_ids:
-                    continue
-                used_ids.add(placement.candidate_id)
-                placements.append(placement)
-        placements = MATERIALIZE_BIT_PLACEMENT_REQUESTS(
-            placements, view, exact_requested=exact_requested
-        )
-        # Bit boundaries can move from their provisional raster crossing to
-        # the actual equal-width bit boundary. Return/report the physical
-        # axis units, never the nominal request units PLAN_CUTS used to
-        # choose the count.
-        cuts = sorted(set(placement.axis_unit for placement in placements))
-        return cuts, placements
-
-    def _lower(view):
-        return _lower_at(view, budget_units)
-
-    if os.environ.get("PYPELINEC_INTERNAL_EXACT_REQUESTED_BITS") == "1":
-        return _lower_at(
-            landscape, budget_units, exact_requested=True
-        )
-
-    cuts, placements = _lower(landscape)
-
-    # Judge the plan on where its registers ACTUALLY land, not where they
-    # were requested. MATERIALIZE_BIT_PLACEMENT_REQUESTS emits EQUAL-WIDTH
-    # bit boundaries chosen from how many requests hit a leaf, so a lone
-    # request anywhere in a 34-bit operation becomes a split at bit 17 - the
-    # real divider asked for cuts at 3.9%, 11.8% and 51.3% of its subtractors
-    # and got the midpoint for all three. The stage structure the planner
-    # costed then does not exist, and the extra registers can buy nothing: at
-    # a 190 MHz goal that produced 48 cuts whose realized worst stage was
-    # 7.00ns - identical to the 32-cut boundary-only plan, for 16 more
-    # register banks. So also lower the plan that uses only real operation
-    # boundaries (whose positions cannot move) and keep whichever is better
-    # once realized. Bit splitting is kept whenever it genuinely pays, and
-    # dropped when it only looked like it would on the raster.
-    #
-    # "Better" is ranked by _PLAN_RANK: MEET THE BUDGET FIRST, then use the
-    # fewest cuts. Ranking on worst stage first (an earlier version of this)
-    # is wrong and silently destroys every intermediate pipeline depth: on
-    # the divider a 190 MHz goal has a real 48-cut plan at 5.19ns (cut at
-    # MINUS's output, the next MINUS's midpoint, then that MUX's output - 3
-    # cuts per 2 iterations), which comfortably meets the goal, but the
-    # boundary-only plan realizes 3.85ns with 64 cuts and won on "lower worst
-    # stage" - 33% more registers to beat a target that was already met. That
-    # collapsed the whole 32..64 range onto 64 and left the fmax goal unable
-    # to ask for anything in between.
-    budget_ns = (
-        budget_units * landscape.units_to_ns + landscape.stage_overhead_ns
-    )
-
-    def _consider(candidate_cuts, candidate_placements):
-        nonlocal cuts, placements
-        if len(candidate_cuts) == 0:
-            return False
-        if _PLAN_RANK(candidate_cuts, landscape, budget_ns) < _PLAN_RANK(
-            cuts, landscape, budget_ns
-        ):
-            cuts, placements = candidate_cuts, candidate_placements
-            return True
-        return False
-
-    # Round 2+: re-plan against the equal-width boundaries this plan's own
-    # per-leaf cut counts imply, so the positions survive lowering unchanged
-    # instead of being relocated out from under the budget that chose them.
-    # Iterated to a fixed point (the per-leaf count is almost always 1 or 2,
-    # so this settles immediately); every round is ranked, so a round can
-    # only ever replace the incumbent with a strictly better plan.
-    seen_counts = []
-    for _ in range(3):
-        counts_by_inst = {}
-        for placement in placements:
-            if getattr(placement, "kind", None) == PipelinePlacement.BIT_INTERNAL:
-                counts_by_inst[placement.inst_path] = (
-                    counts_by_inst.get(placement.inst_path, 0) + 1
-                )
-        if not counts_by_inst or counts_by_inst in seen_counts:
-            break
-        seen_counts.append(dict(counts_by_inst))
-        _consider(
-            *_lower(
-                _LANDSCAPE_WITH_EQUAL_WIDTH_BIT_SITES(landscape, counts_by_inst)
-            )
-        )
-
-    # A restriction derived from one plan only explores that plan's own
-    # family, which leaves the result depending on where the first raster
-    # plan happened to land - two nearby goals could pick different families
-    # and the LOOSER goal end up with MORE registers (92 MHz took 26 cuts
-    # where 96 MHz's 23-cut plan met it too). The families that matter are
-    # few and structural ("split every wide leaf once", "twice"), so probe
-    # them directly and let the rank decide.
-    bit_insts = {
-        c.inst_path
-        for c in landscape.candidates
-        if isinstance(c, BitPlacementRequest)
-    }
-    if bit_insts:
-        for uniform_count in (1, 2):
-            _consider(
-                *_lower(
-                    _LANDSCAPE_WITH_EQUAL_WIDTH_BIT_SITES(
-                        landscape,
-                        {inst: uniform_count for inst in bit_insts},
-                    )
-                )
-            )
-
-    if any(
-        getattr(p, "kind", None) == PipelinePlacement.BIT_INTERNAL
-        for p in placements
-    ):
-        _consider(*_lower(_LANDSCAPE_WITHOUT_BIT_SITES(landscape)))
-
-    # Finally, never keep a register the plan did not earn. PLAN_CUTS'
-    # pass 2 makes the stages as tight as a given cut COUNT allows; this is
-    # its mirror, on realized positions: re-plan at the worst stage actually
-    # achieved and keep the result if it reaches the same speed with fewer
-    # cuts. The budget the caller asked for can be unreachable (the goal sits
-    # below the design's floor), and then a tighter budget only buys extra
-    # register banks that shorten nothing - the reported bug's 33rd cut,
-    # which measured the identical 169.57 MHz the 32-cut plan already had.
-    for _ in range(4):
-        realized = PREDICTED_STAGE_NS(cuts, landscape)
-        if realized <= 0.0 or len(cuts) == 0:
-            break
-        # Epsilon: the relaxed budget is reconstructed by dividing a ns
-        # value back into units, so the very stage weight it came from can
-        # land a few ULPs above it and be rejected as not fitting.
-        relaxed_cuts, relaxed_placements = _lower_at(
-            landscape,
-            (
-                max(0.0, realized - landscape.stage_overhead_ns)
-                / landscape.units_to_ns
-            )
-            + 1e-6,
-        )
-        if len(relaxed_cuts) == 0:
-            break
-        if _PLAN_RANK(relaxed_cuts, landscape, budget_ns) < _PLAN_RANK(
-            cuts, landscape, budget_ns
-        ):
-            cuts, placements = relaxed_cuts, relaxed_placements
-        else:
-            break
-    return cuts, placements
-
-
-def _IS_CHUNKABLE_MUX_OUTPUT(placement, parser_state):
-    if not isinstance(placement, PipelinePlacement):
-        return False
-    if placement.kind != PipelinePlacement.INSTANCE_OUTPUT:
-        return False
-    logic = parser_state.LogicInstLookupTable.get(placement.inst_path)
-    return (
-        logic is not None
-        and len(logic.submodule_instances) == 0
-        and RAW_VHDL.GET_LEAF_SPLIT_KIND(logic) == RAW_VHDL.SPLIT_KIND_MUX_BITS
-    )
-
-
-def _LOWER_CHUNKED_MUX_TARGETS(targets, placements, landscape, parser_state):
-    """Shared lowering for both chunking paths below: replace each targeted
-    packed-MUX INSTANCE_OUTPUT placement with its same-depth bit-chunk
-    BIT_INTERNAL placement -- same latency contribution, half the select
-    fanout, but note the reported axis position moves to the leaf's own
-    geometric midpoint (a same-depth chunk is a physically different
-    lowering than the leaf's plain output boundary, not a cosmetic
-    relabeling of the same one). Returns (cuts, placements) or None if
-    nothing changed or a target's own geometry can't be resolved
-    (source="planner" callers
-    then keep what they already had).
-
-    A synchronized placement group (see _PARALLEL_OUTPUT_FRONTIER /
-    _PARALLEL_BIT_FRONTIER) must be materialized or removed atomically
-    (docs/VHDL_DESIGN.md). Chunking only some of a group's members would
-    leave the rest at their old, unchunked geometry while the group identity
-    still claims they form one synchronized frontier -- so a target is
-    dropped whenever a placement_group sibling of it (present in
-    ``placements``) is not also a target, e.g. a wide MUX output grouped
-    with a narrower one that does not itself clear the chunking width gate.
-    """
-    targets = dict(targets)
-    group_members = {}
-    for p in placements:
-        if p.placement_group_id is not None:
-            group_members.setdefault(p.placement_group_id, set()).add(
-                p.inst_path
-            )
-    target_paths = set(targets)
-    for member_paths in group_members.values():
-        if member_paths & target_paths and not member_paths <= target_paths:
-            for inst_path in member_paths:
-                targets.pop(inst_path, None)
-    if not targets:
-        return None
-    segments = {segment.inst_path: segment for segment in landscape.segments}
-    refined = [
-        p
-        for p in placements
-        if not (_IS_CHUNKABLE_MUX_OUTPUT(p, parser_state) and p.inst_path in targets)
-    ]
-    for inst_path, output in sorted(
-        targets.items(), key=lambda item: item[1].axis_position
-    ):
-        logic = parser_state.LogicInstLookupTable[inst_path]
-        width = RAW_VHDL.GET_LEAF_BIT_WIDTH(logic, parser_state)
-        segment = segments.get(inst_path)
-        if width is None or width < 2 or segment is None:
-            return None
-        boundary = int(round(width / 2.0))
-        local_slice = boundary / float(width)
-        axis_position = segment.start + local_slice * (
-            segment.end - segment.start
-        )
-        refined.append(
-            PipelinePlacement(
-                PipelinePlacement.BIT_INTERNAL,
-                inst_path,
-                logic.func_name,
-                int(math.ceil(axis_position)) - 1,
-                axis_position,
-                local_slice=local_slice,
-                registered_bits=width,
-                hierarchy_depth=output.hierarchy_depth,
-                span_units=output.span_units,
-                coherent_boundary=False,
-                ancestor_funcs=output.ancestor_funcs,
-                fixed=False,
-                source="same_depth_mux_refinement",
-                bit_width=width,
-                bit_split_ordinal=1,
-                bit_split_count=1,
-                bit_boundary=boundary,
-                bit_boundary_mode="exact",
-                bit_boundaries=(boundary,),
-                leaf_axis_start=segment.start,
-                leaf_axis_end=segment.end,
-                placement_group_id=output.placement_group_id,
-                placement_group_kind=output.placement_group_kind,
-                placement_group_members=output.placement_group_members,
-                placement_group_registered_bits=(
-                    output.placement_group_registered_bits
-                ),
-                placement_group_axis_unit=output.placement_group_axis_unit,
-            )
-        )
-    refined.sort(key=lambda p: (p.axis_position, p.candidate_id))
-    old_ids = tuple(p.candidate_id for p in placements)
-    new_ids = tuple(p.candidate_id for p in refined)
-    if new_ids == old_ids:
-        return None
-    return sorted(set(p.axis_unit for p in refined)), refined
-
-
-# Minimum packed-MUX output-bank width chunked by default at plan-build
-# time (see CHUNK_SELECTED_MUX_OUTPUT_BANKS). The measured select-fanout
-# cliff is on 64-bit banks (a real chacha20 decrypt path's funnel-shift
-# muxes, soft_shift_rot's 64-bit concat mux -- both 105.95 -> 292.48 MHz
-# chunked, unchanged cut count); narrow banks have far less fanout to shed
-# and should not be churned for no measured benefit -- wireguard's own MUX
-# candidates are all 8-bit. See the mux select-fanout cliff in docs/SWEEP_DESIGN.md.
-DEFAULT_MUX_CHUNK_MIN_WIDTH = 32
-
-
-def CHUNK_SELECTED_MUX_OUTPUT_BANKS(placements, landscape, parser_state):
-    """(i) alone: chunk every already-selected packed-MUX INSTANCE_OUTPUT
-    placement of width >= DEFAULT_MUX_CHUNK_MIN_WIDTH into its same-depth
-    bit-chunk lowering -- same cut count, same latency, strictly lower
-    select fanout, so this is safe as the ordinary lowering applied when a
-    plan is built (including under --no_sweep, which never reaches
-    BUILD_CHUNKED_MUX_REFINEMENT's measured-failure escalation below).
-
-    Returns ``placements`` itself (the same object) when nothing qualifies,
-    so callers can cheaply test whether anything changed with ``is``.
-    """
-
-    def _is_target(p):
-        if not _IS_CHUNKABLE_MUX_OUTPUT(p, parser_state):
-            return False
-        logic = parser_state.LogicInstLookupTable[p.inst_path]
-        width = RAW_VHDL.GET_LEAF_BIT_WIDTH(logic, parser_state)
-        return width is not None and width >= DEFAULT_MUX_CHUNK_MIN_WIDTH
-
-    targets = {p.inst_path: p for p in placements if _is_target(p)}
-    if not targets:
-        return placements
-    result = _LOWER_CHUNKED_MUX_TARGETS(targets, placements, landscape, parser_state)
-    if result is None:
-        return placements
-    _cuts, refined = result
-    return refined
-
-
-def BUILD_CHUNKED_MUX_REFINEMENT(placements, landscape, parser_state):
-    """(ii): also split the terminal packed MUX when it was the deliberately
-    unregistered tail of the plan; this costs one additional slice and
-    prevents the output-only tail from retaining the old full fanout.
-
-    (i) (already-selected wide banks) is applied unconditionally when the
-    plan is built now -- see CHUNK_SELECTED_MUX_OUTPUT_BANKS -- so by the
-    time this measured-failure escalation runs, most selected banks have
-    typically already been chunked; this only adds the terminal one (plus
-    any selected bank narrower than DEFAULT_MUX_CHUNK_MIN_WIDTH the default
-    pass skipped). Nothing here recognizes a design or function name beyond
-    the generic raw-HDL MUX split kind.
-    """
-    placements = list(placements)
-    selected_mux_outputs = [
-        p for p in placements if _IS_CHUNKABLE_MUX_OUTPUT(p, parser_state)
-    ]
-    mux_candidates = [
-        p for p in landscape.candidates if _IS_CHUNKABLE_MUX_OUTPUT(p, parser_state)
-    ]
-    if not selected_mux_outputs or not mux_candidates:
-        return None
-    targets = {p.inst_path: p for p in selected_mux_outputs}
-    terminal = max(
-        mux_candidates, key=lambda p: (p.axis_position, p.candidate_id)
-    )
-    targets.setdefault(terminal.inst_path, terminal)
-    return _LOWER_CHUNKED_MUX_TARGETS(targets, placements, landscape, parser_state)
 
 
 def PIPELINE_PLACEMENT_FINGERPRINT(placements_by_subtree, locks=None):
@@ -4903,16 +2603,7 @@ def PIPELINE_PLACEMENT_FINGERPRINT(placements_by_subtree, locks=None):
     fields = []
     for subtree_root, placements in sorted(placements_by_subtree.items()):
         fields.append(subtree_root)
-        fields.extend(
-            placement.candidate_id
-            for placement in sorted(
-                placements,
-                key=lambda placement: (
-                    placement.axis_position,
-                    placement.candidate_id,
-                ),
-            )
-        )
+        fields.extend(sorted(placements))
     if locks:
         fields.append("--mini-sweep-locks--")
         for inst_path, lock in sorted(locks.items()):
@@ -4921,330 +2612,6 @@ def PIPELINE_PLACEMENT_FINGERPRINT(placements_by_subtree, locks=None):
                 json.dumps(lock.to_dict(), sort_keys=True, separators=(",", ":"))
             )
     return hashlib.sha256("\n".join(fields).encode("utf-8")).hexdigest()
-
-
-# Intentionally not a command-line/source interface.  The opt-in QoR harness
-# uses this hook to pin known physical placements for controlled A/B builds.
-INTERNAL_PLACEMENT_FILE_ENV = "PYPELINEC_INTERNAL_PLACEMENT_FILE"
-INTERNAL_PLACEMENT_SCHEMA_VERSION = 1
-
-
-def LOAD_INTERNAL_PLACEMENT_CONFIG(environ=None):
-    environ = os.environ if environ is None else environ
-    path = environ.get(INTERNAL_PLACEMENT_FILE_ENV)
-    if not path:
-        return None
-    with open(path, "r") as f:
-        config = json.load(f)
-    if not isinstance(config, dict):
-        raise ValueError(f"{INTERNAL_PLACEMENT_FILE_ENV} JSON must be an object")
-    version = config.get("version")
-    if version != INTERNAL_PLACEMENT_SCHEMA_VERSION:
-        raise ValueError(
-            f"Unsupported internal placement schema version {version}; "
-            f"expected {INTERNAL_PLACEMENT_SCHEMA_VERSION}"
-        )
-    mode = config.get("mode", "seed")
-    if mode not in ("seed", "replace"):
-        raise ValueError(f"Internal placement mode must be seed or replace: {mode}")
-    selectors = config.get("selectors", [])
-    exact = config.get("placements", [])
-    exact_bit_groups = config.get("exact_bit_boundaries", [])
-    if (
-        not isinstance(selectors, list)
-        or not isinstance(exact, list)
-        or not isinstance(exact_bit_groups, list)
-    ):
-        raise ValueError("Internal placement selectors/placements must be lists")
-    # Exact candidate IDs use the same resolver and therefore get identical
-    # unmatched/ambiguous checking.
-    for item in exact:
-        if not isinstance(item, dict) or "candidate_id" not in item:
-            raise ValueError(
-                "Each internal placements[] entry requires candidate_id"
-            )
-        selectors.append(dict(item))
-    for item in exact_bit_groups:
-        if (
-            not isinstance(item, dict)
-            or "instance_path" not in item
-            or "boundaries" not in item
-            or not isinstance(item["boundaries"], list)
-        ):
-            raise ValueError(
-                "Each internal exact_bit_boundaries[] entry requires an "
-                "instance_path and a boundaries list"
-            )
-    if not selectors and not exact_bit_groups:
-        raise ValueError(
-            "Internal placement request must contain at least one selector "
-            "or exact bit-boundary group"
-        )
-    config = dict(config)
-    config["mode"] = mode
-    config["selectors"] = selectors
-    config["exact_bit_boundaries"] = exact_bit_groups
-    config["source_path"] = os.path.abspath(path)
-    return config
-
-
-def RESOLVE_INTERNAL_PIPELINE_PLACEMENTS(config, plans, parser_state):
-    """Resolve generic selectors against this iteration's candidate inventory.
-
-    The resolver is intentionally strict: a typo that matches nothing or an
-    unqualified selector that matches multiple positions is an error, never a
-    silently-different forced benchmark.
-    """
-    inventory = []
-    for plan in plans.values():
-        main_func = parser_state.LogicInstLookupTable[plan.main_inst].func_name
-        for subtree_root, landscape in plan.landscapes.items():
-            if landscape is None:
-                continue
-            subtree_func = parser_state.LogicInstLookupTable[
-                subtree_root
-            ].func_name
-            for placement in landscape.candidates:
-                inventory.append(
-                    (plan, subtree_root, main_func, subtree_func, placement)
-                )
-    inventory.sort(key=lambda x: (x[4].axis_position, x[4].candidate_id))
-    resolved = {plan.main_inst: {} for plan in plans.values()}
-    allowed_keys = {
-        "candidate_id",
-        "kind",
-        "func_name",
-        "ancestor_func",
-        "instance_path",
-        "instance_path_regex",
-        "main_function",
-        "subtree_function",
-        "hierarchy_depth",
-        "coherent_boundary",
-        "axis_unit_min",
-        "axis_unit_max",
-        "all",
-        "limit",
-        "fixed",
-    }
-    for selector_i, selector in enumerate(config.get("selectors", ())):
-        if not isinstance(selector, dict):
-            raise ValueError(f"Internal placement selector {selector_i} is not an object")
-        unknown = set(selector) - allowed_keys
-        if unknown:
-            raise ValueError(
-                f"Unknown internal placement selector field(s): {sorted(unknown)}"
-            )
-        pattern = selector.get("instance_path_regex")
-        regex = re.compile(pattern) if pattern is not None else None
-        matches = []
-        for item in inventory:
-            _plan, _root, main_func, subtree_func, placement = item
-            if (
-                "candidate_id" in selector
-                and placement.candidate_id != selector["candidate_id"]
-            ):
-                continue
-            if "kind" in selector and placement.kind != selector["kind"]:
-                continue
-            if (
-                "func_name" in selector
-                and placement.func_name != selector["func_name"]
-            ):
-                continue
-            if (
-                "ancestor_func" in selector
-                and selector["ancestor_func"] not in placement.ancestor_funcs
-            ):
-                continue
-            if (
-                "instance_path" in selector
-                and placement.inst_path != selector["instance_path"]
-            ):
-                continue
-            if regex is not None and regex.search(placement.inst_path) is None:
-                continue
-            if (
-                "main_function" in selector
-                and main_func != selector["main_function"]
-            ):
-                continue
-            if (
-                "subtree_function" in selector
-                and subtree_func != selector["subtree_function"]
-            ):
-                continue
-            if (
-                "hierarchy_depth" in selector
-                and placement.hierarchy_depth != selector["hierarchy_depth"]
-            ):
-                continue
-            if (
-                "coherent_boundary" in selector
-                and placement.coherent_boundary
-                != bool(selector["coherent_boundary"])
-            ):
-                continue
-            if (
-                "axis_unit_min" in selector
-                and placement.axis_unit < selector["axis_unit_min"]
-            ):
-                continue
-            if (
-                "axis_unit_max" in selector
-                and placement.axis_unit > selector["axis_unit_max"]
-            ):
-                continue
-            matches.append(item)
-        if not matches:
-            raise ValueError(
-                f"Internal placement selector {selector_i} matched no legal "
-                f"candidate: {selector}"
-            )
-        all_matches = bool(selector.get("all", False))
-        limit = selector.get("limit")
-        if limit is not None:
-            if not isinstance(limit, int) or limit <= 0:
-                raise ValueError("Internal placement selector limit must be > 0")
-            matches = matches[:limit]
-        elif not all_matches and len(matches) != 1:
-            raise ValueError(
-                f"Internal placement selector {selector_i} is ambiguous: "
-                f"matched {len(matches)} candidates; use all=true, limit, or "
-                "an exact candidate_id"
-            )
-        for plan, subtree_root, _main_func, _subtree_func, placement in matches:
-            selected = placement.copy_with(
-                fixed=selector.get("fixed", True), source="internal_forced"
-            )
-            bucket = resolved[plan.main_inst].setdefault(subtree_root, {})
-            bucket[selected.candidate_id] = selected
-
-    # Exact physical bit groups deliberately bypass the provisional raster
-    # resolver.  They remain an internal experiment interface: the caller
-    # must name a single elaborated raw-HDL leaf, while this resolver obtains
-    # its legal width and delay-axis span from the normal candidate inventory.
-    for group_i, spec in enumerate(config.get("exact_bit_boundaries", ())):
-        unknown = set(spec) - {"instance_path", "boundaries", "fixed"}
-        if unknown:
-            raise ValueError(
-                f"Unknown exact bit-boundary field(s): {sorted(unknown)}"
-            )
-        inst_path = spec["instance_path"]
-        boundaries = tuple(int(boundary) for boundary in spec["boundaries"])
-        raster_templates = []
-        output_templates = []
-        seen_raster_locations = set()
-        seen_output_locations = set()
-        for plan, subtree_root, _main_func, _subtree_func, placement in inventory:
-            if placement.inst_path != inst_path:
-                continue
-            location = (plan.main_inst, subtree_root)
-            if isinstance(placement, BitPlacementRequest):
-                if location in seen_raster_locations:
-                    continue
-                seen_raster_locations.add(location)
-                raster_templates.append((plan, subtree_root, placement))
-            elif (
-                isinstance(placement, PipelinePlacement)
-                and placement.kind == PipelinePlacement.INSTANCE_OUTPUT
-            ):
-                logic = parser_state.LogicInstLookupTable.get(inst_path)
-                if (
-                    logic is None
-                    or RAW_VHDL.GET_LEAF_SPLIT_KIND(logic)
-                    != RAW_VHDL.SPLIT_KIND_MUX_BITS
-                    or location in seen_output_locations
-                ):
-                    continue
-                seen_output_locations.add(location)
-                output_templates.append((plan, subtree_root, placement))
-        templates = raster_templates or output_templates
-        if len(templates) != 1:
-            raise ValueError(
-                f"Internal exact bit-boundary group {group_i} for {inst_path} "
-                f"matched {len(templates)} bit-splittable leaves; expected one"
-            )
-        plan, subtree_root, template = templates[0]
-        if isinstance(template, BitPlacementRequest):
-            width = template.bit_width
-            leaf_axis_start = template.leaf_axis_start
-            leaf_axis_end = template.leaf_axis_end
-        else:
-            width = RAW_VHDL.GET_LEAF_BIT_WIDTH(
-                parser_state.LogicInstLookupTable[inst_path], parser_state
-            )
-            matching_segments = [
-                segment
-                for segment in plan.landscapes[subtree_root].segments
-                if segment.inst_path == inst_path
-            ]
-            if len(matching_segments) != 1:
-                raise ValueError(
-                    f"Internal exact bit-boundary group {group_i} for "
-                    f"{inst_path} matched {len(matching_segments)} segments; "
-                    "expected one"
-                )
-            leaf_axis_start = matching_segments[0].start
-            leaf_axis_end = matching_segments[0].end
-        if (
-            width is None
-            or not boundaries
-            or boundaries != tuple(sorted(set(boundaries)))
-            or any(boundary <= 0 or boundary >= width for boundary in boundaries)
-        ):
-            raise ValueError(
-                f"Invalid exact bit boundaries {boundaries} for {width}-bit "
-                f"leaf {inst_path}"
-            )
-        count = len(boundaries)
-        bucket = resolved[plan.main_inst].setdefault(subtree_root, {})
-        for ordinal, boundary in enumerate(boundaries, start=1):
-            local_slice = boundary / float(width)
-            axis_position = leaf_axis_start + local_slice * (
-                leaf_axis_end - leaf_axis_start
-            )
-            selected = PipelinePlacement(
-                PipelinePlacement.BIT_INTERNAL,
-                inst_path,
-                template.func_name,
-                int(math.ceil(axis_position)) - 1,
-                axis_position,
-                local_slice=local_slice,
-                registered_bits=(
-                    width
-                    if template.registered_bits is None
-                    else template.registered_bits
-                ),
-                hierarchy_depth=template.hierarchy_depth,
-                span_units=template.span_units,
-                coherent_boundary=template.coherent_boundary,
-                ancestor_funcs=template.ancestor_funcs,
-                fixed=spec.get("fixed", True),
-                source="internal_exact",
-                bit_width=width,
-                bit_split_ordinal=ordinal,
-                bit_split_count=count,
-                bit_boundary=boundary,
-                bit_boundary_mode="exact",
-                bit_boundaries=boundaries,
-                leaf_axis_start=leaf_axis_start,
-                leaf_axis_end=leaf_axis_end,
-                requested_axis_unit=None,
-                requested_axis_position=None,
-                requested_local_slice=None,
-            )
-            bucket[selected.candidate_id] = selected
-
-    for plan in plans.values():
-        by_root = resolved[plan.main_inst]
-        plan.fixed_placements = {
-            root: sorted(items.values(), key=lambda p: (p.axis_unit, p.candidate_id))
-            for root, items in by_root.items()
-        }
-        if plan.fixed_placements:
-            plan.placement_mode = config["mode"]
-    return resolved
 
 
 def SUMMARIZE_SUBTREE_PIPELINE(
@@ -5779,7 +3146,7 @@ def WRITE_SWEEP_HISTORY(parser_state, multimain_timing_params, build_complete):
 # Hints are unconditional starts. Memory is resolved after the normal parse,
 # before synthesis. Independent pieces need one re-parse; dependencies may
 # require more, always with already matched served values.
-LATENCY_MEMORY_SCHEMA_VERSION = 2
+LATENCY_MEMORY_SCHEMA_VERSION = 3
 LATENCY_PROFILE_FILE = "latency_profile.json"
 LATENCY_MEMORY_FILE = "latency_memory.json"
 LATENCY_MEMORY_KINDS = ("AUTO_PIPELINE", "AUTO_MULTI_CYCLE")
@@ -5817,7 +3184,7 @@ def LATENCY_MEMORY_STORE_PATH(tool, part, kind, key):
     return os.path.join(
         SYN.SYNTHESIS_STORE_DIR,
         "latency",
-        "v2",
+        f"v{LATENCY_MEMORY_SCHEMA_VERSION}",
         tool,
         SYN.PART_CACHE_DIR_NAME(part or "none"),
         kind,
@@ -6025,7 +3392,7 @@ def _read_latency_pieces(path):
         with open(path) as f:
             doc = json.load(f)
         if doc.get("schema_version") != LATENCY_MEMORY_SCHEMA_VERSION:
-            return []  # including v1: deliberately invalidated
+            return []  # Deliberately invalidated: older ones hold other placements
         entries = doc["pieces"]
         if not isinstance(entries, list) or any(not isinstance(e, dict) for e in entries):
             raise ValueError("pieces must be a list of objects")
@@ -6166,7 +3533,7 @@ def RESOLVE_LATENCY_MEMORY(parser_state, hints, reparse):
         identities = _latency_piece_identities(parser_state)
         selected = {}
     LATENCY_MEMORY_SELECTED.update(selected)
-    # Only a region's count is enforced (_ENFORCE_ONE_AUTO_PIPELINE_REGION), so
+    # Only a region's count is enforced (AutoPipelineRegion), so
     # only a region takes a depth floor: a seeded tag whose callee holds
     # another AUTO_PIPELINE, or can't take registers, stays planned as if unseeded.
     region_keys = {r.key for r in AUTO_PIPELINE.COLLECT_AUTO_PIPELINE_REGIONS(parser_state)}
@@ -6235,12 +3602,15 @@ def NORMALIZE_CONCRETE_PIPELINE(snapshot):
         if not isinstance(slices, list) or any(not isinstance(v, (int, float)) or isinstance(v, bool)
                 or not math.isfinite(v) or not 0 <= v <= 1 for v in slices):
             raise ValueError("malformed concrete slices")
-        bits = record["exact_bits"]
-        if bits is not None and (not isinstance(bits, list) or any(
-                not isinstance(v, int) or isinstance(v, bool) or v < 0 for v in bits)):
-            raise ValueError("malformed exact-bit boundaries")
         if any(not isinstance(record[k], bool) for k in ("input", "output", "fixed")):
             raise ValueError("malformed concrete flags")
+        start_stages = record.get("start_stages", {})
+        if not isinstance(start_stages, dict) or any(
+                not isinstance(v, int) or isinstance(v, bool) or v < 1 for v in start_stages.values()):
+            raise ValueError("malformed start stages")
+        least_stages = record.get("least_stages", 1)
+        if not isinstance(least_stages, int) or isinstance(least_stages, bool) or least_stages < 1:
+            raise ValueError("malformed number of stages")
         record["types"] = [tuple(pair) for pair in types]
     return result
 
@@ -6268,8 +3638,9 @@ def LOAD_LATENCY_MEMORY_LOCKS(parser_state):
                 continue
             try:
                 data = piece["lock"]
-                lock = MiniSweepLock(data["slices"], data["input_registers"], data["output_registers"],
-                    data["boundary_strategy"], NORMALIZE_CONCRETE_PIPELINE(data["concrete"]),
+                lock = MiniSweepLock(int(data["latency"]), NORMALIZE_CONCRETE_PIPELINE(data["concrete"]),
+                    float(data["input_ns"]), float(data["output_ns"]),
+                    data["input_registers"], data["output_registers"], data["boundary_strategy"],
                     data["model_fingerprint"], data["winner_hash"])
             except (KeyError, TypeError, ValueError) as e:
                 print(f"NOTE: ignoring invalid latency lock {piece['key']}: {e}", flush=True)
@@ -6278,10 +3649,10 @@ def LOAD_LATENCY_MEMORY_LOCKS(parser_state):
                 CARRIED_LOCKS[(name, func, goal, fingerprint)] = lock
                 what = "concrete lock"
             else:
-                MINISWEEP_LOCK_HINTS[(name, func, goal)] = len(lock.slices)
+                MINISWEEP_LOCK_HINTS[(name, func, goal)] = lock.latency
                 what = "mini-sweep hint"
             print(f"[latency memory] Applying {what} for {func} in {name}: "
-                  f"depth {len(lock.slices)} ({piece['source']}, goal {piece['goal_mhz']:g} MHz)", flush=True)
+                  f"depth {lock.latency} ({piece['source']}, goal {piece['goal_mhz']:g} MHz)", flush=True)
             try:
                 os.utime(piece["path"], None)
             except OSError:
@@ -6715,7 +4086,7 @@ def RECORD_CONFIRMATION_RESULTS(
                 "goal_mhz": goal_mhz,
                 "achieved_mhz": None if curr_mhz is None else round(curr_mhz, 3),
                 "met": True if curr_mhz is None else curr_mhz >= goal_mhz,
-                "cuts": sum(len(tpl[d]._slices) for d in subtrees),
+                "cuts": total_stages,
                 "pipeline_stages": total_stages + 1 if subtrees else None,
                 "action": (
                     "confirm"
@@ -6746,545 +4117,30 @@ def RECORD_CONFIRMATION_RESULTS(
     WRITE_SWEEP_HISTORY(parser_state, multimain_timing_params, build_complete=False)
 
 
-def PREDICTED_STAGE_DELAYS_NS(cuts, landscape):
-    """Return the launch/setup-inclusive estimate for each planned stage."""
-    bounds = [-1] + list(cuts) + [landscape.total_units - 1]
-    stage_delays = []
-    for i in range(len(bounds) - 1):
-        w = 0.0
-        for u in range(bounds[i] + 1, bounds[i + 1] + 1):
-            w += landscape.weight[u]
-        stage_ns = w * landscape.units_to_ns
-        if w > 0.0:
-            stage_ns += landscape.stage_overhead_ns
-        stage_delays.append(stage_ns)
-    return stage_delays
+def PLACEMENT_RECORD(plan):
+    """What a plan built, for placement_trace.json: every pipeline's clocks and the
+    places its schedule chose (AUTO_PIPELINE.PLACE_SCHEDULE). Its regions, which
+    their callers count no clocks for, apart."""
 
-
-def PREDICTED_STAGE_NS(cuts, landscape):
-    """Return the existing worst-stage result for callers that need one value."""
-    return max(PREDICTED_STAGE_DELAYS_NS(cuts, landscape), default=0.0)
-
-
-def APPLY_PIPELINE_PLACEMENTS(
-    placements,
-    parser_state,
-    TimingParamsLookupTable,
-    lock_targets=False,
-):
-    """Lower typed placements without recursively projecting global slices.
-
-    This is deliberately an internal compiler API: the planned sweep and the
-    opt-in QoR benchmark both use it, but it is not a source pragma or command
-    line interface.  The setters invalidate each modified TimingParams hash
-    and latency cache; the normal ancestor invalidation pass refreshes the
-    enclosing entity hashes after the full batch is applied.
-    """
-    target_insts = set()
-    seen = set()
-    bit_groups = {}
-    for placement in placements:
-        if not isinstance(placement, PipelinePlacement):
-            if isinstance(placement, BitPlacementRequest):
-                raise ValueError(
-                    f"Cannot lower provisional bit planning site "
-                    f"{placement.candidate_id}; materialize its ordinal/count "
-                    "against the complete selected leaf group first"
-                )
-            raise TypeError(type(placement))
-        if placement.candidate_id in seen:
-            continue
-        seen.add(placement.candidate_id)
-        if placement.inst_path not in TimingParamsLookupTable:
-            raise KeyError(
-                f"Pipeline placement instance does not exist: "
-                f"{placement.inst_path}"
-            )
-        timing_params = TimingParamsLookupTable[placement.inst_path]
-        logic = parser_state.LogicInstLookupTable[placement.inst_path]
-        AUTO_PIPELINE.CHECK_FIXED_LATENCY_BOUNDARY(placement.inst_path, parser_state)
-        AUTO_PIPELINE.CHECK_ADDED_LATENCY_CONTEXT(placement.inst_path, parser_state)
-        if timing_params.params_are_fixed:
-            raise ValueError(
-                f"Cannot add pipeline placement to locked instance "
-                f"{placement.inst_path}"
-            )
-        if not logic.CAN_HAVE_ADDED_LATENCY(parser_state):
-            raise ValueError(
-                f"Pipeline placement targets non-sliceable function "
-                f"{logic.func_name}: {placement.candidate_id}"
-            )
-        if placement.kind == PipelinePlacement.INSTANCE_INPUT:
-            if len(logic.inputs) == 0:
-                raise ValueError(
-                    f"Input-boundary placement targets function with no "
-                    f"inputs: {placement.candidate_id}"
-                )
-            timing_params.SET_HAS_IN_REGS(True)
-        elif placement.kind == PipelinePlacement.INSTANCE_OUTPUT:
-            if len(logic.outputs) == 0:
-                raise ValueError(
-                    f"Output-boundary placement targets function with no "
-                    f"outputs: {placement.candidate_id}"
-                )
-            timing_params.SET_HAS_OUT_REGS(True)
-        elif placement.kind == PipelinePlacement.BIT_INTERNAL:
-            if len(logic.submodule_instances) != 0:
-                raise ValueError(
-                    f"Bit-internal placement must target a raw HDL leaf: "
-                    f"{placement.candidate_id}"
-                )
-            if RAW_VHDL.GET_LEAF_SPLIT_KIND(logic) not in (
-                RAW_VHDL.SPLIT_KIND_BITS,
-                RAW_VHDL.SPLIT_KIND_MUX_BITS,
-            ):
-                raise ValueError(
-                    f"Bit-internal placement targets non-bit-splittable leaf "
-                    f"{logic.func_name}: {placement.candidate_id}"
-                )
-            bit_groups.setdefault(placement.inst_path, []).append(placement)
-        else:  # guarded by PipelinePlacement.__init__, defensive for mutation
-            raise ValueError(placement.kind)
-        target_insts.add(placement.inst_path)
-
-    for inst_path, group in bit_groups.items():
-        timing_params = TimingParamsLookupTable[inst_path]
-        logic = parser_state.LogicInstLookupTable[inst_path]
-        counts = {placement.bit_split_count for placement in group}
-        widths = {placement.bit_width for placement in group}
-        modes = {placement.bit_boundary_mode for placement in group}
-        if len(counts) != 1 or len(widths) != 1 or len(modes) != 1:
-            raise ValueError(
-                f"Physical bit placements for {inst_path} disagree on "
-                f"split count/width/mode: counts={counts}, widths={widths}, "
-                f"modes={modes}"
-            )
-        count = counts.pop()
-        width = widths.pop()
-        mode = modes.pop()
-        ordinals = {placement.bit_split_ordinal for placement in group}
-        if len(group) != count or ordinals != set(range(1, count + 1)):
-            raise ValueError(
-                f"Physical bit placement group for {inst_path} is incomplete: "
-                f"ordinals={sorted(ordinals)}, expected 1..{count}"
-            )
-        actual_width = RAW_VHDL.GET_LEAF_BIT_WIDTH(logic, parser_state)
-        if actual_width != width:
-            raise ValueError(
-                f"Physical bit placement width {width} disagrees with raw "
-                f"VHDL leaf width {actual_width} for {inst_path}"
-            )
-        if mode == "exact":
-            groups = {placement.bit_boundaries for placement in group}
-            if len(groups) != 1:
-                raise ValueError(
-                    f"Exact physical bit placements for {inst_path} disagree "
-                    f"on their boundary group: {groups}"
-                )
-            boundaries = list(groups.pop())
-        else:
-            boundaries = RAW_VHDL.GET_EQUAL_WIDTH_BIT_BOUNDARIES(width, count)
-        expected_slices = [boundary / float(width) for boundary in boundaries]
-        by_ordinal = {
-            placement.bit_split_ordinal: placement for placement in group
-        }
-        for ordinal, (boundary, local_slice) in enumerate(
-            zip(boundaries, expected_slices), start=1
-        ):
-            placement = by_ordinal[ordinal]
-            if (
-                placement.bit_boundary != boundary
-                or not math.isclose(
-                    placement.local_slice,
-                    local_slice,
-                    rel_tol=0.0,
-                    abs_tol=1e-15,
-                )
-            ):
-                raise ValueError(
-                    f"Physical bit placement {placement.candidate_id} does "
-                    f"not match RAW VHDL's {mode} allocation"
-                )
-        existing_boundaries = getattr(
-            timing_params, "_exact_bit_boundaries", None
-        )
-        if timing_params._slices not in ([], expected_slices) or (
-            existing_boundaries is not None
-            and list(existing_boundaries) != boundaries
-        ):
-            raise ValueError(
-                f"Physical bit placement group for {inst_path} conflicts "
-                f"with existing slices {timing_params._slices}; expected "
-                f"{expected_slices}"
-            )
-        if mode == "exact":
-            timing_params.SET_EXACT_BIT_BOUNDARIES(boundaries, width)
-        else:
-            timing_params.SET_SLICES(expected_slices)
-
-    if lock_targets:
-        # Lock after the whole batch so multiple internal cuts may legally
-        # target the same leaf.
-        for inst in target_insts:
-            TimingParamsLookupTable[inst].params_are_fixed = True
-    return TimingParamsLookupTable
-
-
-def PIPELINE_PLACEMENT_REALIZATION(
-    placement, parser_state, TimingParamsLookupTable
-):
-    """Machine-readable realization/status record for placement_trace.json."""
-    if isinstance(placement, BitPlacementRequest):
-        rv = placement.to_dict()
-        rv.update(
-            {
-                "realized": False,
-                "realization": "provisional_planning_site",
-            }
-        )
-        return rv
-    if not isinstance(placement, PipelinePlacement):
-        raise TypeError(type(placement))
-    timing_params = TimingParamsLookupTable.get(placement.inst_path)
-    rv = placement.to_dict()
-    if timing_params is None:
-        rv.update({"realized": False, "realization": "missing_instance"})
-        return rv
-    if placement.kind == PipelinePlacement.INSTANCE_INPUT:
-        realized = timing_params._has_input_regs
-        rv.update(
-            {
-                "realized": realized,
-                "boundary_register": "input" if realized else None,
-                "stage_assignment": {
-                    "scope": "instance_local",
-                    "starts_stage": 1 if realized else None,
-                },
-            }
-        )
-    elif placement.kind == PipelinePlacement.INSTANCE_OUTPUT:
-        realized = timing_params._has_output_regs
-        local_boundary = None
-        if realized:
-            local_boundary = timing_params.GET_TOTAL_LATENCY(
-                parser_state, TimingParamsLookupTable
-            )
-        rv.update(
-            {
-                "realized": realized,
-                "boundary_register": "output" if realized else None,
-                "stage_assignment": {
-                    "scope": "instance_local",
-                    "ends_stage": local_boundary,
-                },
-            }
-        )
-    else:
-        if placement.bit_boundary_mode == "exact":
-            expected_boundaries = list(placement.bit_boundaries)
-        else:
-            expected_boundaries = RAW_VHDL.GET_EQUAL_WIDTH_BIT_BOUNDARIES(
-                placement.bit_width, placement.bit_split_count
-            )
-        expected_slices = [
-            boundary / float(placement.bit_width)
-            for boundary in expected_boundaries
+    def records(pipelines):
+        return [
+            pipeline.to_dict()
+            | {"placements": sorted(pipeline.placements)}
+            for pipeline in pipelines
         ]
-        exact_metadata = getattr(timing_params, "_exact_bit_boundaries", None)
-        realized = timing_params._slices == expected_slices and (
-            placement.bit_boundary_mode != "exact"
-            or exact_metadata == expected_boundaries
-        )
-        ends_stage = placement.bit_split_ordinal if realized else None
-        rv.update(
-            {
-                "realized": realized,
-                "realization": (
-                    f"{placement.bit_boundary_mode}_bit_boundary"
-                    if realized
-                    else "emitted_slice_group_mismatch"
-                ),
-                "emitted_slices": list(timing_params._slices),
-                "expected_slices": expected_slices,
-                "boundary_register": "leaf_internal" if realized else None,
-                "stage_assignment": {
-                    "scope": "leaf_local",
-                    "ends_stage": ends_stage,
-                },
-            }
-        )
-    return rv
+
+    return {
+        "pipelines": records(plan.pipelines),
+        "auto_pipeline_regions": records(plan.regions),
+    }
 
 
-def CHECK_PIPELINE_PLACEMENTS_REALIZED(
-    placements, parser_state, TimingParamsLookupTable
-):
-    missing = []
-    for placement in placements:
-        record = PIPELINE_PLACEMENT_REALIZATION(
-            placement, parser_state, TimingParamsLookupTable
-        )
-        if not record["realized"]:
-            missing.append(placement.candidate_id)
-    if missing:
-        raise RuntimeError(
-            f"{len(missing)} planned pipeline placement(s) did not materialize: "
-            + ", ".join(missing[:5])
-        )
-    return len(placements)
-
-
-def DROP_NON_DEEPENING_PLACEMENTS(
-    subtree_root, cuts, placements, parser_state, TimingParamsLookupTable
-):
-    """After real lowering, drop any INSTANCE_INPUT/INSTANCE_OUTPUT placement
-    that materialized (its register really was set) but did not deepen the
-    subtree's realized pipeline latency.
-
-    Found for real on a packed MUX select bus: a candidate admitted only by
-    PLAN_CUTS' own ``_straddled`` near-edge slack sits on a parallel branch
-    whose sibling already bounds GET_PIPELINE_MAP's schedule (both must be
-    ready before their shared next stage), so registering it alone is real
-    hardware that adds nothing -- the same waste class ``_straddled``'s own
-    comment already describes for the divider ("silently inflates the cut
-    count without deepening the pipeline"), just not one geometry alone can
-    reliably catch (a tighter ``_straddled`` rule rejects far more
-    legitimate candidates elsewhere, e.g. most of a real chacha20 decrypt
-    path's own landscape -- see docs/SWEEP_DESIGN.md). Ground truth after real
-    lowering (GET_TOTAL_LATENCY, itself a real synchronous schedule via
-    GET_PIPELINE_MAP) is the only signal that can't be fooled this way.
-
-    BIT_INTERNAL placements are left alone -- they set a raw-HDL leaf's own
-    internal ``_slices`` list, not an IO-boundary register, and are not
-    implicated in this failure mode.
-
-    A subtree's own landscape can reach into a nested AUTO_PIPELINE-tagged
-    descendant (SUB_HAS_AUTO_PIPELINE_IN_HIER already lets BUILD_SLICE_
-    LANDSCAPE descend through one) -- found for real on stream_auto_pipeline_
-    test_top / div_inv's auto-pipelined soft_div_radix core. GET_SUBMODULE_
-    LATENCY deliberately reports such a region's own depth as 0 to ITS
-    container (the same convention SUMMARIZE_SUBTREE_PIPELINE's own
-    docstring documents, so balanced-latency reporting doesn't double count
-    an already-decoupled region), so subtree_root's own GET_TOTAL_LATENCY
-    alone would misread every one of that region's real registers as
-    "added no depth" and delete all of them -- each such region's own
-    GET_TOTAL_LATENCY is added back in below before comparing.
-
-    Cheap in the common case: the extra per-region-instance walk below only
-    ever runs once subtree_root's own monolithic latency alone already
-    looks short, and cache invalidation is bounded by this subtree's own
-    placement count times its hierarchy depth (no full LogicInstLookupTable
-    walk otherwise, unlike AUTO_PIPELINE.INVALIDATE_MODIFIED_INST_ANCESTOR_CACHES).
-    The per-candidate search loop only ever runs on a genuine mismatch.
-
-    Returns (cuts, placements), unchanged unless a mismatch is found and a
-    placement is provably redundant (removing it, alone, leaves the realized
-    latency exactly where it started).
-    """
-    if len(placements) == 0:
-        return cuts, placements
-    marker = LOGIC.SUBMODULE_MARKER
-
-    def _invalidate_ancestors(inst_path):
-        toks = inst_path.split(marker)
-        for i in range(1, len(toks) + 1):
-            ancestor_params = TimingParamsLookupTable.get(marker.join(toks[0:i]))
-            if ancestor_params is not None:
-                ancestor_params.INVALIDATE_CACHE()
-
-    def _toggle(placement, value):
-        timing_params = TimingParamsLookupTable[placement.inst_path]
-        if placement.kind == PipelinePlacement.INSTANCE_INPUT:
-            timing_params.SET_HAS_IN_REGS(value)
-        else:
-            timing_params.SET_HAS_OUT_REGS(value)
-        _invalidate_ancestors(placement.inst_path)
-
-    # SET_HAS_*_REGS above only invalidated each toggled leaf's own cache
-    # (see TimingParams.SET_HAS_OUT_REGS); every container between a leaf
-    # and subtree_root (e.g. an intermediate hierarchy instance) still
-    # caches its pre-this-iteration GET_PIPELINE_MAP result and must be
-    # invalidated too before either total below means anything.
-    root_timing_params = TimingParamsLookupTable[subtree_root]
-    for placement in placements:
-        _invalidate_ancestors(placement.inst_path)
-    monolithic = root_timing_params.GET_TOTAL_LATENCY(
-        parser_state, TimingParamsLookupTable
-    )
-    if monolithic >= len(cuts):
-        return cuts, placements
-
-    in_subtree_prefix = subtree_root + marker
-    region_insts = [
-        inst_name + marker + local_sub
-        for inst_name, logic in parser_state.LogicInstLookupTable.items()
-        if logic.sub_inst_to_auto_pipeline_latency
-        and (inst_name == subtree_root or inst_name.startswith(in_subtree_prefix))
-        for local_sub in logic.sub_inst_to_auto_pipeline_latency
-    ]
-
-    def _realized_total():
-        total = root_timing_params.GET_TOTAL_LATENCY(
-            parser_state, TimingParamsLookupTable
-        )
-        for region_inst in region_insts:
-            region_params = TimingParamsLookupTable.get(region_inst)
-            if region_params is not None:
-                total += region_params.GET_TOTAL_LATENCY(
-                    parser_state, TimingParamsLookupTable
-                )
-        return total
-
-    realized = _realized_total()
-    if realized >= len(cuts):
-        return cuts, placements
-
-    remaining = list(placements)
-
-    def _logical_cut_count(active):
-        return len({placement.axis_unit for placement in active})
-
-    # A synchronized physical frontier is one logical cut. Its members are
-    # mutually redundant when tested one at a time, so toggle the complete
-    # group atomically or this cleanup leaves one arbitrary branch registered.
-    # Bounded: every successful pass removes at least one placement group.
-    for _ in range(len(placements)):
-        if realized >= _logical_cut_count(remaining):
-            break
-        removal_groups = {}
-        for placement in remaining:
-            if placement.kind not in (
-                PipelinePlacement.INSTANCE_INPUT,
-                PipelinePlacement.INSTANCE_OUTPUT,
-            ):
-                continue
-            group_key = placement.placement_group_id
-            if group_key is None:
-                group_key = "single:" + placement.candidate_id
-            removal_groups.setdefault(group_key, []).append(placement)
-
-        dropped_this_pass = False
-        for group_key in sorted(removal_groups):
-            group = removal_groups[group_key]
-            for placement in group:
-                _toggle(placement, False)
-            trial_realized = _realized_total()
-            if trial_realized == realized:
-                member_ids = {placement.candidate_id for placement in group}
-                remaining = [
-                    placement
-                    for placement in remaining
-                    if placement.candidate_id not in member_ids
-                ]
-                dropped_this_pass = True
-                if realized >= _logical_cut_count(remaining):
-                    break
-            else:
-                for placement in group:
-                    _toggle(placement, True)
-        if not dropped_this_pass:
-            break
-    if len(remaining) == len(placements):
-        return cuts, placements
-    new_cuts = sorted(set(p.axis_unit for p in remaining))
-    return new_cuts, remaining
-
-
-def SUMMARIZE_PLACEMENT_GROUPS(final_selected, main_func):
-    """Summarize each synchronized placement group's planned/realized members
-    and raise if it did not materialize as one atomic frontier.
-
-    ``planned_axis_unit`` is only a *provisional* one-cut estimate stamped by
-    ``_PARALLEL_BIT_FRONTIER`` before a leaf's final request count is known --
-    ``MATERIALIZE_BIT_PLACEMENT_REQUESTS`` runs afterward and can move every
-    member of a bit frontier together to a different (but still common)
-    equal-width boundary once the leaf's real count of collected requests is
-    known (see ``_PARALLEL_BIT_FRONTIER``'s own docstring). A 16-bit leaf
-    predicted alone lowers at bit 8 (unit 299); the same leaf collecting a
-    second parallel request instead lowers both members to bit 5 (unit 277).
-    That move is the documented, safe case -- the real invariant a
-    synchronized group must satisfy is that every planned member realized
-    AND all realized members share one physical axis unit, not that the
-    realized unit matches the stale one-cut prediction.
-
-    ``planned_members`` (``bit_internal_request:...@<raster position>`` ids,
-    from the planning-time request) and ``realized_members``
-    (``bit_internal:...#<ordinal>/<count>@bit<n>/<width>`` ids, from the
-    materialized placement) use different id schemes for the same logical
-    member and are therefore only ever compared by length, never by set
-    equality.
-    """
-    placement_groups_by_id = {}
-    for record in final_selected:
-        group_id = record.get("placement_group_id")
-        if group_id is None:
-            continue
-        group = placement_groups_by_id.setdefault(
-            group_id,
-            {
-                "placement_group_id": group_id,
-                "kind": record["placement_group_kind"],
-                "planned_members": record["placement_group_members"],
-                "member_count": record["placement_group_member_count"],
-                "registered_bits": record[
-                    "placement_group_registered_bits"
-                ],
-                "planned_axis_unit": record["placement_group_axis_unit"],
-                "realized_members": [],
-                "realized_axis_units": [],
-            },
-        )
-        group["realized_members"].append(record["candidate_id"])
-        group["realized_axis_units"].append(record["axis_unit"])
-    placement_groups = []
-    for group_id in sorted(placement_groups_by_id):
-        group = placement_groups_by_id[group_id]
-        group["realized_members"].sort()
-        group["realized_axis_units"] = sorted(
-            set(group["realized_axis_units"])
-        )
-        complete = len(group["realized_members"]) == group["member_count"]
-        one_unit = len(group["realized_axis_units"]) == 1
-        group["realized"] = complete and one_unit
-        group["realized_axis_unit"] = (
-            group["realized_axis_units"][0] if one_unit else None
-        )
-        group["moved_from_planned"] = (
-            one_unit and group["realized_axis_unit"] != group["planned_axis_unit"]
-        )
-        if not complete:
-            raise RuntimeError(
-                f"Parallel placement group {group_id!r} for {main_func} lost "
-                f"member(s): expected {group['member_count']}, realized "
-                f"{len(group['realized_members'])} "
-                f"({group['realized_members']})"
-            )
-        if not one_unit:
-            raise RuntimeError(
-                f"Parallel placement group {group_id!r} for {main_func} "
-                f"split across physical units {group['realized_axis_units']} "
-                "instead of materializing as one frontier; members: "
-                f"{group['realized_members']}"
-            )
-        placement_groups.append(group)
-    return placement_groups
-
-
-def WRITE_PIPELINE_PLACEMENT_TRACE(
-    plans, parser_state, TimingParamsLookupTable, internal_config=None
-):
-    """Write the typed planner's candidate/selection/final-realization trace."""
+def WRITE_PIPELINE_PLACEMENT_TRACE(plans, parser_state, TimingParamsLookupTable):
+    """Write where the sweep put registers, for every build and the one it kept"""
     out_dir = os.path.join(SYN.SYN_OUTPUT_DIRECTORY, SYN.TOP_LEVEL_MODULE)
     os.makedirs(out_dir, exist_ok=True)
     trace_path = os.path.join(out_dir, "placement_trace.json")
-    trace = {
-        "schema_version": 6,
-        "planner": "typed_physical_placement",
-        "internal_forced_mode": (
-            None if internal_config is None else internal_config.get("mode")
-        ),
-        "mains": {},
-    }
+    trace = {"schema_version": 8, "mains": {}}
     for plan in plans.values():
         main_func = parser_state.LogicInstLookupTable[plan.main_inst].func_name
         _ff_text, final_estimated_ffs = SYN.GET_REGISTERS_ESTIMATE_TEXT_AND_FFS(
@@ -7294,58 +4150,6 @@ def WRITE_PIPELINE_PLACEMENT_TRACE(
             TimingParamsLookupTable,
             {},
         )
-        candidates = []
-        planning_sites = []
-        seen_candidates = set()
-        seen_planning_sites = set()
-        for subtree_root in plan.subtrees:
-            landscape = plan.landscapes.get(subtree_root)
-            if landscape is None:
-                continue
-            for placement in landscape.candidates:
-                record = placement.to_dict()
-                record["subtree"] = subtree_root
-                if isinstance(placement, BitPlacementRequest):
-                    if placement.candidate_id in seen_planning_sites:
-                        continue
-                    seen_planning_sites.add(placement.candidate_id)
-                    planning_sites.append(record)
-                else:
-                    if placement.candidate_id in seen_candidates:
-                        continue
-                    seen_candidates.add(placement.candidate_id)
-                    candidates.append(record)
-        candidates.sort(key=lambda p: (p["axis_position"], p["candidate_id"]))
-        planning_sites.sort(
-            key=lambda p: (
-                p["requested_axis_position"],
-                p["candidate_id"],
-            )
-        )
-
-        final_selected = []
-        selected_ids = set()
-        for subtree_root, placements in plan.placements.items():
-            for placement in placements:
-                if placement.candidate_id in selected_ids:
-                    continue
-                selected_ids.add(placement.candidate_id)
-                record = PIPELINE_PLACEMENT_REALIZATION(
-                    placement, parser_state, TimingParamsLookupTable
-                )
-                record["subtree"] = subtree_root
-                final_selected.append(record)
-        missing = [p["candidate_id"] for p in final_selected if not p["realized"]]
-        if missing:
-            raise RuntimeError(
-                f"Final placement trace disagrees with emitted TimingParams for "
-                f"{main_func}: {missing[:5]}"
-            )
-        final_selected.sort(
-            key=lambda p: (p["axis_position"], p["candidate_id"])
-        )
-        placement_groups = SUMMARIZE_PLACEMENT_GROUPS(final_selected, main_func)
-
         # A mini-sweep fixes a helper's *interior*.  Its edge banks are a
         # separate full-design choice and are retained here with the topology
         # evidence that selected them.
@@ -7353,13 +4157,13 @@ def WRITE_PIPELINE_PLACEMENT_TRACE(
         for inst_path, lock in sorted(plan.locked.items()):
             timing_params = TimingParamsLookupTable[inst_path]
             logic = parser_state.LogicInstLookupTable[inst_path]
-            realized = (
+            clocks = timing_params.GET_TOTAL_LATENCY(parser_state, TimingParamsLookupTable)
+            if not (
                 timing_params.params_are_fixed
-                and timing_params._slices == list(lock.slices)
                 and timing_params._has_input_regs == lock.has_input_regs
                 and timing_params._has_output_regs == lock.has_output_regs
-            )
-            if not realized:
+                and clocks == lock.as_held().latency
+            ):
                 raise RuntimeError(
                     f"Locked pipeline decision did not materialize for {inst_path}"
                 )
@@ -7367,39 +4171,22 @@ def WRITE_PIPELINE_PLACEMENT_TRACE(
                 {
                     "instance_path": inst_path,
                     "function": logic.func_name,
-                    "slices": list(lock.slices),
+                    "interior_latency": lock.latency,
                     "input_registers": lock.has_input_regs,
                     "output_registers": lock.has_output_regs,
                     "boundary_strategy": lock.boundary_strategy,
-                    "total_latency": timing_params.GET_TOTAL_LATENCY(
-                        parser_state, TimingParamsLookupTable
-                    ),
-                    "realized": realized,
-                    "lowering": "coarse_minisweep_lock",
+                    "total_latency": clocks,
                 }
             )
         trace["mains"][main_func] = {
             "main_instance": plan.main_inst,
             "target_mhz": plan.target_mhz,
-            "mode": plan.placement_mode,
-            "candidate_count": len(candidates),
-            "planning_site_count": len(planning_sites),
             "final_estimated_total_ffs": final_estimated_ffs,
-            "candidates": candidates,
-            "planning_sites": planning_sites,
             "iterations": plan.placement_iterations,
-            "same_depth_refinement": {
-                "chunked_mux_attempted": (
-                    plan.chunked_mux_refinement_attempted
-                ),
-                "default_chunked_banks": plan.default_chunked_banks,
-                "final_active_kind": plan.active_placement_refinement,
-                "attempted_physical_fingerprints": sorted(
-                    plan.attempted_placement_fingerprints
-                ),
-            },
-            "final_selected": final_selected,
-            "placement_groups": placement_groups,
+            "attempted_physical_fingerprints": sorted(
+                plan.attempted_placement_fingerprints
+            ),
+            **PLACEMENT_RECORD(plan),
             "locked_instances": locked_instances,
             "mini_sweep_boundary_diagnostics": plan.mini_sweep_boundary_diagnostics,
         }
@@ -7412,22 +4199,28 @@ def WRITE_PIPELINE_PLACEMENT_TRACE(
 class MiniSweepLock:
     """A proven helper interior plus independently selectable edge banks.
 
-    ``concrete`` holds the measured descendant parameters. ``slices`` is
-    descriptive coarse-search bookkeeping, not a recipe to replay.  Input/output banks are a
+    ``concrete`` holds the measured descendant parameters: ``latency`` clocks,
+    whose longest paths up to the first and after the last registers are
+    ``input_ns`` and ``output_ns``. Input/output banks are a
     full-design scheduling decision: putting both on every serial instance
     creates an avoidable empty output-to-input cycle.
     """
 
     def __init__(
         self,
-        slices,
+        latency,
+        concrete,
+        input_ns=0.0,
+        output_ns=0.0,
         has_input_regs=False,
         has_output_regs=False,
         boundary_strategy="topology_output",
-        concrete=None, model_fingerprint=None, winner_hash=None,
+        model_fingerprint=None, winner_hash=None,
     ):
-        self.slices = list(slices)
+        self.latency = latency
         self.concrete = copy.deepcopy(concrete)
+        self.input_ns = input_ns
+        self.output_ns = output_ns
         self.model_fingerprint = model_fingerprint
         self.winner_hash = winner_hash
         self.model_mismatch_reported = False
@@ -7435,9 +4228,19 @@ class MiniSweepLock:
         self.has_output_regs = bool(has_output_regs)
         self.boundary_strategy = boundary_strategy
 
+    def as_held(self):
+        """What a schedule around a locked instance has to work with"""
+        return AUTO_PIPELINE.HeldPipeline(
+            self.latency + self.has_input_regs + self.has_output_regs,
+            0.0 if self.has_input_regs else self.input_ns,
+            0.0 if self.has_output_regs else self.output_ns,
+        )
+
     def to_dict(self):
         return {
-            "slices": list(self.slices),
+            "latency": self.latency,
+            "input_ns": round(self.input_ns, 6),
+            "output_ns": round(self.output_ns, 6),
             "concrete": self.concrete,
             "model_fingerprint": self.model_fingerprint,
             "winner_hash": self.winner_hash,
@@ -7447,81 +4250,95 @@ class MiniSweepLock:
         }
 
 
-def CHECK_CUTS_VS_LATENCY(
-    subtree_root_inst, TimingParamsLookupTable, parser_state, n_cuts, landscape=None
-):
-    """Every planned cut must materialize as at least one slice in some raw
-    HDL leaf of the subtree - registers only physically exist as leaf
-    slices (or IO regs). Zero leaf slices means every cut was silently lost
-    descending the hierarchy (the old Finding #1 failure mode) - always fatal.
+# An operator that no register can split, as a floor under the stages around it:
+# the delay it adds to one of them, why it stays whole, and whether that is certain
+# to limit the clock (SOFT_FLOOR_REASONS)
+WholeOperator = collections.namedtuple(
+    "WholeOperator", ("inst_path", "func_name", "ns", "reason", "hard")
+)
 
-    Beyond that, strictness depends on the subtree's landscape:
-    - Fully sliceable subtree (every delay unit legal - pure comb, a register
-      can go anywhere): no planned cut may be LOST, so fewer leaf slices
-      than cuts means the slicing machinery is broken and the build stops.
-      MORE leaf slices than cuts is normal even here: a cut is a stage
-      boundary line across the dataflow, and where it crosses parallel
-      branches each branch materializes its own leaf register.
-    - Subtree with unsliceable spans (atomic/locked segments): planned cuts
-      legitimately shift/merge around those spans on the way down, so a
-      shortfall is expected - one informational line only.
 
-    Note the subtree root's own rebuilt latency is NOT compared against the
-    cut count: auto-pipeline tagged submodules report latency 0 to their
-    containers by design, so a root whose cuts pass through tagged boundaries
-    can legitimately have total latency 0 while its interior is pipelined.
-    Latency may also legitimately exceed the cut count (misaligned child
-    cuts, IO regs on locked insts, factory internal auto-pipelines)."""
-    total_leaf_slices = 0
-    sliced_leaves = []
-    prefix = subtree_root_inst + LOGIC.SUBMODULE_MARKER
-    for inst in TimingParamsLookupTable:
-        if inst == subtree_root_inst or inst.startswith(prefix):
-            timing_params = TimingParamsLookupTable[inst]
-            if len(timing_params._slices) == 0:
+def PLANNED_CALLS(root, whole, parser_state):
+    """Every call with a delay below the root of a cut subtree or a region, down to
+    those that a plan places no register inside: an instance in `whole`, an operator,
+    and what can't absorb latency, unless an AUTO_PIPELINE call is deeper inside.
+
+    Yields (instance, its logic, the functions around it from the root's on, the
+    instance that keeps registers out of it or None, True if its own calls follow)."""
+
+    def calls(inst, logic, callers, absorbing, blocker):
+        callers = callers + (logic.func_name,)
+        for local, func_name in logic.submodule_instances.items():
+            callee = parser_state.FuncLogicLookupTable[func_name]
+            if not callee.delay:
                 continue
-            logic = parser_state.LogicInstLookupTable[inst]
-            if len(logic.submodule_instances) == 0:
-                total_leaf_slices += len(timing_params._slices)
-                sliced_leaves.append((inst, list(timing_params._slices)))
-    if total_leaf_slices == 0 and n_cuts > 0:
-        # Every cut vanished - the Finding #1 failure class (slicing descended
-        # into logic that silently dropped the slices). Never acceptable.
-        raise Exception(
-            f"Planned {n_cuts} cuts for {subtree_root_inst} but NO raw HDL "
-            f"leaf slices materialized: cuts were lost descending the "
-            f"hierarchy (sliceability model out of sync with SLICE_DOWN?)"
+            callee_inst = inst + LOGIC.SUBMODULE_MARKER + local
+            # Traversal toward a deeper tag does not authorize registers in this
+            # callee's own logic. Only a direct tag resets the context.
+            can = callee.CAN_HAVE_ADDED_LATENCY(parser_state)
+            tagged = local in logic.sub_inst_to_auto_pipeline_latency
+            absorbs = can and (tagged or absorbing)
+            blocked_by = None if absorbs else callee_inst if not can else blocker
+            goes_inside = (
+                callee_inst not in whole
+                and (absorbs or logic.SUB_HAS_AUTO_PIPELINE_IN_HIER(local, parser_state))
+                and not AUTO_PIPELINE.IS_WRITTEN_WHOLE(callee, parser_state)
+            )
+            yield callee_inst, callee, callers, blocked_by, goes_inside
+            if goes_inside:
+                yield from calls(callee_inst, callee, callers, absorbs, blocked_by)
+
+    blocker = AUTO_PIPELINE.ADDED_LATENCY_BLOCKER(root, parser_state)
+    logic = parser_state.LogicInstLookupTable[root]
+    return calls(root, logic, (), blocker is None, blocker)
+
+
+def LONGEST_WHOLE_OPERATORS(subtree_root, plan, parser_state):
+    """(the longest, the longest of the hard ones) of a cut subtree's operators that
+    no register can split, each a WholeOperator or None.
+
+    Not looked at: what a mini-sweep locked or an AUTO_PIPELINE region holds, since
+    both have registers of their own, and stateful multi-cycle wrappers, whose one
+    delay mixes paths of several cycles with single-cycle control."""
+    have_registers = set(plan.locked) | {region.inst for region in plan.regions}
+    least_overhead = SYN.LEAST_LAUNCH_AND_SETUP_NS(
+        SUBTREE_FUNCTIONS(subtree_root, parser_state), parser_state
+    )
+    found = []
+    for inst, logic, callers, blocker, goes_inside in PLANNED_CALLS(
+        subtree_root, have_registers, parser_state
+    ):
+        if goes_inside or inst in have_registers:
+            continue
+        if blocker is not None:
+            # Its caller may be what can't absorb the latency
+            reason, _ = AUTO_PIPELINE.DESCRIBE_ADDED_LATENCY_BLOCKER(
+                inst, blocker, parser_state
+            )
+        else:
+            reason = {
+                RAW_VHDL.SPLIT_KIND_MUX_BITS: "mux",
+                RAW_VHDL.SPLIT_KIND_1LL: "1ll_atomic",
+            }.get(RAW_VHDL.GET_LEAF_SPLIT_KIND(logic))
+            if reason is None or AUTO_PIPELINE.SPLIT_WIDTH(logic, parser_state):
+                continue
+        if any(
+            parser_state.FuncLogicLookupTable[name].auto_multi_cycle_tuples
+            for name in SUBTREE_FUNCTIONS(inst, parser_state)
+        ):
+            continue
+        # An estimated delay guides placement, but proves no floor
+        hard = reason not in SOFT_FLOOR_REASONS and not logic.delay_is_estimated
+        scale = max(
+            plan.func_delay_scale.get(func, 1.0) for func in callers + (logic.func_name,)
         )
-    strict = landscape is not None and all(landscape.legal)
-    if strict and total_leaf_slices < n_cuts:
-        # Nothing in this subtree may shift or absorb a cut - a shortfall
-        # means a planned stage boundary was lost and slicing descent is
-        # broken. (More slices than cuts is fine: parallel branch fan-out.)
-        leaf_lines = []
-        for inst, slices in sliced_leaves[0:5]:
-            # Leaf name only - full instance paths are hundreds of chars
-            short = inst.split(LOGIC.SUBMODULE_MARKER)[-1]
-            leaf_lines.append(f"  .../{short}: {slices}")
-        if len(sliced_leaves) > 5:
-            leaf_lines.append(f"  ... and {len(sliced_leaves) - 5} more")
-        raise Exception(
-            f"Planned {n_cuts} cuts for fully sliceable subtree "
-            f"{subtree_root_inst} but only {total_leaf_slices} leaf slices "
-            f"materialized - the subtree is pure comb logic (a register can "
-            f"go anywhere) so no planned stage boundary may be lost. "
-            f"{len(sliced_leaves)} sliced leaves, first few:\n" + "\n".join(leaf_lines)
+        ns = AUTO_PIPELINE.SLOWED_DELAY_NS(
+            SYN.DELAY_NS(logic), logic, scale, least_overhead
         )
-    if not strict and total_leaf_slices < n_cuts:
-        # Expected drift: cuts shift/merge around the subtree's unsliceable
-        # spans on the way down. The refinement loop's timing feedback
-        # compensates - informational only.
-        print(
-            f"[sweep] note: planned {n_cuts} cuts for {subtree_root_inst}, "
-            f"{total_leaf_slices} leaf slices materialized "
-            f"(cuts shift/merge around unsliceable spans - expected)",
-            flush=True,
-        )
-    return total_leaf_slices
+        found.append(WholeOperator(inst, logic.func_name, ns, reason, hard))
+    longest = max(found, key=lambda op: op.ns, default=None)
+    hard = max((op for op in found if op.hard), key=lambda op: op.ns, default=None)
+    return longest, hard
 
 
 class MainSweepPlan:
@@ -7530,14 +4347,18 @@ class MainSweepPlan:
         self.target_mhz = target_mhz
         self.target_period_ns = 1000.0 / target_mhz
         self.subtrees = []  # list of subtree root inst names
-        self.landscapes = {}  # subtree root inst -> SliceLandscape
-        self.cuts = {}  # subtree root inst -> [int offsets]
-        self.placements = {}  # subtree root inst -> [PipelinePlacement]
-        self.fixed_placements = {}  # subtree root inst -> retained experiment seeds
-        self.placement_mode = "automatic"  # automatic / seed / replace
+        # What this plan places registers in: independent AUTO_PIPELINE regions,
+        # including clock-driven plain tags, and the rest of the subtrees
+        # (AUTO_PIPELINE.PlannedPipeline)
+        self.regions = []
+        self.pipelines = []
+        # subtree root inst -> its LONGEST_WHOLE_OPERATORS
+        self.whole_operators = {}
         self.placement_iterations = []  # machine-readable trace snapshots
-        self.func_delay_scale = {}  # func name -> learned weight multiplier
-        self.global_scale = 1.0  # budget divisor when attribution fails
+        # func name -> how many times slower its logic is than measured, as learned
+        self.func_delay_scale = {}
+        # Divides what of every stage budget is for logic, when attribution fails
+        self.global_scale = 1.0
         # inst -> MiniSweepLock.  An isolated mini-sweep proves the interior
         # slices of a repeated helper, but does not prove that every instance
         # needs both external register banks.  Keep those decisions separate
@@ -7558,21 +4379,16 @@ class MainSweepPlan:
         # Minimality's failing bound counts optional cuts under the current
         # lock/boundary policy; fixed latency regions are not trimmable.
         self.last_failing_total_cuts = None
-        self.prev_total_cuts = None
-        self.trim_pending = False  # probing fewer cuts after having met
-        self.zero_cut_probe = False  # omit optional cuts during a zero-cut trim
-        # A failed physical schedule may have a cheaper same-depth neighbor.
-        # Keep this separate from the delay-scale feedback so the neighbor is
-        # synthesized before the next denser landscape plan.
-        self.pending_placement_refinement = None
-        self.active_placement_refinement = None
-        self.chunked_mux_refinement_attempted = False
-        # Whether the most recently applied placement set included at least
-        # one packed-MUX output bank chunked by CHUNK_SELECTED_MUX_OUTPUT_
-        # BANKS (the default, same-depth lowering -- distinct from the (ii)
-        # terminal-split escalation tracked by chunked_mux_refinement_
-        # attempted above). Recomputed every iteration, not sticky.
-        self.default_chunked_banks = False
+        # PLAN_TRIMMABLE_CUTS of the last plan built, None before the first
+        self.built_cuts = None
+        # What the next plan does beyond following the scales: have at most this many
+        # trimmable cuts (probing fewer after having met), or keep as many as before
+        # in other places
+        self.trim_to = None
+        self.rebalancing = False
+        self.needs_replan = True
+        # The last built pipeline of the whole MAIN (CAPTURE_CONCRETE_PIPELINE)
+        self.realized_snapshot = None
         self.attempted_placement_fingerprints = set()
         self.current_placement_fingerprint = None
         # (func_name, reason) when the critical path was attributed to a
@@ -7581,9 +4397,6 @@ class MainSweepPlan:
         # RESET_DISTRIBUTION_DESCRIPTION when a reset's fanout stopped the plan
         self.reset_distribution_blame = None
         self.history = []  # dicts for sweep_history.json
-        # Independent AUTO_PIPELINE regions under this main (see
-        # ENFORCE_AUTO_PIPELINE_REGIONS), including clock-driven plain tags.
-        self.regions = []
         self.auto_pipeline_limit_blame = None
         # Set when an AUTO_MULTI_CYCLE multi-cycle path that can't take more cycles
         # (latency= / max_latency=) is the critical path
@@ -7595,31 +4408,50 @@ class MainSweepPlan:
         # soft-floor blame text for a "plateau" stop, None if there is none
         self.plateau_blame = None
 
+    def replays(self):
+        """True if the next build has this plan's last pipeline again, unchanged"""
+        return (
+            self.realized_snapshot is not None
+            and not self.needs_replan
+            and self.trim_to is None
+        )
+
+    def missed_goal(self):
+        """True if the last build failed and the next one is to try something else"""
+        return (
+            self.needs_replan
+            and self.trim_to is None
+            and not self.met_timing
+            and self.stopped_reason is None
+            and self.built_cuts is not None
+        )
+
     def predicted_floor(self):
-        # (floor_mhz, blame Segment) worst over subtrees, None if all sliceable
-        worst = None
-        blame = None
-        for landscape in self.landscapes.values():
-            if landscape is None:
-                continue
-            f = landscape.floor_mhz()
-            if f is not None and (worst is None or f < worst):
-                worst = f
-                blame = landscape.floor_blame
-        return worst, blame
+        """(MHz, WholeOperator) of the slowest subtree's longest operator that no
+        register can split, Nones if every one can be"""
+        return self._floor([longest for longest, _hard in self.whole_operators.values()])
 
     def predicted_hard_floor(self):
-        # Hard floor only: pure comb spans no register can land in
-        worst = None
-        blame = None
-        for landscape in self.landscapes.values():
-            if landscape is None:
-                continue
-            f = landscape.hard_floor_mhz()
-            if f is not None and (worst is None or f < worst):
-                worst = f
-                blame = landscape.hard_floor_blame
-        return worst, blame
+        """The same of the hard ones only: pure comb spans no register can land in"""
+        return self._floor([hard for _longest, hard in self.whole_operators.values()])
+
+    def _floor(self, operators):
+        blame = max(filter(None, operators), key=lambda op: op.ns, default=None)
+        return (None, None) if blame is None else (1000.0 / blame.ns, blame)
+
+
+def _PIPELINED_FUNCTIONS(plan, parser_state):
+    """The functions called in this plan's subtrees and regions that have logic of
+    their own. One without registers of the plan inside (a mini-sweep lock, a stateful
+    function) stands for everything it calls."""
+    locked = getattr(plan, "locked", {})
+    regions = {region.inst for region in getattr(plan, "regions", ())}
+    return {
+        logic.func_name
+        for root in set(plan.subtrees) | regions
+        if root not in locked
+        for _inst, logic, *_ in PLANNED_CALLS(root, regions.union(locked), parser_state)
+    }
 
 
 def RANK_PATH_FUNC_CANDIDATES(path_report, plan, parser_state):
@@ -7659,7 +4491,7 @@ def RANK_PATH_FUNC_CANDIDATES(path_report, plan, parser_state):
     name_strs = endpoints + resource_strs
     if len(name_strs) == 0:
         return []
-    # Candidate funcs = every func inside this plan's subtrees (from segments)
+    # Candidate funcs = every func inside this plan's subtrees
     # EXCEPT the subtree roots and the main itself: the flattened netlist
     # prefixes every register name with the top/main entity name, so the
     # root would match everything and always win - a meaningless
@@ -7669,22 +4501,11 @@ def RANK_PATH_FUNC_CANDIDATES(path_report, plan, parser_state):
     excluded.add(parser_state.LogicInstLookupTable[plan.main_inst].func_name)
     for subtree_root in plan.subtrees:
         excluded.add(parser_state.LogicInstLookupTable[subtree_root].func_name)
-    candidates = set()
-    for landscape in plan.landscapes.values():
-        if landscape is None:  # locked subtree root
-            continue
-        for seg in landscape.segments:
-            candidates |= seg.ancestor_funcs
-    # Independent AUTO_PIPELINE regions are locked, so their interiors appear
-    # in no subtree landscape: their own landscapes supply the candidates,
-    # and a region root is a meaningful attribution (the path is inside it).
-    region_root_funcs = set()
-    for region in getattr(plan, "regions", ()):
-        region_root_funcs.add(region.func_name)
-        candidates.add(region.func_name)
-        if region.landscape is not None:
-            for seg in region.landscape.segments:
-                candidates |= seg.ancestor_funcs
+    candidates = _PIPELINED_FUNCTIONS(plan, parser_state)
+    # The root of an AUTO_PIPELINE region is a meaningful attribution (the path
+    # is inside it), a subtree root's too.
+    region_root_funcs = {region.func_name for region in getattr(plan, "regions", ())}
+    candidates |= region_root_funcs
     candidates -= excluded - region_root_funcs
 
     def _ranked(keyed):
@@ -7783,7 +4604,7 @@ def ATTRIBUTE_PATH_TO_FUNC(path_report, plan, parser_state):
 
 
 def OPAQUE_PATH_DELAY_REFINEMENTS(path_report, plan, parser_state):
-    """Zero-width text on this failing path, including omitted landscape spans.
+    """Zero-width text on this failing path.
 
     A stalled plan may need a better width here. Unrelated opaque modules and
     text outside this plan's geometry consumers remain at their zero estimate.
@@ -8255,12 +5076,12 @@ def REGION_LOCK_BLOCKER(region, plan, parser_state):
     None.
 
     A fixed (latency=) or capped (max_latency=) region owns its register
-    count and resets its interior on a recount, which would drop the lock.
+    count, and a lock inside it would decide part of that count.
     Every other member of the region's group is in this plan's MAIN or a
     peer's: a group is one key at one clock goal
     (AUTO.AUTO_PIPELINE_BINDING), and the lock goes into every member
     (SHARE_LOCK), which must realize one .latency. A locked root realizes
-    its region from the lock (AUTO_PIPELINE._ENFORCE_ONE_AUTO_PIPELINE_REGION)."""
+    its region from the lock (AUTO_PIPELINE._TAKE_HELD_REGION)."""
     if region.constraint.upper_bound() is not None:
         return "constrained AUTO_PIPELINE region"
     return None
@@ -8273,8 +5094,8 @@ def LOCK_BLOCKED_REASON(func, plan, targets, parser_state):
     obeys exactly the rules that created it.
     """
     # Never mini-sweep a subtree root (or the main): "isolating" the whole
-    # subtree is just this sweep with even slices instead of planned cuts,
-    # and locking the root would freeze the entire plan. A subtree that is an
+    # subtree is just this sweep without the rest of the design, and
+    # locking the root would freeze the entire plan. A subtree that is an
     # AUTO_PIPELINE region (its caller cannot absorb latency) is planned by
     # region enforcement instead, so its root follows the region rules below.
     region_insts = {region.inst for region in getattr(plan, "regions", ())}
@@ -8288,7 +5109,7 @@ def LOCK_BLOCKED_REASON(func, plan, targets, parser_state):
         return "subtree root"
     # Never lock around an AUTO_PIPELINE region, nor on or inside one whose
     # register count a constraint owns (latency= / max_latency=: see
-    # ENFORCE_AUTO_PIPELINE_REGIONS). An uncapped region's count is only
+    # AUTO_PIPELINE.PLAN_REGISTERS). An uncapped region's count is only
     # planned or a starting guess, so its root and interior take locks like
     # an untagged call site's would.
     for func_inst in targets:
@@ -8329,20 +5150,22 @@ def SUBTREE_FUNCTIONS(root, parser_state):
 
 
 def SUBTREE_MODEL_FINGERPRINT(root, parser_state):
-    """Hash of the subtree's delay model: per-function delay, estimate flag,
-    wire types and delay components."""
+    """Hash of the subtree's delay model: per-function wire types, and each
+    operator's delay, estimate flag and delay components. Without the delays of the
+    functions around the operators, which follow from these: a build estimates one or
+    takes it from an earlier run (SYN.SET_STORED_DELAY), such as the unregistered one
+    of the very mini-sweep that found a lock, which then no longer matched."""
     values = []
     for name in SUBTREE_FUNCTIONS(root, parser_state):
         logic = parser_state.FuncLogicLookupTable[name]
-        values.append(
-            (
-                name,
+        value = [name, sorted(getattr(logic, "wire_to_c_type", {}).items())]
+        if SYN.PATH_DELAY_IS_PRIMITIVE(logic):
+            value += [
                 getattr(logic, "delay", None),
                 getattr(logic, "delay_is_estimated", False),
-                sorted(getattr(logic, "wire_to_c_type", {}).items()),
                 getattr(logic, "delay_components", None),
-            )
-        )
+            ]
+        values.append(value)
     return hashlib.sha256(
         json.dumps(values, sort_keys=True, default=str).encode()
     ).hexdigest()
@@ -8558,8 +5381,8 @@ def RUN_HOTSPOT_MINISWEEP(hotspot_func, plan, parser_state):
     # delay would over-pipeline the lock from the start. Measure for real
     # (MEASURE_DELAYS skips stateful-subtree funcs; those keep the estimate
     # for the guess and the coarse loop self-corrects from below).
-    # Keep MEASURE_DELAYS' state/frontier restrictions. Stabilize all
-    # geometry used by slicing, not just the helper's total delay.
+    # Keep MEASURE_DELAYS' state/frontier restrictions. Measure all the delays
+    # its registers are placed by, not just the helper's total delay.
     MEASURED_LOCK_MODEL(hotspot_func, inst, parser_state)
     print(
         f"[sweep] Isolated coarse sweep of hotspot: {hotspot_func}"
@@ -8573,11 +5396,7 @@ def RUN_HOTSPOT_MINISWEEP(hotspot_func, plan, parser_state):
         hotspot_func, plan.target_mhz))
     if hint is not None:
         print(f"[latency memory] Starting mini-sweep of {hotspot_func} at remembered depth {hint}", flush=True)
-    (
-        inst_sweep_state,
-        working_slices,
-        winning_tpl,
-    ) = DO_COARSE_THROUGHPUT_SWEEP(
+    inst_sweep_state, met_latency, _tpl = DO_COARSE_THROUGHPUT_SWEEP(
         inst,
         plan.target_mhz,
         inst_sweep_state,
@@ -8587,7 +5406,7 @@ def RUN_HOTSPOT_MINISWEEP(hotspot_func, plan, parser_state):
         max_allowed_latency_mult=MAX_ALLOWED_LATENCY_MULT,
         stop_at_n_worse_result=4,
     )
-    if not inst_sweep_state.met_timing or working_slices is None:
+    if not inst_sweep_state.met_timing or met_latency is None:
         print(
             f"[sweep] Hotspot {hotspot_func}"
             f"{LOGIC.FUNC_SRC_LOC_STR(parser_state, hotspot_func)} could not meet "
@@ -8602,7 +5421,7 @@ def RUN_HOTSPOT_MINISWEEP(hotspot_func, plan, parser_state):
     # for repeated helpers such as Divider's step function, which may already
     # be fast enough in isolation and must not acquire two gratuitous clocks
     # per instance merely because a different path was blamed at top level.
-    if len(working_slices) == 0:
+    if met_latency == 0:
         print(
             f"[sweep] Hotspot {hotspot_func}"
             f"{LOGIC.FUNC_SRC_LOC_STR(parser_state, hotspot_func)} meets timing in "
@@ -8615,9 +5434,7 @@ def RUN_HOTSPOT_MINISWEEP(hotspot_func, plan, parser_state):
     # jump). Bisect between the largest known-FAILING latency and the met
     # one - reported slack is not usable for this (tools stop optimizing at
     # slack ~0), only pass/fail data points are.
-    concrete = AUTO_PIPELINE.CAPTURE_CONCRETE_PIPELINE(inst, winning_tpl, parser_state)
-    winner_hash = winning_tpl[inst].GET_HASH_EXT(winning_tpl, parser_state)
-    met_latency = len(working_slices)
+    winner = inst_sweep_state.coarse_results[met_latency]
     initial_guess = inst_sweep_state.initial_guess_latency
     if met_latency > initial_guess:
         lo = initial_guess  # initial guess ran and failed
@@ -8634,36 +5451,25 @@ def RUN_HOTSPOT_MINISWEEP(hotspot_func, plan, parser_state):
             f"(known failing: {lo}, met: {hi})",
             flush=True,
         )
-        known = getattr(inst_sweep_state, "coarse_results", {}).get(mid)
+        known = inst_sweep_state.coarse_results.get(mid)
         if known is not None:
             print(f"[sweep] Reusing measured hotspot candidate at {mid} cuts", flush=True)
-            if known["met"]:
-                hi = len(known["slices"])  # same rule as a fresh probe below
-                working_slices = known["slices"]
-                concrete = known["concrete"]
-                winner_hash = known["hash"]
-            else:
-                lo = mid
-            continue
-        probe_state = InstSweepState()
-        (
-            probe_state,
-            probe_slices,
-            probe_tpl,
-        ) = DO_COARSE_THROUGHPUT_SWEEP(
-            inst,
-            plan.target_mhz,
-            probe_state,
-            parser_state,
-            starting_guess_latency=mid,
-            do_incremental_guesses=False,
-            stop_at_latency=mid,
-        )
-        if probe_state.met_timing and probe_slices is not None:
-            hi = len(probe_slices)
-            working_slices = probe_slices
-            concrete = AUTO_PIPELINE.CAPTURE_CONCRETE_PIPELINE(inst, probe_tpl, parser_state)
-            winner_hash = probe_tpl[inst].GET_HASH_EXT(probe_tpl, parser_state)
+        else:
+            probe_state, _latency, _tpl = DO_COARSE_THROUGHPUT_SWEEP(
+                inst,
+                plan.target_mhz,
+                InstSweepState(),
+                parser_state,
+                starting_guess_latency=mid,
+                do_incremental_guesses=False,
+                stop_at_latency=mid,
+            )
+            # @pipeline_latency calls inside can take more clocks than asked for
+            mid, known = next(iter(probe_state.coarse_results.items()))
+            if mid >= hi:
+                break
+        if known["met"]:
+            hi, winner = mid, known
         else:
             lo = mid
     # Replace any conflicting (nested/containing) older locks
@@ -8671,21 +5477,12 @@ def RUN_HOTSPOT_MINISWEEP(hotspot_func, plan, parser_state):
         for locked_inst in list(plan.locked.keys()):
             if _INSTS_CONFLICT(func_inst, locked_inst):
                 del plan.locked[locked_inst]
-        plan.locked[func_inst] = MiniSweepLock(
-            working_slices,
-            boundary_strategy="topology_output",
-            concrete=concrete,
-            model_fingerprint=SUBTREE_MODEL_FINGERPRINT(inst, parser_state),
-            winner_hash=winner_hash,
-        )
-    SET_MINISWEEP_BOUNDARY_STRATEGY(
-        plan, hotspot_func, "topology_output", parser_state
-    )
+    _LOCK_CANDIDATE(plan, targets, winner, "topology_output", parser_state)
     boundary = plan.mini_sweep_boundary_diagnostics[hotspot_func]
     print(
         f"[sweep] Locked {hotspot_func}"
         f"{LOGIC.FUNC_SRC_LOC_STR(parser_state, hotspot_func)} at "
-        f"cuts={len(working_slices)} "
+        f"cuts={hi} "
         f"({len(boundary['selected_inputs'])} input + "
         f"{len(boundary['selected_outputs'])} output boundary bank(s), "
         f"{len(boundary['direct_edges'])} direct edge(s)) on "
@@ -8696,77 +5493,72 @@ def RUN_HOTSPOT_MINISWEEP(hotspot_func, plan, parser_state):
     return True
 
 
-def APPLY_LOCKS(plan, parser_state, TimingParamsLookupTable):
-    boundary_placements = []
-    for locked_inst in sorted(plan.locked.keys()):
-        AUTO_PIPELINE.CHECK_ADDED_LATENCY_CONTEXT(locked_inst, parser_state)
-        lock = plan.locked[locked_inst]
-        locked_logic = parser_state.LogicInstLookupTable[locked_inst]
-        if lock.concrete is not None:
-            TimingParamsLookupTable = AUTO_PIPELINE.RESTORE_CONCRETE_PIPELINE(
-                locked_inst, lock.concrete, TimingParamsLookupTable, parser_state
-            )
-            # A region root's isolated sweep fixed the root itself
-            # (REENFORCE_AUTO_PIPELINE_REGIONS), and the snapshot carries
-            # that flag. The locked instance is frozen below, once its
-            # boundary banks are in.
-            TimingParamsLookupTable[locked_inst].params_are_fixed = False
-            if (lock.model_fingerprint != SUBTREE_MODEL_FINGERPRINT(locked_inst, parser_state)
-                    and not lock.model_mismatch_reported):
-                print(f"[sweep] Delay model changed for locked {locked_logic.func_name}; "
-                      "replaying its measured concrete interior unchanged.", flush=True)
-                lock.model_mismatch_reported = True
-        else:
-            # Legacy in-memory fixtures/constrained placements; measured
-            # mini-sweeps always create concrete locks above.
-            TimingParamsLookupTable = (
-                AUTO_PIPELINE.ADD_SLICES_DOWN_HIERARCHY_TIMING_PARAMS_AND_WRITE_VHDL_PACKAGES(
-                    locked_inst,
-                    locked_logic,
-                    lock.slices,
-                    parser_state,
-                    TimingParamsLookupTable,
-                    write_files=False,
-                )
-            )
-        if type(TimingParamsLookupTable) is int:
-            raise Exception(f"Bad locked slices for {locked_inst}: {lock.slices}")
-        if lock.has_input_regs:
-            boundary_placements.append(
-                PipelinePlacement(
-                    PipelinePlacement.INSTANCE_INPUT,
-                    locked_inst,
-                    locked_logic.func_name,
-                    0,
-                    0.0,
-                    registered_bits=_IO_REGISTER_BITS(
-                        locked_logic, "input", parser_state
-                    ),
-                    source="minisweep_boundary_" + lock.boundary_strategy,
-                )
-            )
-        if lock.has_output_regs:
-            boundary_placements.append(
-                PipelinePlacement(
-                    PipelinePlacement.INSTANCE_OUTPUT,
-                    locked_inst,
-                    locked_logic.func_name,
-                    0,
-                    0.0,
-                    registered_bits=_IO_REGISTER_BITS(
-                        locked_logic, "output", parser_state
-                    ),
-                    source="minisweep_boundary_" + lock.boundary_strategy,
-                )
-            )
-    # The helper interiors have now been lowered but are not frozen until the
-    # independently selected I/O banks are present.  This reuses ordinary
-    # typed placement lowering rather than growing a second VHDL path.
-    TimingParamsLookupTable = APPLY_PIPELINE_PLACEMENTS(
-        boundary_placements, parser_state, TimingParamsLookupTable
+def _LOCK_CANDIDATE(plan, insts, candidate, boundary_strategy, parser_state):
+    """Lock these instances of one function in this plan to a BUILD_COARSE_CANDIDATE"""
+    func_name = parser_state.LogicInstLookupTable[insts[0]].func_name
+    fingerprint = SUBTREE_MODEL_FINGERPRINT(insts[0], parser_state)
+    held = candidate["held"]
+    for inst in insts:
+        plan.locked[inst] = MiniSweepLock(
+            held.latency,
+            candidate["concrete"],
+            input_ns=held.input_ns,
+            output_ns=held.output_ns,
+            boundary_strategy=boundary_strategy,
+            model_fingerprint=fingerprint,
+            winner_hash=candidate["hash"],
+        )
+    SET_MINISWEEP_BOUNDARY_STRATEGY(plan, func_name, boundary_strategy, parser_state)
+
+
+def DEEPEN_LOCK(plan, hotspot_func, parser_state):
+    """Lock a helper again with as many more clocks as it takes to shorten its longest
+    stage. Timed alone it met the goal, but in the whole design a path between its own
+    registers doesn't, and nothing outside the lock can split that path. False if no
+    register shortens it."""
+    insts = [
+        inst
+        for inst in sorted(plan.locked)
+        if parser_state.LogicInstLookupTable[inst].func_name == hotspot_func
+    ]
+    lock = plan.locked[insts[0]]
+    scheduler = AUTO_PIPELINE.PipelineScheduler(hotspot_func, parser_state)
+    longest_ns = scheduler.for_latency(lock.latency).longest_stage_ns()
+    deeper = scheduler.at_budget(longest_ns - AUTO_PIPELINE.SCHEDULE_RESOLUTION_NS)
+    if deeper.latency <= lock.latency or deeper.longest_stage_ns() >= longest_ns:
+        return False
+    state = InstSweepState()
+    state.coarse_latency = deeper.latency
+    _tpl, candidate = BUILD_COARSE_CANDIDATE(insts[0], state, parser_state)
+    _LOCK_CANDIDATE(plan, insts, candidate, lock.boundary_strategy, parser_state)
+    print(
+        f"[sweep] Locked {hotspot_func}"
+        f"{LOGIC.FUNC_SRC_LOC_STR(parser_state, hotspot_func)} deeper, at "
+        f"cuts={state.coarse_latency} instead of {lock.latency}, on {len(insts)} "
+        f"instance(s) in {plan.main_inst}",
+        flush=True,
     )
-    for locked_inst in sorted(plan.locked.keys()):
-        timing_params = TimingParamsLookupTable[locked_inst]
+    return True
+
+
+def APPLY_LOCKS(plan, parser_state, TimingParamsLookupTable):
+    """Give every locked instance its measured interior and the boundary banks chosen
+    for it, and fix them."""
+    for inst, lock in sorted(plan.locked.items()):
+        AUTO_PIPELINE.CHECK_ADDED_LATENCY_CONTEXT(inst, parser_state)
+        AUTO_PIPELINE.CHECK_FIXED_LATENCY_BOUNDARY(inst, parser_state)
+        logic = parser_state.LogicInstLookupTable[inst]
+        TimingParamsLookupTable = AUTO_PIPELINE.RESTORE_CONCRETE_PIPELINE(
+            inst, lock.concrete, TimingParamsLookupTable, parser_state
+        )
+        if (lock.model_fingerprint != SUBTREE_MODEL_FINGERPRINT(inst, parser_state)
+                and not lock.model_mismatch_reported):
+            print(f"[sweep] Delay model changed for locked {logic.func_name}; "
+                  "replaying its measured concrete interior unchanged.", flush=True)
+            lock.model_mismatch_reported = True
+        timing_params = TimingParamsLookupTable[inst]
+        timing_params.SET_HAS_IN_REGS(lock.has_input_regs)
+        timing_params.SET_HAS_OUT_REGS(lock.has_output_regs)
         timing_params.params_are_fixed = True
     return TimingParamsLookupTable
 
@@ -9287,13 +6079,10 @@ def SNAPSHOT_BETTER(candidate, best, tolerance=SNAPSHOT_TIE_TOLERANCE):
 
 
 def PRINT_FLOOR_REPORT(plan, parser_state):
-    for subtree_root in plan.subtrees:
-        landscape = plan.landscapes.get(subtree_root)
-        if landscape is None:
-            continue
+    for subtree_root, (blame, _hard) in plan.whole_operators.items():
         root_logic = parser_state.LogicInstLookupTable[subtree_root]
-        total_ns = landscape.total_units * landscape.units_to_ns
-        floor = landscape.floor_mhz()
+        total_ns = SYN.DELAY_NS(root_logic)
+        floor = None if blame is None else 1000.0 / blame.ns
         msg = (
             f"[sweep] main={parser_state.LogicInstLookupTable[plan.main_inst].func_name} "
             f"subtree={root_logic.func_name} comb delay ~{total_ns:.1f} ns, "
@@ -9302,29 +6091,25 @@ def PRINT_FLOOR_REPORT(plan, parser_state):
         if floor is None or floor >= plan.target_mhz:
             msg += ", no estimated span limit below the goal"
         else:
-            blame = landscape.floor_blame
-            is_hard = blame is not None and blame.hard
-            blame_str = ""
-            if blame is not None:
-                blame_str = f" due to {blame.inst_path.split(LOGIC.SUBMODULE_MARKER)[-1]} ({blame.reason}, {landscape.floor_ns:.1f} ns unsliceable)"
-            soft_str = "" if is_hard else " (soft)"
-            msg += f", estimated frequency ceiling{soft_str} ~{floor:.1f} MHz{blame_str}"
-            is_mux_bank = blame is not None and blame.reason == "mux_packed_bank"
-            if floor < plan.target_mhz:
-                if is_mux_bank:
-                    msg += (
-                        f"\n[sweep] Estimated select-fanout ceiling {floor:.1f} MHz "
-                        "assumes an unchunked packed MUX bank; chunked output "
-                        "banks may improve timing at the same cut count"
-                    )
-                elif is_hard:
-                    msg += (f"\n[sweep] Estimated unsliceable span exceeds the {plan.target_mhz:.1f} MHz stage budget "
-                            "under the current placement model; this estimate is not a timing verdict")
-                else:
-                    msg += (
-                        f"\n[sweep] WARNING: estimated soft ceiling {floor:.1f} MHz is below the {plan.target_mhz:.1f} MHz goal - "
-                        "stateful delay estimates require in-context measurement; boundary registers may cut IO paths"
-                    )
+            soft_str = "" if blame.hard else " (soft)"
+            msg += (
+                f", estimated frequency ceiling{soft_str} ~{floor:.1f} MHz due to "
+                f"{blame.inst_path.split(LOGIC.SUBMODULE_MARKER)[-1]} "
+                f"({blame.reason}, {blame.ns:.1f} ns unsliceable)"
+            )
+            if blame.reason == "mux":
+                msg += (
+                    "\n[sweep] One delay stands for MUXes of every width with this "
+                    "tool; this estimate is not a timing verdict"
+                )
+            elif blame.hard:
+                msg += (f"\n[sweep] Estimated unsliceable span exceeds the {plan.target_mhz:.1f} MHz stage budget "
+                        "under the current placement model; this estimate is not a timing verdict")
+            else:
+                msg += (
+                    f"\n[sweep] WARNING: estimated soft ceiling {floor:.1f} MHz is below the {plan.target_mhz:.1f} MHz goal - "
+                    "stateful delay estimates require in-context measurement; boundary registers may cut IO paths"
+                )
         print(msg, flush=True)
 
 
@@ -9378,35 +6163,39 @@ def RUN_AS_WRITTEN_CHECKS(goal_mains, parser_state):
 
 
 # ─────────────────────────────────────────────
-# Plan accounting: cuts across a main's own subtrees and its constrained
-# AUTO_PIPELINE regions (enforced by AUTO_PIPELINE.ENFORCE_AUTO_PIPELINE_REGIONS)
+# Plan accounting: cuts, the registers in a row of each pipeline of a plan, and
+# how it places them (AUTO_PIPELINE.PLAN_REGISTERS)
 # ─────────────────────────────────────────────
 
 
 def PLAN_TOTAL_CUTS(plan):
-    return sum(len(cuts) for cuts in plan.cuts.values()) + AUTO_PIPELINE.PLAN_REGION_CUTS(plan)
+    return sum(pipeline.cuts for pipeline in plan.regions + plan.pipelines)
 
 
 def PLAN_TRIMMABLE_CUTS(plan):
-    return sum(len(cuts) for cuts in plan.cuts.values()) + sum(
-        len(region.cuts) for region in plan.regions if not region.constraint.is_fixed()
+    return sum(
+        pipeline.cuts
+        for pipeline in plan.regions + plan.pipelines
+        if not pipeline.constraint.is_fixed()
     )
 
 
-def PLAN_FINGERPRINT_PLACEMENTS(plan):
-    if not plan.regions:
-        return plan.placements
-    merged = dict(plan.placements)
-    for region in plan.regions:
-        merged["auto_pipeline_region:" + region.inst] = region.placements
-    return merged
+def PLAN_PREDICTED_STAGE_NS(plan):
+    """The longest stage of the plan's pipelines by the delays as measured, in ns"""
+    return max((p.predicted_ns for p in plan.regions + plan.pipelines), default=0.0)
+
+
+def PLAN_PLACEMENT_FINGERPRINT(plan):
+    return PIPELINE_PLACEMENT_FINGERPRINT(
+        {p.inst: p.placements for p in plan.regions + plan.pipelines}, plan.locked
+    )
 
 
 @SYN.PHASED("sweep planning")
 def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
-    """Replaces the old middle-out sweep. One full-design synthesis per
-    iteration; landscape planning decides where registers go, timing report
-    attribution decides what to change when timing fails."""
+    """One full-design synthesis per iteration. AUTO_PIPELINE.PLAN_REGISTERS turns
+    the clock goals into registers by schedule; timing report attribution decides
+    what to change when timing fails."""
     NEXT_SWEEP_HISTORY_RUN()
     # Build a plan per main that has a target and something cuttable
     plans = {}
@@ -9446,9 +6235,9 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
     )
 
     # NOTE on budget calibration: cut counts are anchored to reality by the
-    # eligible combinational frontiers collected in the presynth wave.
-    # Surrounding stateful hierarchy and blocked-only helpers stay estimated;
-    # no new subtree-root geometry synthesis happens here.
+    # eligible combinational frontiers collected in the presynth wave
+    # (PipelineScheduler._behind_logic). Surrounding stateful hierarchy and
+    # blocked-only helpers stay estimated; nothing is synthesized here.
 
     # Independent AUTO_PIPELINE call sites belong to their owning MAIN's plan.
     # Explicit constraints/seeds under goal-less MAINs still apply (no period).
@@ -9466,6 +6255,10 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
             planless_regions.append(region)
         else:
             owner.regions.append(region)
+    for plan in plans.values():
+        plan.pipelines = AUTO_PIPELINE.COLLECT_PLANNED_PIPELINES(
+            plan.subtrees, plan.regions, parser_state
+        )
 
     # AUTO_MULTI_CYCLE multi-cycle paths start at their elaborated counts; a failing
     # report whose critical path is one of them raises that count instead of
@@ -9496,16 +6289,12 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
     trim_iters_used = 0
     met_snapshot_tpl = None
     met_snapshot_cuts = None
-    met_snapshot_plan_cuts = None
-    met_snapshot_plan_placements = None
+    met_snapshot_plan_pipelines = None
     met_snapshot_plan_locks = None
     met_snapshot_plan_boundary_diagnostics = None
-    best_plan_cuts = None
-    best_plan_placements = None
+    best_plan_pipelines = None
     best_plan_locks = None
     best_plan_boundary_diagnostics = None
-    best_plan_regions = None
-    met_snapshot_plan_regions = None
     seen_implementations = {}
     synthesis_attempts = 0
     synthesis_budget = MAX_SWEEP_ITERS
@@ -9531,14 +6320,6 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
             {parser_state.LogicInstLookupTable[inst].func_name for inst in plan.locked}
         ):
             SHARE_LOCK(plan, func, parser_state, only_unlocked=True)
-    internal_placement_config = LOAD_INTERNAL_PLACEMENT_CONFIG()
-    if internal_placement_config is not None:
-        print(
-            f"[sweep] INTERNAL TEST placement hook: "
-            f"{internal_placement_config['mode']} mode from "
-            f"{internal_placement_config['source_path']}",
-            flush=True,
-        )
 
     # (main inst, path evidence key) crossing NOTEs already printed
     printed_crossings = set()
@@ -9556,192 +6337,38 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
         planless_crossing = {}
         # main inst -> RESET_DISTRIBUTION_DESCRIPTION of its kept failing path
         planless_reset_distribution = {}
-        # Fresh zero-clock table, then locks, then planned cuts
+        # Fresh zero-clock table, then locks, then planned registers
         tpl = AUTO_PIPELINE.GET_ZERO_ADDED_CLKS_TIMING_PARAMS_LOOKUP(parser_state)
         for plan in plans.values():
             tpl = APPLY_LOCKS(plan, parser_state, tpl)
-        # Eligible clock-driven tags and explicit constrained/seeded regions
-        # are planned, lowered, verified and locked on their own before any
-        # containing landscape is built.
+        retrying = {plan for plan in plans.values() if plan.missed_goal()}
+        # Kept for one iteration: the feedback below can measure more delays
+        schedulers = {}
         try:
-            for plan in plans.values():
-                if plan.regions and (plan.needs_replan or plan.trim_pending):
-                    tpl = AUTO_PIPELINE.ENFORCE_AUTO_PIPELINE_REGIONS(
-                        plan.regions,
-                        parser_state,
-                        tpl,
-                        func_delay_scale=plan.func_delay_scale,
-                        period_ns=plan.target_period_ns,
-                        global_scale=plan.global_scale,
-                        zero_cut_probe=plan.zero_cut_probe,
-                        unresolved=(
-                            not plan.met_timing
-                            and plan.stopped_reason is None
-                            and plan.prev_total_cuts is not None
-                            and all(
-                                landscape is None
-                                for landscape in plan.landscapes.values()
-                            )
-                        ),
-                        trim_pending=plan.trim_pending,
-                    )
-            if planless_regions:
-                tpl = AUTO_PIPELINE.ENFORCE_AUTO_PIPELINE_REGIONS(
-                    planless_regions, parser_state, tpl
-                )
+            replanned = AUTO_PIPELINE.PLAN_REGISTERS(
+                list(plans.values()), parser_state, tpl, schedulers
+            )
+            AUTO_PIPELINE.ENFORCE_AUTO_PIPELINE_REGIONS(
+                planless_regions, parser_state, tpl
+            )
         except AUTO_PIPELINE.AutoPipelineLatencyInfeasible as err:
             sys.exit(str(err))
         for plan in plans.values():
-            # A plan that replays its realized snapshot (below) keeps the
-            # landscape its cuts were planned on: cut offsets are units of
-            # THAT landscape. Rebuilding it after a delay-model refresh (the
-            # measured fallback) would leave the replayed cuts pointing past
-            # the new, shorter axis. It is rebuilt when the plan replans.
-            replays_snapshot = (
-                plan.realized_snapshot is not None
-                and not plan.needs_replan
-                and not plan.trim_pending
-            )
-            # Build landscapes (locked subtree roots already carry their
-            # pipeline from the lock - planning/slicing them again is illegal)
-            for subtree_root in plan.subtrees:
-                if tpl[subtree_root].params_are_fixed:
-                    plan.landscapes[subtree_root] = None
-                    plan.cuts[subtree_root] = []
-                    plan.placements[subtree_root] = []
-                    continue
-                if replays_snapshot and plan.landscapes.get(subtree_root) is not None:
-                    continue
-                plan.landscapes[subtree_root] = BUILD_SLICE_LANDSCAPE(
-                    subtree_root, parser_state, tpl, plan.func_delay_scale
+            if plan not in replanned:
+                AUTO_PIPELINE.RESTORE_CONCRETE_PIPELINE(
+                    plan.main_inst, plan.realized_snapshot, tpl, parser_state
                 )
-        if internal_placement_config is not None:
-            RESOLVE_INTERNAL_PIPELINE_PLACEMENTS(
-                internal_placement_config, plans, parser_state
-            )
-        for plan in plans.values():
-            if plan.realized_snapshot is not None and not plan.needs_replan and not plan.trim_pending:
-                AUTO_PIPELINE.RESTORE_CONCRETE_PIPELINE(plan.main_inst, plan.realized_snapshot, tpl, parser_state)
                 continue
-            # Plan cuts. Replanning an unresolved plan to the identical cut
-            # list would waste a whole synthesis run (a small budget change
-            # can be eaten by cut quantization) - nudge the scale until the
-            # plan actually changes. Direction follows intent: more cuts when
-            # timing failed, fewer when probing down after having met (trim).
-            plan_unresolved = (
-                plan.needs_replan
-                and not plan.met_timing
-                and plan.stopped_reason is None
-                and plan.prev_total_cuts is not None
-            )
-            total_cuts = AUTO_PIPELINE.PLAN_REGION_CUTS(plan)
-            pending_refinement = plan.pending_placement_refinement
-            plan.pending_placement_refinement = None
-            plan.active_placement_refinement = None
-            if pending_refinement is not None:
-                # The refinement was derived from the just-measured physical
-                # schedule.  Try it byte-for-byte before the scale feedback
-                # below is allowed to select a denser landscape plan.
-                for subtree_root in plan.subtrees:
-                    cuts, placements = pending_refinement["subtrees"].get(
-                        subtree_root, ([], [])
-                    )
-                    plan.cuts[subtree_root] = list(cuts)
-                    plan.placements[subtree_root] = list(placements)
-                    total_cuts += len(cuts)
-                plan.active_placement_refinement = pending_refinement["kind"]
-                plan.chunked_mux_refinement_attempted = True
-            planning_attempts = (
-                range(8) if pending_refinement is None else ()
-            )
-            scale_before_attempts = plan.global_scale
-            for attempt in planning_attempts:
-                total_cuts = AUTO_PIPELINE.PLAN_REGION_CUTS(plan)
-                for subtree_root in plan.subtrees:
-                    landscape = plan.landscapes.get(subtree_root)
-                    if landscape is None:
-                        continue
-                    budget = (
-                        landscape.budget_units_for_period(plan.target_period_ns)
-                        / plan.global_scale
-                        if not plan.zero_cut_probe else math.inf
-                    )
-                    fixed = plan.fixed_placements.get(subtree_root, ())
-                    if plan.placement_mode == "replace":
-                        placements = MATERIALIZE_BIT_PLACEMENT_REQUESTS(
-                            list(fixed), landscape
-                        )
-                        cuts = sorted(set(p.axis_unit for p in placements))
-                    else:
-                        cuts, placements = PLAN_PIPELINE_PLACEMENTS(
-                            landscape, budget, fixed_placements=fixed
-                        )
-                    plan.cuts[subtree_root] = cuts
-                    plan.placements[subtree_root] = placements
-                    total_cuts += len(plan.cuts[subtree_root])
-                if not plan_unresolved or total_cuts != plan.prev_total_cuts:
-                    break
-                if plan.trim_pending:
-                    plan.global_scale /= 1.1  # probing down - even fewer
-                else:
-                    plan.global_scale *= 1.1  # failing - force more cuts
-            else:
-                # Every attempt left the cut count unchanged: the landscape
-                # is saturated, so the x1.1^8 nudge bought nothing. Keeping
-                # it compounded to x44,379 on a 64-cut ceiling; drop it.
-                plan.global_scale = scale_before_attempts
-            plan.prev_total_cuts = total_cuts
-            plan.default_chunked_banks = False
-            # Apply the cuts
-            for subtree_root in plan.subtrees:
-                landscape = plan.landscapes.get(subtree_root)
-                cuts = plan.cuts.get(subtree_root, [])
-                placements = plan.placements.get(subtree_root, [])
-                if landscape is None or len(placements) == 0:
-                    continue
-                if plan.placement_mode != "replace":
-                    # Ordinary lowering for a selected wide packed-MUX output
-                    # boundary now: same depth, same cut count, half the
-                    # select fanout. "replace" mode is the internal
-                    # forced-placement hook and must build exactly what was
-                    # supplied. See CHUNK_SELECTED_MUX_OUTPUT_BANKS.
-                    chunked = CHUNK_SELECTED_MUX_OUTPUT_BANKS(
-                        placements, landscape, parser_state
-                    )
-                    if chunked is not placements:
-                        placements = chunked
-                        plan.placements[subtree_root] = placements
-                        plan.default_chunked_banks = True
-                tpl = APPLY_PIPELINE_PLACEMENTS(
-                    placements,
-                    parser_state,
-                    tpl,
-                )
-                CHECK_PIPELINE_PLACEMENTS_REALIZED(
-                    placements, parser_state, tpl
-                )
-                if plan.placement_mode != "replace":
-                    # A candidate can materialize (a real register was set)
-                    # without deepening the schedule at all -- see
-                    # DROP_NON_DEEPENING_PLACEMENTS. "replace" mode is the
-                    # internal forced-placement hook and must build exactly
-                    # what was supplied, waste and all.
-                    cuts, placements = DROP_NON_DEEPENING_PLACEMENTS(
-                        subtree_root, cuts, placements, parser_state, tpl
-                    )
-                    plan.cuts[subtree_root] = cuts
-                    plan.placements[subtree_root] = placements
-            plan.current_placement_fingerprint = PIPELINE_PLACEMENT_FINGERPRINT(
-                PLAN_FINGERPRINT_PLACEMENTS(plan), plan.locked
-            )
+            plan.whole_operators = {
+                subtree_root: LONGEST_WHOLE_OPERATORS(subtree_root, plan, parser_state)
+                for subtree_root in plan.subtrees
+                if not tpl[subtree_root].params_are_fixed
+            }
+            plan.current_placement_fingerprint = PLAN_PLACEMENT_FINGERPRINT(plan)
             if (
-                plan.regions
+                plan in retrying
                 and plan.current_placement_fingerprint
                 in plan.attempted_placement_fingerprints
-                and not plan.met_timing
-                and plan.stopped_reason is None
-                and not plan.trim_pending
-                and pending_refinement is None
                 and any(r.at_cap() for r in plan.regions)
             ):
                 # Identical hardware to an already-synthesized iteration, and
@@ -9755,30 +6382,10 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
             plan.placement_iterations.append(
                 {
                     "iteration": iteration,
-                    "mode": plan.placement_mode,
-                    "refinement": plan.active_placement_refinement,
                     "placement_fingerprint": plan.current_placement_fingerprint,
-                    **(
-                        {
-                            "auto_pipeline_regions": [
-                                r.to_dict() for r in plan.regions
-                            ]
-                        }
-                        if plan.regions
-                        else {}
-                    ),
+                    **PLACEMENT_RECORD(plan),
                     "mini_sweep_locks": {
                         inst: lock.to_dict() for inst, lock in sorted(plan.locked.items())
-                    },
-                    "subtrees": {
-                        subtree_root: {
-                            "cuts": list(plan.cuts.get(subtree_root, ())),
-                            "placements": [
-                                p.to_dict()
-                                for p in plan.placements.get(subtree_root, ())
-                            ],
-                        }
-                        for subtree_root in plan.subtrees
                     },
                 }
             )
@@ -9831,24 +6438,11 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
                     plan.main_inst, plan.subtrees, tpl, parser_state
                 )
                 # Nothing measures a --no_sweep plan, so report what the plan
-                # itself predicts. Taken from the REALIZED cuts (post
-                # MATERIALIZE_BIT_PLACEMENT_REQUESTS, which can relocate a
-                # bit-internal cut to the leaf's equal-width bit boundary),
-                # not from the planner's raster request. Without this, a plan
-                # that cannot reach the goal looks identical to one that can:
-                # every target from 167 to 250 MHz used to print the same
-                # "cuts=33" line while predicting a 7.1 ns stage.
-                predicted_ns = 0.0
-                for subtree_root in plan.subtrees:
-                    landscape = plan.landscapes.get(subtree_root)
-                    if landscape is None:
-                        continue
-                    predicted_ns = max(
-                        predicted_ns,
-                        PREDICTED_STAGE_NS(
-                            plan.cuts.get(subtree_root, []), landscape
-                        ),
-                    )
+                # itself predicts. Without this, a plan that cannot reach the
+                # goal looks identical to one that can: every target from 167 to
+                # 250 MHz used to print the same "cuts=33" line while predicting
+                # a 7.1 ns stage.
+                predicted_ns = PLAN_PREDICTED_STAGE_NS(plan)
                 predicted_str = ""
                 if predicted_ns > 0.0:
                     predicted_mhz = 1000.0 / predicted_ns
@@ -9883,12 +6477,7 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
                         "the goal (see the floor report above).",
                         flush=True,
                     )
-            WRITE_PIPELINE_PLACEMENT_TRACE(
-                plans,
-                parser_state,
-                tpl,
-                internal_config=internal_placement_config,
-            )
+            WRITE_PIPELINE_PLACEMENT_TRACE(plans, parser_state, tpl)
             multimain_timing_params.sweep_timing_failures = []
             for main_inst, target_mhz in planless_goal_mains:
                 RECORD_SWEEP_OUTCOME(
@@ -9950,7 +6539,7 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
         # A best/met snapshot must retain only the policies actually built.
         built_plan_locks = {m:copy.deepcopy(p.locked) for m,p in plans.items()}
         built_plan_boundary_diagnostics = {m:copy.deepcopy(p.mini_sweep_boundary_diagnostics) for m,p in plans.items()}
-        built_plan_regions = AUTO_PIPELINE.SNAPSHOT_AUTO_PIPELINE_REGIONS(plans)
+        built_plan_pipelines = AUTO_PIPELINE.SNAPSHOT_PIPELINES(plans)
         if len(timing_report.path_reports) == 0:
             print(timing_report.orig_text)
             EXPLAIN_NO_PATHS(timing_report)
@@ -10150,8 +6739,6 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
                     plan = plans[main_inst]
                     mcp_failed_plans.add(main_inst)
                     plan.last_achieved_mhz = curr_mhz
-                    plan.trim_pending = False
-                    plan.zero_cut_probe = False
                     plan.met_timing = False
                     if changed:
                         plan.stopped_reason = None
@@ -10239,21 +6826,10 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
                 plan.needs_replan = not met
                 plan.last_achieved_mhz = curr_mhz
                 plan.last_worst_path = path_report
-                plan.trim_pending = False
-                plan.zero_cut_probe = False
                 total_cuts = PLAN_TOTAL_CUTS(plan)
                 latency = tpl[main_inst].GET_TOTAL_LATENCY(parser_state, tpl)
                 deepest = GET_SUBTREE_PIPELINE_STAGES(plan, tpl, parser_state)
-                predicted_ns = 0.0
-                for subtree_root, cuts in plan.cuts.items():
-                    landscape = plan.landscapes.get(subtree_root)
-                    if landscape is not None:
-                        predicted_ns = max(
-                            predicted_ns, PREDICTED_STAGE_NS(cuts, landscape)
-                        )
-                # A region-only plan's stages are all in its regions
-                for region in plan.regions:
-                    predicted_ns = max(predicted_ns, region.predicted_ns)
+                predicted_ns = PLAN_PREDICTED_STAGE_NS(plan)
                 # Attribution sees only this MAIN's names (SCOPED_PATH_REPORT)
                 scoped_path = SCOPED_PATH_REPORT(path_report, main_inst, roles)
                 path_opaque_refinements = (
@@ -10328,20 +6904,20 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
                     # Flat measured results while cuts grew, whatever the
                     # prediction says (see AT_PLATEAU). The window may
                     # span the measured fallback, but the current plan must
-                    # itself be a fresh one planned with measured delays: a
-                    # placement refinement is a same-depth probe carried
-                    # over from the previous plan, not a test of more
-                    # registers (seen for real under PyRTL: stopping on the
-                    # post-fallback refinement's 15.11 MHz missed the next
-                    # denser plan's 15.82 MHz).
+                    # itself be placed with measured delays.
                     plateau_window = plan.history[plan.plateau_window_start :]
-                    at_plateau = (
-                        delays_measured
-                        and plan.active_placement_refinement is None
-                        and AT_PLATEAU(
-                            plateau_window, curr_mhz, total_cuts, target_mhz
-                        )
+                    at_plateau = delays_measured and AT_PLATEAU(
+                        plateau_window, curr_mhz, total_cuts, target_mhz
                     )
+                    # Or nothing has beaten an earlier result for too long
+                    gave_up_on = None
+                    if delays_measured and not repeated_decisions:
+                        gave_up_on = STOPPED_IMPROVING(
+                            plateau_window,
+                            curr_mhz,
+                            total_cuts,
+                            PIPELINE_GIVE_UP_AFTER,
+                        )
                     if at_hard_floor or at_soft_floor:
                         floor = hard_floor if at_hard_floor else soft_floor
                         floor_blame = hard_blame if at_hard_floor else soft_blame
@@ -10358,8 +6934,7 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
                             "predicted_floor" if at_hard_floor else "empirical_floor"
                         )
                         action = "stop_at_floor"
-                    elif at_plateau:
-                        first = plateau_window[-(PLATEAU_STREAK - 1)]
+                    elif at_plateau or gave_up_on:
                         plan.plateau_blame = None
                         if (
                             soft_floor is not None
@@ -10378,11 +6953,24 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
                             if plan.plateau_blame
                             else ""
                         )
+                        if at_plateau:
+                            first = plateau_window[-(PLATEAU_STREAK - 1)]
+                            happened = (
+                                f"fmax plateaued at ~{curr_mhz:.2f} MHz over "
+                                f"{PLATEAU_STREAK} iterations while cuts grew "
+                                f"{first['cuts']}->{total_cuts}; adding registers is "
+                                "not helping."
+                            )
+                        else:
+                            happened = (
+                                f"fmax has not beaten ~{gave_up_on['achieved_mhz']:.2f} "
+                                f"MHz in {PIPELINE_GIVE_UP_AFTER} builds while cuts grew "
+                                f"{gave_up_on['cuts']}->{total_cuts}; giving up "
+                                "(--pipeline_give_up_after)."
+                            )
                         print(
-                            f"[sweep] WARNING: {main_logic.func_name} fmax plateaued at "
-                            f"~{curr_mhz:.2f} MHz over {PLATEAU_STREAK} iterations while "
-                            f"cuts grew {first['cuts']}->{total_cuts}; adding registers "
-                            f"is not helping.{blame_str} Keeping best result.",
+                            f"[sweep] WARNING: {main_logic.func_name} {happened}"
+                            f"{blame_str} Keeping best result.",
                             flush=True,
                         )
                         plan.stopped_reason = "plateau"
@@ -10401,7 +6989,7 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
                             and not role["reach"]
                             and role["blockers"]
                         ):
-                            # Nothing in this plan's landscapes matched, and
+                            # Nothing in this plan's pipelines matched, and
                             # every cell of the path in this MAIN sits in an
                             # instance that cannot hold added latency: name it
                             # instead of blindly rescaling the whole plan.
@@ -10481,15 +7069,40 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
                             # covers and single-sided endpoint variants before
                             # giving up or restoring the historical both-I/O
                             # shape.
+                            #
+                            # A path between its own registers needs more of
+                            # them inside: lock it again, deeper.
                             internal_failure = PATH_INSIDE_LOCK(
                                 path_report, plan, parser_state, tpl, hotspot_func
                             )
                             next_boundary_strategy = None if internal_failure else TRY_NEXT_MINISWEEP_BOUNDARY_STRATEGY(
                                 plan, hotspot_func, parser_state)
+                            deepened = False
                             if internal_failure:
                                 plan.same_mhz_count = max(1, plan.same_mhz_count)
                                 print("[sweep] Both failing endpoints are inside the concrete lock; boundary registers cannot split this path.", flush=True)
-                            if next_boundary_strategy is not None:
+                                deepened = DEEPEN_LOCK(plan, hotspot_func, parser_state)
+                            if deepened:
+                                plan.same_mhz_count = 0
+                                plan.last_mhz = None
+                                plan.plateau_window_start = len(plan.history) + 1
+                                action = f"refine(deeper lock {hotspot_func})"
+                                new_candidate_plans.add(main_inst)
+                                made_change = True
+                                region = AUTO_PIPELINE.REGION_FOR_HOTSPOT(
+                                    hotspot_func, plan, parser_state
+                                )
+                                if region is not None:
+                                    AUTO_PIPELINE.RESET_REGION_CALIBRATION_AFTER_LOCK(
+                                        plan, region
+                                    )
+                                for peer in SHARE_LOCK(plan, hotspot_func, parser_state):
+                                    new_candidate_plans.add(peer.main_inst)
+                                    decided_by_peer[peer.main_inst] = (
+                                        hotspot_func,
+                                        f"{action} from {main_logic.func_name}",
+                                    )
+                            elif next_boundary_strategy is not None:
                                 print(
                                     f"[sweep] Locked {hotspot_func}"
                                     f"{LOGIC.FUNC_SRC_LOC_STR(parser_state, hotspot_func)} remains on "
@@ -10545,8 +7158,8 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
                             # A repeated hotspot in an uncapped region, its
                             # root or a helper inside it, takes the same
                             # measured mini-sweep an untagged call site's
-                            # would; a region-wide count change only spreads
-                            # cuts over the delay model's geometry (see
+                            # would; a region-wide count change only places
+                            # more registers by the same delay model (see
                             # REGION_LOCK_BLOCKER).
                             if (
                                 REGION_LOCK_BLOCKER(
@@ -10615,10 +7228,7 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
                         elif (
                             plan.regions
                             and all(r.at_cap() for r in plan.regions)
-                            and all(
-                                landscape is None
-                                for landscape in plan.landscapes.values()
-                            )
+                            and not plan.pipelines
                         ):
                             # Every register this main can take is inside a
                             # constrained region already at its limit
@@ -10638,75 +7248,6 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
                             plan.global_scale *= step
                             action = f"replan(global x{plan.global_scale:.2f})"
                             made_change = True
-                    if (
-                        not met
-                        and plan.placement_mode == "automatic"
-                        and plan.active_placement_refinement is None
-                        and not plan.chunked_mux_refinement_attempted
-                    ):
-                        # Before spending another full synthesis on more
-                        # stages, try the bounded physical neighbor which
-                        # replaces selected packed-MUX output banks with a
-                        # midpoint bit boundary.  The terminal MUX is included
-                        # so a formerly unregistered tail does not retain the
-                        # same high-fanout select path.  Delay-scale feedback
-                        # computed above is retained for use only if this
-                        # neighbor also fails.
-                        refined_subtrees = {}
-                        changed = False
-                        for subtree_root in plan.subtrees:
-                            landscape = plan.landscapes.get(subtree_root)
-                            current = list(
-                                plan.placements.get(subtree_root, ())
-                            )
-                            refinement = None
-                            if landscape is not None:
-                                refinement = BUILD_CHUNKED_MUX_REFINEMENT(
-                                    current, landscape, parser_state
-                                )
-                            if refinement is None:
-                                refined_subtrees[subtree_root] = (
-                                    list(plan.cuts.get(subtree_root, ())),
-                                    current,
-                                )
-                            else:
-                                refined_subtrees[subtree_root] = refinement
-                                changed = True
-                        if changed:
-                            candidate_fingerprint = (
-                                PIPELINE_PLACEMENT_FINGERPRINT(
-                                    {
-                                        subtree_root: placements
-                                        for subtree_root, (
-                                            _cuts,
-                                            placements,
-                                        ) in refined_subtrees.items()
-                                    },
-                                    plan.locked,
-                                )
-                            )
-                            if (
-                                candidate_fingerprint
-                                not in plan.attempted_placement_fingerprints
-                            ):
-                                plan.pending_placement_refinement = {
-                                    "kind": "chunked_mux",
-                                    "fingerprint": candidate_fingerprint,
-                                    "subtrees": refined_subtrees,
-                                }
-                                plan.stopped_reason = None
-                                action = (
-                                    "refine(chunked MUX boundaries)"
-                                )
-                                new_candidate_plans.add(main_inst)
-                                made_change = True
-                    if not met and plan.placement_mode == "replace":
-                        # Controlled frozen-placement A/B: synthesize exactly
-                        # the supplied hardware once and report its result.
-                        # Any densify scale computed by the generic failure
-                        # branch above is deliberately ignored.
-                        plan.stopped_reason = "internal_forced_placement_result"
-                        action = "stop(internal forced placement result)"
                     plan.last_mhz = curr_mhz
                 bottleneck_str = (
                     f" bottleneck={hotspot_func}{stage_info}" if hotspot_func else ""
@@ -10807,11 +7348,7 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
             best_tpl = AUTO_PIPELINE.COPY_TIMING_PARAMS_LOOKUP(tpl)
             best_auto_multi_cycle = dict(synthesized_auto_multi_cycle)
             best_iter_records = iter_records
-            best_plan_regions = copy.deepcopy(built_plan_regions)
-            best_plan_cuts = {mi: copy.deepcopy(p.cuts) for mi, p in plans.items()}
-            best_plan_placements = {
-                mi: copy.deepcopy(p.placements) for mi, p in plans.items()
-            }
+            best_plan_pipelines = built_plan_pipelines
             best_plan_locks = copy.deepcopy(built_plan_locks)
             best_plan_boundary_diagnostics = copy.deepcopy(built_plan_boundary_diagnostics)
 
@@ -10915,21 +7452,12 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
                     met_snapshot_tpl = AUTO_PIPELINE.COPY_TIMING_PARAMS_LOOKUP(tpl)
                     met_snapshot_auto_multi_cycle = dict(synthesized_auto_multi_cycle)
                     met_snapshot_iter_records = iter_records
-                    met_snapshot_plan_regions = copy.deepcopy(built_plan_regions)
-                    met_snapshot_plan_cuts = {
-                        mi: copy.deepcopy(p.cuts) for mi, p in plans.items()
-                    }
-                    met_snapshot_plan_placements = {
-                        mi: copy.deepcopy(p.placements) for mi, p in plans.items()
-                    }
+                    met_snapshot_plan_pipelines = built_plan_pipelines
                     met_snapshot_plan_locks = copy.deepcopy(built_plan_locks)
                     met_snapshot_plan_boundary_diagnostics = copy.deepcopy(built_plan_boundary_diagnostics)
                 trim_candidates = []
                 for p in plans.values():
-                    if (
-                        p.stopped_reason is not None
-                        or p.placement_mode == "replace"
-                    ):
+                    if p.stopped_reason is not None:
                         continue
                     met_cuts = PLAN_TRIMMABLE_CUTS(p)
                     if met_cuts == 0:
@@ -10955,12 +7483,8 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
                 ):
                     trim_iters_used += 1
                     for p, met_cuts, desired in trim_candidates:
-                        # cuts scale ~linearly with global_scale
-                        p.zero_cut_probe = desired == 0
-                        if not p.zero_cut_probe:
-                            p.global_scale *= desired / float(met_cuts)
+                        p.trim_to = desired
                         p.met_timing = False  # must re-prove at fewer cuts
-                        p.trim_pending = True
                         print(
                             f"[sweep] Trimming stages: {parser_state.LogicInstLookupTable[p.main_inst].func_name} "
                             f"met at {met_cuts} cuts (known failing: {p.last_failing_total_cuts}), "
@@ -10987,12 +7511,8 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
             final_iter_records = met_snapshot_iter_records
             multimain_timing_params.TimingParamsLookupTable = tpl
             multimain_timing_params.auto_multi_cycle_ncycles = dict(met_snapshot_auto_multi_cycle)
-            AUTO_PIPELINE.RESTORE_AUTO_PIPELINE_REGIONS(plans, met_snapshot_plan_regions)
+            AUTO_PIPELINE.RESTORE_PIPELINES(plans, met_snapshot_plan_pipelines)
             for mi, p in plans.items():
-                if mi in met_snapshot_plan_cuts:
-                    p.cuts = met_snapshot_plan_cuts[mi]
-                if mi in met_snapshot_plan_placements:
-                    p.placements = met_snapshot_plan_placements[mi]
                 if mi in met_snapshot_plan_locks:
                     p.locked = met_snapshot_plan_locks[mi]
                 if mi in met_snapshot_plan_boundary_diagnostics:
@@ -11009,7 +7529,7 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
             print("Met timing...", flush=True)
             break
         # Fmax stuck at the same value while cuts keep growing means the
-        # landscape geometry is wrong (cuts not landing on the real critical
+        # delay model is wrong (registers not landing on the real critical
         # path) - if estimates are in play they are the prime suspect
         # A plan with a new model-independent candidate is not stagnant until
         # that candidate has been synthesized: measuring every estimate first
@@ -11083,19 +7603,12 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
         multimain_timing_params.TimingParamsLookupTable = best_tpl
         multimain_timing_params.auto_multi_cycle_ncycles = dict(best_auto_multi_cycle)
         final_iter_records = best_iter_records
-        AUTO_PIPELINE.RESTORE_AUTO_PIPELINE_REGIONS(plans, best_plan_regions)
-        if best_plan_cuts is not None:
-            for mi, p in plans.items():
-                if mi in best_plan_cuts:
-                    p.cuts = best_plan_cuts[mi]
-                if mi in best_plan_placements:
-                    p.placements = best_plan_placements[mi]
-                if mi in best_plan_locks:
-                    p.locked = best_plan_locks[mi]
-                if mi in best_plan_boundary_diagnostics:
-                    p.mini_sweep_boundary_diagnostics = (
-                        best_plan_boundary_diagnostics[mi]
-                    )
+        AUTO_PIPELINE.RESTORE_PIPELINES(plans, best_plan_pipelines)
+        for mi, p in plans.items():
+            if mi in best_plan_locks:
+                p.locked = best_plan_locks[mi]
+            if mi in best_plan_boundary_diagnostics:
+                p.mini_sweep_boundary_diagnostics = best_plan_boundary_diagnostics[mi]
         best_ancestors = AUTO_PIPELINE.INVALIDATE_MODIFIED_INST_ANCESTOR_CACHES(
             best_tpl, parser_state
         )
@@ -11154,10 +7667,7 @@ def DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params):
         parser_state, multimain_timing_params.TimingParamsLookupTable
     )
     WRITE_PIPELINE_PLACEMENT_TRACE(
-        plans,
-        parser_state,
-        multimain_timing_params.TimingParamsLookupTable,
-        internal_config=internal_placement_config,
+        plans, parser_state, multimain_timing_params.TimingParamsLookupTable
     )
 
     # Record unmet timing goals so the build can FAIL (non zero exit) instead
@@ -11275,6 +7785,10 @@ class InstSweepState:
         self.last_non_passing_latency = None
         self.last_latency_increase = None
         self.worse_or_same_tries_count = 0
+        self.schedulers = {}  # AUTO_PIPELINE._SCHEDULER's, for one set of delays
+        # The last candidate as schedules around it see it (AUTO_PIPELINE.HeldPipeline)
+        self.coarse_held = None
+        self.most_useful_latency = None  # More clocks than this shorten no stage
 
 
 def REPORT_CONFIRMATION_RESULTS(
@@ -11390,10 +7904,9 @@ def DO_SEEDED_CONFIRM_OR_SWEEP(parser_state, multimain_timing_params):
         _monolithic, _regions, total_stages = SUMMARIZE_SUBTREE_PIPELINE(
             main_inst, subtrees, TimingParamsLookupTable, parser_state
         )
-        cuts = sum(len(TimingParamsLookupTable[d]._slices) for d in subtrees)
         print(
             f"[sweep] {main_logic.func_name}: about to synthesize (pinned "
-            f"from previous pass), cuts={cuts}, {total_stages} pipeline "
+            f"from previous pass), {total_stages} pipeline "
             f"register stage(s) ({total_stages + 1} pipeline stages)",
             flush=True,
         )
@@ -11568,8 +8081,6 @@ def DO_THROUGHPUT_SWEEP(
                     ":",
                     main_func_latency,
                     "clocks latency total...",
-                    len(main_func_timing_params._slices),
-                    "slices...",
                     flush=True,
                 )
         # Comb logic only AND coarse?
@@ -11664,8 +8175,7 @@ def DO_THROUGHPUT_SWEEP(
     # Switch to coase if single main with no target mhz
     # -- but only if the coarse sweep could add latency somewhere under it. A
     # stateful main (Reg/Feedback, no AUTO_PIPELINE below) cannot take added
-    # latency: coarse slicing into it is the "for no reason" sanity failure.
-    # Such a design has nothing to pipeline; the planned sweep skips goal-less
+    # latency. Such a design has nothing to pipeline; the planned sweep skips goal-less
     # mains and characterizes the design as written with one synthesis run.
     if len(parser_state.main_mhz) == 1:
         main_func = list(parser_state.main_mhz.keys())[0]
@@ -11695,8 +8205,8 @@ def DO_THROUGHPUT_SWEEP(
                 print(
                     f"NOTE: AUTO_PIPELINE {region.label()} "
                     f"start {region.constraint.start()} only sets "
-                    "its bootstrap .latency under a coarse sweep; coarse slicing "
-                    "starts from the main's own latency guess.",
+                    "its bootstrap .latency under a coarse sweep, which starts "
+                    "from its own latency guess.",
                     flush=True,
                 )
         if len(parser_state.main_mhz) == 1:
@@ -11705,8 +8215,7 @@ def DO_THROUGHPUT_SWEEP(
                 parser_state.FuncLogicLookupTable[main_func].func_name, parser_state
             ):
                 # Explicit --coarse (the automatic switch above never picks
-                # an ineligible main): say why instead of failing deep in
-                # slicing with "Trying to slice into ... for no reason"
+                # an ineligible main): say why there is nothing to sweep
                 raise Exception(
                     f"No main functions are elligible for pipelining: --coarse "
                     f"main function {main_func} has nothing auto-pipelining can "
@@ -11735,6 +8244,9 @@ def DO_THROUGHPUT_SWEEP(
                     f"Cannot do use a single coarse sweep with multiple pipelined main functions. Possible main functions: {possible_mains}"
                 )
                 sys.exit(-1)
+        if parser_state.FuncLogicLookupTable[main_func].delay is None:
+            # Only what MAINs with a clock goal pipeline has been measured
+            SYN.ADD_PATH_DELAY_TO_LOOKUP(parser_state, root_func_names={main_func})
         target_mhz = SYN.GET_TARGET_MHZ(main_func, parser_state)
         if target_mhz is None:
             print("Main function:", main_func, "does not have a set target frequency.")
@@ -11767,7 +8279,7 @@ def DO_THROUGHPUT_SWEEP(
         inst_sweep_state = InstSweepState()
         (
             inst_sweep_state,
-            working_slices,
+            _working_latency,
             multimain_timing_params.TimingParamsLookupTable,
         ) = DO_COARSE_THROUGHPUT_SWEEP(
             main_func,
@@ -11818,8 +8330,8 @@ def DO_THROUGHPUT_SWEEP(
 
         return multimain_timing_params
 
-    # Planned sweep: static slice landscape analysis + one full design syn per
-    # iteration with critical path attribution (see docs/SWEEP_DESIGN.md)
+    # Planned sweep: registers by schedule + one full design syn per iteration
+    # with critical path attribution (see docs/SWEEP_DESIGN.md)
     print("Starting planned throughput sweep...", flush=True)
     return DO_PLANNED_THROUGHPUT_SWEEP(parser_state, multimain_timing_params)
 
@@ -11831,7 +8343,7 @@ def CHECK_INST_TIMING_REPORT_AND_ADJUST(
     parser_state,
     TimingParamsLookupTable,
     target_mhz,
-    working_slices,
+    working_latency,
     do_incremental_guesses,
     max_allowed_latency_mult,
     stop_at_n_worse_result,
@@ -11857,8 +8369,9 @@ def CHECK_INST_TIMING_REPORT_AND_ADJUST(
             inst_sweep_state.met_timing = False
 
         # Print, log, maybe give up
-        # NOTE: cuts (requested slices) and latency (rebuilt pipeline depth) are
-        # intentionally reported as separate numbers - they need not match.
+        # NOTE: cuts (the clocks of the slowest pipeline under the instance) and
+        # latency (of the instance) are separate numbers: a caller doesn't count
+        # the clocks of an AUTO_PIPELINE call site.
         print(
             "{} Clock Goal: {:.2f} (MHz) Current: {:.2f} (MHz)({:.2f} ns) latency={} clks cuts={} slices".format(
                 func_logic.func_name,
@@ -11866,7 +8379,7 @@ def CHECK_INST_TIMING_REPORT_AND_ADJUST(
                 curr_mhz,
                 path_report.path_delay_ns,
                 latency,
-                len(timing_params._slices),
+                inst_sweep_state.coarse_latency,
             ),
             flush=True,
         )
@@ -11879,10 +8392,7 @@ def CHECK_INST_TIMING_REPORT_AND_ADJUST(
             inst_sweep_state.mhz_to_latency[curr_mhz] = latency
             inst_sweep_state.latency_to_mhz[latency] = curr_mhz
             # Log return val best result fmax
-            best_guess_slices = AUTO_PIPELINE.GET_BEST_GUESS_IDEAL_SLICES(
-                inst_sweep_state.coarse_latency
-            )
-            working_slices = best_guess_slices
+            working_latency = inst_sweep_state.coarse_latency
             # Reset count of bad tries
             inst_sweep_state.worse_or_same_tries_count = 0
         else:
@@ -11910,9 +8420,17 @@ def CHECK_INST_TIMING_REPORT_AND_ADJUST(
             print("Stopping at", stop_at_latency, "clocks latency added...")
             continue
 
+        # Only an explicit --stop asks for registers that shorten no stage
+        most_latency = (
+            math.inf if stop_at_latency is not None else inst_sweep_state.most_useful_latency
+        )
         # Make adjustment if can be sliced
-        if not met_timing and AUTO_PIPELINE.FUNC_HAS_HIER_ALLOWING_ADDED_LATENCY_TO_RAW_VHDL(
-            func_logic.func_name, parser_state
+        if (
+            not met_timing
+            and inst_sweep_state.coarse_latency < most_latency
+            and AUTO_PIPELINE.FUNC_HAS_HIER_ALLOWING_ADDED_LATENCY_TO_RAW_VHDL(
+                func_logic.func_name, parser_state
+            )
         ):
             # DO incremental guesses based on time report results
             if do_incremental_guesses:
@@ -11947,6 +8465,7 @@ def CHECK_INST_TIMING_REPORT_AND_ADJUST(
                     # If very close to goal suggestion might be same clocks (or less?), still increment
                     if clks <= inst_sweep_state.coarse_latency:
                         clks = inst_sweep_state.coarse_latency + 1
+                    clks = min(clks, most_latency)
                     # Calc diff in latency change
                     clk_inc = clks - inst_sweep_state.coarse_latency
                     # Should be getting smaller
@@ -11979,7 +8498,7 @@ def CHECK_INST_TIMING_REPORT_AND_ADJUST(
                 inst_sweep_state.last_latency_increase = 1
                 made_adj = True
 
-    return made_adj, working_slices
+    return made_adj, working_latency
 
 
 def DO_COARSE_THROUGHPUT_SWEEP(
@@ -11993,7 +8512,11 @@ def DO_COARSE_THROUGHPUT_SWEEP(
     stop_at_n_worse_result=None,
     stop_at_latency=None,
 ):
-    working_slices = None
+    """Synthesize one instance at more and more clocks until it meets the goal.
+
+    Returns (inst_sweep_state, the clocks of its fastest candidate or None, the timing
+    params of the last one). coarse_results has every candidate, by its clocks."""
+    working_latency = None
     logic = parser_state.LogicInstLookupTable[inst_name]
     AUTO_PIPELINE.SET_INITIAL_COARSE_LATENCY_GUESS(
         inst_name, target_mhz, inst_sweep_state, parser_state, starting_guess_latency
@@ -12001,15 +8524,15 @@ def DO_COARSE_THROUGHPUT_SWEEP(
 
     # Do loop of:
     #   Reset top to 0 clk
-    #   Slice each main evenly based on latency
+    #   Schedule registers for the latency
     #   Syn multimain top
     #   Course adjust func latency
     # until mhz goals met
     while True:
-        candidate_cuts = inst_sweep_state.coarse_latency
-        TimingParamsLookupTable = AUTO_PIPELINE.BUILD_AND_WRITE_COARSE_SLICED_TIMING_PARAMS(
-            inst_name, logic, inst_sweep_state, parser_state
+        TimingParamsLookupTable, candidate = BUILD_COARSE_CANDIDATE(
+            inst_name, inst_sweep_state, parser_state
         )
+        candidate_latency = inst_sweep_state.coarse_latency
 
         if NO_SWEEP:
             # First planned guess only -- no sweep synthesis iterations.
@@ -12021,31 +8544,29 @@ def DO_COARSE_THROUGHPUT_SWEEP(
                 "stages.",
                 flush=True,
             )
-            return inst_sweep_state, working_slices, TimingParamsLookupTable
+            return inst_sweep_state, working_latency, TimingParamsLookupTable
 
         SYN.RUN_INST_SYN_AND_UPDATE_CACHE(
             inst_name, logic, inst_sweep_state, parser_state, TimingParamsLookupTable
         )
 
-        made_adj, working_slices = CHECK_INST_TIMING_REPORT_AND_ADJUST(
+        made_adj, working_latency = CHECK_INST_TIMING_REPORT_AND_ADJUST(
             inst_name,
             logic,
             inst_sweep_state,
             parser_state,
             TimingParamsLookupTable,
             target_mhz,
-            working_slices,
+            working_latency,
             do_incremental_guesses,
             max_allowed_latency_mult,
             stop_at_n_worse_result,
             stop_at_latency,
         )
 
-        inst_sweep_state.coarse_results[candidate_cuts] = {
+        inst_sweep_state.coarse_results[candidate_latency] = {
             "met": inst_sweep_state.met_timing,
-            "slices": list(TimingParamsLookupTable[inst_name]._slices),
-            "concrete": AUTO_PIPELINE.CAPTURE_CONCRETE_PIPELINE(inst_name, TimingParamsLookupTable, parser_state),
-            "hash": TimingParamsLookupTable[inst_name].GET_HASH_EXT(TimingParamsLookupTable, parser_state),
+            **candidate,
         }
 
         # Intentionally stopping?
@@ -12053,16 +8574,34 @@ def DO_COARSE_THROUGHPUT_SWEEP(
             stop_at_latency is not None
             and inst_sweep_state.coarse_latency >= stop_at_latency
         ):
-            return inst_sweep_state, working_slices, TimingParamsLookupTable
+            return inst_sweep_state, working_latency, TimingParamsLookupTable
         # Passed timing?
         if inst_sweep_state.met_timing:
-            return inst_sweep_state, working_slices, TimingParamsLookupTable
+            return inst_sweep_state, working_latency, TimingParamsLookupTable
         # Stuck?
         if not made_adj:
+            if candidate_latency >= inst_sweep_state.most_useful_latency:
+                print(
+                    f"{logic.func_name}: more than {candidate_latency} clocks of latency "
+                    "shorten no stage."
+                )
             print(
                 "Unable to make further adjustments. Failed coarse grain attempt meet timing for this module."
             )
-            return inst_sweep_state, working_slices, TimingParamsLookupTable
+            return inst_sweep_state, working_latency, TimingParamsLookupTable
+
+
+def BUILD_COARSE_CANDIDATE(inst_name, inst_sweep_state, parser_state):
+    """(timing params, what a MiniSweepLock takes from them) for coarse_latency clocks"""
+    logic = parser_state.LogicInstLookupTable[inst_name]
+    tpl = AUTO_PIPELINE.BUILD_AND_WRITE_COARSE_TIMING_PARAMS(
+        inst_name, logic, inst_sweep_state, parser_state
+    )
+    return tpl, {
+        "held": inst_sweep_state.coarse_held,
+        "concrete": AUTO_PIPELINE.CAPTURE_CONCRETE_PIPELINE(inst_name, tpl, parser_state),
+        "hash": tpl[inst_name].GET_HASH_EXT(tpl, parser_state),
+    }
 
 
 def FEEDBACK_PATHS(report, parser_state, params):

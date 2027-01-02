@@ -114,8 +114,12 @@ def test_estimated_descent_is_measured_and_kept_whole():
             logic.delay, logic.delay_is_estimated = MEASURED_HELPER_DU, False
         return parser_state
 
-    original = AUTO_FSM._measure_entities
+    original = AUTO_FSM._measure_entities, SYN.OPERATOR_WIDTH_DELAYS
     AUTO_FSM._measure_entities = measure
+    # The prices of split operators, which a unit profile looks at
+    SYN.OPERATOR_WIDTH_DELAYS = lambda narrower, _parser: dict.fromkeys(
+        narrower, LEAF_DU / SYN.DELAY_UNIT_MULT
+    )
     try:
         with tempfile.TemporaryDirectory() as tmp:
             parser, key, tag, _entity, helpers = cold_parse(tmp)
@@ -226,7 +230,7 @@ def test_estimated_descent_is_measured_and_kept_whole():
                 helpers
             ), requested
     finally:
-        AUTO_FSM._measure_entities = original
+        AUTO_FSM._measure_entities, SYN.OPERATOR_WIDTH_DELAYS = original
 
 
 def test_pipelined_helper_is_not_a_blocked_descent():

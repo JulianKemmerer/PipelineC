@@ -196,23 +196,6 @@ def get_tests() -> list:
             expect_fail=True,
         )
     )
-    # AUTO_PIPELINE(f, latency=2) of a function with a variable multiply cannot
-    # place its cuts ("realized 1 clock(s)"); a constant multiply or an
-    # adder-only body can. Issue #391.
-    tests.append(
-        Test(
-            name="fixed_latency_variable_multiply_known_issue",
-            category="known_issues",
-            cmd=[
-                PYPELINEC,
-                INST_DIR / "fixed_latency_variable_multiply_design.py",
-                "--comb",
-                "--no_synth",
-            ],
-            needs_out_dir=True,
-            expect_fail=True,
-        )
-    )
     # sky130 area estimate/measurement reporting, both operating modes: mode 1
     # (--no_hier_syn --no_sweep) must leave every leaf area-cached, but a
     # primitive whose delay is modeled from measured widths is never
@@ -240,6 +223,19 @@ def get_tests() -> list:
             expect_fail=True,
         )
     )
+    # A function on the failing path that is also used in another AUTO_PIPELINE
+    # (`shared`) or outside any (`outside`) gives the sweep no region to grow, so
+    # it raises that function's cost everywhere. Issue #496.
+    for form in ("shared", "outside"):
+        tests.append(
+            Test(
+                name=f"shared_function_region_{form}_known_issue",
+                category="known_issues",
+                cmd=[INST_DIR / "shared_function_region_test.py", "--form", form],
+                needs_out_dir=True,
+                expect_fail=True,
+            )
+        )
     # Native sim after a build looks up the build's pipeline placements by
     # instance name, but live elaboration labels a sub-module MAIN's call to a
     # same-module function without the module prefix the build gives it
@@ -379,19 +375,6 @@ def get_tests() -> list:
             needs_out_dir=True,
             expect_fail=True,
             requires=["ghdl"],
-        )
-    )
-    # AUTO_PIPELINE(func, latency=N) still places N cuts when func's
-    # @pipeline_latency calls already supply N cycles; they land in a parallel
-    # branch (extra registers there, later VOLATILE/C global writes from it).
-    # Issue #372.
-    tests.append(
-        Test(
-            name="fixed_auto_pipeline_extra_cuts_known_issue",
-            category="known_issues",
-            cmd=[INST_DIR / "fixed_auto_pipeline_extra_cuts_test.py"],
-            needs_out_dir=True,
-            expect_fail=True,
         )
     )
     # AUTO_FSM and AUTO_COMB_AREA_OPT stop on a constant whose text isn't an integer:
@@ -732,27 +715,6 @@ def get_tests() -> list:
             requires=["ghdl", "yosys", "verilator"],
         )
     )
-    # A fixed-latency AUTO_PIPELINE build for ICE40UP5K-SG48: the timing top
-    # of a 32-bit operator keeps its 97 port bits, nextpnr-ice40 (which has no
-    # out-of-context mode) needs a pin for each, and the SG48 package has 39,
-    # so it stops with "Unable to find a placement location for cell
-    # ...$sb_io". Needs Yosys and nextpnr-ice40: without them the build also
-    # fails, so read the operator's log for that line. About 10 s. Issue #446.
-    tests.append(
-        Test(
-            name="ice40_wide_operator_ports_known_issue",
-            category="known_issues",
-            cmd=[
-                PYPELINEC,
-                INST_DIR / "ice40_wide_operator_ports_design.py",
-                "--comb",
-            ]
-            + SYN_TOOL_ARGS["open_tools"],
-            needs_out_dir=True,
-            expect_fail=True,
-            syn_tool="open_tools",
-        )
-    )
     # Efinity's synthesis retiming (EFINITY.py writes retiming=1) moves a
     # timing top's output register back through mask_and_add's adder, so on
     # Trion T8F81 the 32-bit mask_and_add measures less than its adder alone.
@@ -767,6 +729,31 @@ def get_tests() -> list:
             needs_out_dir=True,
             expect_fail=True,
             syn_tool="efinity",
+        )
+    )
+    # The timing top of a 64-bit operator has 193 port bits. GateMate's p_r
+    # gives each a package pin, the CCGM1A1 has 144, and the build fails with
+    # "Pin count to high". At 32 bits the same design builds for the iCE40
+    # UP5K, whose timing tops lose their ports
+    # (synth_open_tools:ice40_wide_operator_ports_test). Needs Yosys and p_r:
+    # without them the build also fails, so read the operator's log for that
+    # line. About 10 s. Issue #446.
+    tests.append(
+        Test(
+            name="gatemate_wide_operator_ports_known_issue",
+            category="known_issues",
+            cmd=[
+                PYPELINEC,
+                INST_DIR / "ice40_wide_operator_ports_test.py",
+                "--comb",
+                "-D",
+                "DEVICE=CCGM1A1",
+                "-D",
+                "BITS=64",
+            ],
+            needs_out_dir=True,
+            expect_fail=True,
+            syn_tool="cc_tools",
         )
     )
     # A space in the output directory path: the VHDL file list is one string
@@ -1213,6 +1200,38 @@ def get_tests() -> list:
                 expect_fail=True,
             )
         )
+    # A module-level object that answers every attribute name, as unittest.mock's
+    # do, ends elaboration in a RecursionError: the search for struct types
+    # follows its `_elem_ctype` forever. The object is in a module that the
+    # design imports a name from (import) or in the design itself (object).
+    for form in ("import", "object"):
+        tests.append(
+            Test(
+                name=f"module_level_mock_{form}_known_issue",
+                category="known_issues",
+                cmd=[
+                    PYPELINEC,
+                    INST_DIR / "module_level_mock_design.py",
+                    "--comb",
+                    "--no_synth",
+                    "-D",
+                    f"FORM={form}",
+                ],
+                needs_out_dir=True,
+                expect_fail=True,
+            )
+        )
+    # --comb --fmax prints a warning instead of the highest clock with a tool
+    # whose reports have a delay and no frequency. About 10 s on sky130.
+    tests.append(
+        Test(
+            name="fmax_without_frequency_known_issue",
+            category="known_issues",
+            cmd=[INST_DIR / "fmax_without_frequency_test.py"],
+            needs_out_dir=True,
+            expect_fail=True,
+        )
+    )
     return tests
 
 

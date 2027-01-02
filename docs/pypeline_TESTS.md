@@ -241,8 +241,8 @@ is to run one design on *every* backend.
 
   Each *feature* test runs under exactly one tool. `sweep_floor_detect_test.py`
   runs under sky130 (100 MHz goal) and checks the prediction-independent
-  `plateau` stop (`SWEEP.AT_PLATEAU`). Its `--syn_tool pyrtl` mode (50 MHz,
-  `empirical_floor` stop) is kept for manual runs but not registered. The
+  `plateau` stops (`SWEEP.AT_PLATEAU`, `STOPPED_IMPROVING`). Its `--syn_tool pyrtl`
+  mode (50 MHz, the same stop) is kept for manual runs but not registered. The
   sweep matrix below is the deliberate exception: there, running the same
   design on every tool *is* the test.
 
@@ -396,6 +396,9 @@ fmax on Y, one curve per tool labelled with the part it used. Each point is one
 real synthesis run annotated with its pipeline stage count, so the curve shows
 what added stages actually bought on that tool.
 
+The chart and the examples below were made with the planner before the scheduler and have not
+been re-run.
+
 ![float32 adder: fmax vs total pipeline latency, per SYN_TOOL](images/sweep_float32_tool_compare.png)
 
 ```
@@ -422,7 +425,7 @@ Two reads worth taking from the plot:
 
 | Test | Category | What it covers |
 |---|---|---|
-| `openxc7_unit_test` | `unit` | Open Tools endpoint cells, pins, ordered steps, clock aliases, crossings, final report publication and provenance, no bitstream when the final run misses timing, and what is added to nextpnr's log: register names, shift register lengths, the types and names of a path's cells, and arrivals |
+| `openxc7_unit_test` | `unit` | Open Tools endpoint cells, pins, ordered steps, launch and setup times, clock aliases, crossings, final report publication and provenance, no bitstream when the final run misses timing, and what is added to nextpnr's log: register names, shift register lengths, the types and names of a path's cells, and arrivals |
 | `quartus_timing_unit_test` | `unit` | Raw and normalized nodes, malformed records, worst same-clock selection in either order, separate crossing diagnostics, and one clock-group command per line in `clocks.sdc` |
 | `sweep_evidence_test` | `unit` | Concrete lock replay, cache identity, warnings, endpoint deduplication, MCP seeding, incomplete logs, complete, partial, legacy and failed-optional-query timing records, the `--timing_console misses` text, and which late clocks fail a `--pins` build's final run |
 | `timing_attribution_unit_test` | `unit` | Source and hierarchy aliases, state/output endpoints, concrete AUTO_PIPELINE boundaries, recursive interval graphs, barriers, reconvergent arrivals, verified cut surfaces, paths entering by a measured MUX's select, a register update through another MUX, opaque HDL at a path's ends but not between them, held-only and unrelated-state MUX rejection, unconnected-wrapper rejection, unpriced routes and scoped region advice |
@@ -431,6 +434,7 @@ Two reads worth taking from the plot:
 | `pipeline_register_names_build_test` | `synth_open_tools` | The pipeline stages of a real iCE40 netlist: the registers that feed the data input of each stage's registers must be the previous stage's |
 | `efinity_clock_goal_known_issue` | `known_issues` (needs Efinity) | Efinity takes the clock constraint rather than falling back to a 1 ns clock ([#495](issues_inventory.md#issue-495)) |
 | `port_register_name_known_issue` | `known_issues` | A `MAIN`'s port registers are named with their port in Vivado's, Quartus's and Efinity's forms; in process, no synthesis ([#494](issues_inventory.md#issue-494)) |
+| `fmax_without_frequency_known_issue` | `known_issues` | Known issue: a sky130 `--comb --fmax` build ends its timing summary with "could not publish timing evidence" where nextpnr's prints the highest clock, because sky130's timing analysis reports a path's delay but no frequency. It passes once that line is printed |
 
 `sweep_evidence_test.py` exercises concrete lock replay across model refresh,
 input-content cache identity, capacity warnings, endpoint-bank deduplication,
@@ -479,10 +483,9 @@ stages are uneven or the worst path is in an unchanged subtree. The tests also
 verify the probe budget, zero-effort behavior, and restoration of the actual
 passing implementation after a failed probe. A cut-count ratio is not a
 frequency bound. The tests include removing the last optional cut, restoring
-the passing registers after a failed zero-cut probe, retaining required
-placements and fixed region counts during explicit zero-cut probes, and clearing obsolete
-failure bounds when helper locks or boundary policies change. Zero-cut probes
-also remain unchanged while independent MCP feedback repairs cycle counts.
+the passing registers after a failed zero-cut probe, and clearing obsolete
+failure bounds when helper locks or boundary policies change. A MAIN that met its
+goal keeps its registers while measurements for a failing one change the delays.
 It also reparses a real latency-sized hierarchy with renamed
 callers and additional replicas: every core must keep the same concrete timing
 parameters, entity hash and depth. Its reporting cases keep estimated ceilings
@@ -490,7 +493,8 @@ distinct from timing verdicts and aggregate confirmation paths once per MAIN.
 The capacity case includes the verbatim WireGuard warning: 960 DSPs requested,
 740 available, while the mapped table caps at 740.
 `floor_and_bits_cap_unit_test.py` requires path evidence before a hard-floor
-stop.
+stop. A scripted sweep ends at a soft floor (`empirical_floor`) once a result near the
+prediction repeats, and at a `plateau` when the results are far from it.
 
 `synthesis_scope_test.py` (`unit`) elaborates `synthesis_scope_design.py` with a
 cold mocked backend and runs no vendor tools. It checks required primitive
@@ -508,14 +512,17 @@ scope collections in a copied ParserState. A scheduled (stateful) AUTO_FSM
 without an installed schedule is measured once as a whole; with one, its delay
 is the schedule's worst state and nothing is synthesized. Nothing inside it is
 collected either way. With a primitive delay model, modeled widths get estimated
-delays and their error bounds instead of synthesis runs.
+delays and their error bounds instead of synthesis runs, but a cached delay always
+comes first, also where DEVICE_MODELS would run again for an area that isn't cached.
 
 `primitive_delay_model_test.py` (`unit`) checks `SYN.PrimitiveDelayModel`:
 - entity-name parsing;
-- exact linear, log2 and constant fits;
+- estimates between the two nearest measured widths, and their error bound;
+- operands of unequal widths as a family of their own;
+- a 33-bit subtract from the committed sky130 cache, whose adders don't grow linearly;
 - refusals outside the measured widths, for too few widths, or an unseen
   signedness;
-- the committed xc7a200tffg1156-2 Vivado cache's leave-one-out bounds;
+- the committed xc7a200tffg1156-2 Vivado cache's error bounds;
 - AUTO_FSM measuring only an estimate near its state budget.
 
 `build_phase_timer_test.py` (`unit`) checks `SYN.PHASE`'s exclusive
@@ -608,11 +615,16 @@ new package, and GHDL analyzes both file lists.
 
 `auto_pipeline_harvest_test.py` covers MAIN ownership, differing same-key
 replicas (majority replay; an error without a shared key), changed region
-interiors, empty placements, fixed flags and exact bit boundaries during
+interiors, empty placements and fixed flags during
 re-elaboration. It also scripts the latency-pass driver: a pass ended by
 isolated MCP seeding runs no synthesis and does not use the pass budget.
 Pinned AUTO_FSM units are neither harvested nor required to have a
 previous-pass counterpart.
+
+`shared_function_region_test.py` (`known_issues`, forms `shared` and `outside`, about
+half a minute each) gives the sweep a made-up timing report whose path is in an adder that two
+`AUTO_PIPELINE`s, or one and the MAIN, use: the pipeline off the path must not grow
+([#496](issues_inventory.md#issue-496)).
 
 `sweep_failed_trim_design.py` (`known_issues`, `device_models`, about 75 seconds)
 meets timing, then trims to a failing trial whose path ends at an output port, and
@@ -753,29 +765,17 @@ on `return x`. Its entity's sensitivity list ends in a dangling comment, which G
 rejects. The cocotb/GHDL run fails while that happens, and passes once the VHDL is
 legal. Tracked as bug [#371](https://github.com/JulianKemmerer/PipelineC/issues/371).
 
-**Known issue: extra cuts in a fixed AUTO_PIPELINE.**
-`fixed_auto_pipeline_extra_cuts_test.py` (known_issues) builds
-`AUTO_PIPELINE(core, latency=2)`, where two `@pipeline_latency(1)` calls already
-supply the latency and `x + 1` runs in parallel. It fails while the built core
-instantiates a pipelined adder, and passes once the adder stays combinational.
-Tracked as bug [#372](https://github.com/JulianKemmerer/PipelineC/issues/372).
-
-**Known issue: a variable multiply in a fixed AUTO_PIPELINE.**
-`fixed_latency_variable_multiply_design.py` (known_issues) builds
-`AUTO_PIPELINE(scale, latency=2)`, where `scale` multiplies two variables
-(`--comb --no_synth`). The build stops with "cannot build the requested latency --
-realized 1 clock(s)"; the same body with a constant multiply builds. It passes
-once the planner can place the cuts. Tracked as bug
-[#391](https://github.com/JulianKemmerer/PipelineC/issues/391).
-
-**Known issue: operator timing tops on the iCE40 UP5K.**
-`ice40_wide_operator_ports_design.py` (`ice40_wide_operator_ports_known_issue`,
-known_issues, `open_tools`) builds `AUTO_PIPELINE(mask_and_add, latency=1)` around 32-bit logic for
-`ICE40UP5K-SG48`, with `--comb`. Each operator is timed in a top of its own, and
+**Operator timing tops on the iCE40 UP5K.**
+`ice40_wide_operator_ports_test.py` (synth_open_tools) builds
+`AUTO_PIPELINE(mask_and_add, latency=1)` around 32-bit logic for
+`ICE40UP5K-SG48`, with `--comb`. Each function is timed in a top of its own, and
 nextpnr-ice40, which has no out-of-context mode, gives each of its port bits a
-package pin: a 32-bit AND needs 97 against the package's 39, so
-placement fails and the build exits nonzero. It passes once the build reports the
-12 MHz clock. Tracked as [#446](issues_inventory.md#issue-446).
+package pin: a 32-bit AND needs 97 against the package's 39. The build passes because
+such a top's ports are deleted before its netlist is written
+(`openxc7_unit_test` checks that whole designs and ECP5 keep theirs).
+`gatemate_wide_operator_ports_known_issue` (known_issues) builds the same design at 64
+bits for GateMate's CCGM1A1, whose timing tops keep their 193 port bits against 144 pins:
+the part of [#446](issues_inventory.md#issue-446) that remains, with Efinity Trion.
 
 **Known issue: Efinity retiming inside timing tops.**
 `efinity_retiming_timing_top_test.py` (`efinity_retiming_timing_top_known_issue`,
@@ -823,9 +823,62 @@ from a different angle:
   - key and repr stability across constructions;
   - plain native sim, where a hint is cycle-identical to none and a fixed `latency=2`
     delays every result by exactly 2 cycles.
-- `auto_pipeline_region_planning_test.py` (unit): `AUTO_PIPELINE.COUNT_TARGETED_PLACEMENTS`,
-  plan trimming, cap bookkeeping, and hotspot-to-region attribution on synthetic
-  landscapes.
+- `auto_pipeline_schedule_test.py` (unit): `AUTO_PIPELINE.PipelineScheduler`, which places
+  `latency=N` registers ([design](AUTO_PIPELINE_DESIGN.md#9-registers-by-schedule)), on small
+  functions elaborated in process with given operator delays. Every schedule is compared
+  with the pipeline map built from it. It checks:
+  - operators beside each other are both split, and one that doesn't fit is held for a
+    register;
+  - an operator over the budget gets a stage of its own, and a smaller budget never takes
+    fewer clocks, also when no number of clocks meets it;
+  - an operator split into the fewest pieces that fit, each priced at its own width, which
+    for operands of unequal widths is a share of the operator's own delay;
+  - a MUX is split only where the tool's delay for one depends on its width;
+  - a stage pays one launch and
+    one setup, except for what an operator's narrowest input adds to the launch
+    ([operator delays](AUTO_PIPELINE_DESIGN.md#operator-delays));
+  - struct fields are ready one by one, until the function they pass through has registers,
+    and a constant field is never waited for;
+  - a call that finishes as early from the next stage waits for it;
+  - a function measured faster than its operators add up takes fewer registers for a clock
+    goal (`at_budget(..., as_measured=True)`), and one measured much slower gets those that
+    divide its own delay (`clocks_for_budget`);
+  - `@pipeline_latency` calls that take less than, exactly and more than N clocks;
+  - leftover registers are empty stages at the end, and the note that says so;
+  - copies of a pipeline (locks, re-elaboration) keep held submodules and empty stages;
+  - the longest operators that stay whole, which the sweep reports as its frequency ceiling
+    (`SWEEP.LONGEST_WHOLE_OPERATORS`);
+  - a slow path inside such a region is still attributed to the function it is in.
+- `scheduled_pipeline_test.py` (build_report_pyrtl): pipelines of the RISC-V execute unit at 2,
+  5 and 9 clocks and of smaller functions (`scheduled_pipeline_design.py`) give the results of
+  the same functions without registers, under cocotb and GHDL, and natively except the
+  `@pipeline_latency` calls, which plain native simulation refuses there. Among them are a
+  variable multiply at 2 clocks and `@pipeline_latency` calls that take all the clocks, whose
+  adder must stay without registers. Comparing with the wrong cycle must fail, and a second
+  build in a process with another `PYTHONHASHSEED` must write the same VHDL.
+- `scheduled_pipeline_test.py --cold_cache` (build_report_device_models,
+  `scheduled_pipeline_cold_cache_test`): with an empty delay cache, the narrower adders and
+  subtracts that price a split one's pieces are synthesized once. The build that times them
+  writes the same VHDL as the next one, which only reads them.
+- `scheduled_pipeline_test.py --split_muxes` (build_report_device_models,
+  `scheduled_pipeline_split_mux_test`): sky130's delays split MUXes too. The execute unit's
+  pipelines with registers inside MUXes give the unpipelined results under cocotb and GHDL.
+- `auto_pipeline_region_planning_test.py` (unit): `AUTO_PIPELINE.PLAN_REGISTERS`, the clocks a
+  sweep's next build gives each call site
+  ([design](SWEEP_DESIGN.md#from-a-clock-goal-to-registers)), on rows of equal operators
+  elaborated in process. Every pipeline is compared with its pipeline map. It checks:
+  - a clock goal gets the fewest clocks that meet it, and a missed one never the build it had;
+  - a correction slows the logic, not the launch and setup of a stage: with a budget scaled
+    by three the call site gets the clocks it would get if its logic had measured three times
+    slower;
+  - `max_latency=` limits every way to ask for more, and `start_latency=` counts the clocks of
+    a mini-sweep lock inside;
+  - trimming leaves `latency=N` alone, and call sites that share a `.latency` get the same
+    clocks;
+  - a call site around call sites, and a schedule around pipelines that are held
+    (`HeldPipeline`);
+  - the stage budget that belongs to a number of clocks (`budget_for`), region caps and
+    hotspot-to-region attribution.
 - `auto_pipeline_fixed_latency_sim_test.py` (native_sim): plain native sim emulates a
   fixed latency and ignores start/max. A named fixed tag works the same, keyed by its
   name. `pipeline_latency_test.py`'s gate test also runs it, both directly and through
@@ -839,19 +892,25 @@ from a different angle:
   - the same hint under a harder goal (`stream_auto_pipeline_grow_design.py`) still
     grows the core, and pass 2 resizes the FIFO.
 - `auto_pipeline_region_minisweep_test.py` (build_report_device_models): `start_latency=`
-  is only a starting guess. A ChaCha-shaped chain
-  (`auto_pipeline_region_minisweep_design.py`: quarter rounds written in series on a
-  shared state, each word through only two of them) is built untagged and with
-  `start_latency=1`. Both must mini-sweep and lock the repeated `step` helper and
-  build the same depth in at most five whole-design checks, including two optional
-  trim probes. Final history must retain all six locks and a measured passing
-  frequency. Before the fix, the hinted build reached twice the depth in five.
-- `region_root_minisweep_test.py` (build_report_device_models): the same chain as an
-  imported function tagged directly (`region_root_minisweep_design.py`), so the
-  critical path is found only by the region root's label path and nothing inside it
-  matches by name. The root itself must be mini-swept and locked, and reach the same
+  is only a starting guess. A chain of three equal steps
+  (`auto_pipeline_region_minisweep_design.py`, eight additions in series in each) is
+  built untagged and with `start_latency=1`. Both must mini-sweep and lock the repeated
+  `step` helper and build the same depth in at most five whole-design checks, including
+  two optional trim probes. Final history must retain all three locks and a measured
+  passing frequency. Before the fix, the hinted build reached twice the depth in five.
+  With the delays as measured, the scheduler needs no mini-sweep here. The builds
+  therefore get a delay cache whose logic is 8 times too fast
+  (`_cache_isolation.make_fast_logic_cache_root`) and `--no_hier_syn`, so that no timed
+  function corrects it.
+- `region_root_minisweep_test.py` (build_report_device_models): an imported function
+  tagged directly (`region_root_minisweep_design.py`), so the critical path is found
+  only by the region root's label path and nothing inside it matches by name. With the
+  same too fast delays, the root itself must be mini-swept and locked, and reach the same
   depth as tagging the one-line wrapper of `-D REGION_ROOT_WRAPPER=1`, which
-  mini-sweeps the function inside it (two builds).
+  mini-sweeps the function inside it. A build with the delays as measured comes first:
+  its steps are ChaCha-shaped (quarter rounds written in series on a shared state, each
+  word through only half of them), and it must reach that depth in its first
+  whole-design build, without a mini-sweep (three builds).
 - `auto_pipeline_c_pragma_test.py` (build_report_device_models): C `#pragma AUTOPIPELINE N` under
   `--comb`.
 - `self_check_fixed_auto_pipeline_test.py` (both native_vs_vhdl categories): compares
@@ -894,9 +953,10 @@ The latency memory and `--latency_hints` (see
   - an AUTO_PIPELINE key used at two clock goals is one piece per goal, and a depth
     remembered at 50 MHz starts only the 50 MHz objects.
 - **`latency_memory_build_test.py` (build_report_device_models, sky130):**
-  the stream fixture uses 100 and 110 MHz goals so the cold build must pipeline
-  the core and resize its latency-dependent FIFO. Measured runtime is about
-  14 minutes warm, 25 minutes alongside concurrent cold-cache builds;
+  the stream fixture uses 100 and 103 MHz goals so the cold build must pipeline
+  the core and resize its latency-dependent FIFO. One depth meets both: at 110 MHz,
+  which needs another register, the remembered depth saves no build. Measured runtime is about
+  7 minutes beside another build;
   1. a same-goal rebuild (`--rebuild`, since the same command alone is up to date)
      replays every MAIN in one confirmation, with no new syntheses and no pass 2;
   2. a lower-goal piece from the store starts a higher-goal build in another output
@@ -909,8 +969,9 @@ The latency memory and `--latency_hints` (see
      one;
   7. of two MAINs, a failing one keeps its old pieces while the met one records its
      own.
-- **`auto_pipeline_region_minisweep_test.py` (build_report_device_models):** after
-  its two start-latency builds, four latency-memory builds:
+- **`auto_pipeline_region_minisweep_test.py` (build_report_device_models):** its
+  untagged build records the `step` lock in a `--syn_cache` store, and three
+  latency-memory builds start from it:
   - a same-goal rebuild in a fresh output directory replays the MAIN, `step` lock
     included, in one confirmation with no new synthesis run: the locked winner's
     VHDL matches what its mini-sweep wrote;
@@ -934,8 +995,7 @@ The latency memory and `--latency_hints` (see
   imported helper the region root calls is blamed on the root, not the helper
   ([#389](https://github.com/JulianKemmerer/PipelineC/issues/389)); XFAIL until
   helpers are found by label path too. The in-process harness gives every function a
-  nonzero delay first: the landscape holds only functions with a delay, and only
-  landscape functions are candidates. With the helper defined in the root's own
+  nonzero delay first: only functions with a delay are candidates. With the helper defined in the root's own
   module the same check attributes the path to the helper.
 
 The harness sets `PYPELINEC_INTERNAL_NO_LATENCY_MEMORY=1` for every test (see
@@ -1091,8 +1151,9 @@ skipped, axis lanes reversed, `hs_wave`'s valid and ready swapped, `.fst` passed
 - [`added_latency_context_test.py`](../src/tests/pypeline_tests/inst/added_latency_context_test.py)
   (unit): two MAINs share a helper across AUTO_PIPELINE, fixed/auto MCP, FSM-direct,
   and untagged-bridge contexts. Checks per-MAIN lock targets, all boundary strategies,
-  wrapper stage-zero scheduling, guards before mutation/emission, both seeding tiers,
-  and planner/coarse-slicer agreement using synthetic leaf delays. Also checks
+  wrapper stage-zero scheduling, guards before mutation/emission and both seeding tiers.
+  A goal's plan and a coarse sweep's candidates, with synthetic leaf delays, put registers only
+  under the tags inside logic that can't absorb latency. Also checks
   endpoint-only RTL attributes, selective MCP cache identities, setup/hold XDC,
   DSP-origin/wrong-requirement diagnostics, and control/explicit-pipeline exclusions.
 - `auto_multi_cycle_unit_test.py` (unit):
@@ -1593,7 +1654,7 @@ Every test that compiles firmware requires the RISC-V gcc and skips without it
 | `riscv_configurations_test` | `unit` | parser checks with quoted lines and rejected shapes, named tables and cycle counts, round trips and log text, PC register and bypass notation (including the legacy spelling), execute input notation, the other-only execute register and stage limits, and unknown core names |
 | `riscv_report_retired_test` | `native_sim` | the Arty board top runs the traps demo. The test checks the passing exit code, one ECALL trap in the trace, and a retired count one below the cycle count |
 | `riscv_board_arty_sim`, `riscv_board_pico_ice_sim` | `native_sim` | the Arty top's checksum demo and the pico-ice top's `rv32ui/lui` build to their exit stores, with the run report, the board pin modules and the simulation-only lock driver. Native only: the cocotb testbench drives only the clock and reset pins, so the tops' `pll_locked` input would stay undriven |
-| `riscv_measure_arty_sim`, `riscv_measure_pico_ice_sim`, `riscv_measure_pico_ice_fsm_sim`, `riscv_measure_pico_ice_staged_sim`, `riscv_measure_top_params_test` | `native_sim` | the pin-clock tops run the capacity firmware on the selected `--core` and check the exit, run report, retirement count with and without traps, last IMEM fetch, and DMEM loads and stores at the last word and its half-size alias. All three pico-ice core choices are registered. The parameter case checks non-default `GOAL_MHZ` values, the Arty top's size diagnostic, the single-cycle core's configuration diagnostic, and the pico-ice top's rejection of a configuration with registers inside execute ([#446](issues_inventory.md#issue-446)) |
+| `riscv_measure_arty_sim`, `riscv_measure_pico_ice_sim`, `riscv_measure_pico_ice_fsm_sim`, `riscv_measure_pico_ice_staged_sim`, `riscv_measure_top_params_test` | `native_sim` | the pin-clock tops run the capacity firmware on the selected `--core` and check the exit, run report, retirement count with and without traps, last IMEM fetch, and DMEM loads and stores at the last word and its half-size alias. All three pico-ice core choices are registered. The parameter case checks non-default `GOAL_MHZ` values, the Arty top's size diagnostic, the single-cycle core's configuration diagnostic, and that the pico-ice top accepts a configuration with registers inside execute |
 | `riscv_board_arty` | `synth_vivado` | the Arty A7-100T board top with the part's committed cache. It builds checksum firmware with traps, the run report, VGA digits, and board pins including USB-UART |
 | `riscv_measure_arty` | `synth_vivado` | the Arty pin-clock measurement top on the same committed cache, with the capacity firmware and the search's memory sizes |
 | `riscv_measure_pico_ice_fsm`, `riscv_measure_pico_ice_staged` | `synth_open_tools` | the pico-ice pin-clock measurement top on the UP5K, with each multi-cycle core on the default `REGFILE_BRAM` configuration, capacity firmware, 4 KiB IMEM and 2 KiB DMEM, through placement and routing. Both cores fit; a clock below the 12 MHz pin clock is reported, not failed |
@@ -1701,11 +1762,8 @@ covered:
 - `sweep_floor_detect_design.py`, whose subject is the sweep's stop on the plateau it
   measures: with a reset pin, the pin's fanout to the registers the sweep adds becomes
   the critical path past its best iteration, and fmax falls as the cuts grow, so the
-  sweep never sees a plateau and ends on `no_realized_change` instead;
-- `region_root_minisweep_design.py`, whose subject is the mini-sweep lock of a whole
-  region: with a reset pin, the pin's fanout to the lock's thousands of registers is
-  the critical path in the full design, so a lock that meets the goal in isolation
-  never does in context;
+  sweep never sees a flat plateau and goes on until `--pipeline_give_up_after`'s count
+  or until its decisions stop changing the hardware (`no_realized_change`);
 - `sim_call` scripts and C designs;
 - the getting-started examples `counter.py`, `fsm.py`, `blink.py` and `pipeline.py`, whose
   printed output, waveforms and simulator drivers the README walks through.
@@ -2120,7 +2178,7 @@ VHDL generator and one simulation model. Coverage:
 - **`single_stateful_main_fixed_latency_test.py`** (both `native_vs_vhdl_sim` modes): the only
   `@MAIN` is stateful, has no target MHz, and calls `@pipeline_latency(3)` with a narrower
   argument expression (`delay3(c + 100)`). A pipelined build used to force it into the coarse
-  sweep, which crashed with `Trying to slice into ... for no reason`, for ANY single stateful
+  sweep, which crashed, for ANY single stateful
   goal-less MAIN, fixed-latency child or not. It now takes the planned sweep's one-synthesis
   characterization with zero added latency.
 - **`call_arg_width_test.py`** (`native_vs_vhdl_sim --comb`): scalar int call arguments whose
@@ -2298,6 +2356,13 @@ over 1000 elements. The second specialization therefore elaborates as a duplicat
 the first. The test fails while the two share one logical key, and passes once
 they are two functions. Tracked as bug
 [#370](https://github.com/JulianKemmerer/PipelineC/issues/370).
+
+**Known issue: a mock object at module level.**
+`module_level_mock_<form>_known_issue` (`known_issues`, `--comb --no_synth`) builds an
+adder in a module that imports `patch` from `unittest.mock` (`import`), or has a
+`MagicMock` of its own (`object`). Such an object answers every attribute name, so the
+search for struct types follows its `_elem_ctype` until Python's recursion limit. It
+passes once both build.
 
 **Known issue: a `.latency` constant in a top-level function.**
 `latency_constant_entity_reuse_test.py` (known_issues) elaborates
@@ -2508,6 +2573,16 @@ golden rather than by a build.
   `test_antisymmetric_fold` and `test_halfband_zero_tap_skip` between them cover
   all three `SGN[j]` values, so they pin the elaboration-time branch that
   replaced `SGN[j] * window[B[j]].val`.
+- **`split_minus_test.py` (build_report_pyrtl, `split_minus_yosys` and
+  `split_minus_no_yosys`):** a subtract split over pipeline stages takes the carry of
+  the bits below a piece as an extra low bit where Yosys synthesizes the design, and as
+  a third operand elsewhere
+  ([RAW_VHDL_DESIGN.md](RAW_VHDL_DESIGN.md#genuine-bit-internal-splits)). Under GHDL,
+  ten shapes (signed and unsigned, equal and unequal widths, one to three registers,
+  random and corner operands) equal the same subtract without registers; every later
+  piece of the generated VHDL has the variant's form; and comparing against the wrong
+  cycle fails. The second variant writes the form for Vivado and Quartus without
+  needing either.
 
 ## Character-array printing coverage
 
@@ -2739,14 +2814,14 @@ on `PATH` for the runner.
   |---:|---:|---:|---:|
   | 700 | 30 | 31 | 700.640825 MHz |
   | 701 | 59 | 60 | 909.794952 MHz |
-  | 720 | 60 | 61 | 909.794952 MHz |
+  | 720 | 59 | 60 | 909.794952 MHz |
   | 905 | 60 | 61 | 909.794952 MHz |
 
   The 700 MHz result is the preserved baseline; the first deeper family at a
   701 MHz request is 29.852% faster and remains below 64 stages. The accepted
   mapped candidate has 7,164 cells, 4,605 sequential cells, and zero unmapped
-  cells. The exact 720 MHz final VHDL passes 51 products with continuous data,
-  bubbles, ordering, and exact 60-clock latency.
+  cells. The same 720 MHz design, its ports turned into wires with a testbench beside it,
+  passes 51 products in GHDL with bubbles, ordering, and exact 59-clock latency.
 
 - `src/tests/pypeline_tests/divider_qor_bench.py` -- opt-in sky130 auto-pipelining
   benchmark and correctness gate, also excluded from `run_all.py` because a full gate
@@ -2764,6 +2839,9 @@ on `PATH` for the runner.
   The gate verdict requires correct final-VHDL output, fmax strictly above 143 MHz,
   and no more than 48 slices (49 combinational pipeline stages). The arithmetic
   regression requires the same correctness/fmax checks and at most 63 slices.
+  The gate fixture fails the slice limit at present: the sweep meets 143 MHz with 50 slices, at
+  153.7 MHz, and passes every other check
+  ([why](AUTO_PIPELINE_DESIGN.md#limits-of-the-scheduler)).
   The harness first copies the exact ordered `vhdl_files.txt` bytes into an
   evidence snapshot. Simulation compiles that snapshot with the pinned GHDL,
   and the accepted timing/cell result comes from remapping the same immutable
@@ -2786,12 +2864,9 @@ on `PATH` for the runner.
   Full sky130 runs remain opt-in.
 
   Controlled physical and recipe experiments remain internal to this harness. Use
-  `--placement step-boundaries` to force every gate `step_gates` output boundary, or
-  `--placement step-boundaries-div0` for the divide-zero-select output followed by
-  the first 31 repeated-step outputs (32 slices / 33 combinational regions);
-  `--elaborate-only --diagnostic` to emit/check that placement without a timing sweep;
-  or `--frozen-vhdl-source <run>` with one of the fixed recipe IDs to remap byte-identical
-  VHDL without re-planning. There is no arbitrary synthesis-flags or public slice-cap
+  `--elaborate-only --diagnostic` to emit/check the first plan's placement without a
+  timing sweep, or `--frozen-vhdl-source <run>` with one of the fixed recipe IDs to remap
+  byte-identical VHDL without re-planning. There is no arbitrary synthesis-flags or public slice-cap
   interface. A timing-miss compiler exit does not suppress exact-VHDL simulation when
   the final artifacts were still written. To import an already-completed run whose
   stdout was not redirected, use `--existing-build --existing-latency N` and optionally
@@ -2811,8 +2886,8 @@ on `PATH` for the runner.
   requires the unchanged latchup source SHA-256
   `cfde3ad82985716544df580bb9415c6cbc4efa03ed4687b14a774e1bda56f70f`,
   derives temporary variants by changing only `CLK_RATE_MHZ`, and rejects any
-  change to `DEVICE_MODELS.py` or the `early_flatten_noabc` identity. A full
-  run is:
+  other timing model (`EXPECTED_MODEL_IDENTITY`) or recipe than
+  `early_flatten_noabc`. A full run is:
 
   ```text
   python3 src/tests/pypeline_tests/divider_continuity_bench.py \
@@ -2828,16 +2903,13 @@ on `PATH` for the runner.
   the 1% noise band, the endpoints must remain within 1%, and the 45--53-stage
   point must be at least 10% faster than the 33-stage point. Every accepted
   artifact must pass the same 141-vector protocol/latency test and mapping
-  checks as the main Divider harness.
+  checks as the main Divider harness. At present the upper endpoint fails: the sweeps meet
+  210 MHz with 48 slices, so none of them returns a schedule of 63--66 stages.
 
-  The accepted midpoint mechanism first measures the 48-slice/49-stage control
-  at 164.69 MHz, then tries one generic chunked-MUX neighbor and returns
-  49 slices / 50 stages at 194.22 MHz. Negative A/B evidence is retained for
-  all exact subtract boundaries, periodic phase variants (see
-  [`SWEEP_DESIGN.md`'s Divider acceptance entry](SWEEP_DESIGN.md#divider-acceptance-and-the-48-slice-intermediate-level)
-  for what distinguishes a phase variant from a real level), stage-local
-  ripple borrow, and chunking without the terminal MUX. `--plans-only`, `--continue`,
-  and the exact-boundary options support diagnosis; none is a public compiler
+  The midpoint is the 48-slice/49-stage level, where the schedule splits the remainder
+  MUX of every second step. The evidence against uneven subtract splits there is in
+  [`SWEEP_DESIGN.md`'s Divider acceptance entry](SWEEP_DESIGN.md#divider-acceptance-and-the-48-slice-intermediate-level).
+  `--plans-only` and `--continue` support diagnosis; neither is a public compiler
   interface.
 
   The harness normalizes the trailing per-build content hash out of
@@ -2857,12 +2929,11 @@ on `PATH` for the runner.
     --out_dir /media/1TB/tmp/divider_struct_mux
   ```
 
-  The acceptance requires 49 slices / 50 stages, timing met within 1% of the
-  194.22 MHz plain-integer result, schema-5 trace evidence for 32-bit midpoint
-  splitting including the terminal wrapper MUX, all 141 functional vectors,
+  The acceptance requires 48 slices / 49 stages, timing met within 1% of the
+  212.65 MHz plain-integer result, a placement trace that splits the 16 wrapper MUXes
+  that load the remainder in every second step, all 141 functional vectors,
   complete mapped topology, and only the canonical `MUX_uint32_t.delay` plus
-  timing sidecar in the cache. The accepted run measured 194.2227 MHz and
-  recorded 17 wrapper-MUX chunk placements. `--continue` reuses completed
+  timing sidecar in the cache. `--continue` reuses completed
   evidence and `--diagnostic` prints failures without changing the verdict.
 
   Fast unit tests separately cover recursive packed widths, aggregate SLV
@@ -2870,37 +2941,28 @@ on `PATH` for the runner.
   collapsed-mode compatibility, and the exception that makes built-in typed
   MUXes cacheable while leaving unrelated user functions non-cacheable.
 
-- `src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py` -- fast
-  unit coverage for typed placement lowering and mini-sweep boundary
-  coalescing. It builds synthetic serial, fanout, fanin, alias, and
+- `src/tests/pypeline_tests/inst/minisweep_lock_test.py` -- fast
+  unit coverage for what a mini-sweep locks in every instance of a repeated helper.
+  It builds synthetic serial, fanout, fanin, and
   intervening-operation graphs without an external synthesis tool, proving
   that a repeated helper chain uses one input-or-output bank per direct edge,
   respects `FUNC_NO_ADD_IO_REGS`, and fingerprints the selected lock banks.
-  Its `run_module_tests()` entrypoint discovers all boundary/mini-sweep cases;
-  the zero-cut probe uses real hierarchy paths to exercise target selection.
-  It also covers synchronized parallel-output and bit-internal frontiers,
-  rejects serial peers, proves a provisional bit frontier may move together
-  to one equal-width physical unit, and preserves a cheaper coherent ancestor
-  boundary. The floor/bit-cap tests cover grouped physical fingerprints and
-  atomic removal of a non-deepening boundary group. A dedicated case covers
-  two peer leaves each collecting two crossing bit requests -- the shape
-  that once crashed a real build
-  (`src/tests/pypeline_tests/inst/typed_placement_alignment_test.py`, run
-  under `native_vs_vhdl_sim_tests.py`): both leaves' realized boundaries
-  move together off the one-cut
-  prediction their groups were stamped with when formed, and
-  `SUMMARIZE_PLACEMENT_GROUPS` must accept that coherent move while still
-  rejecting a genuine split (members realizing on different units) or a lost
-  member. Two more cases confirm `CHUNK_SELECTED_MUX_OUTPUT_BANKS` carries a
-  group's identity through its same-depth lowering and leaves a group alone
-  when only some of its members clear the chunking width gate.
+  A helper that meets the goal without registers inside is not locked, and one whose
+  lock fails in the whole design gets a deeper one.
   Full WireGuard synthesis remains the integration/physical QoR gate.
+- `src/tests/pypeline_tests/inst/typed_placement_alignment_test.py`, run
+  under `native_vs_vhdl_sim_tests.py` -- a planned sweep of a fork that joins again
+  (fanout, wide PLUS and MINUS leaves, a value that bypasses them): the values and the
+  valid bit that meet at the join must be delayed by the same number of clocks.
 
 - WireGuard integration (opt-in, long-running) -- from a generated-output-free
   copy of `wireguard-fpga/3.build/pypeline_build`, run
   `PYPELINEC=<repo>/src/pypelinec ./build.py --shared --sim --syn_tb`.
-  The accepted result passes cocotb/GHDL and Vivado confirmation at
-  84.45 MHz against an 80 MHz goal, with 19 slices / 20 stages. Its schema-5 trace
+  The accepted result, built by the planner before the scheduler, passed cocotb/GHDL and
+  Vivado confirmation at 84.45 MHz against an 80 MHz goal, with 19 slices / 20 stages. The
+  scheduler's build of this command has not been run. Its cold build of the shared top
+  (`--latency-hints none`) fails Vivado confirmation at 63.90 MHz; the previous planner's fails
+  it too, at 71.70 MHz. The accepted run's schema-5 trace
   records ten half-sliced block steps and nine shared producer-output banks. A
   superseded baseline from before topology-aware boundary-lock selection (the
   older per-instance input-plus-output lock policy) is kept as a regression

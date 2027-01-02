@@ -15,7 +15,6 @@ never allowed: 44-56 clks instead of the 20 the measured block_step lock gave.
 
 import os
 import sys
-import tempfile
 from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -27,63 +26,34 @@ import LOGIC
 import SWEEP
 import SYN
 import VHDL
-from scripted_sweep_backend import ScriptedBackend, path
-from sweep_evidence_test import _scripted_sweep_patches
-from typed_pipeline_placement_test import FakeLogic as _BaseLogic
+from scripted_sweep_backend import (
+    CLOCKS,
+    EMPTY_TABLE,
+    FAKE_LOCK,
+    ONE_CALL_SITE,
+    SCRIPTED_SWEEP,
+    FakeLogic,
+    FakeParserState,
+    ScriptedBackend,
+    path,
+)
 
 M = LOGIC.SUBMODULE_MARKER
 
 
-class Logic(_BaseLogic):
-    """FakeLogic with the fields WHY_NOT_SLICEABLE reads; state=True cannot
-    hold added latency (ADDED_LATENCY_BLOCKER stops at it)."""
-
-    def __init__(self, func_name, state=False, subs=None, tags=None):
-        super().__init__(func_name)
-        self.state = state
-        self.submodule_instances = dict(subs or {})
-        self.sub_inst_to_auto_pipeline_latency = dict(tags or {})
-        self.sub_inst_to_auto_pipeline_key = {}
-        self.uses_nonvolatile_state_regs = state
-        self.feedback_vars = []
-        self.vhdl_module_text = None
-        self.is_vhdl_func = self.is_vhdl_expr = self.is_clock_crossing = False
-        self.is_new_style_bit_manip = True  # LOGIC.IS_MEM short-circuits
-        self.is_c_built_in = False
-        self.ast_meta = None
-        self.delay = 200
-        self.delay_is_estimated = False
-
-    def CAN_HAVE_ADDED_LATENCY(self, _parser_state):
-        return not self.state
-
-
 def _state(tree, goals):
-    """tree: {inst: (func, state)}, children named '<parent>____<local>'."""
+    """tree: {inst: (func, state)}, children named '<parent>____<local>'. With state
+    a function cannot hold added latency (ADDED_LATENCY_BLOCKER stops at it)."""
     insts = {}
     for inst, (func, state) in tree.items():
-        insts[inst] = Logic(func, state)
-    for inst in insts:
+        logic = insts[inst] = FakeLogic(func, state=state)
+        logic.delay, logic.delay_is_estimated = 200, False
         if M in inst:
             parent, local = inst.rsplit(M, 1)
-            insts[parent].submodule_instances[local] = insts[inst].func_name
-    ps = SimpleNamespace(
-        LogicInstLookupTable=insts,
-        FuncLogicLookupTable={l.func_name: l for l in insts.values()},
-        func_fixed_latency={},
-        func_marked_blackbox=set(),
-        func_marked_wires=set(),
-        func_marked_no_add_io_regs=set(),
-        main_mhz=dict(goals),
-        FuncToInstances={},
-        clk_cross_var_info={},
-        part="scripted",
-        path_delay_funcs=list({l.func_name for l in insts.values()}),
-        path_delay_measure_funcs={l.func_name for l in insts.values()},
-        path_delay_frontier_funcs={l.func_name for l in insts.values()},
-    )
-    for inst, logic in insts.items():
-        ps.FuncToInstances.setdefault(logic.func_name, set()).add(inst)
+            insts[parent].CALL(local, logic)
+    ps = FakeParserState(insts)
+    ps.main_mhz = dict(goals)
+    ps.part = "scripted"
     return ps
 
 
@@ -138,24 +108,55 @@ def _wireguard_state():
     pipeline_func = "chacha20_pipeline_shared" + M + "pipeline_func[chacha20_pipeline_shared_py_l219_c13_el222_ec5]"
     tree = {
         "encrypt_syn_tb": ("encrypt_syn_tb", True),
-        "encrypt_syn_tb" + M + "byte_source[encrypt_syn_tb_py_l138_c10_el143_ec5]": ("byte_source", True),
+        "encrypt_syn_tb" + M + "byte_source[encrypt_syn_tb_py_l138_c10_el143_ec5]": (
+            "byte_source",
+            True,
+        ),
         "chacha20_pipeline_shared": ("chacha20_pipeline_shared", True),
         pipeline_func: ("stream_auto_pipeline_func", True),
-        pipeline_func + M + "auto_pipelined_func[stream_auto_pipeline_py_l130_c36_ec72]": ("auto_pipelined_func", True),
+        pipeline_func
+        + M
+        + "auto_pipelined_func[stream_auto_pipeline_py_l130_c36_ec72]": (
+            "auto_pipelined_func",
+            True,
+        ),
         "encrypt_dataflow_shared": ("encrypt_dataflow_shared", True),
         enc_core: ("encrypt_dataflow_core_from_factory", True),
         enc_chacha: ("chacha20_encrypt_shared", False),
         enc_fsm: ("chacha20_fsm", True),
-        enc_fsm + M + "axis128_to_axis512[chacha20_py_l298_c18_el301_ec5]": ("axis128_to_axis512", True),
-        enc_core + M + "prep_auth_data_fsm[ifgen_encrypt_dataflow_core_encrypt_dataflow_core_if46677ace_py_l16_c11_ec125]": ("prep_auth_data_fsm", True),
+        enc_fsm + M + "axis128_to_axis512[chacha20_py_l298_c18_el301_ec5]": (
+            "axis128_to_axis512",
+            True,
+        ),
+        enc_core
+        + M
+        + "prep_auth_data_fsm[ifgen_encrypt_dataflow_core_encrypt_dataflow_core_if46677ace_py_l16_c11_ec125]": (
+            "prep_auth_data_fsm",
+            True,
+        ),
+        enc_core + M + "poly1305_mac": ("poly1305_mac", False),
         "decrypt_dataflow_shared": ("decrypt_dataflow_shared", True),
         dec_core: ("decrypt_dataflow_core_from_factory", True),
         dec_chacha: ("chacha20_decrypt_shared", False),
         dec_fsm: ("chacha20_fsm", True),
-        dec_fsm + M + "axis128_to_axis512[chacha20_py_l298_c18_el301_ec5]": ("axis128_to_axis512", True),
-        dec_core + M + "prep_auth_data_fsm[ifgen_decrypt_dataflow_core_decrypt_dataflow_core_if508c7ccd_py_l21_c11_ec125]": ("prep_auth_data_fsm", True),
+        dec_fsm + M + "axis128_to_axis512[chacha20_py_l298_c18_el301_ec5]": (
+            "axis128_to_axis512",
+            True,
+        ),
+        dec_core
+        + M
+        + "prep_auth_data_fsm[ifgen_decrypt_dataflow_core_decrypt_dataflow_core_if508c7ccd_py_l21_c11_ec125]": (
+            "prep_auth_data_fsm",
+            True,
+        ),
     }
-    return _state(tree, {m: 70.0 for m in _ENTITIES})
+    ps = _state(tree, {m: 70.0 for m in _ENTITIES})
+    # What a plan of the encrypt dataflow pipelines, inside its stateful core
+    core = ps.LogicInstLookupTable[enc_core]
+    core.sub_inst_to_auto_pipeline_latency = {
+        "poly1305_mac": LOGIC.AutoPipelineLatency()
+    }
+    return ps
 
 
 def _fixture_path():
@@ -259,12 +260,6 @@ def test_scoped_attribution_ignores_other_mains_instances():
     params = SimpleNamespace(TimingParamsLookupTable={})
     plan = SWEEP.MainSweepPlan("encrypt_dataflow_shared", 70.0)
     plan.subtrees = ["encrypt_dataflow_shared"]
-    landscape = SWEEP.SliceLandscape("encrypt_dataflow_shared", 10, 1.0)
-    for i, func in enumerate(("prep_auth_data_fsm", "chacha20_encrypt_shared")):
-        seg = SWEEP.Segment(f"seg{i}", func, float(i), float(i + 1), SWEEP.Segment.ATOMIC, "state_regs")
-        seg.ancestor_funcs = {"encrypt_dataflow_shared", "encrypt_dataflow_core_from_factory", func}
-        landscape.segments.append(seg)
-    plan.landscapes = {"encrypt_dataflow_shared": landscape}
     with ExitStack() as stack:
         _real_name_patches(stack)
         report = _fixture_path()
@@ -345,78 +340,44 @@ def _crossing_path(delay, crossed, owner="fixture"):
 
 
 def _scripted_run(ps, rule, planned, extra=(), multiple=True):
+    """(the sweep's result, its history, the functions mini-swept, {main: clocks
+    through its helper}, backend). A mini-sweep locks the helper with one clock."""
     helper = {m: m + M + "h" for m in planned}
-
-    def fresh(_):
-        return {i: AUTO_PIPELINE.TimingParams(i, l) for i, l in ps.LogicInstLookupTable.items()}
-
-    params = SimpleNamespace(TimingParamsLookupTable=fresh(ps), auto_multi_cycle_ncycles={})
     minis = []
 
     def mini(func, plan, ps_):
         minis.append(func)
-        table = fresh(ps_)
         target = helper[plan.main_inst]
-        table[target].SET_SLICES([0.5])
-        plan.locked[target] = SWEEP.MiniSweepLock(
-            [0.5],
-            concrete=AUTO_PIPELINE.CAPTURE_CONCRETE_PIPELINE(target, table, ps_),
-            model_fingerprint=SWEEP.SUBTREE_MODEL_FINGERPRINT(target, ps_),
-        )
+        plan.locked[target] = FAKE_LOCK(target, ps_)
         return True
 
     backend = ScriptedBackend(rule, multiple)
     history = {}
-    with tempfile.TemporaryDirectory() as out, ExitStack() as stack:
-        patches = _scripted_sweep_patches(
-            backend,
-            fresh,
-            [
-                (SYN, "SYN_OUTPUT_DIRECTORY", out),
-                (VHDL, "GET_ENTITY_NAME", lambda inst, logic, tpl, ps_: inst),
-                (AUTO_PIPELINE, "COLLECT_CUT_SUBTREES", lambda m, p: [m] if m in helper else []),
-                (SWEEP, "RUN_HOTSPOT_MINISWEEP", mini),
-                (SWEEP, "SWEEP_HISTORY", history),
-                (
-                    SWEEP,
-                    "GET_MAIN_INSTS_FOR_PATH_REPORT",
-                    lambda p, *a: {
-                        n.split("/")[0]
-                        for n in [p.start_reg_name, p.end_reg_name] + sorted(p.netlist_resources)
-                    },
-                ),
-                (
-                    SWEEP,
-                    "SUMMARIZE_SUBTREE_PIPELINE",
-                    lambda m, st, t, p: (False, [], len(t[helper[m]]._slices)),
-                ),
-                (
-                    SWEEP,
-                    "GET_SUBTREE_PIPELINE_STAGES",
-                    lambda plan, t, p: len(t[helper[plan.main_inst]]._slices),
-                ),
-                (
-                    AUTO_PIPELINE.TimingParams,
-                    "GET_TOTAL_LATENCY",
-                    lambda self, _ps, t: sum(
-                        len(t[i]._slices)
-                        for i in t
-                        if i == self.inst_name or i.startswith(self.inst_name + M)
-                    ),
-                ),
-                (AUTO_PIPELINE, "FUNC_HAS_HIER_ALLOWING_ADDED_LATENCY_TO_RAW_VHDL", lambda *a: True),
-            ]
-            + list(extra),
-        )
-        for obj, key, value in patches:
-            stack.enter_context(patch.object(obj, key, value))
-        result = SWEEP.DO_PLANNED_THROUGHPUT_SWEEP(ps, params)
-    locked = {m: len(result.TimingParamsLookupTable[helper[m]]._slices) for m in planned}
+    result = SCRIPTED_SWEEP(
+        ps,
+        backend,
+        [
+            (VHDL, "GET_ENTITY_NAME", lambda inst, logic, tpl, ps_: inst),
+            (SWEEP, "RUN_HOTSPOT_MINISWEEP", mini),
+            (SWEEP, "SWEEP_HISTORY", history),
+            (
+                SWEEP,
+                "GET_MAIN_INSTS_FOR_PATH_REPORT",
+                lambda p, *a: {
+                    n.split("/")[0]
+                    for n in [p.start_reg_name, p.end_reg_name]
+                    + sorted(p.netlist_resources)
+                },
+            ),
+            *extra,
+        ],
+    )
+    locked = {m: CLOCKS(helper[m], ps, result) for m in planned}
     return result, history, minis, locked, backend
 
 
-def _locked(params, m):
-    return len(params.TimingParamsLookupTable[m + M + "h"]._slices)
+def _locked(ps, params, m):
+    return CLOCKS(m + M + "h", ps, params)
 
 
 def test_crossing_path_never_drives_the_plans_it_crosses():
@@ -427,7 +388,7 @@ def test_crossing_path_never_drives_the_plans_it_crosses():
     ps = _scripted_state(["core", "flow"])
 
     def rule(ps_, params):
-        core_locked = _locked(params, "core")
+        core_locked = _locked(ps_, params, "core")
         return [
             _crossing_path(10.7, ["core", "flow"]),
             path("core", 5.0 if core_locked else 12.0),
@@ -486,7 +447,7 @@ def test_best_result_ties_prefer_met_own_paths():
     ps = _scripted_state(["a", "b"])
 
     def rule(ps_, params):
-        a_locked = _locked(params, "a")
+        a_locked = _locked(ps_, params, "a")
         return [
             _crossing_path(10.72 if a_locked else 10.70, ["a", "b"]),
             path("a", 5.0 if a_locked else 10.5),
@@ -507,7 +468,7 @@ def test_best_result_ties_prefer_met_own_paths():
 
 def test_unattributed_endpoint_path_in_stateful_logic_names_the_blocker():
     """'a' owns the end of a failing path whose every cell in 'a' sits in its
-    stateful wrapper, and nothing in a's landscapes matches. Before, that was
+    stateful wrapper, and nothing in a's pipelines matches. Before, that was
     "no attribution" and rescaled the whole plan every iteration; now the
     blocker is named (by hierarchy) and the plan stops as unpipelinable."""
     ps = _scripted_state(["a"])
@@ -533,8 +494,8 @@ def test_unattributed_endpoint_path_in_stateful_logic_names_the_blocker():
 
 def test_confirmation_keeps_crossed_mains_and_skips_unhelpful_fallback():
     ps = _scripted_state(["a", "b"])
-    table = {i: AUTO_PIPELINE.TimingParams(i, l) for i, l in ps.LogicInstLookupTable.items()}
-    table["a" + M + "h"].SET_SLICES([0.5])
+    table = EMPTY_TABLE(ps)
+    table["a" + M + "h"].SET_LEAST_STAGES(2)
     noop = lambda *a, **kw: None
 
     def confirm(rule):
@@ -596,7 +557,7 @@ def test_confirmation_keeps_crossed_mains_and_skips_unhelpful_fallback():
         lambda ps_, p: [_crossing_path(10.7, ["a"]), path("a", 5.0), path("b", 12.0)]
     )
     assert not met and "a" in seen and "b" not in seen, seen
-    assert seen["a"][M + "h"]["slices"] == [0.5], seen["a"]
+    assert seen["a"][M + "h"]["least_stages"] == 2, seen["a"]
     assert sorted(f[0] for f in failures) == ["b", "fixture"], failures
 
 
@@ -689,16 +650,6 @@ def _peer_plans(goals):
     return ps, plans
 
 
-def _lock(ps, inst, slices):
-    table = {i: AUTO_PIPELINE.TimingParams(i, l) for i, l in ps.LogicInstLookupTable.items()}
-    table[inst].SET_SLICES(slices)
-    return SWEEP.MiniSweepLock(
-        slices,
-        concrete=AUTO_PIPELINE.CAPTURE_CONCRETE_PIPELINE(inst, table, ps),
-        model_fingerprint=SWEEP.SUBTREE_MODEL_FINGERPRINT(inst, ps),
-    )
-
-
 def test_lock_applies_to_every_instance_at_the_same_clock_goal():
     """A lock a mini-sweep finds holds for every instance of its module at the
     same clock goal: the peer MAIN's instance in the shared region takes it
@@ -707,36 +658,57 @@ def test_lock_applies_to_every_instance_at_the_same_clock_goal():
     ps, plans = _peer_plans({"a": 100, "z": 100, "y": 50})
     assert plans["a"].peers == [plans["z"]] and plans["y"].peers == []
     helper = lambda m: m + M + "r" + M + "h"
-    plans["a"].locked[helper("a")] = _lock(ps, helper("a"), [0.5])
+    plans["a"].locked[helper("a")] = FAKE_LOCK(helper("a"), ps)
     with patch.object(AUTO_PIPELINE, "FUNC_HAS_HIER_ALLOWING_ADDED_LATENCY_TO_RAW_VHDL", lambda *a: True), \
             patch.object(SWEEP, "SET_MINISWEEP_BOUNDARY_STRATEGY", lambda *a: None):
         took = SWEEP.SHARE_LOCK(plans["a"], "h", ps)
         assert took == [plans["z"]], took
         shared = plans["z"].locked[helper("z")]
-        assert shared.slices == [0.5] and shared.concrete == plans["a"].locked[helper("a")].concrete
+        assert (
+            shared.latency == 1
+            and shared.concrete == plans["a"].locked[helper("a")].concrete
+        )
         assert plans["z"].needs_replan and not plans["y"].locked
         # Carried locks fill only a peer without one of its own
-        plans["z"].locked[helper("z")] = _lock(ps, helper("z"), [0.25, 0.75])
+        plans["z"].locked[helper("z")] = FAKE_LOCK(helper("z"), ps, clocks=2)
         assert SWEEP.SHARE_LOCK(plans["a"], "h", ps, only_unlocked=True) == []
-        assert plans["z"].locked[helper("z")].slices == [0.25, 0.75]
+        assert plans["z"].locked[helper("z")].latency == 2
 
 
 def test_region_group_decisions_cover_every_same_goal_member():
     """Growing, rebalancing and recalibrating a region group changes every
     member at the same clock goal, so the group keeps one .latency."""
     ps, plans = _peer_plans({"a": 100, "z": 100, "y": 50})
-    region = plans["a"].regions[0]
-    action, changed = AUTO_PIPELINE.AUTO_PIPELINE_REGION_FEEDBACK(
-        plans["a"], region, "h", 100.0, 50.0, ps
-    )
-    assert changed and action.startswith("grow_auto_pipeline"), action
-    grown = region.scale
-    assert grown > 1.0 and plans["z"].regions[0].scale == grown
-    assert plans["z"].func_delay_scale["h"] == plans["a"].func_delay_scale["h"]
-    assert plans["z"].needs_replan
-    assert plans["y"].regions[0].scale == 1.0 and "h" not in plans["y"].func_delay_scale
-    AUTO_PIPELINE.RESET_REGION_CALIBRATION_AFTER_LOCK(plans["a"], region)
-    assert region.scale == plans["z"].regions[0].scale == 1.0
+    (a,), (z,), (y,) = (plans[m].regions for m in "azy")
+
+    def feedback(hotspot):
+        for plan in plans.values():
+            plan.needs_replan = False
+        action, changed = AUTO_PIPELINE.AUTO_PIPELINE_REGION_FEEDBACK(
+            plans["a"], a, hotspot, 100.0, 50.0, ps
+        )
+        assert changed, action
+        assert plans["a"].needs_replan and plans["z"].needs_replan
+        assert not plans["y"].needs_replan
+        return action
+
+    # The helper is what got slower than planned: its delays are scaled
+    assert feedback("h").startswith("grow_auto_pipeline")
+    assert a.grow and z.grow and not y.grow
+    assert plans["a"].func_delay_scale["h"] > 1.0
+    assert plans["z"].func_delay_scale == plans["a"].func_delay_scale
+    assert not plans["y"].func_delay_scale
+    assert a.scale == z.scale == y.scale == 1.0
+    # The region's own function: all of it is
+    assert feedback("region_func").startswith("grow_auto_pipeline")
+    assert a.scale == z.scale > 1.0 and y.scale == 1.0
+    AUTO_PIPELINE.RESET_REGION_CALIBRATION_AFTER_LOCK(plans["a"], a)
+    assert a.scale == z.scale == 1.0 and not a.grow and not z.grow
+    # At its limit it can't grow: the same clocks once more, placed elsewhere
+    a.at_limit = z.at_limit = True
+    assert feedback("h").startswith("rebalance_auto_pipeline")
+    assert plans["a"].rebalancing and plans["z"].rebalancing
+    assert a.rebalance_attempted and z.rebalance_attempted and not (a.grow or z.grow)
 
 
 def test_try_minisweep_streak_and_budget():
@@ -755,23 +727,23 @@ def test_try_minisweep_streak_and_budget():
     assert calls == ["h"], calls
 
 
-def test_region_bootstrap_and_calibration_after_lock():
-    region = AUTO_PIPELINE.AutoPipelineRegion("a" + M + "r", LOGIC.AutoPipelineLatency(start_latency=4), "k", "region_func")
-    landscape = SWEEP.SliceLandscape(region.inst, 20, 0.5)
-    landscape.segments.append(SWEEP.Segment(region.inst + M + "h", "h", 0.0, 10.0, SWEEP.Segment.LOCKED))
-    landscape.finalize({})
-    region.landscape = landscape
-    count, calibrate = AUTO_PIPELINE._AUTO_PIPELINE_REGION_COUNT(region, 10.0, 1.0)
-    # The lock already holds part of the depth: no S=4 on top of it
-    assert not region.start_pending and not calibrate and count != 4, (count, calibrate)
+def test_calibration_after_lock_is_of_the_locked_group_only():
+    """The scale and start of a region were found without the lock its group just
+    got: what remains is planned from the clock period. Other groups keep theirs."""
     plan = SWEEP.MainSweepPlan("a", 100)
-    other = AUTO_PIPELINE.AutoPipelineRegion("a" + M + "q", LOGIC.AutoPipelineLatency(start_latency=2), "other", "q")
+    region, other = (
+        AUTO_PIPELINE.AutoPipelineRegion(
+            "a" + M + local, LOGIC.AutoPipelineLatency(start_latency=2), local, local
+        )
+        for local in ("r", "q")
+    )
     plan.regions = [region, other]
-    region.scale, other.scale, other.start_pending = 0.36, 0.5, True
-    region.start_pending = True
+    for r in plan.regions:
+        assert r.start_pending
+        r.scale, r.anchor = 0.36, (27.0, 2)
     AUTO_PIPELINE.RESET_REGION_CALIBRATION_AFTER_LOCK(plan, region)
-    assert region.scale == 1.0 and not region.start_pending
-    assert other.scale == 0.5 and other.start_pending  # other groups untouched
+    assert (region.scale, region.anchor, region.start_pending) == (1.0, None, False)
+    assert (other.scale, other.anchor, other.start_pending) == (0.36, (27.0, 2), True)
 
 
 def _region_sweep(constraint, hotspot="h", floors=None):
@@ -785,60 +757,41 @@ def _region_sweep(constraint, hotspot="h", floors=None):
     regions = AUTO_PIPELINE.COLLECT_AUTO_PIPELINE_REGIONS(ps)
     helper = "a" + M + "r" + M + "h"
     target = helper if hotspot == "h" else "a" + M + "r"
-    if target != helper:
-        ps.LogicInstLookupTable[target].outputs = ["return_output"]  # its bank's
-
-    def fresh(_):
-        return {i: AUTO_PIPELINE.TimingParams(i, l) for i, l in ps.LogicInstLookupTable.items()}
-
-    params = SimpleNamespace(TimingParamsLookupTable=fresh(ps), auto_multi_cycle_ncycles={})
     minis = []
 
     def mini(func, plan, ps_):
         minis.append(func)
         SWEEP.LATENCY_MEMORY_AP_FLOORS.update(floors or {})
-        table = fresh(ps_)
-        table[target].SET_SLICES([0.5])
-        table[target].params_are_fixed = target != helper
-        plan.locked[target] = SWEEP.MiniSweepLock(
-            [0.5],
-            has_output_regs=target != helper,
-            concrete=AUTO_PIPELINE.CAPTURE_CONCRETE_PIPELINE(target, table, ps_),
-            model_fingerprint=SWEEP.SUBTREE_MODEL_FINGERPRINT(target, ps_),
+        is_root = target != helper
+        plan.locked[target] = FAKE_LOCK(
+            target, ps_, fixed=is_root, has_output_regs=is_root
         )
         return True
 
-    def rule(ps_, p):
-        return [path("a", 5.0 if p.TimingParamsLookupTable[target]._slices else 12.0)]
+    # start_latency=1 gives an unlocked root one clock too
+    locked_clocks = 1 if target == helper else 2
 
-    backend = ScriptedBackend(rule, True)
+    def rule(ps_, params):
+        return [
+            path("a", 5.0 if CLOCKS(target, ps_, params) == locked_clocks else 12.0)
+        ]
+
     history = {}
-    with tempfile.TemporaryDirectory() as out, ExitStack() as stack:
-        for obj, key, value in _scripted_sweep_patches(
-            backend,
-            fresh,
-            [
-                (SYN, "SYN_OUTPUT_DIRECTORY", out),
-                (SWEEP, "SWEEP_HISTORY", history),
-                (AUTO_PIPELINE, "COLLECT_AUTO_PIPELINE_REGIONS", lambda *a, **k: regions),
-                (SWEEP, "RESOLVE_PIPELINABLE_HOTSPOT", lambda p, plan, ps_: (hotspot, None, "")),
-                (SWEEP, "LATENCY_MEMORY_AP_FLOORS", {}),
-                (SWEEP, "RUN_HOTSPOT_MINISWEEP", mini),
-                (SWEEP, "SUMMARIZE_SUBTREE_PIPELINE", lambda m, st, t, p: (False, [], len(t[target]._slices))),
-                (SWEEP, "GET_SUBTREE_PIPELINE_STAGES", lambda plan, t, p: len(t[target]._slices)),
-                (
-                    AUTO_PIPELINE.TimingParams,
-                    "GET_TOTAL_LATENCY",
-                    lambda self, _ps, t: sum(
-                        len(t[i]._slices) for i in t
-                        if i == self.inst_name or i.startswith(self.inst_name + M)
-                    ),
-                ),
-                (AUTO_PIPELINE, "FUNC_HAS_HIER_ALLOWING_ADDED_LATENCY_TO_RAW_VHDL", lambda *a: True),
-            ],
-        ):
-            stack.enter_context(patch.object(obj, key, value))
-        result = SWEEP.DO_PLANNED_THROUGHPUT_SWEEP(ps, params)
+    result = SCRIPTED_SWEEP(
+        ps,
+        ScriptedBackend(rule, True),
+        [
+            (SWEEP, "SWEEP_HISTORY", history),
+            (AUTO_PIPELINE, "COLLECT_AUTO_PIPELINE_REGIONS", lambda *a, **k: regions),
+            (
+                SWEEP,
+                "RESOLVE_PIPELINABLE_HOTSPOT",
+                lambda p, plan, ps_: (hotspot, None, ""),
+            ),
+            (SWEEP, "LATENCY_MEMORY_AP_FLOORS", {}),
+            (SWEEP, "RUN_HOTSPOT_MINISWEEP", mini),
+        ],
+    )
     actions = [r["action"] for r in history["a"]["iterations"]]
     return result, minis, actions, regions[0]
 
@@ -867,17 +820,17 @@ def test_region_root_hotspot_takes_the_minisweep():
     assert actions[-1] == "met", actions
     assert not result.sweep_timing_failures, result.sweep_timing_failures
     root = result.TimingParamsLookupTable["a" + M + "r"]
-    assert root._slices == [0.5] and root._has_output_regs and root.params_are_fixed
-    assert region.cuts == [] and region.landscape is None, (region.cuts, region.landscape)
+    assert root._least_stages == 2 and root._has_output_regs and root.params_are_fixed
+    assert (region.realized, region.cuts) == (2, 0), (region.realized, region.cuts)
     # A remembered lower-goal depth floor does not re-plan the region over
-    # the lock (AUTO_PIPELINE._ENFORCE_ONE_AUTO_PIPELINE_REGION)
+    # the lock (AUTO_PIPELINE._TAKE_HELD_REGION)
     result, minis, actions, region = _region_sweep(
         LOGIC.AutoPipelineLatency(start_latency=1), hotspot="region_func",
         floors={region.key: 5},
     )
     assert actions[1] == "minisweep(region_func)" and actions[-1] == "met", actions
     root = result.TimingParamsLookupTable["a" + M + "r"]
-    assert root._slices == [0.5] and region.realized == 1, (root._slices, region.realized)
+    assert root._least_stages == 2 and region.realized == 2, region.realized
 
 
 def test_shared_region_is_locked_once_for_every_same_goal_main():
@@ -886,79 +839,77 @@ def test_shared_region_is_locked_once_for_every_same_goal_main():
     instances, and the other MAIN takes no decision of its own that
     iteration. Both meet with one shared interior."""
     ps = _region_state(LOGIC.AutoPipelineLatency(start_latency=1), other_main_member=True)
-    regions = AUTO_PIPELINE.COLLECT_AUTO_PIPELINE_REGIONS(ps)
-    helpers = ["a" + M + "r" + M + "h", "z" + M + "r" + M + "h"]
-
-    def fresh(_):
-        return {i: AUTO_PIPELINE.TimingParams(i, l) for i, l in ps.LogicInstLookupTable.items()}
-
-    params = SimpleNamespace(TimingParamsLookupTable=fresh(ps), auto_multi_cycle_ncycles={})
+    helpers = {m: m + M + "r" + M + "h" for m in ("a", "z")}
     minis = []
 
     def mini(func, plan, ps_):
         minis.append(plan.main_inst)
-        helper = plan.main_inst + M + "r" + M + "h"
-        table = fresh(ps_)
-        table[helper].SET_SLICES([0.5])
-        plan.locked[helper] = SWEEP.MiniSweepLock(
-            [0.5],
-            concrete=AUTO_PIPELINE.CAPTURE_CONCRETE_PIPELINE(helper, table, ps_),
-            model_fingerprint=SWEEP.SUBTREE_MODEL_FINGERPRINT(helper, ps_),
-        )
+        helper = helpers[plan.main_inst]
+        plan.locked[helper] = FAKE_LOCK(helper, ps_)
         return True
 
-    def rule(ps_, p):
+    def rule(ps_, params):
         return [
-            path(h.split(M)[0], 5.0 if p.TimingParamsLookupTable[h]._slices else 12.0)
-            for h in helpers
+            path(m, 5.0 if CLOCKS(helper, ps_, params) else 12.0)
+            for m, helper in helpers.items()
         ]
 
-    def stages(table, main):
-        return len(table[main + M + "r" + M + "h"]._slices)
-
-    backend = ScriptedBackend(rule, True)
     history = {}
-    with tempfile.TemporaryDirectory() as out, ExitStack() as stack:
-        for obj, key, value in _scripted_sweep_patches(
-            backend,
-            fresh,
-            [
-                (SYN, "SYN_OUTPUT_DIRECTORY", out),
-                (SWEEP, "SWEEP_HISTORY", history),
-                (AUTO_PIPELINE, "COLLECT_AUTO_PIPELINE_REGIONS", lambda *a, **k: regions),
-                (SWEEP, "RESOLVE_PIPELINABLE_HOTSPOT", lambda p, plan, ps_: ("h", None, "")),
-                (SWEEP, "RUN_HOTSPOT_MINISWEEP", mini),
-                (SWEEP, "SET_MINISWEEP_BOUNDARY_STRATEGY", lambda *a: None),
-                (SWEEP, "SUMMARIZE_SUBTREE_PIPELINE", lambda m, st, t, p: (False, [], stages(t, m))),
-                (SWEEP, "GET_SUBTREE_PIPELINE_STAGES", lambda plan, t, p: stages(t, plan.main_inst)),
-                (
-                    AUTO_PIPELINE.TimingParams,
-                    "GET_TOTAL_LATENCY",
-                    lambda self, _ps, t: sum(
-                        len(t[i]._slices) for i in t
-                        if i == self.inst_name or i.startswith(self.inst_name + M)
-                    ),
-                ),
-                (AUTO_PIPELINE, "FUNC_HAS_HIER_ALLOWING_ADDED_LATENCY_TO_RAW_VHDL", lambda *a: True),
-            ],
-        ):
-            stack.enter_context(patch.object(obj, key, value))
-        result = SWEEP.DO_PLANNED_THROUGHPUT_SWEEP(ps, params)
+    result = SCRIPTED_SWEEP(
+        ps,
+        ScriptedBackend(rule, True),
+        [
+            (SWEEP, "SWEEP_HISTORY", history),
+            (
+                SWEEP,
+                "RESOLVE_PIPELINABLE_HOTSPOT",
+                lambda p, plan, ps_: ("h", None, ""),
+            ),
+            (SWEEP, "RUN_HOTSPOT_MINISWEEP", mini),
+            (SWEEP, "SET_MINISWEEP_BOUNDARY_STRATEGY", lambda *a: None),
+        ],
+    )
     actions = {m: [r["action"] for r in history[m]["iterations"]] for m in ("a", "z")}
     assert minis == ["a"], (minis, actions)
     assert actions["a"][1] == "minisweep(h)", actions
     assert actions["z"][1] == "minisweep(h) from a", actions
     assert actions["a"][-1] == actions["z"][-1] == "met", actions
     assert not result.sweep_timing_failures, result.sweep_timing_failures
-    table = result.TimingParamsLookupTable
-    assert [table[h]._slices for h in helpers] == [[0.5], [0.5]], actions
+    assert [CLOCKS(h, ps, result) for h in helpers.values()] == [1, 1], actions
 
 
 def test_capped_region_never_locks_inside():
-    result, minis, actions, _region = _region_sweep(LOGIC.AutoPipelineLatency(max_latency=3))
+    """A mini-sweep's lock could break max_latency=3: the region grows up to it, and
+    the sweep stops there, as heavier delays change nothing in a row of equal
+    operators. That is not synthesized again."""
+    ps, region = ONE_CALL_SITE(8, max_latency=3)  # 16 ns: 1 clock to start with
+    (main,) = ps.main_mhz
+    clocks, minis, history = [], [], {}
+
+    def rule(ps_, params):
+        clocks.append(CLOCKS(region.inst, ps_, params))
+        return [path(main, 15.0 - clocks[-1])]  # Better each time, never met
+
+    result = SCRIPTED_SWEEP(
+        ps,
+        ScriptedBackend(rule, True),
+        [
+            (SWEEP, "SWEEP_HISTORY", history),
+            (
+                SWEEP,
+                "RESOLVE_PIPELINABLE_HOTSPOT",
+                lambda p, plan, ps_: (region.func_name, None, ""),
+            ),
+            (SWEEP, "RUN_HOTSPOT_MINISWEEP", lambda f, *a: minis.append(f) or True),
+        ],
+    )
+    (record,) = history.values()
+    actions = [r["action"].split("(")[0] for r in record["iterations"]]
     assert minis == [], (minis, actions)
-    assert all(a.startswith(("grow_auto_pipeline", "stop", "replan")) for a in actions), actions
-    assert result.sweep_timing_failures, "the capped region cannot meet timing here"
+    assert clocks == [1, 2, 3], clocks
+    assert actions == ["grow_auto_pipeline"] * 2 + ["rebalance_auto_pipeline"], actions
+    (failure,) = result.sweep_timing_failures
+    assert failure[3].startswith("auto_pipeline_latency_limit"), failure
 
 
 if __name__ == "__main__":

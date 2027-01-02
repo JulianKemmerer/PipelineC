@@ -46,15 +46,6 @@ if mismatches:
         "-D PROGRAM=software/capacity.c -D WITH_TRAPS=0 "
         "-D IMEM_SIZE=4096 -D DMEM_SIZE=2048. Got " + ", ".join(mismatches)
     )
-# Execute stays combinational here: timing its pipeline's operators needs more
-# pins than the SG48 has (docs/issues_inventory.md#issue-446).
-if soc.table.exe_latency:
-    raise ValueError(
-        f"CORE_CONFIG={soc.CORE_CONFIG} has registers inside execute, between "
-        "EXE$start and EXE$end, which the pico-ice measurement top can't build yet "
-        "(#446). Choose a configuration with a combinational execute, such as "
-        "MOST_REGISTERS_COMB_EXE"
-    )
 
 # Repeat the report line about once a second.
 report_tx = make_report_uart(

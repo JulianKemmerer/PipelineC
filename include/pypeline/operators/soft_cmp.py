@@ -78,9 +78,9 @@ non-monotonic per-stage delay for GT/uint32/soft_cmp_sub_swapped (10.88ns@0cuts
 pipelinec, comparing generated VHDL) that this is REAL measured data, not a
 duplicated-design harness bug: each cut count produces genuinely distinct VHDL
 ("Pipeline Slices: [...]" differs every time) and a distinct FF count. The
-0->1cut dip happens because op_qor_bench.py's --coarse --sweep mode places
-cuts at naive even clock-count fractions (GET_BEST_GUESS_IDEAL_SLICES), not by
-where delay actually concentrates -- at 1 cut that lands a register mid-way
+0->1cut dip happens because op_qor_bench.py's --coarse --sweep mode placed
+cuts at naive even clock-count fractions when these were recorded, not by
+where delay actually concentrates -- at 1 cut that landed a register mid-way
 through the single 33-bit BIN_OP_MINUS's carry chain, splitting it unevenly
 under PyRTL's flat (width-independent) per-op delay model, which measures
 worse than leaving it whole. The 5==6-cut plateau is the opposite effect: once

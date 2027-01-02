@@ -16,7 +16,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from pypeline import AUTO_PIPELINE, MAIN, Reg, param, uint1_t  # noqa: E402
+from pypeline import AUTO_PIPELINE, MAIN, Input, Reg, make_reset, param, uint1_t  # noqa: E402
 
 from region_root_minisweep_chain import chain, chain_wrapper  # noqa: E402
 from region_root_minisweep_math import st4_t  # noqa: E402
@@ -26,10 +26,10 @@ CHAIN_AP = AUTO_PIPELINE(
 )
 
 
-# Reset-free on purpose (docs/pypeline_TESTS.md#reset-coverage): the whole
-# chain's lock holds thousands of registers, and a reset pin's fanout to them
-# would be the critical path, not the arithmetic the mini-sweep measures.
-@MAIN(param("REGION_ROOT_GOAL", 120.0, type=float))
+rst: Input[uint1_t] = make_reset()
+
+
+@MAIN(param("REGION_ROOT_GOAL", 120.0, type=float), reset=rst, reset_registers="all")
 def region_root_main(s: st4_t) -> st4_t:
     # State makes the main itself unsliceable: only the tagged call site
     # takes registers

@@ -138,8 +138,8 @@ Unmapped hierarchy is left unclassified rather than guessed.
    count-only handshake changes reuse the datapath report, while a changed
    datapath needs fresh evidence. The helper records endpoint evidence only;
    it never converts raw delay / count into the holder's scalar `Logic.delay`.
-   Inspectable stateful holders surrounding a pipeline landscape keep their
-   primitive-derived geometry estimates. Actual control-path timing is checked
+   Inspectable stateful holders around a pipeline keep the delays estimated from
+   their primitives. Actual control-path timing is checked
    in the full design.
    Vivado records endpoint-qualified evidence before returning its report;
    the scheduling helper waits for completion without recording it a second time.

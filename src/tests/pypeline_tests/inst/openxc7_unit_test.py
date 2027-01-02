@@ -150,6 +150,23 @@ def test_openxc7_characterization_avoids_physical_iopads():
     assert final[-1] == "write_json top.json"
 
 
+def test_only_ice40_function_tops_lose_their_ports():
+    def commands(is_ice40, is_function_top):
+        return OPEN_TOOLS.LATTICE_YOSYS_COMMANDS(
+            "a.vhd", "timing_top", is_ice40, is_function_top
+        )
+
+    # nextpnr-ice40 would give every port bit a package pin
+    function_top = commands(True, True)
+    assert "-json" not in function_top[1], "netlist written with the ports"
+    deleted = function_top.index("delete -port timing_top")
+    assert deleted < function_top.index("write_json timing_top.json")
+    # A whole design keeps its pins, and nextpnr-ecp5 runs --out-of-context
+    for kept in (commands(True, False), commands(False, True), commands(False, False)):
+        assert not any(command.startswith("delete") for command in kept)
+        assert "write_json timing_top.json" in kept
+
+
 def test_openxc7_timing_parser_accepts_colons_in_synthesized_clock_names():
     text = """\
 Info: Critical path report for clock '$auto$clkbufmap.cc:294:execute$2176' (posedge -> posedge):
@@ -190,6 +207,7 @@ def test_openxc7_timing_parser_reads_nextpnr_xilinx_report():
     assert path.path_elements
     assert path.path_elements[0]["kind"] == "source"
     assert path.path_elements[-1]["kind"] == "setup"
+    assert (path.launch_clock_to_q_ns, path.setup_ns) == (0.1, 0.1)
 
 
 def test_openxc7_clock_alias_needs_one_constrained_clock_at_that_frequency():
@@ -252,6 +270,8 @@ Info: Max frequency for clock 'clk_b': 81.00 MHz (PASS at 80.00 MHz)
     assert report.path_reports["clk_a"].tool_clock_name == "renamed_a"
     assert report.path_reports["clk_a"].endpoint_consistency == "match"
     assert report.path_reports["clk_a"].end_cell_name == "end_ff"
+    assert report.path_reports["clk_a"].launch_clock_to_q_ns == 1.0
+    assert report.path_reports["clk_a"].setup_ns == 0.5
     assert report.path_reports["clk_b"].target_mhz == 80.0
     assert len(report.diagnostic_paths) == 1
     assert report.diagnostic_paths[0].clock_relationship == "asynchronous"

@@ -5,6 +5,7 @@ import sys
 
 import C_TO_LOGIC
 import LOGIC
+import SYN
 import VHDL
 from pycparser import c_ast, c_parser  # bleh for now
 
@@ -16,9 +17,9 @@ from pycparser import c_ast, c_parser  # bleh for now
 #  - SPLIT_KIND_BITS: the operator's own bit width can be partitioned across
 #    stages (PLUS/MINUS/EQ/NEQ/GT/GTE/LT/LTE/accum) - see
 #    GET_BITS_PER_STAGE_DICT, which does the actual split.
-#  - SPLIT_KIND_MUX_BITS: MUXes retain an atomic planner landscape, but typed
-#    same-depth refinement may split the packed output bits of any supported
-#    scalar or aggregate data type across stages to reduce select fanout.
+#  - SPLIT_KIND_MUX_BITS: the packed output bits of a MUX of any supported
+#    scalar or aggregate data type can be split across stages, so that the
+#    select drives fewer of them in each.
 #  - SPLIT_KIND_1LL ("one logic level"): AND/OR/XOR/NOT/NEGATE/MULT.
 #    Their generators (the repeated `stage_for_1ll`/`stage_for_op` pattern,
 #    e.g. GET_MUX_C_BUILT_IN_C_ENTITY_WIRES_DECL_AND_PROCESS_STAGES_TEXT)
@@ -28,16 +29,15 @@ from pycparser import c_ast, c_parser  # bleh for now
 #    falls on - i.e. one boundary register; latency 2: registers on both
 #    sides, logic in the untouched middle stage). A 3rd slice is provably
 #    wasted - the remaining stage is a bare register around logic that never
-#    shrinks - see LEAF_MAX_SPLIT_SLICES.
+#    shrinks.
 #  - SPLIT_KIND_NONE: leaves with no stage-dependent behavior at all
 #    (bit-manip/cast/const-shift/const-ref raw HDL - anything not matched
 #    below). A slice here would be a bug; in practice unreachable since
 #    LOGIC_IS_ZERO_DELAY already excludes these from ever getting cuts.
 #
-# Single source of truth for both SWEEP.py's landscape/PLAN_CUTS legality
-# and SYN.py's slice-descend guard, so the two can't independently drift on
-# what a leaf may legally accept (they are already documented at their call
-# sites as manually mirrored descend rules).
+# Single source of truth for which leaves AUTO_PIPELINE's scheduler may split
+# (AUTO_PIPELINE.SPLIT_WIDTH): it places registers around every other one, never
+# inside.
 SPLIT_KIND_BITS = "bits"
 SPLIT_KIND_MUX_BITS = "mux_bits"
 SPLIT_KIND_1LL = "1ll"
@@ -95,23 +95,6 @@ def GET_LEAF_SPLIT_KIND(logic):
     return SPLIT_KIND_NONE
 
 
-def LEAF_MAX_SPLIT_SLICES(logic):
-    """Cap on len(timing_params._slices) for this raw HDL leaf, or None for
-    SPLIT_KIND_BITS/SPLIT_KIND_MUX_BITS (capped instead by width - see
-    GET_BITS_PER_STAGE_DICT's own W+1 ceiling). See SPLIT_KIND_1LL above for
-    why 2 is the real ceiling there: stage_for_1ll's own code already handles
-    0/1/2 correctly (that IS the boundary-register mechanism, the same "0 bits
-    this stage" concept a bit-splittable leaf uses at its own boundary), and
-    every latency beyond that is a bare register around logic that never
-    shrinks."""
-    kind = GET_LEAF_SPLIT_KIND(logic)
-    if kind == SPLIT_KIND_NONE:
-        return 0
-    if kind == SPLIT_KIND_1LL:
-        return 2
-    return None
-
-
 def GET_MUX_DATA_WIDTH(logic, parser_state):
     """Return the canonical packed width of a raw-HDL MUX data bank.
 
@@ -144,15 +127,13 @@ def GET_LEAF_BIT_WIDTH(logic, parser_state):
     carry-out as another splittable input bit permits one cut too many and
     eventually asks GET_BITS_PER_STAGE_DICT to emit a zero-bit stage. Other
     bit-splittable leaves retain the best-available widest-port proxy. Return
-    None if no widths are found (the caller then preserves the historical
-    uncapped behavior).
+    None if no widths are found (the leaf then stays whole).
 
-    Used by SWEEP.BUILD_SLICE_LANDSCAPE to cap how many legal cut units a
-    SLICEABLE segment offers: an N-bit leaf can hold at most N-1 interior
-    registers (N stages) - offering more legal positions than that produces
-    interior zero-bit stages once GET_BITS_PER_STAGE_DICT actually
-    allocates bits (a bare register around no logic, the same failure class
-    SPLIT_KIND_1LL's own 2-slice cap above exists to prevent)."""
+    AUTO_PIPELINE's scheduler splits a leaf into at most this many pieces: an
+    N-bit leaf can hold at most N-1 interior registers (N stages) - more than
+    that produces interior zero-bit stages once GET_BITS_PER_STAGE_DICT actually
+    allocates bits (a bare register around no logic, as a 3rd slice in a
+    SPLIT_KIND_1LL leaf would be)."""
     if GET_LEAF_SPLIT_KIND(logic) == SPLIT_KIND_MUX_BITS:
         return GET_MUX_DATA_WIDTH(logic, parser_state)
 
@@ -1638,6 +1619,32 @@ def GET_BIN_OP_EQ_NEQ_C_BUILT_IN_C_ENTITY_WIRES_DECL_AND_PROCESS_STAGES_TEXT(
             )
 
 
+def _MINUS_PIECE_TEXT(left, right, bits, low_bound):
+    """VHDL for left - right - carry: the `bits` bits of a subtract that start
+    at bit low_bound. left and right are signed and bits + 1 wide, and so is
+    the result, whose top bit is the carry into the bits above.
+
+    A piece with bits below it takes their carry. Yosys builds a third operand
+    as a row of logic in front of the carry chain, so in its flows the carry
+    is one extra low bit of the same subtract: 2*left - (2*right + carry),
+    halved, is left - right - carry. The other synthesizers fold the third
+    operand themselves. Adds need neither: Yosys folds an unsigned carry in.
+    """
+    if low_bound == 0 or not SYN.TOOL_USES_YOSYS():
+        return left + " - " + right + " - signed('0' & write_pipe.carry)"
+    return (
+        """
+          -- The carry from the bits below is one extra low bit of the subtract
+          resize(shift_right(("""
+        + left
+        + """ & '0') - ("""
+        + right
+        + """ & write_pipe.carry(0)), 1), """
+        + str(bits + 1)
+        + ")"
+    )
+
+
 def GET_BIN_OP_MINUS_C_BUILT_IN_INT_N_C_ENTITY_WIRES_DECL_AND_PACKAGE_STAGES_TEXT(
     logic, parser_state, timing_params
 ):
@@ -1769,15 +1776,22 @@ def GET_BIN_OP_MINUS_C_BUILT_IN_INT_N_C_ENTITY_WIRES_DECL_AND_PACKAGE_STAGES_TEX
         -- Last stage uses actual sign bit, no & '0'
         write_pipe.intermediate("""
                     + str(bits_per_stage_dict[stage])
-                    + """ downto 0) := std_logic_vector( resize(signed(write_pipe.left_range_slv("""
-                    + str(bits_per_stage_dict[stage] - 1)
-                    + """ downto 0)), """
-                    + str(bits_per_stage_dict[stage] + 1)
-                    + """) - resize(signed(write_pipe.right_range_slv("""
-                    + str(bits_per_stage_dict[stage] - 1)
-                    + """ downto 0)), """
-                    + str(bits_per_stage_dict[stage] + 1)
-                    + """) - signed('0' & write_pipe.carry) );
+                    + """ downto 0) := std_logic_vector( """
+                    + _MINUS_PIECE_TEXT(
+                        """resize(signed(write_pipe.left_range_slv("""
+                        + str(bits_per_stage_dict[stage] - 1)
+                        + """ downto 0)), """
+                        + str(bits_per_stage_dict[stage] + 1)
+                        + """)""",
+                        """resize(signed(write_pipe.right_range_slv("""
+                        + str(bits_per_stage_dict[stage] - 1)
+                        + """ downto 0)), """
+                        + str(bits_per_stage_dict[stage] + 1)
+                        + """)""",
+                        bits_per_stage_dict[stage],
+                        low_bound,
+                    )
+                    + """ );
         """
                 )
             else:
@@ -1785,11 +1799,18 @@ def GET_BIN_OP_MINUS_C_BUILT_IN_INT_N_C_ENTITY_WIRES_DECL_AND_PACKAGE_STAGES_TEX
                     """
         write_pipe.intermediate("""
                     + str(bits_per_stage_dict[stage])
-                    + """ downto 0) := std_logic_vector( signed('0' & write_pipe.left_range_slv("""
-                    + str(bits_per_stage_dict[stage] - 1)
-                    + """ downto 0)) - signed('0' & write_pipe.right_range_slv("""
-                    + str(bits_per_stage_dict[stage] - 1)
-                    + """ downto 0)) - signed('0' & write_pipe.carry) );
+                    + """ downto 0) := std_logic_vector( """
+                    + _MINUS_PIECE_TEXT(
+                        """signed('0' & write_pipe.left_range_slv("""
+                        + str(bits_per_stage_dict[stage] - 1)
+                        + """ downto 0))""",
+                        """signed('0' & write_pipe.right_range_slv("""
+                        + str(bits_per_stage_dict[stage] - 1)
+                        + """ downto 0))""",
+                        bits_per_stage_dict[stage],
+                        low_bound,
+                    )
+                    + """ );
         --write_pipe.intermediate("""
                     + str(bits_per_stage_dict[stage])
                     + """ downto 0) := std_logic_vector( resize(signed(write_pipe.left_range_slv("""
@@ -2001,11 +2022,18 @@ def GET_BIN_OP_MINUS_C_BUILT_IN_UINT_N_C_ENTITY_WIRES_DECL_AND_PACKAGE_STAGES_TE
         write_pipe.intermediate := (others => '0'); -- Zero out for this stage
         write_pipe.intermediate("""
                 + str(bits_per_stage_dict[stage])
-                + """ downto 0) := std_logic_vector( signed('0' & write_pipe.left_range_slv("""
-                + str(bits_per_stage_dict[stage] - 1)
-                + """ downto 0)) - signed('0' & write_pipe.right_range_slv("""
-                + str(bits_per_stage_dict[stage] - 1)
-                + """ downto 0)) - signed('0' & write_pipe.carry) ); 
+                + """ downto 0) := std_logic_vector( """
+                + _MINUS_PIECE_TEXT(
+                    """signed('0' & write_pipe.left_range_slv("""
+                    + str(bits_per_stage_dict[stage] - 1)
+                    + """ downto 0))""",
+                    """signed('0' & write_pipe.right_range_slv("""
+                    + str(bits_per_stage_dict[stage] - 1)
+                    + """ downto 0))""",
+                    bits_per_stage_dict[stage],
+                    low_bound,
+                )
+                + """ ); 
   """
             )
 
@@ -2100,8 +2128,8 @@ def GET_EQUAL_WIDTH_BIT_BOUNDARIES(num_bits, num_slices):
 
     Slice *fractions* stored in ``TimingParams`` do not select these
     boundaries; the raw generators deliberately balance chunk widths from
-    the final slice count.  The typed planner uses this function too, so its
-    ordinal placement metadata and trace describe the same boundaries the
+    the final slice count.  The placement trace and the build report's cut
+    advice use this function too, so they describe the same boundaries the
     VHDL generators consume below.
     """
     if num_bits <= 0:
@@ -2138,10 +2166,8 @@ def _EQUAL_WIDTH_BITS_PER_STAGE_DICT(num_bits, num_slices):
     real D(w) is monotonic increasing in w, minimizing the WORST stage's
     delay for a fixed chunk COUNT means making every chunk as close to
     EQUAL WIDTH as possible - regardless of D's concave shape, and
-    regardless of the specific delay fractions PLAN_CUTS happened to
-    request for this leaf (those fractions reflect this leaf's POSITION in
-    the domain's wider delay-budget walk, not a meaningful signal for how
-    ITS OWN bits should be divided). This also directly eliminates the old
+    regardless of the specific delay fractions in timing_params._slices, of
+    which only the number counts. This also directly eliminates the old
     linear model's degenerate near-boundary splits (a request near the
     leaf's own edge used to produce a lopsided {31,3}-bit split of a 34-bit
     op; a single cut now always produces a balanced {17,17}-style split,
@@ -2163,21 +2189,12 @@ def _EQUAL_WIDTH_BITS_PER_STAGE_DICT(num_bits, num_slices):
     The more interesting gap is that this argument is purely LOCAL: it shows
     equal widths are best for this leaf in isolation, and says nothing about
     whether that boundary is right GLOBALLY when neighbouring atomic
-    operations constrain where a stage can end. SWEEP's planner requests a
-    delay fraction and gets back the nearest equal-width boundary, which can
-    be far away -- the radix-2 divider asked for 3.9%, 11.8% and 51.3% of its
-    34-bit subtractors and got bit 17 for all three. That mismatch is
-    handled upstream by SWEEP.PLAN_PIPELINE_PLACEMENTS working WITHIN this
-    contract: it re-plans against the exact boundaries this function will
-    emit and ranks the results, so a plan is never costed at a position that
-    lowering then moves. That was enough to reach intermediate pipeline
-    depths at all, with no equal-latency fmax regression. It is not proof the
-    constraint is free: the intermediate depth it now reaches is itself
-    suboptimal (48 slices at 164.69 MHz on the divider, below the 32-slice
-    plan's 169.57 MHz), which is the shape of result a leaf-split interface
-    able to honor a requested fraction might improve. Deciding that means
-    measuring both under the current model. See docs/SWEEP_DESIGN.md#8-limitations-and-future-work,
-    item 6 (uneven bit-split boundaries)."""
+    operations constrain where a stage can end. AUTO_PIPELINE's scheduler
+    asks only for a number of pieces and prices each at its width, so its
+    schedules are never costed at a boundary that lowering then moves. But a
+    first piece that would fill the rest of a stage, narrower than the others,
+    can't be asked for. Deciding whether that helps means measuring both under
+    the current model. See docs/AUTO_PIPELINE_DESIGN.md#limits-of-the-scheduler."""
     chunks = num_slices + 1
     boundaries = GET_EQUAL_WIDTH_BIT_BOUNDARIES(num_bits, num_slices)
     bits_per_stage_dict = {}
@@ -2196,36 +2213,18 @@ def _EQUAL_WIDTH_BITS_PER_STAGE_DICT(num_bits, num_slices):
 def GET_EQUAL_WIDTH_BITS_PER_STAGE_DICT(num_bits, num_slices):
     """Public, side-effect-free view of the bit chunks raw VHDL will emit.
 
-    The typed placement planner uses this for validation and trace metadata;
-    keeping the implementation above as the single source of truth prevents
-    planner ordinals from drifting from code generation.
+    AUTO_PIPELINE's scheduler prices the pieces of a split operator by these
+    widths; keeping the implementation above as the single source of truth
+    prevents its prices from drifting from code generation.
     """
     return _EQUAL_WIDTH_BITS_PER_STAGE_DICT(num_bits, num_slices)
 
 
 # TODO min bits per stage roughly based on smallest add op in one lut/carry?
 def GET_BITS_PER_STAGE_DICT(num_bits, timing_params):
-    exact_boundaries = getattr(timing_params, "_exact_bit_boundaries", None)
-    if exact_boundaries is None:
-        bits_per_stage_dict = _EQUAL_WIDTH_BITS_PER_STAGE_DICT(
-            num_bits, len(timing_params._slices)
-        )
-    else:
-        boundaries = [int(boundary) for boundary in exact_boundaries]
-        if (
-            boundaries != sorted(set(boundaries))
-            or any(boundary <= 0 or boundary >= num_bits for boundary in boundaries)
-            or len(boundaries) != len(timing_params._slices)
-        ):
-            raise ValueError(
-                f"Invalid exact bit boundaries {boundaries} for {num_bits}-bit "
-                f"leaf with slices {timing_params._slices}"
-            )
-        bits_per_stage_dict = {}
-        previous = 0
-        for stage, boundary in enumerate(boundaries + [num_bits]):
-            bits_per_stage_dict[stage] = boundary - previous
-            previous = boundary
+    bits_per_stage_dict = _EQUAL_WIDTH_BITS_PER_STAGE_DICT(
+        num_bits, len(timing_params._slices)
+    )
 
     # sanity check (the boundary construction above guarantees this by
     # telescoping sum + an exact final boundary, not a fixup loop)
@@ -2243,10 +2242,10 @@ def GET_BITS_PER_STAGE_DICT(num_bits, timing_params):
     # bits of the operation at all - only possible once more slices are
     # requested than this leaf's own width can usefully support (e.g. 14
     # slices on a 4-bit op: [0,1,0,0,0,1,0,0,0,1,0,0,0,1,0]). The real
-    # prevention is upstream, capping legal cut units by leaf bit width in
-    # SWEEP.BUILD_SLICE_LANDSCAPE (RAW_VHDL.GET_LEAF_BIT_WIDTH) - this is a
-    # backstop so a landscape/planner disagreement fails loud instead of
-    # silently wasting a stage.
+    # prevention is upstream: AUTO_PIPELINE's scheduler splits an operator
+    # into at most as many pieces as it has bits (GET_LEAF_BIT_WIDTH) - this
+    # is a backstop so a disagreement fails loud instead of silently wasting
+    # a stage.
     n_stages = len(bits_per_stage_dict)
     for stage in range(1, n_stages - 1):
         if bits_per_stage_dict[stage] == 0:

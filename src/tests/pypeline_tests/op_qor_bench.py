@@ -18,9 +18,9 @@ Both drive the real `pypelinec` CLI with `--coarse --sweep --start 0 --stop
 N` -- ONE subprocess per (op, impl, widths) sweeps cut counts 0..N inside a
 single pypelinec run (each step is still an independent OOC synthesis/estimate,
 but elaboration + CLI startup only happens once), instead of one subprocess
-per (op, impl, widths, n_cuts). The sweep loop naturally stops early if it
-can no longer slice further (e.g. hit bit-granularity floor) -- fine, that's
-a real data point (the operator's floor).
+per (op, impl, widths, n_cuts). Every count up to N is built: registers that no
+stage gets shorter from wait at the output, so the delay stays at the operator's
+floor from there on -- fine, that's a real data point.
 
 Modes:
   --case <json>   Run exactly one (op, impl, widths) sweep in-process and
@@ -68,15 +68,7 @@ def max_useful_cuts(l_bits, r_bits, impl=None):
     bits/prim) -- it does not apply to a carry-save/Wallace impl, which is
     built from single- or few-bit-wide leaf adds by design (see
     docs/SYN_DESIGN.md#carry-save-multiplier-default-and-why-it-replaced-shift-and-add)
-    and wants a much deeper sweep to show its actual advantage. Note the
-    coarse-sweep leaf-bit-width cap that
-    would normally keep a cut from landing inside a too-narrow leaf only
-    exists in the PLANNED sweep, not --coarse -- a sufficiently high
-    --stop against a carry_save/wallace impl CAN legitimately crash the
-    pypelinec subprocess (RAW_VHDL.GET_BITS_PER_STAGE_DICT's interior
-    zero-bit-stage exception); this is a known, tracked compiler
-    limitation (fixing it is future work), and the harness already
-    records that as a normal error row rather than failing the run."""
+    and wants a much deeper sweep to show its actual advantage."""
     if impl is not None and (impl.startswith("soft_carry_save") or impl.startswith("soft_wallace")):
         return MAX_CUTS_CAP
     # Don't bother slicing below ~4 bits/stage -- CARRY4 packs 4 bits/prim.
@@ -89,18 +81,28 @@ def csv_path(tool):
 
 
 CSV_FIELDS = [
-    "tool", "op", "impl", "l_type", "r_type", "n_cuts",
-    "path_delay_ns", "fmax_mhz", "logic_levels",
+    "tool",
+    "op",
+    "impl",
+    "l_type",
+    "r_type",
+    "n_cuts",
+    "path_delay_ns",
+    "fmax_mhz",
+    "logic_levels",
     # est_top_ns / est_op_ns: what ESTIMATE_HIER_PATH_DELAYS predicted for the
     # whole bench_main and for the operator entity itself, BEFORE any slicing.
-    # These are what the slicer places cuts from, so est vs measured is the
-    # estimation error that decides whether cuts land where the delay actually
+    # Registers are placed from the same leaf delays, so est vs measured is the
+    # estimation error that decides whether they land where the delay actually
     # is. A soft (hierarchical) implementation is a topological SUM of leaf
     # delays with no cross-module optimization, so it can over-predict badly
     # where a single raw leaf had one measured number -- which shows up here as
     # est_top_ns >> path_delay_ns at n_cuts=0.
-    "est_top_ns", "est_op_ns",
-    "slice_luts", "slice_registers", "carry4",
+    "est_top_ns",
+    "est_op_ns",
+    "slice_luts",
+    "slice_registers",
+    "carry4",
     "error",
 ]
 
@@ -385,8 +387,8 @@ RESULT_LINE_RE = re.compile(
 )
 
 # "Function: <name> estimated path delay: 13.600 ns (derived from submodules)"
-# Printed once per function before the sweep starts -- the numbers the cut
-# placer actually works from.
+# Printed once per function before the sweep starts, added up from the leaf
+# delays that registers are placed by.
 ESTIMATE_LINE_RE = re.compile(
     r"Function:\s*(\S+)\s+estimated path delay:\s*([\d.]+)\s*ns"
 )
@@ -407,7 +409,7 @@ def run_single_case(case):
     # by default, so a build never asks for a BIN_OP_GT_* delay), and if compares
     # were ever flipped back to raw the cached value would be a measurement of
     # exactly that raw implementation anyway. Delete the cache dir if a run's
-    # slice placement ever needs to start from a known-empty state.
+    # register placement ever needs to start from a known-empty state.
     src_path = os.path.join(work_dir, "case.py")
     try:
         source = gen_source(case)
@@ -424,8 +426,7 @@ def run_single_case(case):
     # increase from --start to --stop, one printed result line per clock,
     # all inside this single pypelinec invocation (no explicit mhz goal is
     # ever set on bench_main, so it never "meets timing" early and the sweep
-    # runs the full requested range, or stops naturally if it can't slice
-    # further -- both are real data, not harness bugs).
+    # runs the full requested range).
     # --stop is EXCLUSIVE: SYN.py stops once coarse_latency >= stop_at_latency,
     # so `--stop N` measures cut counts 0..N-1. Pass stop+1 to actually measure
     # the intended top cut count -- which is the most decision-relevant point.
@@ -450,7 +451,7 @@ def run_single_case(case):
         tail = (stdout + "\n" + proc.stderr)[-2000:]
         return [{"n_cuts": None, "error": f"no result line found (rc={proc.returncode}): {tail}"}]
 
-    # Pre-slicing estimates the cut placer works from. bench_main is the whole
+    # Estimates from before any slicing. bench_main is the whole
     # design; the operator entity is whichever other function carries the op
     # (op_under_test for an inferred/raw impl, the soft factory's hw_func name
     # for a soft one) -- take the largest non-bench_main estimate, which is the

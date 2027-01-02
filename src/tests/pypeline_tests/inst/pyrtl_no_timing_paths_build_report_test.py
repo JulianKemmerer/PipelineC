@@ -5,9 +5,9 @@
 # no_outputs_design.py is a single stateful goal-less @MAIN with no top-level
 # outputs. It guards two fixes at once:
 #  - it gets PAST the throughput sweep (a single stateful main with no target
-#    MHz used to be forced into the coarse sweep and die with "Trying to slice
-#    into ... for no reason"; see single_stateful_main_fixed_latency_test.py
-#    for the passing, output-driving version);
+#    MHz used to be forced into the coarse sweep and die there; see
+#    single_stateful_main_fixed_latency_test.py for the passing, output-driving
+#    version);
 #  - it then fails for the RIGHT reason. yosys optimizes the whole netlist
 #    away; PyRTL's zero-FF-overhead max_freq used to divide by zero, and
 #    PYRTL.PathReport then parsed the traceback's quoted
@@ -54,8 +54,8 @@ def main():
     failures = []
     if result.returncode == 0:
         failures.append("build of a design with no outputs SUCCEEDED; must fail")
-    if "for no reason" in out:
-        failures.append("single stateful goal-less main still forced into coarse slicing")
+    if "Switching to coarse sweep" in out:
+        failures.append("single stateful goal-less main forced into the coarse sweep")
     if "no timing paths" not in out or "@wires" not in out:
         failures.append("missing the clear 'no timing paths ... @wires' error text")
     for confusing in ("could not convert string to float", "ZeroDivisionError"):

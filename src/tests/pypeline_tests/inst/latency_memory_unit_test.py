@@ -215,14 +215,14 @@ def test_selection_and_store(tmp):
     assert SWEEP.SELECT_LATENCY_PIECE(entries, AP, "core", "d", 60, "sky130", "vivado") is None
     with patch.object(SYN, "SYNTHESIS_STORE_DIR", os.path.join(tmp, "store")):
         path = SWEEP.LATENCY_MEMORY_STORE_PATH("device_models", "sky130", AP, "core")
-        assert "/latency/v2/device_models/sky130/AUTO_PIPELINE/" in path
+        assert "/latency/v3/device_models/sky130/AUTO_PIPELINE/" in path
         assert len(os.path.basename(path)) == 21
         # A tool with no part (pyrtl, the default) gets a directory too
         assert (
-            "/latency/v2/pyrtl/none/AUTO_PIPELINE/"
+            "/latency/v3/pyrtl/none/AUTO_PIPELINE/"
             in SWEEP.LATENCY_MEMORY_STORE_PATH("pyrtl", None, AP, "core")
         )
-        write(path, {"schema_version": 2, "pieces": entries})
+        write(path, {"schema_version": 3, "pieces": entries})
         assert SWEEP._read_latency_pieces(path) == entries
         old = time.time() - 30 * 86400
         os.utime(path, (old, old))
@@ -233,8 +233,14 @@ def test_selection_and_store(tmp):
     assert merged[-1]["latency"] == 8
     # A failure records no replacement, preserving all previous variants.
     assert SWEEP.MERGE_LATENCY_PIECES(merged, []) == merged
-    assert SWEEP._read_latency_pieces(write(os.path.join(tmp, "v1.json"),
-                                          {"schema_version": 1, AP: {"core": 99}})) == []
+    assert (
+        SWEEP._read_latency_pieces(
+            write(
+                os.path.join(tmp, "v2.json"), {"schema_version": 2, "pieces": entries}
+            )
+        )
+        == []
+    )
     h1 = write(os.path.join(tmp, "h1.json"), {AP: {"core": 2}})
     h2 = write(os.path.join(tmp, "h2.json"), {AP: {"core": 4}})
     assert SWEEP.LOAD_LATENCY_SEEDS(tmp, [h1, h2])[(AP, "core")] == (4, "hints h2.json")
@@ -296,7 +302,7 @@ def test_recording_per_piece_and_lock_roundtrip(tmp):
     table = AUTO_PIPELINE.GET_ZERO_ADDED_CLKS_TIMING_PARAMS_LOOKUP(ps)
     inst = sorted(ps.FuncToInstances["leaf"])[0]
     snapshot = AUTO_PIPELINE.CAPTURE_CONCRETE_PIPELINE(inst, table, ps)
-    lock = SWEEP.MiniSweepLock([0.5], concrete=snapshot, model_fingerprint="fingerprint")
+    lock = SWEEP.MiniSweepLock(1, snapshot, 1.5, 2.25, model_fingerprint="fingerprint")
     decoded = json.loads(json.dumps(lock.to_dict()))
     normalized = SWEEP.NORMALIZE_CONCRETE_PIPELINE(decoded["concrete"])
     assert AUTO_PIPELINE.CONCRETE_PIPELINE_COMPATIBLE(inst, normalized, table, ps)
@@ -390,9 +396,25 @@ def test_replay_bounds_and_lower_goal_floor(tmp):
         assert table[inst].GET_TOTAL_LATENCY(old, table) == 2
         assert not AUTO_PIPELINE.AUTO_PIPELINE_CONSTRAINTS_REALIZED_PROBLEMS(old, table)
         digest = SWEEP._latency_piece_identities(old)[("main", name)]["digest"]
-        write(os.path.join(out_dir, "latency_memory.json"), dict(schema_version=2, pieces=[
-            dict(kind="main", key=name, digest=digest, goal_mhz=50.0, part=old.part,
-                 tool="vivado", concrete=AUTO_PIPELINE.CAPTURE_CONCRETE_PIPELINE(main, table, old))]))
+        write(
+            os.path.join(out_dir, "latency_memory.json"),
+            dict(
+                schema_version=3,
+                pieces=[
+                    dict(
+                        kind="main",
+                        key=name,
+                        digest=digest,
+                        goal_mhz=50.0,
+                        part=old.part,
+                        tool="vivado",
+                        concrete=AUTO_PIPELINE.CAPTURE_CONCRETE_PIPELINE(
+                            main, table, old
+                        ),
+                    )
+                ],
+            ),
+        )
         # Bounds can change without changing the zero-clock VHDL or hierarchy.
         for cap, replay in ((1, False), (2, True)):
             SWEEP.LOAD_LATENCY_SEEDS(out_dir, [])
@@ -413,14 +435,24 @@ def test_replay_bounds_and_lower_goal_floor(tmp):
         for floor in (0, 1):
             table = AUTO_PIPELINE.GET_ZERO_ADDED_CLKS_TIMING_PARAMS_LOOKUP(ps)
             region = next(r for r in AUTO_PIPELINE.COLLECT_AUTO_PIPELINE_REGIONS(ps) if r.key == "bounds_core")
-            region.landscape = SWEEP.BUILD_SLICE_LANDSCAPE(region.inst, ps, table, {})
-            with patch.dict(SWEEP.LATENCY_MEMORY_AP_FLOORS, {"bounds_core": floor}, clear=True):
-                table = AUTO_PIPELINE._ENFORCE_ONE_AUTO_PIPELINE_REGION(region, 0, ps, table, {})
+            region.start_pending = False
+            plan = SWEEP.MainSweepPlan(region.inst.split("____")[0], 1.0)
+            plan.regions = [region]
+            with (
+                patch.dict(
+                    SWEEP.LATENCY_MEMORY_AP_FLOORS, {"bounds_core": floor}, clear=True
+                ),
+                patch.object(
+                    SYN,
+                    "OPERATOR_WIDTH_DELAYS",
+                    lambda narrower, ps: dict.fromkeys(narrower, 0.5),
+                ),
+            ):
+                AUTO_PIPELINE.PLAN_REGISTERS([plan], ps, table, {})
                 built = table[region.inst].GET_TOTAL_LATENCY(ps, table)
                 assert built == floor, (floor, built)
                 assert not AUTO_PIPELINE.AUTO_PIPELINE_CONSTRAINTS_REALIZED_PROBLEMS(ps, table)
-                # The floor's retry resets the region from the zero table
-                # without copying each instance's Logic.
+                # Placing registers copies no instance's Logic.
                 for inst, timing_params in table.items():
                     assert timing_params.logic is ps.LogicInstLookupTable[inst], inst
         # A mini-sweep writes its winner before the lock sets the planner's
@@ -490,10 +522,24 @@ def test_hint_beats_lower_goal_memory(tmp):
         pypeline.SET_AUTO_PIPELINE_BUILD_MODE("sweep")
         first = parse({})
         identities = SWEEP._latency_piece_identities(first)
-        write(os.path.join(out_dir, "latency_memory.json"), {"schema_version": 2, "pieces": [
-            dict(kind=AP, key=key, digest=identities[(AP, key)]["digest"], goal_mhz=goal,
-                 part=first.part, tool="vivado", latency=latency)
-            for key, goal, latency in (("inner", 40.0, 2), ("outer", 50.0, 3))]})
+        write(
+            os.path.join(out_dir, "latency_memory.json"),
+            {
+                "schema_version": 3,
+                "pieces": [
+                    dict(
+                        kind=AP,
+                        key=key,
+                        digest=identities[(AP, key)]["digest"],
+                        goal_mhz=goal,
+                        part=first.part,
+                        tool="vivado",
+                        latency=latency,
+                    )
+                    for key, goal, latency in (("inner", 40.0, 2), ("outer", 50.0, 3))
+                ],
+            },
+        )
         applied = resolve({"inner": 5, "outer": 7})
         assert applied["inner"][0] == 5 and "floor 2" in applied["inner"][1], applied
         assert applied["outer"][0] == 3 and "latency memory" in applied["outer"][1], applied
@@ -538,10 +584,24 @@ def test_lower_goal_floor_only_for_regions(tmp):
         pypeline.SET_AUTO_PIPELINE_BUILD_MODE("sweep")
         first = parse({})
         identities = SWEEP._latency_piece_identities(first)
-        write(os.path.join(out_dir, "latency_memory.json"), {"schema_version": 2, "pieces": [
-            dict(kind=AP, key=key, digest=identities[(AP, key)]["digest"], goal_mhz=40.0,
-                 part=first.part, tool="vivado", latency=latency)
-            for key, latency in (("inner", 2), ("outer", 3))]})
+        write(
+            os.path.join(out_dir, "latency_memory.json"),
+            {
+                "schema_version": 3,
+                "pieces": [
+                    dict(
+                        kind=AP,
+                        key=key,
+                        digest=identities[(AP, key)]["digest"],
+                        goal_mhz=40.0,
+                        part=first.part,
+                        tool="vivado",
+                        latency=latency,
+                    )
+                    for key, latency in (("inner", 2), ("outer", 3))
+                ],
+            },
+        )
         SWEEP.LOAD_LATENCY_SEEDS(out_dir, [])
         final = SWEEP.RESOLVE_LATENCY_MEMORY(parse({}), {}, parse)
         assert set(SWEEP.LATENCY_MEMORY_SELECTED) == {(AP, "inner"), (AP, "outer")}
@@ -586,7 +646,10 @@ def test_dependent_piece_resolution(tmp):
         records = [dict(kind=kind, key=key, digest=identities[(kind, key)]["digest"],
                         goal_mhz=50.0, part=winning.part, tool="vivado", latency=value[0])
                    for (kind, key), value in served.items()]
-        write(os.path.join(out_dir, "latency_memory.json"), {"schema_version": 2, "pieces": records})
+        write(
+            os.path.join(out_dir, "latency_memory.json"),
+            {"schema_version": 3, "pieces": records},
+        )
         SWEEP.LOAD_LATENCY_SEEDS(out_dir, [])
         initial = parse({})
         def reparse(seeds):
@@ -647,9 +710,23 @@ def test_key_at_two_goals_is_remembered_per_goal(tmp):
         slow, fast = f"{key}@50p0mhz", f"{key}@100p0mhz"
         assert pieces == {(AP, slow): 50.0, (AP, fast): 100.0}, pieces
         digest = SWEEP._latency_piece_identities(first)[(AP, slow)]["digest"]
-        write(os.path.join(out_dir, "latency_memory.json"), {"schema_version": 2, "pieces": [
-            dict(kind=AP, key=slow, digest=digest, goal_mhz=50.0,
-                 part=first.part, tool="vivado", latency=2)]})
+        write(
+            os.path.join(out_dir, "latency_memory.json"),
+            {
+                "schema_version": 3,
+                "pieces": [
+                    dict(
+                        kind=AP,
+                        key=slow,
+                        digest=digest,
+                        goal_mhz=50.0,
+                        part=first.part,
+                        tool="vivado",
+                        latency=2,
+                    )
+                ],
+            },
+        )
         SWEEP.LOAD_LATENCY_SEEDS(out_dir, [])
         SWEEP.RESOLVE_LATENCY_MEMORY(parse({}), {}, parse)
         assert pypeline._latency_seeds_applied.get((AP, slow), (None,))[0] == 2, (

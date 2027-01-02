@@ -39,7 +39,6 @@ class FakeParserState:
 class FakeTimingParams:
     def __init__(self, latency, slices=None, in_regs=False, out_regs=False):
         self._latency = latency
-        self._exact_bit_boundaries = None
         self.params_are_fixed = False
         self._slices = list(slices or [])
         self._has_input_regs = in_regs
@@ -234,13 +233,17 @@ def test_seed_preserves_relative_instances_and_independent_mains():
     old["enc" + M + "wrapper_v1" + M + "core" + M + "first"]._has_output_regs = True
     dec_leaf = old["dec" + M + "wrapper_v1" + M + "core" + M + "second"]
     dec_leaf._slices = [0.3]
-    dec_leaf._exact_bit_boundaries = (3,)
     dec_leaf.params_are_fixed = True
     seeded, missing = AUTO_PIPELINE_MODULE.SEED_TIMING_PARAMS_FROM_PREVIOUS(prev, old, new, fresh)
     assert not missing
     for inst, tp in old.items():
         other = seeded[inst.replace("wrapper_v1", "wrapper_v2")]
-        for attr in ("_slices", "_has_input_regs", "_has_output_regs", "_exact_bit_boundaries", "params_are_fixed"):
+        for attr in (
+            "_slices",
+            "_has_input_regs",
+            "_has_output_regs",
+            "params_are_fixed",
+        ):
             assert getattr(tp, attr) == getattr(other, attr), (inst, attr)
 
 

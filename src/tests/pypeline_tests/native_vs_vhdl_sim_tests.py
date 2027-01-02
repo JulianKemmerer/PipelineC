@@ -314,9 +314,8 @@ NON_COMB_TEST_FILES = [
     # @pipeline_latency RAM, emulated natively by the fixed-pipeline evaluator.
     ("self_check_ram_test.py", INST_DIR, ["--pipeline_min_effort", "0"]),
     # A single stateful @MAIN with no target MHz: nothing to pipeline. Used to
-    # be forced into the coarse sweep ("Trying to slice into ... for no
-    # reason"); now characterized as written by the planned sweep, with no
-    # pure companion MAIN needed.
+    # be forced into the coarse sweep and die there; now characterized as
+    # written by the planned sweep, with no pure companion MAIN needed.
     (
         "single_stateful_main_fixed_latency_test.py",
         INST_DIR,

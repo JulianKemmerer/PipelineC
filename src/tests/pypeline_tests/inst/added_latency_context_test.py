@@ -69,16 +69,32 @@ def _holders(ps):
     return {i: l for i, l in ps.LogicInstLookupTable.items() if l.mcp_tuples}
 
 
+def _candidate(inst, clocks, state, ps):
+    """A coarse sweep's candidate, without the files it writes. A piece of an operator
+    takes as long as _state's whole ones."""
+    state.coarse_latency = clocks
+    noop = lambda *a: None
+    with (
+        patch.object(AP, "WRITE_ALL_NON_ZERO_CLK_VHDL_FILES", noop),
+        patch.object(SYN, "WRITE_REGISTERS_ESTIMATE_FILE", noop),
+        patch.object(SYN, "WRITE_AREA_ESTIMATE_FILE", noop),
+        patch.object(
+            SYN,
+            "OPERATOR_WIDTH_DELAYS",
+            lambda narrower, ps: dict.fromkeys(narrower, 1.0),
+        ),
+    ):
+        return SWEEP.BUILD_COARSE_CANDIDATE(inst, state, ps)
+
+
 def _coarse(inst, mhz, state, ps, **kwargs):
-    # Same contract as DO_COARSE_THROUGHPUT_SWEEP: the winning table is
-    # returned too (the mini-sweep captures its concrete interior).
+    # Same contract as DO_COARSE_THROUGHPUT_SWEEP: coarse_results has every
+    # candidate (the mini-sweep locks the interior of the winner).
+    table, candidate = _candidate(inst, 1, state, ps)
     state.met_timing = True
     state.initial_guess_latency = 1
-    table = AP.ADD_SLICES_DOWN_HIERARCHY_TIMING_PARAMS_AND_WRITE_VHDL_PACKAGES(
-        inst, ps.LogicInstLookupTable[inst], [0.5], ps,
-        AP.GET_ZERO_ADDED_CLKS_TIMING_PARAMS_LOOKUP(ps), write_files=False,
-    )
-    return state, [0.5], table
+    state.coarse_results[1] = {"met": True, **candidate}
+    return state, 1, table
 
 
 def _locked_plans(ps):
@@ -134,7 +150,11 @@ def test_per_main_targets_and_all_boundary_strategies():
                 assert params.IS_EMPTY(), inst
         for plan in plans:
             root = next(iter(plan.locked))
-            assert any(tp._slices for i, tp in tpl.items() if _under(i, root) and not ps.LogicInstLookupTable[i].submodule_instances)
+            assert any(
+                AP.REGISTER_PLACEMENT(tp)
+                for i, tp in tpl.items()
+                if _under(i, root) and i != root
+            ), root
         for holder, logic in holders.items():
             pm = AP.GET_PIPELINE_MAP(holder, logic, ps, tpl)
             assert pm.num_stages == 1, (holder, pm.num_stages)
@@ -181,40 +201,32 @@ def test_guards_reject_before_mutating():
         interior = next(i for i in _insts(ps, "helper") if _under(i, holder))
         tpl = _empty(ps)
         plan = next(p for p in _plans(ps) if _under(holder, p.main_inst))
-        plan.locked[interior] = SWEEP.MiniSweepLock([0.5])
+        plan.locked[interior] = SWEEP.MiniSweepLock(1, None)
         _raises_unchanged(ps, tpl, interior, lambda: SWEEP.APPLY_LOCKS(plan, ps, tpl), mcp=True)
-        leaf = next(i for i, l in ps.LogicInstLookupTable.items() if _under(i, interior) and not l.submodule_instances and l.CAN_HAVE_ADDED_LATENCY(ps))
-        _raises_unchanged(ps, tpl, leaf, lambda: AP.SLICE_DOWN_HIERARCHY_WRITE_VHDL_PACKAGES(leaf, ps.LogicInstLookupTable[leaf], 0.5, ps, tpl, False, write_files=False), mcp=True)
-    for inst in _insts(ps, "helper"):
-        if AP.ADDED_LATENCY_BLOCKER(inst, ps) is None:
-            continue
-        tpl = _empty(ps)
-        placement = SWEEP.PipelinePlacement(SWEEP.PipelinePlacement.INSTANCE_OUTPUT, inst, _func(ps, "helper"), 0, 0.5)
-        _raises_unchanged(ps, tpl, inst, lambda: SWEEP.APPLY_PIPELINE_PLACEMENTS([placement], ps, tpl), mcp=any(_under(inst, h) for h in holders))
 
 
-def test_prewrite_safety_net_and_bookkeeping():
+def test_prewrite_safety_net():
     ps = _state()
     for holder in _holders(ps):
         leaf = next(i for i, l in ps.LogicInstLookupTable.items() if _under(i, holder) and not l.submodule_instances and l.CAN_HAVE_ADDED_LATENCY(ps))
-        for kind in ("slices", "out", "in", "exact"):
+        for kind in ("slices", "out", "in", "held", "empty stage"):
             tpl = _empty(ps)
             if kind == "slices":
                 tpl[leaf].SET_SLICES([0.5])
-            elif kind == "exact":
-                tpl[leaf]._exact_bit_boundaries = [4]
             elif kind == "out":
                 tpl[holder].SET_HAS_OUT_REGS(True)
-            else:
+            elif kind == "in":
                 tpl[holder].SET_HAS_IN_REGS(True)
-            inst = holder if kind in ("out", "in") else leaf
+            elif kind == "held":
+                local = next(iter(ps.LogicInstLookupTable[holder].submodule_instances))
+                tpl[holder].SET_SUBMODULE_START_STAGES({local: 1})
+            else:
+                tpl[holder].SET_LEAST_STAGES(2)
+            inst = leaf if kind == "slices" else holder
             _raises_unchanged(ps, tpl, inst, lambda: AP.CHECK_ADDED_LATENCY_CONTEXTS(ps, tpl), mcp=True)
             with tempfile.TemporaryDirectory() as out, patch.object(SYN, "SYN_OUTPUT_DIRECTORY", out):
                 _raises_unchanged(ps, tpl, inst, lambda: AP.WRITE_ALL_NON_ZERO_CLK_VHDL_FILES(tpl, ps), mcp=True)
                 assert not list(Path(out).iterdir())
-        tpl = _empty(ps)
-        tpl[holder].SET_SLICES([0.5])
-        AP.CHECK_ADDED_LATENCY_CONTEXTS(ps, tpl)  # non-leaf bookkeeping
 
 
 def test_seeding_exact_and_renamed_paths():
@@ -258,8 +270,9 @@ def test_seeding_exact_and_renamed_paths():
             if AP.ADDED_LATENCY_BLOCKER(inst, new) is not None:
                 assert tpl[inst].IS_EMPTY(), inst
             elif not prev_tpl[old_inst].IS_EMPTY():
-                assert tpl[inst]._slices == prev_tpl[old_inst]._slices, inst
-                assert tpl[inst]._has_output_regs == prev_tpl[old_inst]._has_output_regs
+                assert AP.REGISTER_PLACEMENT(tpl[inst]) == AP.REGISTER_PLACEMENT(
+                    prev_tpl[old_inst]
+                ), inst
         AP.CHECK_ADDED_LATENCY_CONTEXTS(new, tpl)
 
 
@@ -308,7 +321,7 @@ def test_holder_rebuilt_for_a_new_count_reuses_its_datapath_evidence():
         assert holder3.func_name != holder1.func_name  # rebuilt for the count
         assert shape3 == shape1  # same datapath cone
         assert holder3.func_name not in synthesized, synthesized
-        assert holder3.delay is None  # It is outside every pipeline landscape.
+        assert holder3.delay is None  # It is outside every pipeline.
         # A different shape (no evidence) is synthesized again.
         MCP.ISOLATED_MCP_EVIDENCE.clear()
         _ps, holder, _shape = characterize(3)
@@ -407,28 +420,44 @@ def test_jobs_cap_covers_mcp_characterization():
             assert not out.exists(), sorted(p.name for p in out.iterdir())
 
 
-def test_gap_planning_and_coarse_slicing():
+def test_gap_planning_and_coarse_placement():
     ps = _state()
-    tpl = _empty(ps)
     for plan in _plans(ps):
         bridge = next(i for i in _insts(ps, "bridge") if _under(i, plan.main_inst))
         tagged = next(i for i in _insts(ps, "tagged_gap") if _under(i, bridge))
         helper = next(i for i in _insts(ps, "helper") if _under(i, bridge))
         assert tagged in plan.subtrees and bridge not in plan.subtrees, plan.subtrees
-        landscape = SWEEP.BUILD_SLICE_LANDSCAPE(bridge, ps, tpl, {})
-        assert landscape is not None
-        assert all(_under(p.inst_path, tagged) for p in landscape.candidates)
-        own = [seg for seg in landscape.segments if not _under(seg.inst_path, tagged)]
-        assert own and all(seg.kind == SWEEP.Segment.ATOMIC and seg.reason == "inside_state_regs_container" for seg in own)
+        # Of the bridge only what is under the tag takes registers
+        own = [
+            call
+            for call in SWEEP.PLANNED_CALLS(bridge, (), ps)
+            if not _under(call[0], tagged)
+        ]
+        assert own and all(
+            blocker == plan.main_inst or _under(blocker, plan.main_inst)
+            for _i, _l, _c, blocker, _inside in own
+        ), own
+        assert not any(goes_inside for *_call, goes_inside in own), own
         # The helper width is estimated; the primitive XOR is known. Both
         # block placement here, but only the known width can give a hard floor.
-        assert all(seg.hard == (seg.func_name != _func(ps, "helper")) for seg in own)
-        # Try all delay offsets from MAIN; bookkeeping may accumulate but no
-        # physical register is allowed in the untagged bridge/helper logic.
-        pm = AP.GET_ZERO_ADDED_CLKS_PIPELINE_MAP(plan.main_inst, ps.LogicInstLookupTable[plan.main_inst], ps)
-        for offset in range(int(pm.zero_clk_max_delay)):
-            trial = _empty(ps)
-            AP.SLICE_DOWN_HIERARCHY_WRITE_VHDL_PACKAGES(plan.main_inst, ps.LogicInstLookupTable[plan.main_inst], (offset + 0.5) / pm.zero_clk_max_delay, ps, trial, False, write_files=False)
+        longest, hard = SWEEP.LONGEST_WHOLE_OPERATORS(bridge, plan, ps)
+        assert (longest.func_name, longest.hard) == (
+            _func(ps, "helper"),
+            False,
+        ), longest
+        assert hard.func_name.startswith("BIN_OP_XOR"), hard
+        assert longest.reason == hard.reason == "inside_state_regs_container"
+        # Any number of clocks for MAIN goes into its tagged calls: no register
+        # is allowed in the untagged bridge/helper logic.
+        for clocks in range(1, 5):
+            state = SWEEP.InstSweepState()
+            trial, _ = _candidate(plan.main_inst, clocks, state, ps)
+            assert state.coarse_latency == clocks and state.coarse_held is None
+            assert AP.REGISTER_PLACEMENT(trial[tagged]) or any(
+                AP.REGISTER_PLACEMENT(tp)
+                for i, tp in trial.items()
+                if _under(i, tagged)
+            )
             assert all(tp.IS_EMPTY() for i, tp in trial.items() if _under(i, helper)), helper
             AP.CHECK_ADDED_LATENCY_CONTEXTS(ps, trial)
 

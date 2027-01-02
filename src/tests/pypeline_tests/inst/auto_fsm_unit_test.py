@@ -39,9 +39,28 @@ import DEVICE_MODELS
 import PY_TO_LOGIC
 import SYN
 import AUTO
+import RAW_VHDL
 import pypeline
 
 FAILURES = []
+
+
+def _width_delays(narrower, parser_state):
+    """SYN.OPERATOR_WIDTH_DELAYS without a tool: a piece with half of an adder's bits
+    takes half the time these tests gave that adder"""
+    ns = {}
+    for op, bits in narrower:
+        ns[op, bits] = max(
+            SYN.DELAY_NS(logic)
+            * bits
+            / RAW_VHDL.GET_LEAF_BIT_WIDTH(logic, parser_state)
+            for name, logic in parser_state.FuncLogicLookupTable.items()
+            if name.startswith(f"BIN_OP_{op}_") and logic.delay
+        )
+    return ns
+
+
+SYN.OPERATOR_WIDTH_DELAYS = _width_delays
 
 
 def check(cond, msg):

@@ -369,9 +369,20 @@ def get_tests() -> list:
             cmd=[INST_DIR / "auto_pipeline_harvest_test.py"],
         )
     )
-    # Constrained AUTO_PIPELINE regions (latency= / start_latency= /
-    # max_latency=): count-targeted cut planning, plan trimming, cap
-    # bookkeeping and hotspot-to-region attribution on synthetic landscapes.
+    # Placement by schedule (AUTO_PIPELINE.PipelineScheduler, latency=N): operators
+    # held for a later stage, split or over budget, struct fields,
+    # @pipeline_latency calls, leftover registers, and the pipeline
+    # GET_PIPELINE_MAP builds from each. About 12 seconds, one elaboration.
+    tests.append(
+        Test(
+            name="auto_pipeline_schedule_test",
+            category="unit",
+            cmd=[INST_DIR / "auto_pipeline_schedule_test.py"],
+        )
+    )
+    # The clocks a sweep's next build gives each AUTO_PIPELINE call site
+    # (latency= / start_latency= / max_latency= included): goals, trimming, cap
+    # bookkeeping and hotspot-to-region attribution on rows of made-up operators.
     tests.append(
         Test(
             name="auto_pipeline_region_planning_test",
@@ -499,7 +510,7 @@ def get_tests() -> list:
         )
     )
     # Raw-HDL leaf split model: SPLIT_KIND classification (RAW_VHDL.
-    # GET_LEAF_SPLIT_KIND/LEAF_MAX_SPLIT_SLICES) and the equal-width bit
+    # GET_LEAF_SPLIT_KIND) and the equal-width bit
     # allocator (RAW_VHDL._EQUAL_WIDTH_BITS_PER_STAGE_DICT) that replaced an
     # earlier, real-synthesis-disproven curve-inversion approach -- see the
     # test file's own docstring for what broke and why.
@@ -510,24 +521,12 @@ def get_tests() -> list:
             cmd=[INST_DIR / "leaf_split_unit_test.py"],
         )
     )
-    # SWEEP.PLAN_CUTS boundary-snap: prefer a real segment boundary over a
-    # mid-segment cut within a bounded budget overrun, found necessary by
-    # testing the real divider design against real sky130 synthesis (a low
-    # cut count merged a SLICEABLE_1LL leaf into a neighboring stage instead
-    # of getting its own boundary) -- see the test file's own docstring.
-    tests.append(
-        Test(
-            name="plan_cuts_boundary_snap_test",
-            category="unit",
-            cmd=[INST_DIR / "plan_cuts_boundary_snap_test.py"],
-        )
-    )
     # Three bugs found during this session's audit, previously undetected:
     # SWEEP.AT_PREDICTED_FLOOR's missing upper bound (a floor-stop could
     # fire arbitrarily far above a stale/under-predicted floor),
     # SWEEP.BEST_SNAPSHOT_MET_ALL_GOALS (restoring the best-seen result
     # never re-checked whether it actually met its goal before writing it
-    # out), and RAW_VHDL.GET_LEAF_BIT_WIDTH + the SLICEABLE legal-unit cap
+    # out), and RAW_VHDL.GET_LEAF_BIT_WIDTH, the most pieces of a leaf
     # (a narrow leaf could accept far more cuts than its own width usefully
     # supports) -- see the test file's own docstring.
     tests.append(
@@ -557,8 +556,8 @@ def get_tests() -> list:
             cmd=[INST_DIR / "sweep_plateau_unit_test.py"],
         )
     )
-    # SYN.PrimitiveDelayModel width fits, refusals and AUTO_FSM's rule to
-    # measure only estimates near a state budget.
+    # SYN.PrimitiveDelayModel's estimates between measured widths, refusals and
+    # AUTO_FSM's rule to measure only estimates near a state budget.
     tests.append(
         Test(
             name="primitive_delay_model_test",
@@ -575,12 +574,13 @@ def get_tests() -> list:
             cmd=[INST_DIR / "build_phase_timer_test.py"],
         )
     )
-    # Typed operation-boundary/bit-internal placement and direct lowering.
+    # Mini-sweep locks: the boundary banks chosen for a row of locked helpers,
+    # and a lock that misses the goal inside the design made deeper (#390).
     tests.append(
         Test(
-            name="typed_pipeline_placement_test",
+            name="minisweep_lock_test",
             category="unit",
-            cmd=[INST_DIR / "typed_pipeline_placement_test.py"],
+            cmd=[INST_DIR / "minisweep_lock_test.py"],
         )
     )
     # SWEEP.RANK_PATH_FUNC_CANDIDATES / RESOLVE_PIPELINABLE_HOTSPOT: critical
@@ -674,6 +674,15 @@ def get_tests() -> list:
             cmd=[INST_DIR / "timing_attribution_unit_test.py"],
         )
     )
+    # The report's cut advice on elaborated designs: it describes the registers
+    # that PipelineScheduler would place for the goal, without a tool run.
+    tests.append(
+        Test(
+            name="cut_advice_test",
+            category="unit",
+            cmd=[INST_DIR / "cut_advice_test.py"],
+        )
+    )
     # Quartus timing rows preserve raw and normalized nodes, clock pairs and
     # slack without inferring ordered arcs from the resource set; pure fixtures.
     tests.append(
@@ -712,23 +721,6 @@ def get_tests() -> list:
             name="divider_qor_bench_unit_test",
             category="unit",
             cmd=[INST_DIR / "divider_qor_bench_unit_test.py"],
-        )
-    )
-    # SWEEP.DROP_NON_DEEPENING_PLACEMENTS / CHUNK_SELECTED_MUX_OUTPUT_BANKS:
-    # the mux select-fanout cliff. A planned register can materialize (a
-    # real register was set) without deepening the schedule at all when it
-    # lands on a parallel branch whose sibling already bounds a shared
-    # downstream consumer's readiness -- found for real on soft_shift_rot's
-    # funnel-shift muxes under real sky130 STA (105.95 -> 377.41 MHz at an
-    # unchanged --no_hier_syn --no_sweep target, once both the wasted cut is
-    # dropped and the remaining wide MUX banks are chunked by default) --
-    # see the test file's own docstring and docs/SWEEP_DESIGN.md's mux
-    # select-fanout cliff history.
-    tests.append(
-        Test(
-            name="mux_fanout_planning_test",
-            category="unit",
-            cmd=[INST_DIR / "mux_fanout_planning_test.py"],
         )
     )
     # WRITE_LOGIC_ENTITY's joined submodule port maps: exact items per

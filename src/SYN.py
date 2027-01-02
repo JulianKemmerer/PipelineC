@@ -25,8 +25,10 @@ AUTO_MULTI_CYCLE.py.
 """
 
 import contextlib
+import copy
 import datetime
 import functools
+import glob
 import hashlib
 import json
 import math
@@ -377,7 +379,7 @@ def _NO_CUT_ADVICE_TEXT(advice, pipelines):
             "no cut advice: this path is partly inside calls the compiler doesn't look "
             f"into: {', '.join(calls)}"
         )
-    if status == "no_legal_slice_landscape":
+    if status == "cannot_take_registers":
         return (
             f"no cut advice: the compiler can't add registers to {_INSTANCE_CALLS(root)[-1]} "
             "by itself, and this path crosses no AUTO_PIPELINE call that it could pipeline"
@@ -1620,38 +1622,6 @@ HIER_SYN_MODE = "leaf"
 # one (STORED_MEASUREMENT). In every HIER_SYN_MODE. False
 # (--no_stored_measurements): estimate as if no earlier run existed.
 USE_STORED_MEASUREMENTS = True
-# Experimental planner geometry: use a timing backend's measured
-# combinational component as the relative leaf weight, then normalize it at
-# the measured frontier before placement. This stays internal and defaults
-# off until controlled A/B evidence promotes it; the synthesis/STA budget
-# continues to use Logic.delay regardless.
-USE_COMBINATIONAL_PLANNER_WEIGHTS = os.environ.get(
-    "PYPELINEC_INTERNAL_COMBINATIONAL_PLANNER_WEIGHTS", "0"
-).lower() in ("1", "true", "yes", "on")
-COMBINATIONAL_PLANNER_MODEL_VERSION = 1
-
-
-def GET_PLANNER_DELAY_CACHE_SUFFIX():
-    if not USE_COMBINATIONAL_PLANNER_WEIGHTS:
-        return ""
-    return f"__comb_planner_v{COMBINATIONAL_PLANNER_MODEL_VERSION}"
-
-
-def GET_PLANNER_DELAY(logic):
-    """Relative planner weight in the same integer units as ``logic.delay``.
-
-    The experimental value is the measured combinational component. Callers
-    must normalize a frontier's relative weights back to its existing
-    measured total before placement; this helper intentionally does not alter
-    the global slice-count/timing budget.
-    """
-
-    if (
-        USE_COMBINATIONAL_PLANNER_WEIGHTS
-        and getattr(logic, "planner_delay", None) is not None
-    ):
-        return logic.planner_delay
-    return logic.delay
 
 
 def GET_NUM_PROCESSES():
@@ -2075,6 +2045,12 @@ def TOOL_DOES_PNR():
         return False
     else:
         raise Exception("Need to know if tool flow does PnR!")
+
+
+def TOOL_USES_YOSYS():
+    # Does Yosys synthesize the design? RAW_VHDL writes a split subtract's
+    # carry in the form Yosys builds without an extra row of logic.
+    return SYN_TOOL in (OPEN_TOOLS, CC_TOOLS, DEVICE_MODELS, PYRTL)
 
 
 def GET_CLK_TO_MHZ_AND_CONSTRAINTS_PATH(
@@ -3542,10 +3518,11 @@ def TIMING_PIPELINE_BOUNDARIES(inst, parser_state, timing_lookup, cache=None):
         ),
         "input_registers": bool(getattr(params, "_has_input_regs", False)),
         "internal_cut_positions": list(getattr(params, "_slices", ()) or ()),
-        "exact_bit_boundaries": _TIMING_EVIDENCE_VALUE(
-            getattr(params, "_exact_bit_boundaries", None)
-        ),
         "output_registers": bool(getattr(params, "_has_output_regs", False)),
+        "submodule_start_stages": dict(
+            getattr(params, "_submodule_to_start_stage", {})
+        ),
+        "least_stages": getattr(params, "_least_stages", 1),
         "fixed_parameters": bool(getattr(params, "params_are_fixed", False)),
         "fixed_function_latency": fixed,
         "explicit_state_registers": sorted(getattr(logic, "state_regs", {}) or {}),
@@ -3570,10 +3547,16 @@ def TIMING_PIPELINE_BOUNDARIES(inst, parser_state, timing_lookup, cache=None):
         record["concrete_pipeline"] = {
             relative: {field: value for field, value in row.items() if field != "types"}
             for relative, row in snapshot.items()
-            if row.get("input")
-            or row.get("output")
-            or row.get("slices")
-            or row.get("exact_bits")
+            if any(
+                row.get(field)
+                for field in (
+                    "input",
+                    "output",
+                    "slices",
+                    "start_stages",
+                    "least_stages",
+                )
+            )
         }
         record["pipeline_stage_count"] = pipeline_map.num_stages
         record["wire_register_lifetimes"] = [
@@ -3890,8 +3873,8 @@ def _SAFE_TIMING_PATH_ATTRIBUTION(path, run_context):
         "delay_measurement",
         "path_delay_measurement",
     ):
-        # These reports measure an isolated function delay for the planner's
-        # scalar cache. Keep the ordered backend names, but don't build a full
+        # These reports measure an isolated function delay for the
+        # delay cache. Keep the ordered backend names, but don't build a full
         # design hierarchy map for each unconstrained characterization result.
         return {
             "status": "deferred_for_isolated_measurement",
@@ -5285,8 +5268,6 @@ def RUN_INST_SYN_AND_UPDATE_CACHE(
         ":",
         latency,
         "clocks total latency...",
-        len(timing_params._slices),
-        "slices...",
         flush=True,
     )
     print(f"Elapsed time: {ELAPSED_STR()}...", flush=True)
@@ -5363,6 +5344,26 @@ def GET_OUTPUT_DIRECTORY(Logic):
     return output_directory
 
 
+def DELAY_NS(logic):
+    """A function's path delay in ns, as measured where it was: Logic.delay is
+    cut to whole DELAY_UNIT_MULT units."""
+    if logic.delay is None:
+        raise Exception(f"{logic.func_name} has no path delay")
+    # An estimate from submodules sets the units only, and so does a tool that
+    # calls a path of wires zero delay
+    if (
+        logic.delay
+        and logic.delay_ns is not None
+        and logic.delay
+        in (
+            int(logic.delay_ns * DELAY_UNIT_MULT),
+            math.ceil(logic.delay_ns * DELAY_UNIT_MULT),
+        )
+    ):
+        return logic.delay_ns
+    return logic.delay / DELAY_UNIT_MULT
+
+
 def LOGIC_IS_ZERO_DELAY(logic, parser_state, allow_none_delay=False):
     if logic.func_name in parser_state.func_marked_wires:
         return True
@@ -5401,7 +5402,7 @@ def LOGIC_IS_ZERO_DELAY(logic, parser_state, allow_none_delay=False):
     ):
         # Every operator is a submodule, so a stateless user function with
         # none is only wiring. Timing it would just measure the backend's
-        # floor, which the planner then tries to cut. (Exception: a C
+        # floor, which a schedule then finds room for. (Exception: a C
         # float-format conversion is inline VHDL logic, issue #376.)
         return True
     elif logic.is_c_built_in and LOGIC.IS_SIM_CTRL_FUNC_NAME(logic.func_name):
@@ -5521,7 +5522,6 @@ def GET_PATH_DELAY_CACHE_DIR(parser_state, dir_name="delay"):
             + "_v" + str(DEVICE_MODELS.GET_MODEL_VERSION())
             + DEVICE_MODELS.GET_SYNTHESIS_RECIPE_CACHE_SUFFIX()
         )
-    PATH_DELAY_CACHE_DIR += GET_PLANNER_DELAY_CACHE_SUFFIX()
     # `part` disambiguates cache entries when the same SYN_TOOL/library/
     # corner combo could still map to different physical parts (ex. PyRTL's
     # tech node doesn't imply an FPGA part number). For DEVICE_MODELS the
@@ -5707,7 +5707,7 @@ def _read_scopes():
     return _READ_SCOPES.stack
 # The persistent-cache file kinds SYN records (_record_cache_file_read) and
 # checks (CACHE_FILES_UNCHANGED)
-CACHE_FILE_KINDS = ("delay", "components", "area")
+CACHE_FILE_KINDS = ("delay", "components", "least_overhead", "area")
 
 
 @contextlib.contextmanager
@@ -5753,7 +5753,8 @@ def REPLAY_READS(reads):
 def CACHE_FILE_SIGNATURE(kind, path):
     """What the persistent-cache file at `path` holds now, in the form
     RECORDED_READS records a read of it: the delay ns of a "delay" file, the
-    sha256 of a "components" file, the (value, unit) of an "area" file; None
+    sha256 of a "components" file, the least (launch, setup) ns of a delay cache
+    directory ("least_overhead"), the (value, unit) of an "area" file; None
     when there is no usable file. Records nothing."""
     if kind == "delay":
         return READ_CACHED_PATH_DELAY_FILE(path)
@@ -5763,6 +5764,10 @@ def CACHE_FILE_SIGNATURE(kind, path):
                 return hashlib.sha256(f.read()).hexdigest()
         except OSError:
             return None
+    if kind == "least_overhead":
+        pattern = os.path.join(glob.escape(path), "*.timing.json")
+        cached = map(_READ_CACHED_COMPONENTS_FILE, sorted(glob.glob(pattern)))
+        return _LEAST_OVERHEAD_NS([c for c in cached if c is not None])
     if kind == "area":
         return _read_area_file(path)
     raise ValueError(f"not a persistent-cache file kind: {kind!r}")
@@ -5808,20 +5813,10 @@ def GET_CACHED_PATH_DELAY(logic, parser_state):
 # Estimate built-in primitive delays from this tool/part's measured widths
 # before synthesizing a new width (--no_primitive_delay_model turns it off).
 USE_PRIMITIVE_DELAY_MODEL = True
-# How each modeled primitive's delay grows: with width, with log2(width), or
-# not at all. Multiplies, compares through soft operators and composites are
-# never modeled.
-PRIMITIVE_DELAY_MODEL_SHAPES = {
-    "PLUS": "width",
-    "MINUS": "width",
-    "EQ": "log2",
-    "NEQ": "log2",
-    "AND": "constant",
-    "OR": "constant",
-    "XOR": "constant",
-    "NOT": "constant",
-}
-# Distinct measured widths a family needs before its fit is used.
+# The modeled primitives. Multiplies, compares through soft operators and
+# composites are never modeled.
+PRIMITIVE_DELAY_MODEL_OPS = ("PLUS", "MINUS", "EQ", "NEQ", "AND", "OR", "XOR", "NOT")
+# Distinct measured widths a family needs before its estimates are used.
 PRIMITIVE_DELAY_MODEL_MIN_WIDTHS = 3
 _PRIMITIVE_NAME = re.compile(
     r"(?:BIN_OP_([A-Z]+)_(u?int)(\d+)_t_(u?int)(\d+)_t|UNARY_OP_([A-Z]+)_(u?int)(\d+)_t)$"
@@ -5829,8 +5824,8 @@ _PRIMITIVE_NAME = re.compile(
 
 
 def PRIMITIVE_DELAY_SHAPE(func_name):
-    """(op, signed, width) of a built-in integer primitive the delay model
-    covers, read from its entity name, else None."""
+    """(op, signed, equally wide operands, width) of a built-in integer primitive
+    the delay model covers, read from its entity name, else None."""
     match = _PRIMITIVE_NAME.match(func_name)
     if match is None:
         return None
@@ -5839,18 +5834,29 @@ def PRIMITIVE_DELAY_SHAPE(func_name):
         widths = (int(match.group(3)), int(match.group(5)))
     else:
         op, kinds, widths = match.group(6), (match.group(7),), (int(match.group(8)),)
-    if op not in PRIMITIVE_DELAY_MODEL_SHAPES:
+    if op not in PRIMITIVE_DELAY_MODEL_OPS:
         return None
-    return op, any(kind == "int" for kind in kinds), max(widths)
+    signed = any(kind == "int" for kind in kinds)
+    return op, signed, len(set(widths)) == 1, max(widths)
+
+
+def DELAY_BETWEEN_WIDTHS(narrower, wider, bits):
+    """An operator's delay at a width between two (bits, ns): it grows with log2 of
+    the bits. Tools whose carry takes the same time per bit bend that curve little
+    between two neighboring widths."""
+    (low, low_ns), (high, high_ns) = narrower, wider
+    return low_ns + (high_ns - low_ns) * math.log2(bits / low) / math.log2(high / low)
 
 
 class PrimitiveDelayModel:
-    """Least-squares fits of measured primitive delays against width, per
-    (op, signed) family, from one tool/part delay cache directory. A family
-    predicts only inside its measured width range, from at least
-    PRIMITIVE_DELAY_MODEL_MIN_WIDTHS widths. Its error bound is the largest
-    leave-one-out error, so a caller can tell a decision the estimate cannot
-    change from one it might."""
+    """Delays of primitives at widths that weren't measured, from the two nearest
+    measured widths of the same family (op, signed, equally wide operands) in one
+    tool/part delay cache directory. Operands of unequal widths can take much less
+    or more time than equal ones. Where such a family has too few widths, one of
+    all operands stands in. A family predicts only inside its measured width
+    range, from at least PRIMITIVE_DELAY_MODEL_MIN_WIDTHS widths. Its error bound
+    is the largest error when a measured width is left out, so a caller can tell a
+    decision the estimate cannot change from one it might."""
 
     def __init__(self, cache_dir):
         points = {}
@@ -5869,60 +5875,47 @@ class PrimitiveDelayModel:
                     delay_ns = float(f.readline())
             except (OSError, ValueError):
                 continue
-            op, signed, width = shape
-            # Keep the slowest of operand-width variants at one width.
-            family = points.setdefault((op, signed), {})
-            family[width] = max(delay_ns, family.get(width, delay_ns))
-        self.fits = {}  # (op, signed) -> (intercept, slope, low, high, error_ns)
-        for (op, signed), by_width in points.items():
+            op, signed, equal, width = shape
+            for family in ((op, signed, equal), (op, signed, None)):
+                # Keep the slowest of operand-width variants at one width.
+                by_width = points.setdefault(family, {})
+                by_width[width] = max(delay_ns, by_width.get(width, delay_ns))
+        # (op, signed, equal, or None for all operands) -> ([(width, ns)], error_ns)
+        self.families = {}
+        for family, by_width in points.items():
             if len(by_width) < PRIMITIVE_DELAY_MODEL_MIN_WIDTHS:
                 continue
-            xs = [self._x(op, w) for w in sorted(by_width)]
-            ys = [by_width[w] for w in sorted(by_width)]
-            intercept, slope = self._fit(op, xs, ys)
-            error = 0.0
-            for i in range(len(xs)):
-                a, b = self._fit(op, xs[:i] + xs[i + 1 :], ys[:i] + ys[i + 1 :])
-                error = max(error, abs(a + b * xs[i] - ys[i]))
-            self.fits[(op, signed)] = (intercept, slope, min(by_width), max(by_width), error)
-
-    @staticmethod
-    def _x(op, width):
-        shape = PRIMITIVE_DELAY_MODEL_SHAPES[op]
-        return 0.0 if shape == "constant" else math.log2(width) if shape == "log2" else float(width)
-
-    @staticmethod
-    def _fit(op, xs, ys):
-        mean_x, mean_y = sum(xs) / len(xs), sum(ys) / len(ys)
-        spread = sum((x - mean_x) ** 2 for x in xs)
-        if PRIMITIVE_DELAY_MODEL_SHAPES[op] == "constant" or spread == 0.0:
-            return mean_y, 0.0
-        slope = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys)) / spread
-        return mean_y - slope * mean_x, slope
+            measured = sorted(by_width.items())
+            error_ns = max(
+                abs(DELAY_BETWEEN_WIDTHS(narrower, wider, width) - ns)
+                for narrower, (width, ns), wider in zip(
+                    measured, measured[1:], measured[2:]
+                )
+            )
+            self.families[family] = measured, error_ns
 
     def estimate(self, func_name):
-        """(delay ns, error bound ns) inside a fitted family's measured width
-        range, else None."""
+        """(delay ns, error bound ns) inside a family's measured width range,
+        else None."""
         shape = PRIMITIVE_DELAY_SHAPE(func_name)
         if shape is None:
             return None
-        op, signed, width = shape
-        fit = self.fits.get((op, signed))
-        if fit is None:
-            return None
-        intercept, slope, low, high, error = fit
-        if not low <= width <= high:
-            return None
-        return intercept + slope * self._x(op, width), error
+        op, signed, equal, width = shape
+        for family in ((op, signed, equal), (op, signed, None)):
+            measured, error_ns = self.families.get(family, ([], 0.0))
+            for narrower, wider in zip(measured, measured[1:]):
+                if narrower[0] <= width <= wider[0]:
+                    return DELAY_BETWEEN_WIDTHS(narrower, wider, width), error_ns
+        return None
 
 
 def GET_CACHED_PATH_DELAY_COMPONENTS(logic, parser_state, expected_delay_ns=None):
-    """Read an optional V1 leaf timing-component cache sidecar.
+    """Read an optional V1 leaf timing-component cache sidecar: launch and setup,
+    and combinational_delay_ns where a report without routing gave it
+    (_PATH_REPORT_DELAY_COMPONENTS).
 
     Old ``.delay`` caches intentionally have no sidecar and cleanly return
-    None. When the experimental combinational planner model is selected its
-    cache identity is distinct, so such a miss triggers one real measurement
-    rather than silently mixing total-delay and combinational geometries.
+    None.
     """
 
     if not logic.is_c_built_in and LOGIC.FUNC_IS_OP_OVERLOAD(logic.func_name):
@@ -5930,6 +5923,22 @@ def GET_CACHED_PATH_DELAY_COMPONENTS(logic, parser_state, expected_delay_ns=None
     path = GET_CACHED_PATH_DELAY_COMPONENTS_FILE_PATH(logic, parser_state)
     if path is None:
         return None
+    components = _READ_CACHED_COMPONENTS_FILE(path)
+    if (
+        components is not None
+        and expected_delay_ns is not None
+        and not math.isclose(
+            components["path_delay_ns"],
+            expected_delay_ns,
+            rel_tol=1e-9,
+            abs_tol=1e-9,
+        )
+    ):
+        return None
+    return components
+
+
+def _READ_CACHED_COMPONENTS_FILE(path):
     if _read_scopes():
         RECORD_READ("components", path, CACHE_FILE_SIGNATURE("components", path))
     if not os.path.exists(path):
@@ -5939,67 +5948,70 @@ def GET_CACHED_PATH_DELAY_COMPONENTS(logic, parser_state, expected_delay_ns=None
             value = json.load(f)
         if value.get("schema_version") != 1:
             return None
-        component_names = (
-            "launch_clock_to_q_ns",
-            "combinational_delay_ns",
-            "setup_ns",
-        )
-        components = {
-            name: float(value[name])
-            for name in component_names
-        }
-        cached_total = float(value["path_delay_ns"])
-        if expected_delay_ns is not None and not math.isclose(
-            cached_total,
-            expected_delay_ns,
-            rel_tol=1e-9,
-            abs_tol=1e-9,
-        ):
-            return None
-        components["path_delay_ns"] = cached_total
-        return components
+        names = ["launch_clock_to_q_ns", "setup_ns", "path_delay_ns"]
+        if "combinational_delay_ns" in value:
+            names.append("combinational_delay_ns")
+        return {name: float(value[name]) for name in names}
     except (KeyError, OSError, TypeError, ValueError):
         return None
 
 
-def _PATH_REPORT_DELAY_COMPONENTS(path_report):
-    names = (
-        "launch_clock_to_q_ns",
-        "combinational_delay_ns",
-        "setup_ns",
+def LEAST_LAUNCH_AND_SETUP_NS(func_names, parser_state):
+    """(launch, setup) of a lightly loaded register: the least that the timing
+    reports of these functions show, or where they have none, of any operator in
+    this tool and part's delay cache. Zeros if no report names them."""
+    logics = [parser_state.FuncLogicLookupTable[name] for name in func_names]
+    reported = [logic.delay_components for logic in logics if logic.delay]
+    reported = [components for components in reported if components is not None]
+    cache_dir = GET_PATH_DELAY_CACHE_DIR(parser_state)
+    if reported or cache_dir is None:
+        return _LEAST_OVERHEAD_NS(reported)
+    overhead_ns = CACHE_FILE_SIGNATURE("least_overhead", cache_dir)
+    _record_cache_file_read("least_overhead", cache_dir, overhead_ns)
+    return overhead_ns
+
+
+def _LEAST_OVERHEAD_NS(reported):
+    return tuple(
+        min((components[name] for components in reported), default=0.0)
+        for name in ("launch_clock_to_q_ns", "setup_ns")
     )
-    values = [getattr(path_report, name, None) for name in names]
-    if any(value is None for value in values):
+
+
+def _PATH_REPORT_DELAY_COMPONENTS(path_report):
+    """The launch (clock to Q) and setup times inside a function's measured path
+    delay, from any tool whose report names them, else None.
+
+    combinational_delay_ns joins them where the three are the whole path
+    (DEVICE_MODELS). Vivado and nextpnr also report routing, which belongs to
+    none of them."""
+    launch_ns = getattr(path_report, "launch_clock_to_q_ns", None)
+    setup_ns = getattr(path_report, "setup_ns", None)
+    if launch_ns is None or setup_ns is None:
         return None
-    # Vivado and nextpnr report these for display, beside a routing delay that
-    # belongs to none of them. Don't let their sum match the total by chance.
+    components = {
+        "launch_clock_to_q_ns": float(launch_ns),
+        "setup_ns": float(setup_ns),
+        "path_delay_ns": float(path_report.path_delay_ns),
+    }
     if getattr(path_report, "routing_delay_ns", None) is not None:
-        return None
-    components = {name: float(value) for name, value in zip(names, values)}
-    components["path_delay_ns"] = float(path_report.path_delay_ns)
-    component_sum = sum(components[name] for name in names)
+        return components
+    combinational_ns = getattr(path_report, "combinational_delay_ns", None)
     # DEVICE_MODELS text logs are rounded to 6 decimal places. Reject a
     # genuinely inconsistent decomposition but tolerate that serialization.
-    if not math.isclose(
-        component_sum,
+    if combinational_ns is None or not math.isclose(
+        launch_ns + combinational_ns + setup_ns,
         components["path_delay_ns"],
         rel_tol=1e-6,
         abs_tol=5e-6,
     ):
         return None
+    components["combinational_delay_ns"] = float(combinational_ns)
     return components
 
 
 def _SET_LOGIC_DELAY_COMPONENTS(logic, components):
     logic.delay_components = dict(components) if components is not None else None
-    logic.planner_delay = None
-    if components is None:
-        return
-    combinational_ns = components["combinational_delay_ns"]
-    planner_delay = int(combinational_ns * DELAY_UNIT_MULT)
-    if combinational_ns > 0.0 and planner_delay == 0:
-        planner_delay = 1
-    logic.planner_delay = planner_delay
 
 
 def _WRITE_CACHED_PATH_DELAY_COMPONENTS(logic, parser_state, components):
@@ -6008,7 +6020,6 @@ def _WRITE_CACHED_PATH_DELAY_COMPONENTS(logic, parser_state, components):
     path = GET_CACHED_PATH_DELAY_COMPONENTS_FILE_PATH(logic, parser_state)
     value = dict(components)
     value["schema_version"] = 1
-    value["planner_weight"] = "combinational_delay_ns"
     with open(path, "w") as f:
         json.dump(value, f, indent=2, sort_keys=True)
         f.write("\n")
@@ -6494,8 +6505,8 @@ def SYNTHESIS_STORE_PRUNE(days):
             if stale:
                 shutil.rmtree(dirpath, ignore_errors=True)
                 removed += 1
-    # Latency v2 pieces and AUTO_FSM search results, touched on reuse/write.
-    # Also prune obsolete latency v1 files; current builds never load them.
+    # Latency pieces and AUTO_FSM search results, touched on reuse/write.
+    # Also prune obsolete latency v1 and v2 files; current builds never load them.
     for dirpath, _dirnames, filenames in (
         walked
         for kind in ("latency", "auto_fsm")
@@ -6745,6 +6756,7 @@ def SET_MEASURED_DELAY_FROM_REPORT(logic, parsed_timing_report, parser_state):
         print(parsed_timing_report.orig_text)
         sys.exit(-1)
     logic.delay = int(path_report.path_delay_ns * DELAY_UNIT_MULT)
+    logic.delay_ns = path_report.path_delay_ns
     logic.delay_is_estimated = False
     delay_components = _PATH_REPORT_DELAY_COMPONENTS(path_report)
     _SET_LOGIC_DELAY_COMPONENTS(logic, delay_components)
@@ -6831,9 +6843,9 @@ def ESTIMATE_HIER_PATH_DELAYS(funcs_to_estimate, parser_state, quiet=False):
             inst_name, logic, parser_state
         )
         logic.delay = zero_added_clks_pipeline_map.zero_clk_max_delay
+        logic.delay_ns = None
         logic.delay_is_estimated = True
         logic.delay_components = None
-        logic.planner_delay = None
         if not quiet:
             print(
                 f"Function: {logic.func_name} estimated path delay: {logic.delay / DELAY_UNIT_MULT:.3f} ns (derived from submodules)"
@@ -7050,6 +7062,135 @@ def MEASURE_DELAYS(func_names, parser_state, refine_opaque=False):
     return set(funcs_to_measure)
 
 
+def MEASURE_UNINSTANTIATED_FUNCTIONS(func_names, parser_state):
+    """Standalone measurements for functions the design's delay scope cannot reach.
+
+    The delay scope walks instances under a MAIN. Each of these gets an isolated
+    root instance instead, reaching the backend's ordinary per-function run with
+    its cached delays and its output-directory and --syn_cache reuse. The
+    design's own instance tables are untouched; the Logic objects in its
+    FuncLogicLookupTable receive the measurements.
+    """
+    import AUTO_PIPELINE
+
+    isolated = copy.copy(parser_state)
+    isolated.LogicInstLookupTable = {}
+    isolated.FuncToInstances = {}
+    isolated.main_mhz = {}
+    isolated.main_syn_mhz = {}
+    isolated.main_clk_group = {}
+
+    def visit(inst, name):
+        logic = parser_state.FuncLogicLookupTable[name]
+        isolated.LogicInstLookupTable[inst] = logic
+        isolated.FuncToInstances.setdefault(name, set()).add(inst)
+        for local, child in sorted(logic.submodule_instances.items()):
+            visit(inst + LOGIC.SUBMODULE_MARKER + local, child)
+
+    for name in sorted(func_names):
+        root = "measure_" + hashlib.sha256(name.encode()).hexdigest()[:20]
+        isolated.main_mhz[root] = None
+        visit(root, name)
+        # Per-function runs only measure what has no delay yet.
+        parser_state.FuncLogicLookupTable[name].delay = None
+    # Per-function runs read their submodules' entity files, which the design
+    # wrote only for what it instantiates.
+    timing = AUTO_PIPELINE.GET_ZERO_ADDED_CLKS_TIMING_PARAMS_LOOKUP(isolated)
+    for name, insts in sorted(isolated.FuncToInstances.items()):
+        logic = isolated.FuncLogicLookupTable[name]
+        if (
+            logic.is_vhdl_func
+            or logic.is_vhdl_expr
+            or logic.func_name == LOGIC.VHDL_FUNC_NAME
+            or logic.is_clock_crossing
+            or logic.is_fsm_clk_func
+        ):
+            continue
+        out_dir = GET_OUTPUT_DIRECTORY(logic)
+        os.makedirs(out_dir, exist_ok=True)
+        VHDL.WRITE_LOGIC_ENTITY(sorted(insts)[0], logic, out_dir, isolated, timing)
+    ADD_PATH_DELAY_TO_LOOKUP(isolated, root_func_names=set(func_names))
+    # Those of the isolated instances replaced the design's
+    WRITE_MODULE_INSTANCES_REPORT_BY_DELAY_USAGE(parser_state)
+
+
+# {(delay cache directory, operator, bits): (ns, the reads of cache files behind it)},
+# see OPERATOR_WIDTH_DELAYS
+_OPERATOR_WIDTH_DELAYS = {}
+
+
+def _OPERATOR_OF_WIDTH(operator, bits):
+    """The Logic of a built-in adder or compare, such as LOGIC.BIN_OP_PLUS_NAME, of two
+    unsigned operands of that many bits, or of a MUX (LOGIC.MUX_LOGIC_NAME) of two"""
+    operand = f"uint{bits}_t"
+    logic = LOGIC.Logic()
+    logic.is_c_built_in = True
+    if operator == LOGIC.MUX_LOGIC_NAME:
+        logic.func_name = f"{operator}_{operand}"
+        logic.inputs = ["cond", "iftrue", "iffalse"]
+        logic.wire_to_c_type["cond"] = LOGIC.BOOL_C_TYPE
+    else:
+        logic.func_name = (
+            f"{LOGIC.BIN_OP_LOGIC_NAME_PREFIX}_{operator}_{operand}_{operand}"
+        )
+        logic.inputs = ["left", "right"]
+    logic.outputs = [LOGIC.RETURN_WIRE_NAME]
+    for port in logic.inputs[-2:]:
+        logic.wire_to_c_type[port] = operand
+    # As the front ends type a sum and a difference
+    logic.wire_to_c_type[LOGIC.RETURN_WIRE_NAME] = {
+        LOGIC.BIN_OP_PLUS_NAME: f"uint{bits + 1}_t",
+        LOGIC.BIN_OP_MINUS_NAME: operand,
+        LOGIC.MUX_LOGIC_NAME: operand,
+    }.get(operator, LOGIC.BOOL_C_TYPE)
+    return logic
+
+
+def OPERATOR_WIDTH_DELAYS(widths, parser_state):
+    """{(operator, bits): path delay in ns} for each (operator, bits) in `widths`,
+    see _OPERATOR_OF_WIDTH. The design needs none of them. They are looked up,
+    estimated or measured like its own operators, once per tool and part."""
+    cache_dir = GET_PATH_DELAY_CACHE_DIR(parser_state)
+    logics = {}
+    for operator, bits in widths:
+        if (cache_dir, operator, bits) in _OPERATOR_WIDTH_DELAYS:
+            continue
+        logics[operator, bits] = _OPERATOR_OF_WIDTH(operator, bits)
+    if logics:
+        print(
+            "Timing narrower operators: what a piece of a split one takes...",
+            flush=True,
+        )
+        measured = {logic.func_name: logic for logic in logics.values()}
+        with_these = copy.copy(parser_state)
+        with_these.FuncLogicLookupTable = {
+            **parser_state.FuncLogicLookupTable,
+            **measured,
+        }
+        with RECORDED_READS() as reads:
+            MEASURE_UNINSTANTIATED_FUNCTIONS(list(measured), with_these)
+        # As the next build finds them: a run above may have written its delay file
+        reads = {file: CACHE_FILE_SIGNATURE(*file) for file in reads}
+        for (operator, bits), logic in logics.items():
+            _OPERATOR_WIDTH_DELAYS[cache_dir, operator, bits] = DELAY_NS(logic), reads
+    delays = {}
+    for operator, bits in widths:
+        delays[operator, bits], reads = _OPERATOR_WIDTH_DELAYS[
+            cache_dir, operator, bits
+        ]
+        REPLAY_READS(reads)
+    return delays
+
+
+def CACHED_OPERATOR_WIDTH_DELAYS(widths, parser_state):
+    """OPERATOR_WIDTH_DELAYS without a tool run: those that the delay cache has"""
+    delays = {
+        width: GET_CACHED_PATH_DELAY(_OPERATOR_OF_WIDTH(*width), parser_state)
+        for width in widths
+    }
+    return {width: ns for width, ns in delays.items() if ns is not None}
+
+
 def SCHEDULED_FSM_DELAYS(parser_state):
     """Give each generated FSM with an installed schedule its schedule's worst
     state as an estimated delay (AUTO_FSM.SCHEDULED_FSM_DELAY_DU). A
@@ -7197,17 +7338,8 @@ def ADD_PATH_DELAY_TO_LOOKUP(parser_state, root_func_names=None):
                 logic, parser_state, cached_path_delay
             )
             if (
-                USE_COMBINATIONAL_PLANNER_WEIGHTS
-                and SYN_TOOL is DEVICE_MODELS
-                and cached_delay_components is None
-            ):
-                # The experimental planner cache identity requires timing
-                # components. A lone legacy/partial .delay file cannot supply
-                # its geometry, so measure once and populate the sidecar.
-                cached_path_delay = None
-            if (
                 SYN_TOOL is DEVICE_MODELS
-                and cached_path_delay is not None
+                and modeled_path_delay is None  # Else no run would follow
                 and LOGIC_PATH_DELAY_IS_CACHEABLE(logic, parser_state)
                 and GET_CACHED_LEAF_AREA(logic, parser_state) is None
             ):
@@ -7216,13 +7348,12 @@ def ADD_PATH_DELAY_TO_LOOKUP(parser_state, root_func_names=None):
                 # measures both from one mapped netlist), but a warm delay
                 # cache short-circuits before that run ever happens. Force
                 # one real synthesis so a cold cache/area entry gets filled
-                # exactly the way a cold cache/delay entry would --
-                # mirrors the combinational-planner-weights clause just
-                # above, which does the same thing for a missing sidecar.
+                # exactly the way a cold cache/delay entry would.
                 cached_path_delay = None
         # Prefer cache over model
         if cached_path_delay is not None:
             logic.delay = int(cached_path_delay * DELAY_UNIT_MULT)
+            logic.delay_ns = cached_path_delay
             _SET_LOGIC_DELAY_COMPONENTS(logic, cached_delay_components)
             print(
                 f"Function: {logic.func_name} cached path delay: {cached_path_delay:.3f} ns"
@@ -7247,6 +7378,7 @@ def ADD_PATH_DELAY_TO_LOOKUP(parser_state, root_func_names=None):
             and SET_STORED_DELAY(logic, parser_state, inst_name, TimingParamsLookupTable)
         ):
             logic.delay = max(1, int(modeled_path_delay * DELAY_UNIT_MULT))
+            logic.delay_ns = modeled_path_delay
             logic.delay_is_estimated = True
             logic.delay_model_error = int(math.ceil(modeled_error_ns * DELAY_UNIT_MULT))
             _SET_LOGIC_DELAY_COMPONENTS(logic, None)

@@ -1668,22 +1668,6 @@ def _attach_structured_timing(path_report, log_path, verified_mapped_json=None):
         path_report.timing_artifact_status = "structured_timing_missing_or_invalid"
 
 
-def _timing_report_has_components(parsed_timing_report):
-    """Whether a cached report can drive component-based planner geometry."""
-
-    if len(parsed_timing_report.path_reports) != 1:
-        return False
-    path_report = next(iter(parsed_timing_report.path_reports.values()))
-    return all(
-        getattr(path_report, field, None) is not None
-        for field in (
-            "launch_clock_to_q_ns",
-            "combinational_delay_ns",
-            "setup_ns",
-        )
-    )
-
-
 def _write_sta_log(
     log_path,
     sta_result,
@@ -2110,22 +2094,6 @@ def SYN_AND_REPORT_TIMING_NEW(
             SYN.COUNT_SYNTHESIS_RESULT("out_dir")
             print("Reading log", log_path)
         log_text = open(log_path).read()
-        # Component-planner caches have a distinct identity in SYN.py, while
-        # an output directory may still contain a V2 log written before
-        # component fields existed. That log remains valid for ordinary
-        # total-delay use. Under the explicit experiment only, remeasure it
-        # once so the requested geometry cannot silently use total delay.
-        if (
-            SYN.USE_COMBINATIONAL_PLANNER_WEIGHTS
-            and not _timing_report_has_components(ParsedTimingReport(log_text))
-        ):
-            reuse_existing_log = False
-            print(
-                "Cached timing log lacks planner timing components; "
-                "remeasuring:",
-                log_path,
-                flush=True,
-            )
     elif os.path.exists(log_path) and use_existing_log_file:
         print(
             f"Cached timing identity/input mismatch ({mismatch_reason}); remeasuring:",

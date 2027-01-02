@@ -127,8 +127,8 @@ def make_soft_mult_shift_add(l_t, r_t):
     maps them to the same silicon (249 vs 252 LUTs, 6.45 vs 6.46 ns). The win is
     in *pipelining*: because each level is a separate entity with genuinely
     different operand widths, the timing model prices the levels at 1.950 /
-    2.115 / 2.146 / 2.409 ns instead of four identical 2.409 ns adders, so the
-    delay axis the slicer cuts on has the right shape. Estimate-vs-measured
+    2.115 / 2.146 / 2.409 ns instead of four identical 2.409 ns adders, so
+    registers are placed by the right delays. Estimate-vs-measured
     over-prediction drops from 1.64x to 1.47x (Vivado) and 1.83x to 1.21x
     (PyRTL), and when a cut does land badly inside a leaf it splits a narrower,
     cheaper adder. Above ~4 cuts at this width both shapes hit the Artix-7 -2

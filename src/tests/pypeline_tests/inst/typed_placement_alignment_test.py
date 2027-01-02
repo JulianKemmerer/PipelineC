@@ -1,9 +1,9 @@
 # pyright: reportInvalidTypeForm=none
-"""Cycle-accurate VHDL regression for typed physical pipeline placement.
+"""Cycle-accurate VHDL regression for where a planned sweep puts registers.
 
 The pure-comb MAIN deliberately contains equivalent flat and hierarchical
 fork/join graphs, a live bypass value, fanout, and wide PLUS/MINUS leaves.
-The planned sweep must place concrete output/bit boundaries and the parent
+The planned sweep must hold operators for a register or split them, and the parent
 pipeline map must align every reconvergent value and valid bit.  The stateful
 checker learns the resulting latency, verifies ordering/data continuously,
 and emits debug probes for native-vs-GHDL comparison.
@@ -116,7 +116,7 @@ def typed_placement_checker() -> typed_out_t:
         if seen == 0:
             latency = count - o.seq
         else:
-            sim_assert(o.seq == count - latency, "typed placement reordered data")
+            sim_assert(o.seq == count - latency, "the pipeline reordered data")
         sim_assert(o.flat == o.hier, "flat/hier fork-join results differ")
         sim_assert(o.bypass == (o.seq * 13) + 5, "live bypass misaligned")
         sim_assert(o.fanout == o.bypass, "fanout/reconvergence misaligned")
@@ -129,6 +129,6 @@ def typed_placement_checker() -> typed_out_t:
             done = 1
         seen += 1
 
-    sim_assert(count < MAX_CYCLES, "typed placement pipeline did not flush")
+    sim_assert(count < MAX_CYCLES, "the pipeline did not flush")
     count += 1
     return o

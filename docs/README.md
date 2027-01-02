@@ -1187,6 +1187,7 @@ The simulation stops with an error, instead of guessing, when:
 | `--mult infer\|fabric` | Infer multiplier/DSP primitives, or force multipliers into fabric logic |
 | `--stop_on_over_capacity` | Vivado: stop at the first whole-design netlist that does not fit the device. Without it the build only warns, but still fails (`DOES NOT FIT`) if the netlist it ends on does not fit |
 | `--pipeline_min_effort N` | After timing is met, allow up to N more full-design runs to reduce the register count |
+| `--pipeline_give_up_after N` | While a clock goal is unmet, give up after N full-design runs in a row that add registers without a faster clock than the best before them (default 4; 0 = don't give up for this). The best result is kept and the build fails with `TIMING NOT MET` |
 | `--latency_hints FILE` | Starting latencies by tag key (a named tag's key is its name): a `latency_profile.json` from an earlier build, or `{"AUTO_PIPELINE": {key: N}, "AUTO_MULTI_CYCLE": {key: N}}` ([Starting latencies](pypeline_guide.md#starting-latencies-the-latency-memory-and---latency_hints)) |
 | `--no_latency_memory` | Neither use nor update the latencies earlier builds verified |
 | `--full_hier_syn` / `--no_hier_syn` | Synthesize every level of the hierarchy to measure its delay / estimate every level from primitive measurements |
@@ -1293,7 +1294,7 @@ a path that ends at a `Reg` you wrote, use the list of late paths and the source
 own, or that the path is in a pipeline whose registers it has already placed. It is
 missing when the tool's names don't lead to one register at each end.
 Suggestions between your own registers are
-[future work](SWEEP_DESIGN.md#8-limitations-and-future-work) (item 8), and so are
+[future work](SWEEP_DESIGN.md#no-cut-suggestion-between-registers-that-the-designer-wrote), and so are
 [a library's own stage names](SYN_DESIGN.md#10-limitations-and-future-work) in reports
 (item 4).
 
@@ -1368,28 +1369,28 @@ pypelinec design.py --syn_tool device_models
 net/interconnect delay; its area and delay results are useful for consistent local
 comparisons, not signoff.
 
-Timing a function places it in a top of its own. With `open_tools` on an iCE40 part,
-and with `cc_tools`, each of that top's port bits needs a package pin; with `efinity`
-on a Trion part, a core input or output. So a function with more port bits than the
+Timing a function places it in a top of its own. With `cc_tools`, each of that top's
+port bits needs a package pin; with `efinity` on a Trion part, a core input or output.
+So a function with more port bits than the
 part has of those can't be timed ([#446](issues_inventory.md#issue-446)).
-A 32-bit operator has 97 port bits, against the `ICE40UP5K-SG48`'s 39 pins. Builds time functions inside a fixed-latency
+A 64-bit operator has 193 port bits, against the `CCGM1A1`'s 144 pins. Builds time functions inside a fixed-latency
 `AUTO_PIPELINE`, inside an `AUTO_FSM`, and everywhere without `--comb`. On those tools,
 build with `--comb` and write the registers around a wide function as `Reg`s.
 
 ### Automatic implementation and sweeps
 
 The default sweep places pipeline registers through eligible combinational logic and
-refines them with timing feedback. Coarse mode instead treats the design as one uniform
-slicing problem:
+refines them with timing feedback. Coarse mode instead asks for a number of registers, and
+builds the design with one more at a time:
 
 ```sh
-pypelinec design.py --coarse --sweep --start 2 --stop 8   # try 2 to 8 registers, one at a time
+pypelinec design.py --coarse --sweep --start 2 --stop 8   # try 2 to 7 registers, one at a time
 pypelinec design.py --no_sweep                            # the first planned placement only: timing NOT verified
 ```
 
-The coarse sweep can fail on designs with many 1–3-bit operations at high register counts
-([#365](https://github.com/JulianKemmerer/PipelineC/issues/365)); use the default sweep for
-those designs.
+It stops as soon as the clock goal is met. Without `--stop`, it also ends when another
+register would shorten no stage, which is how the sweep of a single `@MAIN` without a clock
+goal ends.
 
 **Which latency the source sees.** A timing-driven build starts each `AUTO_PIPELINE` at
 its `start_latency=` (else 0), finds the depth it needs, and elaborates the source again

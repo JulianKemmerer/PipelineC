@@ -523,7 +523,7 @@ default map adapter. A device can respond sooner or stall longer.
 | `STREAMSOC_COMB_EXE` | StreamSoC's core without its execute registers: `REGFILE_BRAM`, with the IMEM reading the PC register | 3 | 4 |
 | `STREAMSOC` | StreamSoC's core: registers before and after execute, with the IMEM reading the PC register | 5 | 6 |
 | `MOST_REGISTERS` | `STREAMSOC` with two pipeline registers inside execute and an output register on each memory | 9 | 11 |
-| `MOST_REGISTERS_COMB_EXE` | `MOST_REGISTERS` with a combinational execute, for the pico-ice | 7 | 9 |
+| `MOST_REGISTERS_COMB_EXE` | `MOST_REGISTERS` with a combinational execute | 7 | 9 |
 | `MOST_REGISTERS_WB_REG` | `MOST_REGISTERS` with a write-back register before trap selection | 10 | 12 |
 | `MOST_REGISTERS_WB_REG_EXE3` | `MOST_REGISTERS_WB_REG` with three pipeline registers inside execute | 11 | 13 |
 | `WB_REG_RF1` | `MOST_REGISTERS_WB_REG` with one register-file output stage instead of two | 9 | 11 |
@@ -542,11 +542,7 @@ Every top importing the example SoC accepts `-D CORE_CONFIG=NAME`, defaulting
 to `REGFILE_BRAM`. A non-default configuration requires `-D CORE=fsm` or
 `-D CORE=staged`.
 
-A GHDL or cocotb simulation builds execute's pipeline registers from a synthesis tool's
-delays. A top that names no part can't build the four registers of
-`EXE_IO_LATENCY_4_WB_REG`, and stops with `cannot build the requested latency`: add
-`--part xc7a100tcsg324-1 --syn_tool open_tools` to it. Native simulation needs neither.
-GHDL also stops on the first clock edge when the FSM core pipelines execute with no execute
+GHDL stops on the first clock edge when the FSM core pipelines execute with no execute
 output register, as in `EXE_LATENCY_1`
 ([#487](../../../docs/issues_inventory.md#issue-487)): simulate those natively.
 

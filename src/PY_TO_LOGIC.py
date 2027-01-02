@@ -10428,8 +10428,9 @@ def _validate_auto_pipeline_constraints(parser_state, funcs=None):
       - a fixed latency N > 0 on a function that can't take added registers
         (state, raw HDL, ...) -- unless it is itself pipeline_latency(N), which
         _validate_pipeline_latencies checks for agreement.
-    Deeper infeasibility (not enough legal register positions) is reported by
-    the sweep's region enforcement, which knows the real landscape.
+    Deeper infeasibility (latency=N below the clocks that the @pipeline_latency
+    calls inside take, or too few legal register positions for the other two) is
+    reported by the sweep's region enforcement, which places the registers.
     funcs: check only the call sites in these functions (default: all)."""
     fixed_latency = getattr(parser_state, "func_fixed_latency", {})
     for name, logic in parser_state.FuncLogicLookupTable.items():
@@ -12007,13 +12008,7 @@ class _SimPipelineGraph:
         self.logic = state.LogicInstLookupTable[inst]
         self.tp = timing[inst]
         self.timing_signature = [
-            (
-                name[len(inst) :],
-                tuple(tp._slices),
-                tp._has_input_regs,
-                tp._has_output_regs,
-                tp._exact_bit_boundaries,
-            )
+            (name[len(inst) :], AUTO_PIPELINE.REGISTER_PLACEMENT(tp))
             for name, tp in sorted(timing.items())
             if name == inst or name.startswith(inst + LOGIC.SUBMODULE_MARKER)
         ]
@@ -12324,14 +12319,8 @@ def PREPARE_PIPELINE_LATENCY_SIM(roots, build_timing=None):
         if build_timing:
             for name, tp in timing.items():
                 if name in build_timing:
-                    slices, inputs, outputs, bits, delay = build_timing[name]
-                    tp._slices, tp._has_input_regs, tp._has_output_regs = (
-                        list(slices),
-                        inputs,
-                        outputs,
-                    )
-                    tp._exact_bit_boundaries = copy.copy(bits)
-                    tp.logic.delay = delay
+                    placement, tp.logic.delay = build_timing[name]
+                    AUTO_PIPELINE.SET_REGISTER_PLACEMENT(tp, placement)
         types = AUTO._TypeResolver()
         for fn in state.pypeline_entity_callables.values():
             types.seed_callable(fn)

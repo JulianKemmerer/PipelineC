@@ -414,10 +414,10 @@ longest-remaining-chain order and places one if:
    the physical calls.
 
 **Pipelined units.** `AUTO_FSM` characterizes existing pure callable
-boundaries and primitive arithmetic using AUTO_PIPELINE's count-targeted
-landscape and concrete lowering. Depths are planned in order from one, at most
-through the first non-improving predicted worst stage or the last legal
-placement, and only as far as a caller needs: the shallowest depth whose stage
+boundaries and primitive arithmetic using AUTO_PIPELINE's
+[scheduler](AUTO_PIPELINE_DESIGN.md#9-registers-by-schedule), one number of
+registers at a time, and its concrete lowering. Depths are planned in order from one, at most
+through the first non-improving predicted worst stage, and only as far as a caller needs: the shallowest depth whose stage
 fits, one level past a chosen depth, or one exact depth. The cache resumes
 where an earlier request stopped. This adds no synthesis. Each plain-data
 implementation records latency L, initiation interval II, input/output/internal
@@ -448,9 +448,9 @@ Codegen emits one physical call per FU, with the selected placement pinned;
 surrounding sweeps cannot move or grow it. A different realized digest or
 latency raises `AutoFsmInternalError`.
 
-**Measured stages.** The landscape predicts stages from the cut positions it
-plans, and the realized registers of a nested parallel hierarchy can sit
-elsewhere. After each build, a path that ends inside a pinned unit measures
+**Measured stages.** The scheduler predicts stages from operators that were
+timed alone, and what a tool makes of them next to each other can be slower or
+faster. After each build, a path that ends inside a pinned unit measures
 that placement: an isolated stage (both ends inside the unit) or its launch
 (from a register of the FSM proper, through operand selection into the first
 stage). A path from another unit's output also holds that unit and the
@@ -1064,8 +1064,8 @@ AUTO_PIPELINE loop and are bounded by its pass limit.
 AUTO_FSM is an independent delay consumer in
 `SYN.COLLECT_PATH_DELAY_REQUIREMENTS`
 ([SYN_DESIGN.md](SYN_DESIGN.md#5-scoped-synthesis-and-delay-estimates)).
-A stateful caller does not require a pipeline landscape for its scheduler to
-receive operation delays.
+Its scheduler receives operation delays whether or not anything in the stateful
+caller can be pipelined.
 
 - **Operation roots:** on the bootstrap pass, each `sub_inst_to_auto_fsm_key`
   call (the combinational passthrough) contributes its dependency subtree. The
@@ -1116,7 +1116,8 @@ receive operation delays.
 - **Uninstantiated entities (`_measure_entities`).** The delay scope only
   walks instances under a MAIN. Decode proxies, constant wrappers and helpers
   inside a scheduled FSM have none there, so each gets an isolated root
-  instance: the backend's ordinary per-function run, with output-directory and
+  instance (`SYN.MEASURE_UNINSTANTIATED_FUNCTIONS`): the backend's ordinary per-function
+  run, with output-directory and
   `--syn_cache` reuse. The design's own instance tables are untouched. A
   stored report from such a run is the same input identity an ordinary build
   computes, so a later build of either kind reuses it. `PARSE_FILE` trims every
@@ -1935,10 +1936,9 @@ Priorities are discussed in [#347](https://github.com/JulianKemmerer/PipelineC/d
   soft-operator equivalent sets a floor. That is honest — a float64 multiplier
   is not divisible by scheduling — but it means the clock goal must be reachable
   by the slowest single operation.
-- Pinned unit stages are predicted from AUTO_PIPELINE's landscape, whose cut
-  positions a nested parallel hierarchy may not realize. A pipelined Poly1305
-  modular multiply was predicted at 10.9 ns per stage and measured 20.2 ns
-  (§3.2, "Measured stages"). A recipe whose chosen depth is mispredicted costs
+- Pinned unit stages are predicted, from operators timed alone. A pipelined Poly1305
+  modular multiply was once predicted at 10.9 ns per stage and measured 20.2 ns
+  ([Measured unit stages](#measured-unit-stages)). A recipe whose chosen depth is mispredicted costs
   one synthesis per remaining depth, and one reschedule, before a build uses it.
   When every depth keeps the same worst path, the report says so: no depth of
   that recipe can fix it, and the search moves to another recipe.
@@ -2117,7 +2117,7 @@ kernel probes. Cached candidates retain independent mutable graph data.
 ### Pipelined units and pinned regions
 
 AUTO_FSM compares complete schedules using combinational, decomposed and
-pipelined units. Placement uses AUTO_PIPELINE's measured-primitive landscape;
+pipelined units. Placement uses AUTO_PIPELINE's scheduler on measured primitives;
 its concrete digest belongs to the hardware identity. Launch and completion are
 separate scheduling events, and surrounding sweeps cannot move an FSM-owned
 recipe. Measured corrections try feasible word-level pipelines before forced
@@ -2210,12 +2210,14 @@ netlist never contains (it names the elaborated instance), and it required
 both ends inside the unit. No stage was recorded, the search judged depths by
 prediction only, and the next pass rebuilt the same placement. Measurements
 now follow the elaborated instance, include a unit's launch path, and replace
-the prediction wherever a depth is judged. The cause of the misprediction is
-the landscape's scaling: inside a hierarchy measured as a whole (the 130-bit
-Karatsuba at 25.9 ns), children are placed by their standalone delays (38.8 ns
-along its longest chain) scaled to the whole, so a 16.7 ns half-multiply sits
-at 11.1 ns, while the register realized at its output still follows all of
-it. AUTO_PIPELINE's own sweep corrects such predictions by measuring; pinned
+the prediction wherever a depth is judged. The cause of the misprediction was
+the scaling of the planner that AUTO_PIPELINE had before its
+[scheduler](AUTO_PIPELINE_DESIGN.md#why-a-schedule-and-not-cut-positions): inside a
+hierarchy measured as a whole (the 130-bit
+Karatsuba at 25.9 ns), children were placed by their standalone delays (38.8 ns
+along its longest chain) scaled to the whole, so a 16.7 ns half-multiply sat
+at 11.1 ns, while the register realized at its output still followed all of
+it. The scheduler keeps every operator's own delay. AUTO_PIPELINE's own sweep corrects predictions by measuring; pinned
 regions skip that. WireGuard's shared build at cap 64 then missed timing the
 same way (52.57 MHz, a four-stage modular multiply), and each in-context
 correction cost a whole-design pass. Chosen placements are therefore measured

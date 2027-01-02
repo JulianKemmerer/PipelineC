@@ -3,7 +3,7 @@
 
 This opt-in benchmark runs one ordinary 180 MHz arithmetic Divider sweep.
 Its loop-carried 32-bit values are single-field structs, so success exercises
-the same physical MUX refinement already accepted for the plain uint Divider.
+the same split MUXes already accepted for the plain uint Divider.
 """
 
 import argparse
@@ -25,8 +25,10 @@ SOURCE = (
     / "arithmetic_struct_mux.py"
 )
 TARGET_MHZ = 180.0
-REFERENCE_FMAX_MHZ = 194.2227297
-REFERENCE_STAGES = 50
+REFERENCE_FMAX_MHZ = 212.6474067
+REFERENCE_STAGES = 49
+# The MUXes that load the remainder, in every second step
+REFERENCE_SPLIT_MUXES = 16
 FMAX_TOLERANCE = 0.01
 WRAPPER_MUX_PREFIX = "MUX_wrapped_uint32_t"
 
@@ -47,15 +49,18 @@ def _cache_files(cache_dir, name):
     return sorted(str(path) for path in cache_dir.rglob(name))
 
 
-def _wrapper_mux_placements(trace):
-    placements = []
+def _split_wrapper_muxes(trace):
+    """{instance: the stages it is split over} of the struct MUXes that the schedule
+    split ("split:INSTANCE:STAGES" in the trace)"""
+    split = {}
     for main in trace.get("mains", {}).values():
-        placements.extend(
-            placement
-            for placement in main.get("final_selected", ())
-            if placement.get("function", "").startswith(WRAPPER_MUX_PREFIX)
-        )
-    return placements
+        for pipeline in main["pipelines"] + main["auto_pipeline_regions"]:
+            for placement in pipeline["placements"]:
+                kind, rest = placement.split(":", 1)
+                instance, stages = rest.rsplit(":", 1)
+                if kind == "split" and WRAPPER_MUX_PREFIX in instance:
+                    split[instance] = int(stages)
+    return split
 
 
 def main(argv=None):
@@ -84,24 +89,7 @@ def main(argv=None):
 
     trace_path = run_dir / "top" / "placement_trace.json"
     trace = json.loads(trace_path.read_text()) if trace_path.is_file() else {}
-    wrapper_placements = _wrapper_mux_placements(trace)
-    chunked = [
-        placement
-        for placement in wrapper_placements
-        if placement.get("kind") == "bit_internal"
-        and placement.get("bit_width") == 32
-        and placement.get("bit_boundary") == 16
-        and placement.get("realized")
-    ]
-    # Terminal step is bit-index i == 0; the source counts i DOWN via
-    # `for i in range(31, -1, -1)`, so instance names (which carry the
-    # unroll ORDINAL, not the loop value) place i == 0 at the LAST
-    # unrolled copy, ordinal 31.
-    terminal_chunked = any(
-        "FOR_i_ITER_31_MUX_" in placement.get("instance_path", "")
-        and "if_remainder" in placement.get("instance_path", "")
-        for placement in chunked
-    )
+    split_muxes = _split_wrapper_muxes(trace)
     exact_final = record.get("exact_final", {})
     metrics = exact_final.get("metrics", {})
     functional = exact_final.get("functional", {})
@@ -123,18 +111,14 @@ def main(argv=None):
         "timing_met": fmax is not None and fmax >= TARGET_MHZ,
         "fmax_matches_plain_uint_within_one_percent": (
             fmax is not None
-            and abs(fmax - REFERENCE_FMAX_MHZ) / REFERENCE_FMAX_MHZ
-            <= FMAX_TOLERANCE
+            and abs(fmax - REFERENCE_FMAX_MHZ) / REFERENCE_FMAX_MHZ <= FMAX_TOLERANCE
         ),
-        "trace_schema_5": trace.get("schema_version") == 5,
-        "wrapper_muxes_chunked_at_midpoint": (
-            bool(wrapper_placements)
-            and len(chunked) == len(wrapper_placements)
+        "trace_schema_8": trace.get("schema_version") == 8,
+        "same_wrapper_muxes_split_in_two": (
+            list(split_muxes.values()) == [2] * REFERENCE_SPLIT_MUXES
         ),
-        "terminal_wrapper_mux_chunked": terminal_chunked,
         "functional_141_vectors_passed": (
-            functional.get("passed")
-            and functional.get("valid_vectors") == 141
+            functional.get("passed") and functional.get("valid_vectors") == 141
         ),
         "mapped_topology_passed": all(
             mapping_checks.get(name, False)
@@ -158,6 +142,7 @@ def main(argv=None):
         "plain_uint_reference": {
             "stages": REFERENCE_STAGES,
             "fmax_mhz": REFERENCE_FMAX_MHZ,
+            "split_muxes": REFERENCE_SPLIT_MUXES,
             "tolerance_fraction": FMAX_TOLERANCE,
         },
         "result": {
@@ -165,8 +150,7 @@ def main(argv=None):
             "stages": record.get("stages"),
             "fmax_mhz": fmax,
             "functional": functional,
-            "wrapper_mux_placement_count": len(wrapper_placements),
-            "chunked_wrapper_mux_count": len(chunked),
+            "split_wrapper_muxes": split_muxes,
             "uint_delay_files": uint_delay_files,
             "uint_timing_files": uint_timing_files,
             "wrapper_delay_files": wrapper_delay_files,

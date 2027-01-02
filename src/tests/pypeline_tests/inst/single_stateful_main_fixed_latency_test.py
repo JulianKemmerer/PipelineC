@@ -4,9 +4,8 @@ fixed-latency (@pipeline_latency) function it consumes self-timed.
 
 There is nothing to pipeline: a stateful main cannot take added latency. A
 pipelined (non---comb) build used to pick the coarse sweep anyway for "single
-main with no target MHz" and die in slicing with "Trying to slice into ... for
-no reason". It now characterizes the design as written (planned sweep, zero
-added latency). The fixed-latency child is incidental -- any single stateful
+main with no target MHz" and die in it. It now characterizes the design as
+written (planned sweep, zero added latency). The fixed-latency child is incidental -- any single stateful
 goal-less MAIN crashed the same way -- but it makes the cycle diff check that
 delay3's registers line up the same natively and in real VHDL.
 

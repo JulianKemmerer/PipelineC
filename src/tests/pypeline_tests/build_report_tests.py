@@ -271,12 +271,13 @@ def get_tests() -> list:
             needs_out_dir=True,
         )
     )
-    # start_latency= is only a starting guess: a ChaCha-shaped repeated
-    # helper inside a start_latency=1 region takes the same mini-sweep lock
-    # and reaches the same depth as the untagged call site. Then the latency
-    # memory: a same-goal rebuild replays from the store with no new synthesis,
-    # an edit outside the helper reuses its remembered lock, and a raised goal
-    # starts the mini-sweep from it (six builds, ~6-14 min).
+    # start_latency= is only a starting guess: a repeated helper inside a
+    # start_latency=1 region takes the same mini-sweep lock and reaches the
+    # same depth as the untagged call site, with delays that are too short on
+    # purpose. Then the latency memory: a same-goal rebuild replays from the
+    # store with no new synthesis, an edit outside the helper reuses its
+    # remembered lock, and a raised goal starts the mini-sweep from it (five
+    # builds).
     tests.append(
         Test(
             name="auto_pipeline_region_minisweep_test",
@@ -288,7 +289,8 @@ def get_tests() -> list:
     # An imported function tagged directly is its region's root: its critical
     # path is found by the root instance's label path, the root itself is
     # mini-swept and locked, and it reaches the depth of tagging a one-line
-    # wrapper instead (#387; two builds).
+    # wrapper instead (#387), and of a build with the delays as measured, which
+    # needs no mini-sweep (three builds).
     tests.append(
         Test(
             name="region_root_minisweep_test",
@@ -562,6 +564,68 @@ def get_tests() -> list:
             cmd=[INST_DIR / "global_wire_pipeline_instance_test.py"],
             needs_out_dir=True,
             requires=["ghdl"],
+        )
+    )
+    # Subtracts split over pipeline stages match unsplit ones under cocotb +
+    # GHDL, in the VHDL written for Yosys flows (the carry is an extra low bit)
+    # and in the one for the other tools (a third operand). About 45 seconds each.
+    for variant in ("yosys", "no_yosys"):
+        tests.append(
+            Test(
+                name=f"split_minus_{variant}",
+                category=PYRTL,
+                cmd=[INST_DIR / "split_minus_test.py", "--variant", variant],
+                needs_out_dir=True,
+                requires=["yosys", "ghdl", "cocotb-config"],
+            )
+        )
+    # AUTO_PIPELINE(latency=N) pipelines of the RISC-V execute unit and smaller
+    # functions match the same functions without registers under cocotb + GHDL,
+    # comparing the wrong cycle fails, and a second build under another
+    # PYTHONHASHSEED writes the same VHDL. About 2 minutes.
+    tests.append(
+        Test(
+            name="scheduled_pipeline_test",
+            category=PYRTL,
+            cmd=[INST_DIR / "scheduled_pipeline_test.py"],
+            needs_out_dir=True,
+            requires=["yosys", "ghdl", "cocotb-config"],
+        )
+    )
+    # Coarse sweeps of a MAIN without a clock goal run to their end: one register
+    # at a time until another shortens no stage, exactly N registers, and beside a
+    # MAIN that can't take any. About 15 seconds.
+    tests.append(
+        Test(
+            name="coarse_sweep_test",
+            category=PYRTL,
+            cmd=[INST_DIR / "coarse_sweep_test.py"],
+            needs_out_dir=True,
+            requires=["yosys"],
+        )
+    )
+    # With an empty delay cache, the narrower operators whose delays price the
+    # pieces of a split adder are timed once, and the build that times them
+    # writes the same VHDL as the next one, which reads them. About 25 seconds.
+    tests.append(
+        Test(
+            name="scheduled_pipeline_cold_cache_test",
+            category=DM,
+            cmd=[INST_DIR / "scheduled_pipeline_test.py", "--cold_cache"],
+            needs_out_dir=True,
+            requires=["yosys", "ghdl"],
+        )
+    )
+    # The scheduler splits MUXes where their delay depends on their width: the
+    # execute unit's pipelines with registers inside MUXes keep their results in
+    # GHDL. About 20 seconds.
+    tests.append(
+        Test(
+            name="scheduled_pipeline_split_mux_test",
+            category=DM,
+            cmd=[INST_DIR / "scheduled_pipeline_test.py", "--split_muxes"],
+            needs_out_dir=True,
+            requires=["yosys", "ghdl", "cocotb-config"],
         )
     )
     # The top level's global-wire connections are the same under every

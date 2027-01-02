@@ -508,10 +508,14 @@ def test_fixed_vhdl_has_no_added_registers():
 
 
 def test_placement_respects_entire_fixed_boundary():
-    import AUTO_PIPELINE
+    """However many registers a pipeline gets, none is added inside a @pipeline_latency
+    function it calls, and a mini-sweep's lock can't put any there."""
+    from unittest import mock
 
+    import AUTO_PIPELINE
     import PY_TO_LOGIC as py
     import SWEEP
+    import SYN
 
     @pipeline_latency(1)
     def registered_sum(x: uint16_t) -> uint16_t:
@@ -520,29 +524,50 @@ def test_placement_respects_entire_fixed_boundary():
         saved = x + 1
         return result
 
-    state = py.ELABORATE_LIVE_ROOTS([registered_sum])
+    @hw_func
+    def around(x: uint16_t) -> uint16_t:
+        return registered_sum(x + 3) + 5
+
+    state = py.ELABORATE_LIVE_ROOTS([around])
+    (root,) = state.main_mhz
+    for logic in state.FuncLogicLookupTable.values():
+        logic.delay_ns, logic.delay = 1.0, 10
+    # The additions beside the call take longer than it, so splitting them helps
+    for callee in state.LogicInstLookupTable[root].submodule_instances.values():
+        if "BIN_OP_PLUS" in callee:
+            logic = state.FuncLogicLookupTable[callee]
+            logic.delay_ns, logic.delay = 8.0, 80
     timing = {
         name: AUTO_PIPELINE.TimingParams(name, logic)
         for name, logic in state.LogicInstLookupTable.items()
     }
-    assert len(timing) > 1
-    for inst, tp in timing.items():
-        placement = SWEEP.PipelinePlacement(
-            SWEEP.PipelinePlacement.INSTANCE_OUTPUT, inst, tp.logic.func_name, 0, 0.0
-        )
-        for apply in (
-            lambda: SWEEP.APPLY_PIPELINE_PLACEMENTS([placement], state, timing),
-            lambda: AUTO_PIPELINE.SLICE_DOWN_HIERARCHY_WRITE_VHDL_PACKAGES(
-                inst, tp.logic, 0.5, state, timing, False, write_files=False
-            ),
-        ):
-            try:
-                apply()
-            except ValueError as error:
-                assert "fixed latency 1" in str(error), str(error)
-            else:
-                raise AssertionError(f"placement entered fixed implementation: {inst}")
-        assert tp.IS_EMPTY()
+
+    def narrower_ns(widths, _state):
+        # {(operator, bits): ns}, fewer bits being faster
+        return {key: 0.1 * key[1] for key in widths}
+
+    with mock.patch.object(SYN, "OPERATOR_WIDTH_DELAYS", narrower_ns):
+        scheduler = AUTO_PIPELINE.PipelineScheduler(root, state)
+        schedule = scheduler.for_latency(9)
+    AUTO_PIPELINE.PLACE_SCHEDULE(schedule, root, 9, state, timing)
+    assert timing[root].GET_TOTAL_LATENCY(state, timing) == 9
+    (call,) = [i for i in timing if i.rpartition("____")[2].startswith("registered")]
+    fixed = [i for i in timing if i == call or i.startswith(call + "____")]
+    assert len(fixed) > 1, sorted(timing)
+    assert all(timing[i].IS_EMPTY() for i in fixed)
+    # All of its registers are around the call, in the additions
+    assert sum(not params.IS_EMPTY() for params in timing.values()) > 1
+
+    for inst in fixed:
+        plan = SWEEP.MainSweepPlan(root, 100.0)
+        plan.locked[inst] = SWEEP.MiniSweepLock(1, None)
+        try:
+            SWEEP.APPLY_LOCKS(plan, state, timing)
+        except ValueError as error:
+            assert "fixed" in str(error), str(error)
+        else:
+            raise AssertionError(f"a lock entered a fixed implementation: {inst}")
+        assert timing[inst].IS_EMPTY()
 
 
 if __name__ == "__main__":

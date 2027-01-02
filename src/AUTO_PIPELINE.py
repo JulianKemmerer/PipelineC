@@ -7,6 +7,8 @@ See docs/AUTO_PIPELINE_DESIGN.md. This module owns:
 - the pipeline map (`GET_PIPELINE_MAP`) and slicing down the hierarchy,
   including writing the resulting VHDL entities and the pipelined VHDL
   architecture text (stages, stage registers, IO registers);
+- the scheduler that places the registers of `latency=N` pipelines
+  (`PipelineScheduler`);
 - `AUTO_PIPELINE(...)` call sites: fixed `latency=` builds, constrained
   regions (`latency=` / `start_latency=` / `max_latency=`) enforced on sweep
   plans, and the `.latency` pin-and-confirm build loop;
@@ -17,6 +19,7 @@ The search for good slices -- iterating synthesis toward a timing goal -- is
 SWEEP.py; the synthesis runs and reports themselves are SYN.py.
 """
 
+import bisect
 import copy
 from dataclasses import asdict, dataclass, replace
 import json
@@ -25,6 +28,7 @@ import math
 import os
 import shutil
 import sys
+from collections import namedtuple
 from pathlib import Path
 
 import AUTO
@@ -111,22 +115,20 @@ class TimingParams:
         # Default to fixed if known cant be sliced
         self.params_are_fixed = False
         # Params, private _ since cached
-        self._slices = []  # Unless raw vhdl (no submodules), these are only ~approximate slices
-        # Optional physical bit boundaries for a raw-HDL leaf.  Ordinary
-        # fractional slicing keeps this unset and therefore retains the
-        # historical equal-width allocation.  Typed exact placements set it
-        # explicitly so code generation, entity hashing, and diagnostics all
-        # describe the same (possibly uneven) chunks.
-        self._exact_bit_boundaries = None
+        self._slices = []  # Where a raw HDL leaf is split, as fractions of it (no submodules)
         # ??Maybe add flag for these fixed slices provide latency, dont rebuild? unecessary?
         self._has_input_regs = False
         self._has_output_regs = False
 
         # Sometimes slices are between submodules,
         # This can specify where a stage is artificially started by not allowing submodules to be instantiated even if driven in an early state
+        # {local submodule instance: stage of this function it is held until}
+        self._submodule_to_start_stage = {}
         # UNUSED FOR NOW
-        # self.submodule_to_start_stage = {}
         # self.submodule_to_end_stage = {}
+        # Stages this function has at least. Those past the last submodule hold
+        # registers that no logic is left for.
+        self._least_stages = 1
 
         # Cached stuff
         self.calcd_total_latency = None
@@ -136,11 +138,7 @@ class TimingParams:
     def DEEPCOPY(self):
         rv = copy.copy(self)
         rv._slices = self._slices[:]  # COPY
-        rv._exact_bit_boundaries = (
-            None
-            if self._exact_bit_boundaries is None
-            else self._exact_bit_boundaries[:]
-        )
+        rv._submodule_to_start_stage = dict(self._submodule_to_start_stage)
         # Logic ok to be same obj
         # All others immut right now
         return rv
@@ -155,6 +153,8 @@ class TimingParams:
             len(self._slices) == 0
             and not self._has_input_regs
             and not self._has_output_regs
+            and not self._submodule_to_start_stage
+            and self._least_stages <= 1
         )
 
     # I was dumb and used get latency all over
@@ -198,7 +198,7 @@ class TimingParams:
             fixed_latency = parser_state.func_fixed_latency[self.logic.func_name]
             pipeline_latency = fixed_latency
         # C built in has multiple shared latencies based on where used
-        elif len(self.logic.submodule_instances) <= 0:
+        elif len(self.logic.submodule_instances) <= 0 and self._least_stages <= 1:
             # Just pipeline slices
             pipeline_latency = len(self._slices)
         else:
@@ -298,13 +298,17 @@ class TimingParams:
                 )
         else:
             # Raw HDL
-            raw_slice_state = tuple(timing_params._slices)
-            if timing_params._exact_bit_boundaries is not None:
-                raw_slice_state = (
-                    raw_slice_state,
-                    ("exact_bit_boundaries", tuple(timing_params._exact_bit_boundaries)),
-                )
-            rv += (raw_slice_state,)
+            rv += (tuple(timing_params._slices),)
+        # Added only when set, so every other pipeline keeps its name
+        if timing_params._submodule_to_start_stage:
+            rv += (
+                (
+                    "start_stages",
+                    tuple(sorted(timing_params._submodule_to_start_stage.items())),
+                ),
+            )
+        if timing_params._least_stages > 1:
+            rv += (("least_stages", timing_params._least_stages),)
 
         return rv
 
@@ -342,66 +346,20 @@ class TimingParams:
 
         return self.hash_ext
 
-    def ADD_SLICE(self, slice_point):
-        # ADD_SLICE is the legacy fractional interface.  Mixing it with a
-        # previously installed exact group would make the physical meaning
-        # ambiguous, so returning to it deliberately clears exact metadata.
-        if self._exact_bit_boundaries is not None:
-            self._exact_bit_boundaries = None
-            self.INVALIDATE_CACHE()
-        if self._slices is None:
-            self._slices = []
-        if slice_point > 1.0:
-            print("Slice > 1.0?", slice_point)
-            sys.exit(-1)
-            slice_point = 1.0
-        if slice_point < 0.0:
-            print("Slice < 0.0?", slice_point)
-            print(0 / 0)
-            sys.exit(-1)
-            slice_point = 0.0
-
-        if slice_point not in self._slices:
-            self._slices.append(slice_point)
-            self._slices = sorted(self._slices)
-            self.INVALIDATE_CACHE()
-        else:
-            raise Exception(
-                f"Slice {slice_point} exists already cant add? slices pre add: {self._slices}"
-            )
-
-        if self.calcd_total_latency is not None:
-            print("WTF adding a slice and has latency cache?", self.calcd_total_latency)
-            print(0 / 0)
-            sys.exit(-1)
-
     def SET_SLICES(self, value):
-        if value != self._slices or self._exact_bit_boundaries is not None:
+        if value != self._slices:
             self._slices = value[:]
-            self._exact_bit_boundaries = None
             self.INVALIDATE_CACHE()
 
-    def SET_EXACT_BIT_BOUNDARIES(self, boundaries, bit_width):
-        """Install a strictly increasing physical split for a raw-HDL leaf."""
-        boundaries = [int(boundary) for boundary in boundaries]
-        bit_width = int(bit_width)
-        if bit_width <= 0:
-            raise ValueError(f"Exact bit-boundary width must be > 0: {bit_width}")
-        if (
-            boundaries != sorted(set(boundaries))
-            or any(boundary <= 0 or boundary >= bit_width for boundary in boundaries)
-        ):
-            raise ValueError(
-                f"Exact bit boundaries must be unique, strictly increasing, "
-                f"and inside 0..{bit_width}: {boundaries}"
-            )
-        slices = [boundary / float(bit_width) for boundary in boundaries]
-        if (
-            slices != self._slices
-            or boundaries != self._exact_bit_boundaries
-        ):
-            self._slices = slices
-            self._exact_bit_boundaries = boundaries
+    def SET_SUBMODULE_START_STAGES(self, start_stages):
+        """Hold each submodule in {local instance: stage} until that stage."""
+        if start_stages != self._submodule_to_start_stage:
+            self._submodule_to_start_stage = dict(start_stages)
+            self.INVALIDATE_CACHE()
+
+    def SET_LEAST_STAGES(self, num_stages):
+        if num_stages != self._least_stages:
+            self._least_stages = num_stages
             self.INVALIDATE_CACHE()
 
     def SET_HAS_IN_REGS(self, value):
@@ -666,6 +624,19 @@ ___          ___     __   __   ___  __       . ___
 """
 
 
+def IS_WRITTEN_WHOLE(logic, parser_state):
+    """True if a function's VHDL has no submodules to place in stages: it is raw
+    HDL, VHDL text, a black box or a vendor primitive."""
+    return (
+        LOGIC.LOGIC_IS_RAW_HDL(logic, parser_state)
+        or logic.is_vhdl_func
+        or logic.is_vhdl_expr
+        or logic.vhdl_module_text is not None
+        or logic.func_name in parser_state.func_marked_blackbox
+        or SYN.FUNC_IS_PRIMITIVE(logic.func_name, parser_state)
+    )
+
+
 # So for ~now the answer is yes, forever
 def GET_PIPELINE_MAP(inst_name, logic, parser_state, TimingParamsLookupTable):
     # FORGIVE ME (for this hacked custom graph breadth first thing w/ delays + multiple stages) - never
@@ -675,14 +646,7 @@ def GET_PIPELINE_MAP(inst_name, logic, parser_state, TimingParamsLookupTable):
 
     # Non submodule modules like dont need this
     # Dont check just dont call this func in that case?
-    if (
-        LOGIC.LOGIC_IS_RAW_HDL(logic, parser_state)
-        or logic.is_vhdl_func
-        or logic.is_vhdl_expr
-        or logic.vhdl_module_text is not None
-        or logic.func_name in parser_state.func_marked_blackbox
-        or SYN.FUNC_IS_PRIMITIVE(logic.func_name, parser_state)
-    ):
+    if IS_WRITTEN_WHOLE(logic, parser_state):
         return rv
 
     print_debug = False
@@ -1144,15 +1108,17 @@ def GET_PIPELINE_MAP(inst_name, logic, parser_state, TimingParamsLookupTable):
         return True
 
     # WHILE LOOP FOR MULTI STAGE/CLK
+    start_stages = timing_params._submodule_to_start_stage
     stage_num = 0
     stage_info = StageInfo(stage_num)
     rv.stage_infos.append(stage_info)
     # Above constant and global wire prop
     # means might be done pipeline before even a single iteration
     # of below while loop that increments stage_num, and then stage_num-1 is used for stage count
-    if PIPELINE_DONE():
+    least_stages = timing_params._least_stages
+    if PIPELINE_DONE() and least_stages <= 1:
         stage_num = 1
-    while not PIPELINE_DONE():
+    while not PIPELINE_DONE() or stage_num < least_stages:
         # Print stuff and set debug if obviously wrong
         if stage_num >= 5000:
             # Pipeline too long? Past hard coded limit probably...
@@ -1305,9 +1271,18 @@ def GET_PIPELINE_MAP(inst_name, logic, parser_state, TimingParamsLookupTable):
             #     Slicing between submodules is done via artificially delaying when submodules are instantiated/connected into later stages
             fully_driven_submodule_inst_this_level_2_logic = {}
             # Loop over the submodules whose last prerequisite wire was driven
-            # since the previous level (woken by RECORD_DRIVEN_BY)
-            not_fully_driven_submodules_iter = sorted(submodules_ready)
+            # since the previous level (woken by RECORD_DRIVEN_BY), except
+            # those held until a later stage, which stay ready
+            held_submodules = {
+                submodule_inst
+                for submodule_inst in submodules_ready
+                if start_stages.get(submodule_inst, 0) > stage_num
+            }
+            not_fully_driven_submodules_iter = sorted(
+                submodules_ready - held_submodules
+            )
             submodules_ready.clear()
+            submodules_ready.update(held_submodules)
             for submodule_inst in not_fully_driven_submodules_iter:
                 submodule_inst_name = (
                     inst_name + LOGIC.SUBMODULE_MARKER + submodule_inst
@@ -1662,7 +1637,6 @@ def GET_PIPELINE_MAP(inst_name, logic, parser_state, TimingParamsLookupTable):
                         my_total_latency,
                     )
                     print("timing_params._slices", timing_params._slices)
-                    # print "timing_params.submodule_to_start_stage",timing_params.submodule_to_start_stage
                     print(0 / 0)
                     sys.exit(-1)
                     print_debug = True
@@ -1689,7 +1663,6 @@ def GET_PIPELINE_MAP(inst_name, logic, parser_state, TimingParamsLookupTable):
                 my_total_latency,
             )
             print("timing_params._slices5", timing_params._slices)
-            # print "timing_params.submodule_to_start_stage",timing_params.submodule_to_start_stage
             sys.exit(-1)
 
     if print_debug:
@@ -1723,7 +1696,7 @@ def ADDED_LATENCY_BLOCKER(inst_name, parser_state):
 
 
 def DESCRIBE_ADDED_LATENCY_BLOCKER(inst, blocker, parser_state):
-    """Return (landscape reason, source-located explanation) for a blocker.
+    """Return (short reason, source-located explanation) for a blocker.
 
     An instance that blocks itself keeps its own WHY_NOT_SLICEABLE reason, so
     soft-floor reasons (state_regs, fixed_latency, ...) stay soft."""
@@ -1764,27 +1737,11 @@ def CHECK_ADDED_LATENCY_CONTEXT(inst_name, parser_state):
         raise ValueError(f"Cannot add pipeline registers: {message}")
 
 
-def HAS_PHYSICAL_REGISTERS(logic, params):
-    """Hierarchy slice coordinates describe placement, only leaf splits add registers."""
-    return bool(
-        getattr(params, "_has_input_regs", False)
-        or getattr(params, "_has_output_regs", False)
-        or (
-            not logic.submodule_instances
-            and (
-                getattr(params, "_slices", ())
-                or getattr(params, "_exact_bit_boundaries", None)
-            )
-        )
-    )
-
-
 def CHECK_ADDED_LATENCY_CONTEXTS(parser_state, TimingParamsLookupTable):
-    """Check physical registers before emission; hierarchy slices are bookkeeping."""
+    """Check physical registers before emission."""
     violations = []
     for inst, params in TimingParamsLookupTable.items():
-        logic = parser_state.LogicInstLookupTable[inst]
-        if HAS_PHYSICAL_REGISTERS(logic, params):
+        if not params.IS_EMPTY():
             blocker = ADDED_LATENCY_BLOCKER(inst, parser_state)
             if blocker is not None:
                 _, message = DESCRIBE_ADDED_LATENCY_BLOCKER(inst, blocker, parser_state)
@@ -1807,255 +1764,6 @@ def CHECK_FIXED_LATENCY_BOUNDARY(inst_name, parser_state):
                 f"{current} has fixed latency {fixed[logic.func_name]}"
             )
         current, _, _ = current.rpartition(LOGIC.SUBMODULE_MARKER)
-
-
-# Returns updated TimingParamsLookupTable
-# Index of bad slice if sliced through globals, scoo # Passing Afternoon - Iron & Wine
-# THIS MUST BE CALLED IN LOOP OF INCREASING SLICES FROM LEFT=>RIGHT
-def SLICE_DOWN_HIERARCHY_WRITE_VHDL_PACKAGES(
-    inst_name,
-    logic,
-    new_slice_pos,
-    parser_state,
-    TimingParamsLookupTable,
-    skip_boundary_slice,
-    write_files=True,
-    rounding_so_fuck_it=False,
-    absorbing=None,
-):
-    print_debug = False
-
-    CHECK_FIXED_LATENCY_BOUNDARY(inst_name, parser_state)
-    if not logic.submodule_instances:
-        CHECK_ADDED_LATENCY_CONTEXT(inst_name, parser_state)
-    if absorbing is None:
-        absorbing = ADDED_LATENCY_BLOCKER(inst_name, parser_state) is None
-    # Get timing params for this logic
-    timing_params = TimingParamsLookupTable[inst_name]
-    if timing_params.params_are_fixed:
-        print("Trying to add slice to fixed params?", inst_name)
-        sys.exit(-1)
-
-    if print_debug:
-        print(
-            "SLICE_DOWN_HIERARCHY_WRITE_VHDL_PACKAGES",
-            inst_name,
-            new_slice_pos,
-            "write_files",
-            write_files,
-        )
-
-    # Add slice to current func
-    timing_params.ADD_SLICE(new_slice_pos)
-    slice_index = timing_params._slices.index(new_slice_pos)
-    slice_ends_stage = slice_index
-
-    # Raw HDL doesnt need further slicing, bottom of hierarchy
-    if len(logic.submodule_instances) > 0:
-        # print "logic.submodule_instances",logic.submodule_instances
-        # Get the zero clock pipeline map for this logic
-        zero_added_clks_pipeline_map = GET_ZERO_ADDED_CLKS_PIPELINE_MAP(
-            inst_name, logic, parser_state
-        )
-        total_delay = zero_added_clks_pipeline_map.zero_clk_max_delay
-
-        # Get the offset as float
-        delay_offset_float = new_slice_pos * total_delay
-        delay_offset = math.floor(delay_offset_float)
-        # Clamp to max?
-        max_delay = max(
-            zero_added_clks_pipeline_map.zero_clk_per_delay_submodules_map.keys()
-        )
-        if delay_offset > max_delay:
-            delay_offset = max_delay
-        delay_offset_decimal = delay_offset_float - delay_offset
-
-        # Slice can be through modules or on the boundary between modules
-        # The boundary between modules is important for moving slices right up against global logic?
-
-        # Get submodules at this offset
-        submodule_insts = (
-            zero_added_clks_pipeline_map.zero_clk_per_delay_submodules_map[delay_offset]
-        )
-
-        # Slice each submodule at offset
-        # Record if submodules need to be artifically delayed to start in a later stage
-        for submodule_inst in submodule_insts:
-            # Slice through submodule
-            submodule_inst_name = (
-                inst_name + LOGIC.SUBMODULE_MARKER + submodule_inst
-            )
-            submodule_timing_params = TimingParamsLookupTable[submodule_inst_name]
-            # Only continue slicing down if not fixed slices already (trying to slice deeper and make fixed slices)
-            if submodule_timing_params.params_are_fixed:
-                continue
-            # Slice through submodule
-            # Only slice when >= 1 delay unit?
-            submodule_func_name = logic.submodule_instances[submodule_inst]
-            submodule_logic = parser_state.FuncLogicLookupTable[submodule_func_name]
-
-            start_offset = zero_added_clks_pipeline_map.zero_clk_submodule_start_offset[
-                submodule_inst
-            ]
-            local_offset = delay_offset - start_offset
-            local_offset_w_decimal = local_offset + delay_offset_decimal
-
-            # print "start_offset",start_offset
-            # print "local_offset",local_offset
-            # print "local_offset_w_decimal",local_offset_w_decimal
-
-            # Convert to percent to add slice
-            submodule_total_delay = submodule_logic.delay
-            slice_pos = float(local_offset_w_decimal) / float(submodule_total_delay)
-            if print_debug:
-                print(" Slicing:", submodule_inst)
-                print("   @", slice_pos)
-
-            # A deeper tag licenses traversal only. Own logic needs an
-            # absorbing chain of callers, reset only by a direct tag.
-            if not (
-                logic.SUB_HAS_AUTO_PIPELINE_IN_HIER(submodule_inst, parser_state)
-                or (
-                    absorbing
-                    and submodule_logic.CAN_HAVE_ADDED_LATENCY(parser_state)
-                )
-            ):
-                continue
-
-            # Defensive backstop, not the primary mechanism: a raw HDL leaf
-            # whose own generator only meaningfully supports a bounded
-            # number of slices (SPLIT_KIND_1LL - see RAW_VHDL.
-            # LEAF_MAX_SPLIT_SLICES) must not silently accept one more - the
-            # extra stage would be a bare register around logic that never
-            # shrinks (RAW_VHDL module docstring). The real enforcement is
-            # upstream in planning (SWEEP.PLAN_CUTS never requests a cut
-            # here once the landscape marks the rest of the span illegal),
-            # so this should essentially never fire; it exists to fail loud
-            # (matching this function's own ADD_SLICE/CHECK_CUTS_VS_LATENCY
-            # style) instead of silently producing a wasted stage if some
-            # other slice-adding path (coarse/mini-sweep even-fraction
-            # guesses, a future caller) ever disagrees with the landscape.
-            if len(submodule_logic.submodule_instances) == 0:
-                max_slices = RAW_VHDL.LEAF_MAX_SPLIT_SLICES(submodule_logic)
-                if (
-                    max_slices is not None
-                    and len(submodule_timing_params._slices) >= max_slices
-                ):
-                    continue
-
-            tagged = submodule_inst in getattr(
-                logic, "sub_inst_to_auto_pipeline_latency", {}
-            )
-            child_absorbing = submodule_logic.CAN_HAVE_ADDED_LATENCY(
-                parser_state
-            ) and (tagged or absorbing)
-            # Slice into that submodule
-            skip_boundary_slice = False
-            TimingParamsLookupTable = SLICE_DOWN_HIERARCHY_WRITE_VHDL_PACKAGES(
-                submodule_inst_name,
-                submodule_logic,
-                slice_pos,
-                parser_state,
-                TimingParamsLookupTable,
-                skip_boundary_slice,
-                write_files,
-                absorbing=child_absorbing,
-            )
-
-            # Might be bad slice
-            if type(TimingParamsLookupTable) is int:
-                # Slice into submodule was bad
-                if print_debug:
-                    print("Adding slice", slice_pos)
-                    print("To", submodule_inst)
-                    print("Submodule Slice index", TimingParamsLookupTable)
-                    print("Container slice index", slice_index)
-                    print("Was bad")
-                # Return the slice in the container that was bad
-                return slice_index
-
-    if write_files:
-        # Final write package
-        # Write VHDL file for submodule
-        # Re write submodule package with updated timing params
-        timing_params = TimingParamsLookupTable[inst_name]
-        syn_out_dir = SYN.GET_OUTPUT_DIRECTORY(logic)
-        if not os.path.exists(syn_out_dir):
-            os.makedirs(syn_out_dir)
-        VHDL.WRITE_LOGIC_ENTITY(
-            inst_name, logic, syn_out_dir, parser_state, TimingParamsLookupTable
-        )
-
-    return TimingParamsLookupTable
-
-
-# Returns index of bad slices or working TimingParamsLookupTable
-def ADD_SLICES_DOWN_HIERARCHY_TIMING_PARAMS_AND_WRITE_VHDL_PACKAGES(
-    inst_name,
-    logic,
-    current_slices,
-    parser_state,
-    TimingParamsLookupTable,
-    write_files=True,
-    rounding_so_fuck_it=False,
-):
-    # Sanity check
-    if not FUNC_HAS_HIER_ALLOWING_ADDED_LATENCY_TO_RAW_VHDL(
-        logic.func_name, parser_state
-    ):
-        raise Exception("Trying to slice into", inst_name, "for no reason...")
-
-    # Do slice to main logic for each slice
-    for current_slice_i in current_slices:
-        # print "  current_slice_i:",current_slice_i
-        skip_boundary_slice = False
-        write_files_in_loop = False
-        TimingParamsLookupTable = SLICE_DOWN_HIERARCHY_WRITE_VHDL_PACKAGES(
-            inst_name,
-            logic,
-            current_slice_i,
-            parser_state,
-            TimingParamsLookupTable,
-            skip_boundary_slice,
-            write_files_in_loop,
-            rounding_so_fuck_it,
-        )
-        # Might be bad slice
-        if type(TimingParamsLookupTable) is int:
-            return TimingParamsLookupTable
-
-    if write_files:
-        # Do one final dumb loop over all timing params that arent zero clocks?
-        # because write_files_in_loop = False above
-        for inst_name_to_wr in TimingParamsLookupTable:
-            wr_logic = parser_state.LogicInstLookupTable[inst_name_to_wr]
-            wr_timing_params = TimingParamsLookupTable[inst_name_to_wr]
-            if not wr_timing_params.IS_EMPTY():
-                wr_syn_out_dir = SYN.GET_OUTPUT_DIRECTORY(wr_logic)
-                if not os.path.exists(wr_syn_out_dir):
-                    os.makedirs(wr_syn_out_dir)
-                VHDL.WRITE_LOGIC_ENTITY(
-                    inst_name_to_wr,
-                    wr_logic,
-                    wr_syn_out_dir,
-                    parser_state,
-                    TimingParamsLookupTable,
-                )
-
-    return TimingParamsLookupTable
-
-
-def GET_BEST_GUESS_IDEAL_SLICES(latency):
-    # Build ideal slices at this latency
-    chunks = latency + 1
-    slice_per_chunk = 1.0 / chunks
-    slice_total = 0
-    ideal_slices = []
-    for i in range(0, latency):
-        slice_total += slice_per_chunk
-        ideal_slices.append(slice_total)
-
-    return ideal_slices
 
 
 def _PINNED_AUTO_FSM_UNIT(logic, local_sub):
@@ -2091,8 +1799,8 @@ def HARVEST_AUTO_PIPELINE_LATENCIES(parser_state, TimingParamsLookupTable):
     file I/O -- a no-AUTO_PIPELINE design pays only this walk (returns ({},{})).
 
     Every cached latency/hash in the table is invalidated first (same
-    rationale as WRITE_FINAL_FILES): the sweep planner mutates submodule
-    _slices after container totals were first memoized, so a memoized
+    rationale as WRITE_FINAL_FILES): a sweep changes submodules'
+    registers after container totals were first memoized, so a memoized
     GET_TOTAL_LATENCY here can be stale -- e.g. a container whose memo was
     computed before its built-in div submodules received their own slices
     reports only its own cut count while the entity actually written (and
@@ -2132,9 +1840,39 @@ def HARVEST_AUTO_PIPELINE_LATENCIES(parser_state, TimingParamsLookupTable):
     return latencies, divergences
 
 
-# Concrete pipelines: a subtree's timing params as data, independent of
-# fractional delay coordinates, so a lower-level placement can be replayed
-# exactly after re-elaboration or a delay-model refresh.
+# Concrete pipelines: a subtree's timing params as data, so a placement can be
+# replayed exactly after re-elaboration or a delay-model refresh.
+
+
+def REGISTER_PLACEMENT(params):
+    """Where an instance's timing params put registers, as plain data.
+
+    What copies, compares, stores or replays an instance's pipeline uses this and
+    SET_REGISTER_PLACEMENT, so that a new way to place registers is added in these
+    two only. The last two fields are absent when unset: records and digests made
+    before they existed still compare equal."""
+    placement = {
+        "slices": list(params._slices),
+        "input": params._has_input_regs,
+        "output": params._has_output_regs,
+    }
+    start_stages = getattr(params, "_submodule_to_start_stage", None)
+    if start_stages:
+        placement["start_stages"] = dict(sorted(start_stages.items()))
+    least_stages = getattr(params, "_least_stages", 1)
+    if least_stages > 1:
+        placement["least_stages"] = least_stages
+    return placement
+
+
+def SET_REGISTER_PLACEMENT(params, placement):
+    """Give an instance the registers REGISTER_PLACEMENT described, and no others."""
+    params._slices = list(placement["slices"])
+    params._has_input_regs = placement["input"]
+    params._has_output_regs = placement["output"]
+    params._submodule_to_start_stage = dict(placement.get("start_stages", {}))
+    params._least_stages = placement.get("least_stages", 1)
+    params.INVALIDATE_CACHE()
 
 
 def CAPTURE_CONCRETE_PIPELINE(root, table, parser_state):
@@ -2149,10 +1887,7 @@ def CAPTURE_CONCRETE_PIPELINE(root, table, parser_state):
         result[inst[len(root) :]] = {
             "func": logic.func_name,
             "types": sorted(getattr(logic, "wire_to_c_type", {}).items()),
-            "slices": list(tp._slices),
-            "exact_bits": copy.deepcopy(getattr(tp, "_exact_bit_boundaries", None)),
-            "input": tp._has_input_regs,
-            "output": tp._has_output_regs,
+            **REGISTER_PLACEMENT(tp),
             "fixed": tp.params_are_fixed,
         }
     return result
@@ -2182,7 +1917,7 @@ def CONCRETE_PIPELINE_CONTAINS(main_snapshot, main_root, inst, concrete):
     """True if a MAIN-level capture realizes exactly this lock's interior.
 
     Boundary I/O banks are placed separately around locks, so only interior
-    slice positions are compared.
+    registers are compared.
     """
     if not main_snapshot or not concrete or not inst.startswith(main_root):
         return False
@@ -2191,9 +1926,9 @@ def CONCRETE_PIPELINE_CONTAINS(main_snapshot, main_root, inst, concrete):
         realized = main_snapshot.get(prefix + rel)
         if realized is None or realized["func"] != record["func"]:
             return False
-        if (
-            realized["slices"] != record["slices"]
-            or realized["exact_bits"] != record["exact_bits"]
+        if any(
+            realized.get(field) != record.get(field)
+            for field in ("slices", "start_stages", "least_stages")
         ):
             return False
     return True
@@ -2204,12 +1939,8 @@ def RESTORE_CONCRETE_PIPELINE(root, snapshot, table, parser_state):
         raise ValueError("Concrete pipeline no longer matches subtree " + root)
     for rel, record in snapshot.items():
         tp = table[root + rel]
-        tp._slices = list(record["slices"])
-        tp._exact_bit_boundaries = copy.deepcopy(record["exact_bits"])
-        tp._has_input_regs = record["input"]
-        tp._has_output_regs = record["output"]
+        SET_REGISTER_PLACEMENT(tp, record)
         tp.params_are_fixed = record["fixed"]
-        tp.INVALIDATE_CACHE()
     return table
 
 
@@ -2229,8 +1960,7 @@ def SEED_TIMING_PARAMS_FROM_PREVIOUS(
     AUTO_PIPELINE regions are matched by owning MAIN and canonical call-site
     key, then by relative descendant path. Empty instances are part of the
     implementation: never spread one nonempty helper's placement to all calls
-    of that helper. Exact bit boundaries and fixed flags travel with slices
-    and IO banks. Renamed wrappers may use a function fallback only when all
+    of that helper. Fixed flags travel with the registers. Renamed wrappers may use a function fallback only when all
     previous occurrences in that MAIN agree, including empty occurrences.
 
     A region prefers its exact previous path, then previous replicas with the
@@ -2254,21 +1984,14 @@ def SEED_TIMING_PARAMS_FROM_PREVIOUS(
         return (logic.func_name, tuple(sorted(logic.wire_to_c_type.items())))
 
     def values(tp):
-        return (list(tp._slices), getattr(tp, "_exact_bit_boundaries", None),
-                tp._has_input_regs, tp._has_output_regs,
-                getattr(tp, "params_are_fixed", False))
+        return (REGISTER_PLACEMENT(tp), getattr(tp, "params_are_fixed", False))
 
     def copy_params(inst, previous):
         if not previous.IS_EMPTY() and ADDED_LATENCY_BLOCKER(inst, parser_state) is not None:
             return
         current = TimingParamsLookupTable[inst]
-        slices, bits, in_regs, out_regs, fixed = values(previous)
-        current.SET_SLICES(slices)
-        current.SET_HAS_IN_REGS(in_regs)
-        current.SET_HAS_OUT_REGS(out_regs)
-        current._exact_bit_boundaries = copy.deepcopy(bits)
-        current.params_are_fixed = fixed
-        current.INVALIDATE_CACHE()
+        placement, current.params_are_fixed = values(previous)
+        SET_REGISTER_PLACEMENT(current, placement)
 
     def regions(state):
         # Pinned AUTO_FSM units need no previous counterpart: region
@@ -3451,21 +3174,17 @@ def SET_INITIAL_COARSE_LATENCY_GUESS(
                 # No estimate either - derive one now
                 SYN.ESTIMATE_HIER_PATH_DELAYS([logic.func_name], parser_state)
                 logic = parser_state.FuncLogicLookupTable[logic.func_name]
-        target_path_delay_ns = 1000.0 / target_mhz
-        path_delay_ns = float(logic.delay) / SYN.DELAY_UNIT_MULT
-        if path_delay_ns > 0.0:
-            # curr_mhz = 1000.0 / path_delay_ns
-            # How many multiples are we away from the goal
-            mult = path_delay_ns / target_path_delay_ns
-            if mult > 1.0:
-                # Divide up into that many clocks as a starting guess
-                # If doesnt have global wires
-                if FUNC_HAS_HIER_ALLOWING_ADDED_LATENCY_TO_RAW_VHDL(
-                    logic.func_name, parser_state
-                ):
-                    clks = int(math.ceil(mult)) - 1
-                    inst_sweep_state.coarse_latency = clks
-                    inst_sweep_state.initial_guess_latency = clks
+        # The clocks the slowest pipeline needs, as a starting guess
+        for pipeline in _COARSE_PIPELINES(inst_name, parser_state):
+            if pipeline.constraint.upper_bound() is None:
+                scheduler = _SCHEDULER(
+                    pipeline.func_name, parser_state, inst_sweep_state.schedulers
+                )
+                clks = scheduler.clocks_for_budget(1000.0 / target_mhz)
+                inst_sweep_state.coarse_latency = max(
+                    inst_sweep_state.coarse_latency, clks
+                )
+        inst_sweep_state.initial_guess_latency = inst_sweep_state.coarse_latency
     else:
         if FUNC_HAS_HIER_ALLOWING_ADDED_LATENCY_TO_RAW_VHDL(
             logic.func_name, parser_state
@@ -3474,85 +3193,125 @@ def SET_INITIAL_COARSE_LATENCY_GUESS(
             inst_sweep_state.initial_guess_latency = starting_guess_latency
 
 
-def BUILD_AND_WRITE_COARSE_SLICED_TIMING_PARAMS(
+def _COARSE_PIPELINES(inst, parser_state):
+    """What a coarse sweep of `inst` gives registers, the inner pipelines first"""
+    regions = COLLECT_AUTO_PIPELINE_REGIONS(parser_state, scope_inst=inst)
+    subtrees = COLLECT_CUT_SUBTREES(inst, parser_state)
+    return _INNER_FIRST(
+        regions + COLLECT_PLANNED_PIPELINES(subtrees, regions, parser_state)
+    )
+
+
+def _PLACE_COARSELY(inst, latency, parser_state, tpl, schedulers):
+    """Give the pipelines under `inst` registers for `latency` clocks: exactly that many
+    where the longest stage stays the slowest of all, elsewhere as few as keep up with
+    it. A latency= or max_latency= limits its own call site. Returns {pipeline: clocks}
+    of those without a limit, the HeldPipeline of `inst` itself (None: it is none), and
+    the clocks beyond which none shortens a stage of the slowest."""
+    pipelines = [
+        pipeline
+        for pipeline in _COARSE_PIPELINES(inst, parser_state)
+        if not (
+            isinstance(pipeline, AutoPipelineRegion)
+            and _TAKE_HELD_REGION(pipeline, parser_state, tpl)
+        )
+    ]
+    limits = {pipeline: pipeline.constraint.upper_bound() for pipeline in pipelines}
+
+    def all_of_them(pipeline):
+        if pipeline.constraint.is_fixed():
+            return limits[pipeline]
+        return min(filter(lambda n: n is not None, (latency, limits[pipeline])))
+
+    def schedule_each(clocks_for):
+        held, scheduled = {}, {}
+        for pipeline in pipelines:
+            scheduler = _SCHEDULER(
+                pipeline.func_name,
+                parser_state,
+                schedulers,
+                held=_HELD_INSIDE(pipeline.inst, held),
+            )
+            schedule = scheduler.for_latency(clocks_for(pipeline, scheduler))
+            scheduled[pipeline] = (schedule, scheduler)
+            held[pipeline.inst] = SCHEDULED_AS_HELD(schedule, schedule.latency, 0)
+        return scheduled
+
+    longest_ns = {
+        pipeline: schedule.longest_stage_ns()
+        for pipeline, (schedule, _) in schedule_each(
+            lambda pipeline, scheduler: all_of_them(pipeline)
+        ).items()
+    }
+    slowest_ns = max(
+        (longest_ns[p] for p in pipelines if limits[p] is None), default=0.0
+    )
+
+    def takes_all(pipeline):
+        return pipeline.constraint.is_fixed() or (
+            limits[pipeline] is None
+            and longest_ns[pipeline] >= slowest_ns - SCHEDULE_SAME_NS
+        )
+
+    def enough_clocks(pipeline, scheduler):
+        clocks = all_of_them(pipeline)
+        if takes_all(pipeline):
+            return clocks
+        return min(clocks, scheduler.at_budget(slowest_ns).latency)
+
+    clocks, itself, most_useful = {}, None, 0
+    for pipeline, (schedule, scheduler) in schedule_each(enough_clocks).items():
+        realized = schedule.latency
+        if takes_all(pipeline):
+            realized = max(realized, all_of_them(pipeline))
+        _PLACE_PIPELINE(pipeline, schedule, realized, scheduler, parser_state, tpl)
+        if limits[pipeline] is None:
+            clocks[pipeline] = realized
+            if takes_all(pipeline):
+                most_useful = max(most_useful, scheduler.at_budget(0.0).latency)
+        if pipeline.inst == inst:
+            itself = SCHEDULED_AS_HELD(schedule, realized, realized)
+    return clocks, itself, most_useful
+
+
+def BUILD_AND_WRITE_COARSE_TIMING_PARAMS(
     inst_name, logic, inst_sweep_state, parser_state
 ):
-    # Reset to zero clock
+    """The coarse sweep's next candidate, written to files: coarse_latency clocks for
+    what is under this instance (_PLACE_COARSELY). Where @pipeline_latency calls inside
+    take more already, coarse_latency becomes what was built."""
     print("Building timing params starting without added pipelining...", flush=True)
     # TODO dont need full copy of all other inst being zero clock too
     TimingParamsLookupTable = GET_ZERO_ADDED_CLKS_TIMING_PARAMS_LOOKUP(parser_state)
-
-    # Do slicing
-    # Set the slices in timing params and then rebuild
-    # Make even slices
-    best_guess_slices = GET_BEST_GUESS_IDEAL_SLICES(inst_sweep_state.coarse_latency)
     print(
-        logic.func_name,
-        ": sliced coarsely ~=",
-        inst_sweep_state.coarse_latency,
-        "clocks latency added...",
+        f"{logic.func_name}: placing registers for {inst_sweep_state.coarse_latency} "
+        "clocks latency...",
         flush=True,
     )
-    # Do slicing and dont write vhdl this way since slow
-    write_files = False
-
-    # Sanity
-    if len(TimingParamsLookupTable[inst_name]._slices) != 0:
-        print(
-            "Not starting with comb logic for main? sliced already?",
-            TimingParamsLookupTable[inst_name]._slices,
-        )
-        sys.exit(-1)
-
-    # Constrained AUTO_PIPELINE regions under this instance: fixed latency=N
-    # regions get exactly N registers and are locked BEFORE the even
-    # fractions below are sliced down (slicing skips locked children)
-    coarse_regions = COLLECT_AUTO_PIPELINE_REGIONS(
-        parser_state, scope_inst=inst_name
-    )
-    fixed_regions = [r for r in coarse_regions if r.constraint.is_fixed()]
-    if fixed_regions:
-        try:
-            TimingParamsLookupTable = ENFORCE_AUTO_PIPELINE_REGIONS(
-                fixed_regions, parser_state, TimingParamsLookupTable
-            )
-        except AutoPipelineLatencyInfeasible as err:
-            sys.exit(str(err))
-
-    # Apply slices to main funcs
-    TimingParamsLookupTable = (
-        ADD_SLICES_DOWN_HIERARCHY_TIMING_PARAMS_AND_WRITE_VHDL_PACKAGES(
+    try:
+        (
+            clocks,
+            inst_sweep_state.coarse_held,
+            inst_sweep_state.most_useful_latency,
+        ) = _PLACE_COARSELY(
             inst_name,
-            logic,
-            best_guess_slices,
+            inst_sweep_state.coarse_latency,
             parser_state,
             TimingParamsLookupTable,
-            write_files,
+            inst_sweep_state.schedulers,
         )
+    except AutoPipelineLatencyInfeasible as err:
+        sys.exit(str(err))
+    if clocks:
+        inst_sweep_state.coarse_latency = max(clocks.values())
+    ancestor_insts = INVALIDATE_MODIFIED_INST_ANCESTOR_CACHES(
+        TimingParamsLookupTable, parser_state
     )
-    # TimingParamsLookupTable == None
-    # means these slices go through global code
-    if type(TimingParamsLookupTable) is not dict:
-        print("Slicing through globals still an issue?")
-        sys.exit(-1)
-        # print("Can't syn when slicing through globals!")
-        # return None, None, None, None
-
-    region_ancestor_insts = None
-    if coarse_regions:
-        # ...and max_latency=M regions the even fractions over-sliced are
-        # re-planned down to M; every constrained region ends up locked
-        TimingParamsLookupTable = REENFORCE_AUTO_PIPELINE_REGIONS(
-            parser_state, TimingParamsLookupTable, scope_inst=inst_name
-        )
-        region_ancestor_insts = INVALIDATE_MODIFIED_INST_ANCESTOR_CACHES(
-            TimingParamsLookupTable, parser_state
-        )
 
     # Fast one time loop writing only files that have non default,>0 latency
     print("Updating output files...", flush=True)
     WRITE_ALL_NON_ZERO_CLK_VHDL_FILES(
-        TimingParamsLookupTable, parser_state, region_ancestor_insts
+        TimingParamsLookupTable, parser_state, ancestor_insts
     )
     # Write estimate of FF usage
     SYN.WRITE_REGISTERS_ESTIMATE_FILE(parser_state, TimingParamsLookupTable, inst_name)
@@ -3833,15 +3592,16 @@ def BUILD_FIXED_AUTO_PIPELINE_TIMING_PARAMS(parser_state):
             )
         except AutoPipelineLatencyInfeasible as err:
             sys.exit(str(err))
-        ancestor_insts = INVALIDATE_MODIFIED_INST_ANCESTOR_CACHES(
-            TimingParamsLookupTable, parser_state
-        )
-        WRITE_ALL_NON_ZERO_CLK_VHDL_FILES(
-            TimingParamsLookupTable, parser_state, ancestor_insts
-        )
     finally:
         if borrowed_tool:
             SYN.SYN_TOOL = previous_tool
+    # Written for the build's own tool, not the borrowed one (SYN.TOOL_USES_YOSYS)
+    ancestor_insts = INVALIDATE_MODIFIED_INST_ANCESTOR_CACHES(
+        TimingParamsLookupTable, parser_state
+    )
+    WRITE_ALL_NON_ZERO_CLK_VHDL_FILES(
+        TimingParamsLookupTable, parser_state, ancestor_insts
+    )
     CHECK_AUTO_PIPELINE_CONSTRAINTS_REALIZED(parser_state, TimingParamsLookupTable)
     for region in regions:
         print(
@@ -4056,71 +3816,1045 @@ def WRITE_0_ADDED_CLKS_INIT_FILES(parser_state):
 
 
 # ─────────────────────────────────────────────
-# Independent AUTO_PIPELINE placement regions
+# Registers by schedule
 #
-# Each eligible terminal tag with a clock goal, and each constrained/seeded
-# call site, is a placement domain of its own. The sweep's planner
-# (SWEEP.py) plans its cuts like any other subtree; the functions here enforce
-# the call site's count on that plan, feed timing failures back to the region,
-# and snapshot/restore region state with the sweep's best/met results.
+# The stage each operator of a pipeline starts in, and how many stages an
+# adder, compare or MUX spans (docs/AUTO_PIPELINE_DESIGN.md#9-registers-by-schedule).
+# PipelineScheduler.at_budget walks the dataflow graph and gives every operator
+# the earliest stage it fits in, for one budget of ns per stage; for_latency
+# searches for the budget that suits a number of registers. PLACE_SCHEDULE writes
+# a schedule into TimingParams, and GET_PIPELINE_MAP builds the pipeline from it.
 # ─────────────────────────────────────────────
 
-AUTO_PIPELINE_REGION_RETRIES = 4
+# Delays closer than this are equal, in ns
+SCHEDULE_SAME_NS = 1e-6
+# for_latency stops when it knows the smallest budget this closely, in ns
+SCHEDULE_RESOLUTION_NS = 0.01
+
+# A pipeline that isn't the scheduler's to change, inside one that is: a mini-sweep
+# lock, or an AUTO_PIPELINE call site with registers of its own. The clocks its caller
+# counts for it (none for a call site), the longest path from the registers in front of
+# it to its own first ones, and the longest from its last ones to its outputs (None:
+# it has no registers, and input_ns goes from inputs to outputs)
+HeldPipeline = namedtuple("HeldPipeline", ("latency", "input_ns", "output_ns"))
 
 
-COUNT_TARGET_BISECT_STEPS = 32
+# An arrival: when a value is ready, in ns after the registers of its stage.
+#   None               a constant, never waited for
+#   a number           all of it at once
+#   (number, {k: a})   part k (a struct field or array index) at a, itself an
+#                      arrival, and every part not listed at the number
+
+
+def _latest_arrival(arrival):
+    """When all of the value is ready (None: it is constant)."""
+    if type(arrival) is not tuple:
+        return arrival
+    times = [arrival[0]] + [_latest_arrival(part) for part in arrival[1].values()]
+    return max((time for time in times if time is not None), default=None)
+
+
+def _part_arrival(arrival, path):
+    """When the part at `path`, a sequence of fields and indices, is ready."""
+    for key in path:
+        if type(arrival) is not tuple:
+            break
+        arrival = arrival[1].get(key, arrival[0])
+    return arrival
+
+
+def _arrival_with_part(arrival, path, part_arrival):
+    """The arrival of a value whose part at `path` was replaced."""
+    if not path:
+        return part_arrival
+    rest, parts = arrival if type(arrival) is tuple else (arrival, {})
+    parts = dict(parts)
+    parts[path[0]] = _arrival_with_part(
+        parts.get(path[0], rest), path[1:], part_arrival
+    )
+    return (rest, parts)
+
+
+def _arrival_per_part(function, arrivals):
+    """function(arrivals), called apart for every part that differs in one of them."""
+    parts = {}
+    for arrival in arrivals:
+        if type(arrival) is tuple:
+            parts.update(arrival[1])
+    rest = function([a[0] if type(a) is tuple else a for a in arrivals])
+    if not parts:
+        return rest
+    return (
+        rest,
+        {
+            k: _arrival_per_part(function, [_part_arrival(a, (k,)) for a in arrivals])
+            for k in parts
+        },
+    )
+
+
+def _registered_arrival(arrival):
+    """The arrival of the same value one or more stages later."""
+    return None if arrival is None else 0.0
+
+
+def _hashable_arrival(arrival):
+    if type(arrival) is not tuple:
+        return arrival
+    parts = sorted((str(k), _hashable_arrival(part)) for k, part in arrival[1].items())
+    return (arrival[0], tuple(parts))
+
+
+class _FunctionGraph:
+    """One function's submodules in dataflow order, and what drives their inputs.
+
+    A driver is (submodule, output port), or (None, wire) for what is ready when
+    the function starts (an input, a register, a global read), or None for a
+    constant. GET_PIPELINE_MAP decides the real stages by the same
+    rules."""
+
+    def __init__(self, logic, parser_state):
+        marker = LOGIC.SUBMODULE_MARKER
+        at_start = {LOGIC.CLOCK_ENABLE_NAME}.union(
+            logic.inputs,
+            logic.state_regs,
+            logic.feedback_vars,
+            logic.read_only_global_wires,
+        )
+
+        def driver(wire):
+            while wire is not None and not LOGIC.WIRE_IS_CONSTANT(wire):
+                if LOGIC.WIRE_IS_SUBMODULE_PORT(wire, logic):
+                    return tuple(wire.rsplit(marker, 1))
+                if wire in at_start:
+                    return (None, wire)
+                wire = logic.wire_driven_by.get(wire)
+            return None
+
+        self.input_drivers = {}  # {submodule: {input port: driver}}
+        clock_enabled = set()
+        for local, func_name in logic.submodule_instances.items():
+            callee = parser_state.FuncLogicLookupTable[func_name]
+            ports = list(callee.inputs)
+            if LOGIC.LOGIC_NEEDS_CLOCK_ENABLE(callee, parser_state):
+                ports.append(LOGIC.CLOCK_ENABLE_NAME)
+                clock_enabled.add(local)
+            self.input_drivers[local] = {
+                port: driver(logic.wire_driven_by.get(local + marker + port))
+                for port in ports
+            }
+        self.output_drivers = {
+            port: driver(logic.wire_driven_by.get(port)) for port in logic.outputs
+        }
+
+        waits_for = {
+            local: {
+                d[0] for d in drivers.values() if d is not None and d[0] is not None
+            }
+            for local, drivers in self.input_drivers.items()
+        }
+        users = {}
+        for local, drivers in waits_for.items():
+            for driving in drivers:
+                users.setdefault(driving, []).append(local)
+        # Submodules no input port but constants reaches: outside the pipeline,
+        # their outputs are ready in every stage
+        self.constant = set()
+        self.order = []  # Every other submodule, after those that drive it
+        ready = sorted(local for local, drivers in waits_for.items() if not drivers)
+        for local in ready:  # Grows in the loop
+            drivers = self.input_drivers[local].values()
+            if (
+                drivers
+                and local not in clock_enabled
+                and all(d is None or d[0] in self.constant for d in drivers)
+            ):
+                self.constant.add(local)
+            else:
+                self.order.append(local)
+            for user in sorted(users.get(local, ())):
+                waits_for[user].discard(local)
+                if not waits_for[user]:
+                    ready.append(user)
+        if len(ready) != len(waits_for):
+            stuck = sorted(set(waits_for) - set(ready))
+            raise Exception(
+                f"{logic.func_name} has a combinational loop through {stuck}"
+            )
+
+
+def SPLIT_WIDTH(logic, parser_state):
+    """The bits of an adder, compare or MUX that is worth splitting, else None.
+
+    A MUX is, where its delay depends on its width: a piece's select drives only the
+    piece's bits. Many tools' delays don't show that (SYN.GET_MUX_CACHE_KEY)."""
+    kind = RAW_VHDL.GET_LEAF_SPLIT_KIND(logic)
+    if (
+        logic.submodule_instances
+        or kind not in (RAW_VHDL.SPLIT_KIND_BITS, RAW_VHDL.SPLIT_KIND_MUX_BITS)
+        or not logic.CAN_HAVE_ADDED_LATENCY(parser_state)
+    ):
+        return None
+    width = RAW_VHDL.GET_LEAF_BIT_WIDTH(logic, parser_state)
+    if kind == RAW_VHDL.SPLIT_KIND_MUX_BITS and (
+        SYN.GET_MUX_CACHE_KEY(width) == SYN.GET_MUX_CACHE_KEY(1)
+    ):
+        return None
+    return width
+
+
+def _NARROWER_OPERATORS(logic, width):
+    """The (operator, bits) whose delays price the pieces of a `width`-bit adder,
+    compare or MUX: the same operator at 1 bit and at the powers of two from 8 up to
+    three quarters of its width, so all widths of an operator share a few. These have
+    two unsigned operands of that many bits. If its own are others (a 32-bit count plus
+    a 4-bit step), then also at its whole width, to compare it with."""
+    prefix = LOGIC.BIN_OP_LOGIC_NAME_PREFIX + "_"
+    if logic.func_name.startswith(LOGIC.MUX_LOGIC_NAME):
+        operator = LOGIC.MUX_LOGIC_NAME
+    elif logic.func_name.startswith(prefix):
+        operator = logic.func_name[len(prefix) :].split("_")[0]
+    else:
+        operator = LOGIC.BIN_OP_PLUS_NAME  # An accumulator
+    narrower = [(operator, 1)]
+    bits = 8
+    while bits <= 0.75 * width:
+        narrower.append((operator, bits))
+        bits *= 2
+    operands = [logic.wire_to_c_type[port] for port in logic.inputs[-2:]]
+    if (
+        operator != LOGIC.MUX_LOGIC_NAME
+        and len(narrower) > 1
+        and operands != [f"uint{width}_t"] * 2
+    ):
+        narrower.append((operator, width))
+    return narrower
+
+
+def TIME_NARROWER_OPERATORS(func_names, parser_state, run_tool=True):
+    """{(operator, bits): ns} for the _NARROWER_OPERATORS of what these functions could
+    split. Times those this tool and part's delay cache doesn't have, or without
+    run_tool leaves them out."""
+    narrower = set()
+    for name in func_names:
+        logic = parser_state.FuncLogicLookupTable[name]
+        width = SPLIT_WIDTH(logic, parser_state)
+        if width is not None:
+            narrower.update(_NARROWER_OPERATORS(logic, width))
+    if not run_tool:
+        return SYN.CACHED_OPERATOR_WIDTH_DELAYS(sorted(narrower), parser_state)
+    return SYN.OPERATOR_WIDTH_DELAYS(sorted(narrower), parser_state)
+
+
+def _SCHEDULED_FUNCTIONS(func_name, parser_state):
+    """The functions whose operators a schedule of this one places: its own and those it
+    calls, but none that only a stateful function or a pipeline of its own contains"""
+    functions = parser_state.FuncLogicLookupTable
+    found, to_visit = {func_name}, [func_name]
+    while to_visit:
+        logic = functions[to_visit.pop()]
+        for local, callee in logic.submodule_instances.items():
+            if (
+                callee not in found
+                and local not in logic.sub_inst_to_auto_pipeline_latency
+                and functions[callee].CAN_HAVE_ADDED_LATENCY(parser_state)
+            ):
+                found.add(callee)
+                to_visit.append(callee)
+    return found
+
+
+def SLOWED_DELAY_NS(delay_ns, logic, slower, least_overhead):
+    """An operator's delay if its logic is `slower` times slower than measured. Its
+    launch and setup, or least_overhead where its report doesn't name them, stay."""
+    overhead_ns = sum(least_overhead)
+    if logic.delay_components is not None:
+        overhead_ns = sum(
+            logic.delay_components[name]
+            for name in ("launch_clock_to_q_ns", "setup_ns")
+        )
+    return _SLOWED_NS(delay_ns, overhead_ns, slower)
+
+
+def _SLOWED_NS(delay_ns, overhead_ns, slower):
+    if slower == 1.0:
+        return delay_ns
+    overhead_ns = min(overhead_ns, delay_ns)
+    return overhead_ns + (delay_ns - overhead_ns) * slower
+
+
+class OperatorDelays:
+    """What one operator adds to the stage it is in, from the delays measured
+    with the timing tool (docs/AUTO_PIPELINE_DESIGN.md#operator-delays)."""
+
+    def __init__(self, func_name, parser_state, run_tool=True):
+        import SWEEP
+
+        self.parser_state = parser_state
+        self._narrowest_inputs = {}  # {function: its input ports of the fewest bits}
+        self._delays_by_width = {}  # {function: [(bits, ns)]} of _piece_delays
+        self.functions = SWEEP.SUBTREE_FUNCTIONS(func_name, parser_state)
+        # {(operator, bits): ns}
+        self._narrower_ns = TIME_NARROWER_OPERATORS(
+            _SCHEDULED_FUNCTIONS(func_name, parser_state), parser_state, run_tool
+        )
+        # (launch, setup) of a lightly loaded register, in ns. After the runs above,
+        # which may be the part's first to report them: the next build finds those
+        # reports in the delay cache, and has to place the same registers.
+        self._least_overhead = SYN.LEAST_LAUNCH_AND_SETUP_NS(
+            self.functions, parser_state
+        )
+
+    def whole(self, logic, slower=1.0):
+        """slower: how many times slower its logic is than measured. Its launch and
+        setup are not."""
+        return SLOWED_DELAY_NS(SYN.DELAY_NS(logic), logic, slower, self._least_overhead)
+
+    def piece(self, logic, bits, width, slower=1.0):
+        """`bits` of a `width`-bit operator: what the same operator takes at that
+        width, as each stage of a split one starts from its bits and a registered
+        carry or select. Between two measured widths it grows with log2(bits)."""
+        delay_ns = self._piece_ns(logic, bits, width)
+        return SLOWED_DELAY_NS(delay_ns, logic, slower, self._least_overhead)
+
+    def budget(self, period_ns, slower):
+        """The stage budget, by the measured delays, for all logic being `slower`:
+        what of the period isn't launch and setup is divided."""
+        overhead_ns = self._overhead_within(period_ns)
+        return overhead_ns + (period_ns - overhead_ns) / slower if slower else math.inf
+
+    def slower_for_budget(self, period_ns, budget_ns):
+        """The `slower` that makes budget_ns the budget"""
+        overhead_ns = self._overhead_within(period_ns)
+        logic_ns = max(budget_ns - overhead_ns, SCHEDULE_RESOLUTION_NS)
+        return (period_ns - overhead_ns) / logic_ns
+
+    def _overhead_within(self, period_ns):
+        overhead_ns = sum(self._least_overhead)
+        return overhead_ns if overhead_ns < period_ns else 0.0
+
+    def _piece_ns(self, logic, bits, width):
+        delays = self._piece_delays(logic, width)
+        low, low_ns = delays[0]
+        if bits <= low:
+            return low_ns
+        for narrower, wider in zip(delays, delays[1:]):
+            if bits <= wider[0]:
+                return SYN.DELAY_BETWEEN_WIDTHS(narrower, wider, bits)
+        return delays[-1][1]
+
+    def _piece_delays(self, logic, width):
+        """[(bits, ns)] of its pieces, by the _NARROWER_OPERATORS that were timed, and
+        its own. Where the last of those is as wide as it is, its operands are others
+        than theirs, and its logic is as many times slower at every width as there."""
+        delays = self._delays_by_width.get(logic.func_name)
+        if delays is None:
+            # More bits never cost less, whatever the tool made of them
+            timed, ns = [], 0.0
+            for operator, bits in _NARROWER_OPERATORS(logic, width):
+                if (operator, bits) in self._narrower_ns:
+                    ns = max(ns, self._narrower_ns[operator, bits])
+                    timed.append((bits, ns))
+            whole_ns = self.whole(logic)
+            overhead_ns, slower = sum(self._least_overhead), 1.0
+            if timed and timed[-1][0] == width:
+                timed.pop()
+                if ns > overhead_ns:
+                    slower = max(0.0, whole_ns - overhead_ns) / (ns - overhead_ns)
+            delays = [
+                (bits, min(whole_ns, _SLOWED_NS(ns, overhead_ns, slower)))
+                for bits, ns in timed
+            ]
+            delays.append((width, whole_ns))
+            self._delays_by_width[logic.func_name] = delays
+        return delays
+
+    def arrival(self, logic, inputs, delay_ns, behind_logic=1.0):
+        """When its output is ready, for the arrival of each input port.
+
+        delay_ns runs from register to register. Behind other logic of the same
+        stage the operator adds only the part between its launch and its setup:
+        a stage has one of each. behind_logic is the share of that part the tool
+        leaves (PipelineScheduler._behind_logic)."""
+        ready_ns = delay_ns
+        for port, arrival in inputs.items():
+            if arrival:  # Not a constant (None), and not straight from a register (0)
+                added_ns = max(0.0, delay_ns - self._launch_and_setup_ns(logic, port))
+                ready_ns = max(ready_ns, arrival + added_ns * behind_logic)
+        return ready_ns
+
+    def path_behind(self, arrival, path_ns, behind_logic):
+        """ns of a path that takes path_ns from registers, behind logic instead"""
+        if not arrival:
+            return path_ns
+        return arrival + max(0.0, path_ns - sum(self._least_overhead)) * behind_logic
+
+    def _launch_and_setup_ns(self, logic, port):
+        """The part of its delay that isn't added behind logic that drives `port`"""
+        least_launch_ns, least_setup_ns = self._least_overhead
+        components = logic.delay_components
+        if components is None:
+            return least_launch_ns + least_setup_ns
+        launch_ns = components["launch_clock_to_q_ns"]
+        if port in self._inputs_of_fewest_bits(logic):
+            # Its few bits drive many gates (a MUX's select): what that adds to the
+            # launch is there behind any logic
+            launch_ns = min(launch_ns, least_launch_ns)
+        return launch_ns + components["setup_ns"]
+
+    def _inputs_of_fewest_bits(self, logic):
+        ports = self._narrowest_inputs.get(logic.func_name)
+        if ports is None:
+            bits = {
+                port: VHDL.C_TYPE_STR_TO_VHDL_SLV_LEN_NUM(
+                    logic.wire_to_c_type[port], self.parser_state
+                )
+                for port in logic.inputs
+            }
+            fewest = min(bits.values(), default=0)
+            ports = {port for port, n in bits.items() if n == fewest}
+            if len(logic.inputs) == 1:
+                ports = set()
+            self._narrowest_inputs[logic.func_name] = ports
+        return ports
+
+
+class FunctionSchedule:
+    """The stages of one function, for given arrivals of its inputs."""
+
+    def __init__(self):
+        self.latency = 0
+        self.outputs = {}  # {output port: arrival in the last stage}
+        # {submodule: (the stage it starts in, the one its outputs leave in)}
+        self.stages = {}
+        self.start_stages = {}  # {submodule: stage}, those held for a later stage only
+        self.pieces = {}  # {submodule: number of pieces}, split ones only
+        self.functions = {}  # {submodule: FunctionSchedule}
+        # Per stage, the longest path that ends in it: (ns, the operator it ends
+        # in as a path of submodules)
+        self.longest_paths = [(0.0, ())]
+
+    def finish(self, start_stage):
+        """(last stage, ns in it) when all outputs are ready, for a start then"""
+        ready = [_latest_arrival(arrival) for arrival in self.outputs.values()]
+        ns = max((ns for ns in ready if ns is not None), default=0.0)
+        return start_stage + self.latency, round(ns, 6)
+
+    def note_path(self, stage, ns, path):
+        while len(self.longest_paths) <= stage:
+            self.longest_paths.append((0.0, ()))
+        if ns > self.longest_paths[stage][0]:
+            self.longest_paths[stage] = (ns, path)
+
+    def longest_path(self):
+        return max(self.longest_paths, key=lambda path: path[0])
+
+    def longest_stage_ns(self):
+        return self.longest_path()[0]
+
+
+class PipelineScheduler:
+    """Schedules one function and what it calls. Nothing outside it is looked at:
+    the region's inputs are taken to come from registers."""
+
+    def __init__(
+        self, func_name, parser_state, func_delay_scale=None, held=(), run_tool=True
+    ):
+        self.func_name = func_name
+        self.parser_state = parser_state
+        # {function: multiplier for the delays inside it}, from sweep feedback
+        self.func_delay_scale = func_delay_scale or {}
+        # ((path of submodules, HeldPipeline), ...), sorted: pipelines to leave alone
+        self.held = tuple(held)
+        # Without run_tool, an operator is split only where the delay cache has a price
+        # for the pieces
+        self.delays = OperatorDelays(func_name, parser_state, run_tool)
+        self._graphs = {}  # {function: _FunctionGraph}
+        self._split_widths = {}  # {function: bit width, or None if it can't be split}
+        self._shares_behind_logic = {}  # {measured function: share}, of _behind_logic
+        self._for_latency = {}  # {clocks: FunctionSchedule}, of for_latency
+        self._fewest_clocks = None  # Of _fewest_for_shortest_stage
+        # Of the schedule being made:
+        self._budget_ns = None
+        self._as_measured = False
+        # {(function, pipelines held inside, scale, share, arrivals): FunctionSchedule}
+        self._schedules = {}
+
+    def variant(self, func_delay_scale, held):
+        """The scheduler of the same function for other sweep feedback and other held
+        pipelines, sharing what doesn't depend on them"""
+        other = copy.copy(self)
+        other.func_delay_scale = func_delay_scale
+        other.held = tuple(held)
+        other._for_latency = {}
+        other._fewest_clocks = None
+        other._schedules = {}
+        return other
+
+    def at_budget(self, budget_ns, as_measured=False):
+        """The schedule with each operator in the earliest stage where the path
+        through it takes at most budget_ns. One that is longer by itself gets a
+        stage of its own, or the pieces that shorten it most.
+
+        as_measured: operators behind other logic add what the functions around
+        them measured (_behind_logic), not what each one measured alone."""
+        self._budget_ns = budget_ns + SCHEDULE_SAME_NS
+        self._as_measured = as_measured
+        self._schedules = {}
+        logic = self.parser_state.FuncLogicLookupTable[self.func_name]
+        registers = dict.fromkeys(logic.inputs, 0.0)
+        return self._function(logic, registers, 1.0, 1.0, self.held)
+
+    def for_latency(self, latency):
+        """The schedule with the shortest longest stage that takes at most
+        `latency` clocks. It takes more only where the @pipeline_latency calls and
+        the held pipelines inside do, and holds no register of its own if they take
+        all of them."""
+        if latency not in self._for_latency:
+            self._for_latency[latency] = self._find_for_latency(latency)
+        return self._for_latency[latency]
+
+    def clocks_for_budget(self, budget_ns):
+        """The clocks that a stage budget needs, by the delays as measured.
+
+        No synthesis corrects them in a --no_sweep build. If no number of clocks meets
+        the budget there, it gets the fewest with the shortest longest stage."""
+        import SWEEP
+
+        if SWEEP.NO_SWEEP:
+            schedule = self.at_budget(budget_ns, as_measured=True)
+            if schedule.longest_stage_ns() > budget_ns + SCHEDULE_SAME_NS:
+                return self._fewest_for_shortest_stage()
+        return self._clocks_as_measured(budget_ns)
+
+    def _clocks_as_measured(self, budget_ns):
+        """The clocks of the schedule as measured. A function that is much slower than
+        its operators add up to gets at least those that divide its own delay into
+        stages of budget_ns, unless fewer make its longest stage as short as it gets."""
+        clocks = self.at_budget(budget_ns, as_measured=True).latency
+        logic = self.parser_state.FuncLogicLookupTable[self.func_name]
+        # The pipelines held inside have registers for their part of a measured delay
+        if self.held or not logic.delay or logic.delay_is_estimated:
+            return clocks
+        stages = (SYN.DELAY_NS(logic) - SCHEDULE_RESOLUTION_NS) / budget_ns
+        if stages > clocks + 1:
+            clocks = max(
+                clocks, min(math.ceil(stages) - 1, self._fewest_for_shortest_stage())
+            )
+        return clocks
+
+    def _fewest_for_shortest_stage(self):
+        """The fewest clocks with the shortest longest stage"""
+        if self._fewest_clocks is None:
+            shortest_ns = self.at_budget(0.0).longest_stage_ns()
+            self._fewest_clocks = self.at_budget(shortest_ns).latency
+        return self._fewest_clocks
+
+    def _find_for_latency(self, latency):
+        best = self.at_budget(math.inf)
+        if best.latency >= latency:
+            return best
+        too_small, enough = 0.0, best.longest_stage_ns()
+        while enough - too_small > SCHEDULE_RESOLUTION_NS:
+            budget_ns = (too_small + enough) / 2.0
+            schedule = self.at_budget(budget_ns)
+            if schedule.latency > latency:
+                too_small = budget_ns
+                continue
+            longest_ns = schedule.longest_stage_ns()
+            # Any budget from the longest stage up to this one gives the same
+            # schedule. An operator longer than the budget says nothing about it.
+            enough = min(budget_ns, longest_ns) if longest_ns > too_small else budget_ns
+            if longest_ns <= best.longest_stage_ns() + SCHEDULE_SAME_NS:
+                best = schedule
+        return best
+
+    def budget_for(self, latency):
+        """The smallest budget that asks for at most `latency` registers, with the
+        operators as measured: the clock goal to which that number belongs. If none
+        asks for more, the largest that asks for as many as any does."""
+
+        registers = self._clocks_as_measured
+        logic = self.parser_state.FuncLogicLookupTable[self.func_name]
+        unpipelined_ns = self.at_budget(math.inf, as_measured=True).longest_stage_ns()
+        if logic.delay:
+            unpipelined_ns = max(unpipelined_ns, SYN.DELAY_NS(logic))
+        too_small, enough = 0.0, unpipelined_ns
+        too_large = enough
+        while enough - too_small > SCHEDULE_RESOLUTION_NS:
+            budget_ns = (too_small + enough) / 2.0
+            if registers(budget_ns) > latency:
+                too_small = budget_ns
+            else:
+                enough = budget_ns
+        if too_small == 0.0:
+            most = registers(enough)
+            while too_large - enough > SCHEDULE_RESOLUTION_NS:
+                budget_ns = (enough + too_large) / 2.0
+                if registers(budget_ns) < most:
+                    too_large = budget_ns
+                else:
+                    enough = budget_ns
+        return enough
+
+    def _graph(self, logic):
+        graph = self._graphs.get(logic.func_name)
+        if graph is None:
+            graph = self._graphs[logic.func_name] = _FunctionGraph(
+                logic, self.parser_state
+            )
+        return graph
+
+    def _behind_logic(self, logic, callers):
+        """The share of its own added delay that an operator in this function keeps
+        behind other logic, at most 1.
+
+        Timed in one piece, a function is faster than its operators one after the
+        other: an XOR joins the LUT of the adder it feeds, and the carries of two
+        adders in a row run at once. The share makes the unpipelined function as
+        long as it was measured. One that wasn't measured has its caller's."""
+        if not self._as_measured:
+            return 1.0
+        if not logic.delay or logic.delay_is_estimated or not logic.submodule_instances:
+            return callers
+        name = logic.func_name
+        share = self._shares_behind_logic.get(name)
+        if share is None:
+            measured_ns = SYN.DELAY_NS(logic)
+            feedback, self.func_delay_scale = self.func_delay_scale, {}
+            budget_ns, self._budget_ns = self._budget_ns, math.inf
+            schedules = self._schedules
+
+            def unpipelined_ns(share):
+                self._shares_behind_logic[name] = share
+                self._schedules = {}
+                registers = dict.fromkeys(logic.inputs, 0.0)
+                unpipelined = self._function(logic, registers, 1.0, share, ())
+                return unpipelined.longest_stage_ns()
+
+            share = 1.0
+            if unpipelined_ns(share) > measured_ns:
+                share = 0.0
+                for bit in range(1, 15):
+                    if unpipelined_ns(share + 0.5**bit) <= measured_ns:
+                        share += 0.5**bit
+            self._shares_behind_logic[name] = share
+            self.func_delay_scale = feedback
+            self._budget_ns = budget_ns
+            self._schedules = schedules
+        return share
+
+    def _function(self, logic, inputs, scale, behind_logic, held):
+        scale = max(scale, self.func_delay_scale.get(logic.func_name, 1.0))
+        behind_logic = self._behind_logic(logic, behind_logic)
+        key = (logic.func_name, held, scale, behind_logic) + tuple(
+            _hashable_arrival(a) for a in inputs.values()
+        )
+        schedule = self._schedules.get(key)
+        if schedule is not None:
+            return schedule
+        schedule = self._schedules[key] = FunctionSchedule()
+        graph = self._graph(logic)
+        functions = self.parser_state.FuncLogicLookupTable
+        ready = {}  # {(submodule, output port): (stage, arrival)}
+
+        def value(driver):
+            """(stage, arrival) of what drives a wire; a constant is ready in stage 0"""
+            if driver is None or driver[0] in graph.constant:
+                return 0, None
+            if driver[0] is None:
+                return 0, inputs.get(driver[1], 0.0)
+            return ready[driver]
+
+        def arrival_in(stage, value):
+            """The arrival of a value in `stage`, for one ready by then"""
+            ready_stage, arrival = value
+            return arrival if ready_stage == stage else _registered_arrival(arrival)
+
+        for local in graph.order:
+            callee = functions[logic.submodule_instances[local]]
+            values = {p: value(d) for p, d in graph.input_drivers[local].items()}
+            # Every input waits for the last one
+            ready_stage = max((stage for stage, _ in values.values()), default=0)
+            stage = ready_stage
+            arrivals = {port: arrival_in(stage, v) for port, v in values.items()}
+            inside = tuple((path[1:], h) for path, h in held if path[0] == local)
+            if inside and not inside[0][0]:
+                pipeline = inside[0][1]
+                latest = max(
+                    filter(None, map(_latest_arrival, arrivals.values())), default=0.0
+                )
+                path_ns = self.delays.path_behind(
+                    latest, pipeline.input_ns, behind_logic
+                )
+                if latest and path_ns > self._budget_ns:
+                    path_ns = pipeline.input_ns
+                    stage += 1
+                    schedule.start_stages[local] = stage
+                schedule.note_path(stage, path_ns, (local,))
+                stage += pipeline.latency
+                if pipeline.output_ns is not None:
+                    path_ns = pipeline.output_ns
+                    schedule.note_path(stage, path_ns, (local,))
+                outputs = dict.fromkeys(callee.outputs, path_ns)
+            elif local in logic.sub_inst_to_auto_pipeline_latency:
+                # A pipeline of its own, taken to have registers at both ends
+                outputs = dict.fromkeys(callee.outputs, 0.0)
+            elif not IS_WRITTEN_WHOLE(
+                callee, self.parser_state
+            ) and callee.CAN_HAVE_ADDED_LATENCY(self.parser_state):
+                called = self._function(callee, arrivals, scale, behind_logic, inside)
+                if called.latency and any(map(_latest_arrival, arrivals.values())):
+                    # Started in the next stage it may finish as early, with fewer
+                    # registers inside
+                    registers = {p: _registered_arrival(a) for p, a in arrivals.items()}
+                    later = self._function(
+                        callee, registers, scale, behind_logic, inside
+                    )
+                    if later.finish(1) <= called.finish(0):
+                        called = later
+                        stage += 1
+                        schedule.start_stages[local] = stage
+                schedule.functions[local] = called
+                for i, (ns, path) in enumerate(called.longest_paths):
+                    schedule.note_path(stage + i, ns, (local,) + path)
+                stage += called.latency
+                outputs = called.outputs
+            else:
+                outputs = self._wiring(logic, local, callee, arrivals)
+                if outputs is None:
+                    waits, pieces, latency, outputs, paths = self._operator(
+                        callee, arrivals, scale, behind_logic
+                    )
+                    if waits:
+                        stage += 1
+                        schedule.start_stages[local] = stage
+                    if pieces > 1:
+                        schedule.pieces[local] = pieces
+                    for i, ns in enumerate(paths):
+                        schedule.note_path(stage + i, ns, (local,))
+                    stage += latency
+            for port, arrival in outputs.items():
+                ready[(local, port)] = (stage, arrival)
+            starts = schedule.start_stages.get(local, ready_stage)
+            schedule.stages[local] = (starts, stage)
+            schedule.latency = max(schedule.latency, stage)
+        schedule.note_path(schedule.latency, 0.0, ())
+        for port, driver in graph.output_drivers.items():
+            schedule.outputs[port] = arrival_in(schedule.latency, value(driver))
+        return schedule
+
+    def _wiring(self, logic, local, callee, arrivals):
+        """{output port: arrival} of a constant field or index read, or of a struct or
+        array put together from parts; None for any other submodule."""
+        read = logic.ref_submodule_instance_to_ref_toks.get(local)
+        driven = logic.ref_submodule_instance_to_input_port_driven_ref_toks.get(local)
+        if (
+            not read
+            or driven is None
+            or callee.delay
+            or len(driven) != len(callee.inputs)
+        ):
+            return None
+        if not all(
+            isinstance(tok, (str, int)) for path in [read, *driven] for tok in path[1:]
+        ):
+            return None  # Indexed by a signal
+        read = tuple(read[1:])
+        arrival = None
+        for port, path in zip(callee.inputs, driven):
+            path = tuple(path[1:])
+            if read[: len(path)] == path:
+                arrival = _part_arrival(arrivals[port], read[len(path) :])
+            else:
+                arrival = _arrival_with_part(arrival, path[len(read) :], arrivals[port])
+        return {callee.outputs[0]: arrival}
+
+    def _split_width(self, logic):
+        if logic.func_name not in self._split_widths:
+            self._split_widths[logic.func_name] = SPLIT_WIDTH(logic, self.parser_state)
+        return self._split_widths[logic.func_name]
+
+    def _operator(self, logic, arrivals, scale, behind_logic):
+        """Places one operator that is written whole.
+
+        Returns (held: it starts in the stage after its last input, pieces,
+        latency, {output port: arrival}, [ns of the path that ends in each of its
+        stages])."""
+        budget_ns = self._budget_ns
+        delay_ns = self.delays.whole(logic, scale)
+        latency = self.parser_state.func_fixed_latency.get(logic.func_name, 0)
+        inputs = {port: _latest_arrival(arrival) for port, arrival in arrivals.items()}
+        if delay_ns <= 0.0:
+            latest = max((a for a in inputs.values() if a is not None), default=None)
+            done = _registered_arrival(latest) if latency else latest
+            return False, 1, latency, dict.fromkeys(logic.outputs, done), []
+
+        path_ns = self.delays.arrival(logic, inputs, delay_ns, behind_logic)
+        registers = {
+            port: _registered_arrival(arrival) for port, arrival in inputs.items()
+        }
+        from_registers = not any(inputs.values())
+        whole_ns = self.delays.arrival(logic, registers, delay_ns)
+        if latency:
+            # Which of its own registers bound the measured path isn't known:
+            # both the first and the last stage are charged for all of it
+            held = path_ns > budget_ns and not from_registers
+            paths = [whole_ns if held else path_ns] + [delay_ns] * latency
+            return held, 1, latency, dict.fromkeys(logic.outputs, delay_ns), paths
+        if path_ns <= budget_ns:
+            if logic.func_name.startswith(LOGIC.MUX_LOGIC_NAME):
+                outputs = {
+                    logic.outputs[0]: self._mux(logic, arrivals, delay_ns, behind_logic)
+                }
+            else:
+                outputs = dict.fromkeys(logic.outputs, path_ns)
+            return False, 1, 0, outputs, [path_ns]
+
+        width = self._split_width(logic) or 1
+
+        def split(first_inputs, pieces):
+            return self._pieces(logic, first_inputs, pieces, width, scale, behind_logic)
+
+        def fewest_pieces(first_inputs, limit_ns):
+            """ns of the path that ends in each stage, for the fewest pieces that all
+            take at most limit_ns, if any do. More pieces never take longer."""
+            counts = range(2, width + 1)
+            fewest = bisect.bisect_left(
+                counts, True, key=lambda n: max(split(first_inputs, n)) <= limit_ns
+            )
+            return split(first_inputs, counts[fewest]) if fewest < len(counts) else None
+
+        # (last stage, arrival in it, pieces, held, [ns per stage]): the lowest wins,
+        # which finishes earliest with the fewest pieces
+        choices = []
+
+        def choose(held, paths):
+            choices.append((held + len(paths) - 1, paths[-1], len(paths), held, paths))
+
+        if not from_registers:
+            paths = fewest_pieces(inputs, budget_ns)
+            if paths:
+                choose(False, paths)
+        paths = [whole_ns]
+        if whole_ns > budget_ns and width > 1:
+            shortest_ns = max(split(registers, width)) + SCHEDULE_SAME_NS
+            if shortest_ns < whole_ns:
+                paths = fewest_pieces(registers, max(budget_ns, shortest_ns))
+        if max(paths) <= budget_ns or not choices:
+            choose(not from_registers, paths)
+        _last_stage, done, pieces, held, paths = min(choices)
+        return held, pieces, pieces - 1, dict.fromkeys(logic.outputs, done), paths
+
+    def _pieces(self, logic, inputs, pieces, width, scale, behind_logic):
+        """ns of the path that ends in each stage of an operator split in `pieces`"""
+        bits = RAW_VHDL.GET_EQUAL_WIDTH_BITS_PER_STAGE_DICT(width, pieces - 1)
+        delays = [
+            self.delays.piece(logic, bits[i], width, scale) for i in range(pieces)
+        ]
+        # Every piece but the first starts from registers only
+        first_ns = self.delays.arrival(logic, inputs, delays[0], behind_logic)
+        return [first_ns] + delays[1:]
+
+    def _mux(self, logic, arrivals, delay_ns, behind_logic):
+        """Its select reaches every part of the output, its data only their own."""
+        select, *data = logic.inputs
+        selected = _latest_arrival(arrivals[select])
+
+        def part(data_arrivals):
+            inputs = dict(zip(data, data_arrivals))
+            inputs[select] = selected
+            return self.delays.arrival(logic, inputs, delay_ns, behind_logic)
+
+        return _arrival_per_part(part, [arrivals[port] for port in data])
+
+
+def PLACE_SCHEDULE(schedule, inst, latency, parser_state, TimingParamsLookupTable):
+    """Gives region root `inst`, which has no registers yet, the schedule's, and
+    empty stages after them up to `latency` clocks. Returns what it changed, for
+    fingerprints and the placement trace: "hold:INSTANCE:STAGE" per held submodule,
+    "split:INSTANCE:STAGES" per split operator and "stages:INSTANCE:STAGES" where
+    empty stages follow."""
+    marker = LOGIC.SUBMODULE_MARKER
+    placements = []
+
+    def place(inst, schedule):
+        TimingParamsLookupTable[inst].SET_SUBMODULE_START_STAGES(schedule.start_stages)
+        for local, stage in schedule.start_stages.items():
+            placements.append(f"hold:{inst}{marker}{local}:{stage}")
+        for local, pieces in schedule.pieces.items():
+            operator = inst + marker + local
+            logic = parser_state.LogicInstLookupTable[operator]
+            width = RAW_VHDL.GET_LEAF_BIT_WIDTH(logic, parser_state)
+            boundaries = RAW_VHDL.GET_EQUAL_WIDTH_BIT_BOUNDARIES(width, pieces - 1)
+            TimingParamsLookupTable[operator].SET_SLICES(
+                [b / float(width) for b in boundaries]
+            )
+            placements.append(f"split:{operator}:{pieces}")
+        for local, called in schedule.functions.items():
+            place(inst + marker + local, called)
+
+    place(inst, schedule)
+    if schedule.latency < latency:
+        TimingParamsLookupTable[inst].SET_LEAST_STAGES(latency + 1)
+        placements.append(f"stages:{inst}:{latency + 1}")
+    return placements
+
+
+def INSTANCE_STAGES(inst, schedule):
+    """{instance: (the stage it starts in, the one its outputs leave in)}, for every
+    call that a schedule of `inst` placed"""
+    stages = {}
+
+    def visit(inst, schedule, first):
+        for local, (starts, leaves) in schedule.stages.items():
+            callee = inst + LOGIC.SUBMODULE_MARKER + local
+            stages[callee] = (first + starts, first + leaves)
+            if local in schedule.functions:
+                visit(callee, schedule.functions[local], first + starts)
+
+    visit(inst, schedule, 0)
+    return stages
+
+
+def DESCRIBE_OPERATOR(inst, path, parser_state):
+    """'32-bit MUX (multi_cycle.py:59)' for the operator at `path` below `inst`"""
+    marker = LOGIC.SUBMODULE_MARKER
+    caller = marker.join((inst,) + path[:-1])
+    logic = parser_state.LogicInstLookupTable[marker.join((inst,) + path)]
+    name = logic.func_name
+    for prefix in (
+        LOGIC.BIN_OP_LOGIC_NAME_PREFIX + "_",
+        LOGIC.UNARY_OP_LOGIC_NAME_PREFIX + "_",
+    ):
+        if name.startswith(prefix):
+            operand_type = "_" + logic.wire_to_c_type[logic.inputs[0]]
+            name = name[len(prefix) :].partition(operand_type)[0]
+    if name.startswith(LOGIC.MUX_LOGIC_NAME):
+        name = LOGIC.MUX_LOGIC_NAME
+    if name != logic.func_name:
+        width = RAW_VHDL.GET_LEAF_BIT_WIDTH(logic, parser_state)
+        name = f"{width}-bit {name}" if width is not None else name
+    origins = parser_state.LogicInstLookupTable[
+        caller
+    ].submodule_instance_to_source_origins
+    lines = sorted((str(o[0]), int(o[1])) for o in origins.get(path[-1], ()))
+    return name + (f" ({os.path.basename(lines[0][0])}:{lines[0][1]})" if lines else "")
+
+
+# ─────────────────────────────────────────────
+# Planned pipelines
+#
+# What gets registers from a sweep: the AUTO_PIPELINE call sites that are pipelines
+# of their own (AutoPipelineRegion), and the parts of a MAIN that can take latency
+# (COLLECT_CUT_SUBTREES). The functions here turn a clock goal and the call sites'
+# constraints into a number of clocks for each, have PipelineScheduler place the
+# registers, feed timing failures back to a region, and snapshot/restore all of them
+# with the sweep's best/met results (docs/AUTO_PIPELINE_DESIGN.md#6-constrained-auto_pipeline-regions-latency--start_latency--max_latency).
+# ─────────────────────────────────────────────
+
+# Scales this close to each other are the same (_NEAREST_SCALE)
+SCALE_RESOLUTION = 1.001
 
 
 class AutoPipelineLatencyInfeasible(Exception):
     """A constrained AUTO_PIPELINE call site's latency cannot be built."""
 
 
-class AutoPipelineRegion:
+class PlannedPipeline:
+    """One subtree of the design whose registers a schedule places."""
+
+    # What an AUTO_PIPELINE call site has: limits on its clocks, the .latency they
+    # bind to, the call sites that share it, and a number to start from
+    constraint = LOGIC.AutoPipelineLatency()
+    key = None
+    group = None
+    start_pending = False
+
+    def __init__(self, inst, func_name):
+        self.inst = inst
+        self.func_name = func_name
+        # Divides what of this pipeline's stage budget is for logic, on top of its
+        # plan's global_scale
+        self.scale = 1.0
+        # (stage budget in ns, clocks): where start_latency= or a hint had it planned.
+        # A smaller budget never gets fewer clocks than that, a larger one never more.
+        self.anchor = None
+        self.grow = False  # The next plan gives it more clocks than `realized`
+        self.realized = 0  # Clocks built
+        # Of those, the registers a sweep placed: not a lock's, nor those of the
+        # @pipeline_latency calls inside
+        self.cuts = 0
+        self.placements = []
+        # The longest stage by the delays as measured, in ns
+        self.predicted_ns = 0.0
+
+    def clocks_for(self, budget_ns, scheduler):
+        """(clocks, fewest) for a stage budget: the clocks that meet it by the delays
+        as measured, and those that the start or the latency memory wants in any case"""
+        import SWEEP
+
+        if self.constraint.is_fixed():
+            return self.constraint.latency, self.constraint.latency
+        clocks = scheduler.clocks_for_budget(budget_ns)
+        fewest = SWEEP.LATENCY_MEMORY_AP_FLOORS.get(self.key, 0)
+        if self.anchor is not None:
+            start_budget_ns, start = self.anchor
+            if budget_ns <= start_budget_ns + SCHEDULE_SAME_NS:
+                clocks, fewest = max(clocks, start), max(fewest, start)
+            else:
+                clocks = min(clocks, start)
+        most = self.constraint.upper_bound()
+        if most is not None:
+            clocks, fewest = min(clocks, most), min(fewest, most)
+        return max(clocks, fewest), fewest
+
+    def to_dict(self):
+        return {
+            "inst": self.inst,
+            "realized_latency": self.realized,
+            "cuts": self.cuts,
+            "scale": round(self.scale, 4),
+        }
+
+    def snapshot(self):
+        return copy.copy(self.__dict__)
+
+    def restore(self, snapshot):
+        self.__dict__.update(snapshot)
+
+
+class AutoPipelineRegion(PlannedPipeline):
     """One independently planned AUTO_PIPELINE call site.
 
     The region is latency-decoupled from its container (GET_SUBMODULE_LATENCY
-    reports tagged instances as 0), so it is planned on its own landscape,
-    lowered, verified against its real GET_TOTAL_LATENCY and then locked
-    (params_are_fixed) before any containing landscape is built -- the
-    container sees an ordinary Segment.LOCKED, the same path mini-sweep locks
-    use. Instances sharing a binding (one key at one clock goal) form one
-    group and are planned to one register count, so the harvested .latency
-    cannot diverge."""
+    reports tagged instances as 0), so it is scheduled and verified against its
+    real GET_TOTAL_LATENCY on its own, and then locked (params_are_fixed): a
+    schedule around it sees a HeldPipeline. Instances sharing a binding (one key
+    at one clock goal) form one group and get one number of clocks, so the
+    harvested .latency cannot diverge."""
 
     def __init__(self, inst, constraint, key, func_name):
-        self.inst = inst
+        super().__init__(inst, func_name)
         self.constraint = constraint
         self.key = key  # .latency binding (AUTO.AUTO_PIPELINE_BINDING; None for C)
-        self.func_name = func_name
         self.group = key if key is not None else ("inst", inst)
-        # Budget divisor private to this region, multiplied on top of the
-        # plan's global_scale; calibrated so start_latency / nudges persist
-        self.scale = 1.0
         # start() is start_latency=, or a latency hint / latency memory seed
         self.start_pending = constraint.start() is not None
-        self.landscape = None
-        self.cuts = []
-        self.placements = []
-        self.realized = 0
-        self.count = None  # register count planned last iteration
-        self.predicted_ns = 0.0
+        self.at_limit = False  # Built with all the clocks its constraint allows
         self.rebalance_attempted = False
 
     def label(self):
         return self.key if self.key is not None else self.func_name
 
     def at_cap(self):
-        cap = self.constraint.upper_bound()
-        return cap is not None and self.realized >= cap
+        return self.at_limit
 
     def to_dict(self):
         return {
-            "inst": self.inst,
+            **super().to_dict(),
             "key": self.key,
             "constraint": self.constraint.describe(),
-            "realized_latency": self.realized,
-            "cuts": len(self.cuts),
-            "scale": round(self.scale, 4),
         }
 
 
@@ -4173,108 +4907,43 @@ def COLLECT_AUTO_PIPELINE_REGIONS(parser_state, scope_inst=None, fixed_only=Fals
     return regions
 
 
-def _TRIM_PLACEMENT_PLAN_TO_COUNT(landscape, plan, count):
-    """Reduce a planned (cuts, placements, budget) with too many cuts to
-    exactly `count` by repeatedly dropping the cut whose removal merges the
-    two lightest adjacent stages, then re-lowering the kept placements as
-    required boundaries. None if the plan's placements aren't reusable as
-    fixed placements (e.g. relocated bit-internal splits) or lowering moved
-    the count."""
-    import SWEEP
+def COLLECT_PLANNED_PIPELINES(subtrees, regions, parser_state):
+    """The pipelines of these cut subtrees (COLLECT_CUT_SUBTREES) that are no region:
+    each subtree, and the tagged call sites inside it that hold tagged calls of their
+    own, whose clocks their caller doesn't count either."""
+    marker = LOGIC.SUBMODULE_MARKER
+    region_insts = {region.inst for region in regions}
+    pipelines = []
 
-    cuts, placements, budget = plan
-    by_unit = {}
-    for placement in placements:
-        by_unit.setdefault(placement.axis_unit, []).append(placement)
-    for unit, unit_placements in by_unit.items():
-        legal_ids = {
-            c.candidate_id for c in landscape.candidates_by_unit.get(unit, ())
-        }
-        if any(p.candidate_id not in legal_ids for p in unit_placements):
-            return None
-    units = sorted(by_unit)
-    weight = landscape.weight
-    while len(units) > count:
-        bounds = [-1] + units + [landscape.total_units - 1]
-        stage_w = [
-            sum(weight[bounds[i] + 1 : bounds[i + 1] + 1])
-            for i in range(len(bounds) - 1)
-        ]
-        drop = min(
-            range(len(units)), key=lambda j: (stage_w[j] + stage_w[j + 1], j)
-        )
-        del units[drop]
-    fixed = [p for unit in units for p in by_unit[unit]]
-    try:
-        new_cuts, new_placements = SWEEP.PLAN_PIPELINE_PLACEMENTS(
-            landscape, float(sum(weight)) + 1.0, fixed_placements=fixed
-        )
-    except (ValueError, RuntimeError):
-        return None
-    if len(new_cuts) != count:
-        return None
-    return new_cuts, new_placements, budget
+    def collect(inst):
+        logic = parser_state.LogicInstLookupTable[inst]
+        if not FUNC_SUBTREE_HAS_AUTO_PIPELINE(logic.func_name, parser_state):
+            return
+        for local, func_name in logic.submodule_instances.items():
+            sub_inst = inst + marker + local
+            if sub_inst in region_insts:
+                continue
+            callee = parser_state.FuncLogicLookupTable[func_name]
+            if (
+                local in logic.sub_inst_to_auto_pipeline_latency
+                and callee.CAN_HAVE_ADDED_LATENCY(parser_state)
+            ):
+                pipelines.append(PlannedPipeline(sub_inst, func_name))
+            collect(sub_inst)
+
+    for inst in subtrees:
+        if inst not in region_insts:
+            func_name = parser_state.LogicInstLookupTable[inst].func_name
+            pipelines.append(PlannedPipeline(inst, func_name))
+        collect(inst)
+    return pipelines
 
 
-def COUNT_TARGETED_PLACEMENTS(landscape, count, strict=True, prefer_fewer=False):
-    """Plan exactly `count` cuts on a landscape: bisect the stage budget
-    PLAN_PIPELINE_PLACEMENTS is given (cut count is monotone non-increasing in
-    the budget) until it yields `count`, so the positions are the planner's own
-    tightest-stage placement for that many registers. When the count jumps
-    over `count`, trim the nearest larger plan down to it; failing that return
-    the nearest plan (fewer cuts when prefer_fewer, else more) -- the caller
-    verifies the realized latency and retries.
-
-    Returns (cuts, placements, budget_units). strict: more cuts than legal
-    register positions raises AutoPipelineLatencyInfeasible instead of
-    clamping."""
-    import SWEEP
-
-    total_w = float(sum(landscape.weight))
-    if count <= 0:
-        return [], [], total_w + 1.0
-    n_legal = sum(1 for legal in landscape.legal if legal)
-    if count > n_legal:
-        if strict:
-            raise AutoPipelineLatencyInfeasible(
-                f"only {n_legal} legal register position(s) exist in "
-                f"{landscape.subtree_root_inst}, {count} requested"
-            )
-        count = n_legal
-        if count == 0:
-            return [], [], total_w + 1.0
-    lo, hi = 0.0, total_w + 1.0
-    over = None
-    under = None
-    for _ in range(COUNT_TARGET_BISECT_STEPS):
-        mid = 0.5 * (lo + hi)
-        cuts, placements = SWEEP.PLAN_PIPELINE_PLACEMENTS(landscape, mid)
-        if len(cuts) == count:
-            return cuts, placements, mid
-        if len(cuts) > count:
-            lo = mid
-            over = (cuts, placements, mid)
-        else:
-            hi = mid
-            # The largest budget giving the most cuts short of `count`. When no
-            # budget reaches `count`, later midpoints only shrink toward 0
-            # with the same cuts, and a caller calibrating a scale from that
-            # budget (_ENFORCE_ONE_AUTO_PIPELINE_REGION) would get ~1e8.
-            if under is None or len(cuts) > len(under[0]):
-                under = (cuts, placements, mid)
-        if hi - lo <= 1e-6 * max(1.0, hi):
-            break
-    if over is not None:
-        trimmed = _TRIM_PLACEMENT_PLAN_TO_COUNT(landscape, over, count)
-        if trimmed is not None:
-            return trimmed
-    if prefer_fewer and under is not None:
-        return under
-    if over is not None:
-        return over
-    if under is not None:
-        return under
-    return [], [], hi
+def _INNER_FIRST(pipelines):
+    """What a schedule holds inside is scheduled before it (HeldPipeline)"""
+    return sorted(
+        pipelines, key=lambda p: (-p.inst.count(LOGIC.SUBMODULE_MARKER), p.inst)
+    )
 
 
 def _INVALIDATE_REGION_CACHES(inst, TimingParamsLookupTable):
@@ -4288,310 +4957,184 @@ def _INVALIDATE_REGION_CACHES(inst, TimingParamsLookupTable):
             timing_params.INVALIDATE_CACHE()
 
 
-def AUTO_PIPELINE_LATENCY_INFEASIBLE_MESSAGE(region, realized, tried, parser_state, why=""):
-    return (
-        f"AUTO_PIPELINE {region.label()} ({region.constraint.describe()}) at "
-        f"{region.inst}{LOGIC.FUNC_SRC_LOC_STR(parser_state, region.func_name)}: "
-        f"cannot build the requested latency"
-        + (f" ({why})" if why else "")
-        + f" -- realized {realized} clock(s) after planning "
-        f"{', '.join(str(k) for k in tried)} register position(s). Relax or "
-        "remove the constraint, or give the function more register positions."
+# Notes already printed about registers that don't help, as (region label, latency):
+# every sweep iteration and elaboration pass schedules the region again
+_REGISTERS_DONT_HELP_NOTES = set()
+
+
+def _NOTE_REGISTERS_DONT_HELP(region, schedule, scheduler, parser_state):
+    """Say once that a latency=N region gets the same estimated clock from fewer
+    registers, and what its longest stage is."""
+    latency = region.constraint.latency
+    note = (region.label(), latency)
+    if note in _REGISTERS_DONT_HELP_NOTES:
+        return
+    ns, path = schedule.longest_path()
+    enough = scheduler.at_budget(ns).latency
+    if enough >= latency:
+        return
+    _REGISTERS_DONT_HELP_NOTES.add(note)
+    if ns > 0.0:
+        operator = DESCRIBE_OPERATOR(region.inst, path, parser_state)
+        longest = f"its longest stage, a {operator}"
+    else:
+        longest = "a function without logic"
+    if enough == latency - 1:
+        extra = f"register {latency} doesn't"
+    else:
+        extra = f"registers {enough + 1} to {latency} don't"
+    print(
+        f"NOTE: AUTO_PIPELINE {region.label()} latency={latency}: {extra} shorten "
+        f"{longest}. latency={enough} has the same estimated clock.",
+        flush=True,
     )
 
 
-def _AUTO_PIPELINE_REGION_COUNT(region, period_ns, global_scale, zero_cut_probe=False):
-    """(register count to plan, calibrate region.scale to it?) before nudges."""
-    import SWEEP
-
-    constraint = region.constraint
-    if constraint.is_fixed():
-        return constraint.latency, False
-    if region.landscape is None:
-        return 0, False
-    cap = constraint.max_latency
-    if region.start_pending and any(
-        seg.kind == SWEEP.Segment.LOCKED for seg in region.landscape.segments
-    ):
-        # Mini-sweep locks (e.g. carried into a later pass) already hold part
-        # of the region's depth: S more cuts on top would over-pipeline it.
-        # Plan the rest from the clock period instead.
-        region.start_pending = False
-    if period_ns is None:
-        count = constraint.start() or 0
-        calibrate = False
-    elif region.start_pending:
-        region.start_pending = False
-        count = constraint.start()
-        calibrate = True
-    else:
-        if zero_cut_probe:
-            budget = math.inf
-        else:
-            budget = region.landscape.budget_units_for_period(period_ns) / (
-                global_scale * region.scale
-            )
-        count = len(SWEEP.PLAN_PIPELINE_PLACEMENTS(region.landscape, budget)[0])
-        calibrate = False
-    if cap is not None and count > cap:
-        count = cap
-    count = min(count, sum(1 for legal in region.landscape.legal if legal))
-    return count, calibrate
+def _SCHEDULER(func_name, parser_state, schedulers, func_delay_scale=None, held=()):
+    """A PipelineScheduler from `schedulers`, a dict the caller keeps for as long as
+    the measured delays stay the same: plans and call sites share them"""
+    plain = schedulers.get(func_name)
+    if plain is None:
+        plain = schedulers[func_name] = PipelineScheduler(func_name, parser_state)
+    inside = set(plain.delays.functions)
+    scales = tuple(
+        sorted((f, s) for f, s in (func_delay_scale or {}).items() if f in inside)
+    )
+    if not scales and not held:
+        return plain
+    key = (func_name, scales, held)
+    if key not in schedulers:
+        schedulers[key] = plain.variant(dict(scales), held)
+    return schedulers[key]
 
 
-def _ENFORCE_ONE_AUTO_PIPELINE_REGION(
-    region,
-    count,
-    parser_state,
-    tpl,
-    func_delay_scale,
-    period_ns=None,
-    global_scale=1.0,
-    calibrate=False,
-):
-    import SWEEP
+def _HELD_INSIDE(inst, held):
+    """What a schedule of `inst` can't change: ((path below inst, HeldPipeline), ...)
+    of the instances in `held`, sorted"""
+    prefix = inst + LOGIC.SUBMODULE_MARKER
+    return tuple(
+        sorted(
+            (tuple(other[len(prefix) :].split(LOGIC.SUBMODULE_MARKER)), pipeline)
+            for other, pipeline in held.items()
+            if other.startswith(prefix)
+        )
+    )
 
-    marker = LOGIC.SUBMODULE_MARKER
-    constraint = region.constraint
-    if constraint.fsm_implementation is not None:
+
+def SCHEDULED_AS_HELD(schedule, clocks, counted):
+    """A schedule built with `clocks` clocks, of which its caller counts `counted`,
+    as schedules around it see it"""
+    input_ns = schedule.longest_paths[0][0]
+    if not clocks:
+        return HeldPipeline(0, input_ns, None)
+    # Stages after the last operator hold nothing but registers
+    last_ns = schedule.finish(0)[1] if clocks == schedule.latency else 0.0
+    return HeldPipeline(counted, input_ns, last_ns)
+
+
+def _TAKE_HELD_REGION(region, parser_state, tpl):
+    """True if something else decides the whole region's registers: AUTO_FSM, a
+    mini-sweep lock on its root (SWEEP.APPLY_LOCKS, which runs first), or the region
+    itself, a @pipeline_latency function."""
+    implementation = region.constraint.fsm_implementation
+    region.predicted_ns = 0.0
+    if implementation is not None:
         import AUTO_FSM
 
-        implementation = constraint.fsm_implementation
-        tpl = AUTO_FSM.RESTORE_UNIT_PLACEMENT(
-            region.inst, implementation, parser_state, tpl
-        )
-        _INVALIDATE_REGION_CACHES(region.inst, tpl)
-        realized = tpl[region.inst].GET_TOTAL_LATENCY(parser_state, tpl)
-        region.cuts = []
-        region.placements = []
-        region.realized = realized
+        AUTO_FSM.RESTORE_UNIT_PLACEMENT(region.inst, implementation, parser_state, tpl)
         region.predicted_ns = implementation["worst_stage_du"] / SYN.DELAY_UNIT_MULT
-        return tpl
-    if tpl[region.inst].params_are_fixed:
-        # A mini-sweep lock on the root (SWEEP.APPLY_LOCKS, which runs first)
-        # holds the whole region, measured to meet the goal: it is the
-        # region's pipeline, so plan nothing on top of it. Only an uncapped
-        # region takes one (SWEEP.REGION_LOCK_BLOCKER).
-        _INVALIDATE_REGION_CACHES(region.inst, tpl)
-        region.cuts = []
-        region.placements = []
-        region.realized = tpl[region.inst].GET_TOTAL_LATENCY(parser_state, tpl)
-        region.predicted_ns = 0.0
-        return tpl
-    goal = constraint.latency if constraint.is_fixed() else None
-    cap = constraint.max_latency
-    k = count
-    tried = []
-    zero_tpl = None
-    for attempt in range(AUTO_PIPELINE_REGION_RETRIES + 1):
-        tried.append(k)
-        if attempt > 0:
-            # Undo the previous attempt's registers inside the region only
-            if zero_tpl is None:
-                zero_tpl = GET_ZERO_ADDED_CLKS_TIMING_PARAMS_LOOKUP(parser_state)
-            for inst in list(tpl.keys()):
-                if inst == region.inst or inst.startswith(region.inst + marker):
-                    tpl[inst] = zero_tpl[inst].DEEPCOPY()
-            region.landscape = SWEEP.BUILD_SLICE_LANDSCAPE(
-                region.inst, parser_state, tpl, func_delay_scale
-            )
-        budget = None
-        cuts, placements = [], []
-        if k > 0:
-            if region.landscape is None:
-                if goal is not None:
-                    raise AutoPipelineLatencyInfeasible(
-                        AUTO_PIPELINE_LATENCY_INFEASIBLE_MESSAGE(
-                            region, 0, tried, parser_state,
-                            "no measurable pipelinable delay inside it",
-                        )
-                    )
-            else:
-                try:
-                    cuts, placements, budget = COUNT_TARGETED_PLACEMENTS(
-                        region.landscape,
-                        k,
-                        strict=goal is not None,
-                        prefer_fewer=goal is None and cap is not None,
-                    )
-                except AutoPipelineLatencyInfeasible as err:
-                    raise AutoPipelineLatencyInfeasible(
-                        AUTO_PIPELINE_LATENCY_INFEASIBLE_MESSAGE(
-                            region, 0, tried, parser_state, str(err)
-                        )
-                    )
-        elif region.landscape is not None:
-            budget = float(sum(region.landscape.weight)) + 1.0
-        if placements:
-            tpl = SWEEP.APPLY_PIPELINE_PLACEMENTS(placements, parser_state, tpl)
-            SWEEP.CHECK_PIPELINE_PLACEMENTS_REALIZED(placements, parser_state, tpl)
-            _INVALIDATE_REGION_CACHES(region.inst, tpl)
-            cuts, placements = SWEEP.DROP_NON_DEEPENING_PLACEMENTS(
-                region.inst, cuts, placements, parser_state, tpl
-            )
-        _INVALIDATE_REGION_CACHES(region.inst, tpl)
-        realized = tpl[region.inst].GET_TOTAL_LATENCY(parser_state, tpl)
-        if goal is not None:
-            target = goal
-        elif cap is not None and realized > cap:
-            target = cap
-        elif realized < SWEEP.LATENCY_MEMORY_AP_FLOORS.get(region.key, 0):
-            target = SWEEP.LATENCY_MEMORY_AP_FLOORS[region.key]
-            if cap is not None:
-                target = min(target, cap)
-        else:
-            target = None
-        if target is None or realized == target:
-            break
-        next_k = max(0, k + (target - realized))
-        if next_k in tried:
-            next_k = k + (1 if target > realized else -1)
-        if next_k < 0 or next_k in tried or attempt == AUTO_PIPELINE_REGION_RETRIES:
-            raise AutoPipelineLatencyInfeasible(
-                AUTO_PIPELINE_LATENCY_INFEASIBLE_MESSAGE(
-                    region, realized, tried, parser_state
-                )
-            )
-        k = next_k
-    if calibrate and budget is not None and budget > 0.0 and period_ns is not None:
-        # Make the unchanged knobs reproduce this count next iteration
-        base = region.landscape.budget_units_for_period(period_ns) / global_scale
-        region.scale = max(base / budget, 1e-9)
-    region.cuts = list(cuts)
-    region.placements = list(placements)
-    region.realized = realized
-    region.predicted_ns = (
-        SWEEP.PREDICTED_STAGE_NS(cuts, region.landscape)
-        if region.landscape is not None
-        else 0.0
-    )
-    tpl[region.inst].params_are_fixed = True
-    return tpl
+    elif not (
+        # A lock measured to meet the goal. Only an uncapped region takes one
+        # (SWEEP.REGION_LOCK_BLOCKER).
+        tpl[region.inst].params_are_fixed
+        or region.func_name in parser_state.func_fixed_latency
+    ):
+        return False
+    _INVALIDATE_REGION_CACHES(region.inst, tpl)
+    region.placements = []
+    region.realized = tpl[region.inst].GET_TOTAL_LATENCY(parser_state, tpl)
+    region.cuts = region.realized if region.constraint.is_fixed() else 0
+    if implementation is None:
+        tpl[region.inst].params_are_fixed = True
+    return True
 
 
-def ENFORCE_AUTO_PIPELINE_REGIONS(
-    regions,
-    parser_state,
-    tpl,
-    func_delay_scale=None,
-    period_ns=None,
-    global_scale=1.0,
-    unresolved=False,
-    trim_pending=False,
-    zero_cut_probe=False,
-):
-    """Plan, lower, verify and lock every independent AUTO_PIPELINE region.
-
-    Register count per region group:
-      - latency=N: N, always;
-      - start_latency=S on its first iteration (or with no period to plan
-        against): S, with region.scale calibrated so unchanged knobs keep
-        reproducing S;
-      - otherwise the count the planner picks for the plan's period, budget
-        divided by global_scale * region.scale, capped at max_latency.
-    With `unresolved` (timing still failing, the plan has no landscape of its
-    own that could change) and no region count changed since last iteration,
-    the group with the worst predicted stage grows by one register;
-    `trim_pending` shrinks the group with the best predicted stage by one.
-
-    Realized latency is verified after lowering (built-in operator stage
-    granularity and non-deepening drops can make it differ from the cut
-    count); fixed and capped regions retry with a corrected count and raise
-    AutoPipelineLatencyInfeasible when the constraint cannot be met.
-    Returns the updated table."""
-    import SWEEP
-
-    func_delay_scale = func_delay_scale or {}
-    groups = {}
-    order = []
-    for region in regions:
-        if region.group not in groups:
-            groups[region.group] = []
-            order.append(region.group)
-        groups[region.group].append(region)
-    decisions = []
-    for group_key in order:
-        members = groups[group_key]
-        for region in members:
-            # A locked root has nothing left to plan (_ENFORCE_ONE_AUTO_PIPELINE_REGION)
-            region.landscape = (
-                None
-                if tpl[region.inst].params_are_fixed
-                else SWEEP.BUILD_SLICE_LANDSCAPE(
-                    region.inst, parser_state, tpl, func_delay_scale
-                )
-            )
-        count, calibrate = _AUTO_PIPELINE_REGION_COUNT(
-            members[0], period_ns, global_scale, zero_cut_probe
+def _PLACE_PIPELINE(pipeline, schedule, clocks, scheduler, parser_state, tpl):
+    """Give a pipeline the registers of `schedule`, and empty stages up to `clocks`"""
+    constraint = pipeline.constraint
+    most = constraint.upper_bound()
+    if most is not None and clocks > most:
+        raise AutoPipelineLatencyInfeasible(
+            f"AUTO_PIPELINE {pipeline.label()} ({constraint.describe()}) at "
+            f"{pipeline.inst}"
+            f"{LOGIC.FUNC_SRC_LOC_STR(parser_state, pipeline.func_name)}: cannot build "
+            f"the requested latency: the @pipeline_latency calls inside take "
+            f"{schedule.latency} clocks already. Ask for at least that many."
         )
-        decisions.append([members, count, calibrate])
-    unchanged = all(d[0][0].count is not None and d[0][0].count == d[1] for d in decisions)
-    if unchanged and (unresolved or trim_pending) and not zero_cut_probe:
-        # A zero-cut probe keeps its planned count: do not add an unsolicited
-        # register or calibrate a positive count against an infinite budget.
-        if trim_pending:
-            movable = [
-                d
-                for d in decisions
-                if not d[0][0].constraint.is_fixed() and d[1] > 0
-            ]
-            if movable:
-                d = min(movable, key=lambda d: d[0][0].predicted_ns)
-                d[1] -= 1
-                d[2] = True
-        else:
-            movable = [
-                d
-                for d in decisions
-                if not d[0][0].constraint.is_fixed()
-                and d[0][0].landscape is not None
-                and (
-                    d[0][0].constraint.max_latency is None
-                    or d[1] < d[0][0].constraint.max_latency
-                )
-            ]
-            if movable:
-                d = max(movable, key=lambda d: d[0][0].predicted_ns)
-                d[1] += 1
-                d[2] = True
-    for members, count, calibrate in decisions:
-        for region in members:
-            tpl = _ENFORCE_ONE_AUTO_PIPELINE_REGION(
-                region,
-                count,
-                parser_state,
-                tpl,
-                func_delay_scale,
-                period_ns=period_ns,
-                global_scale=global_scale,
-                calibrate=calibrate and period_ns is not None,
-            )
-            region.count = count
+    pipeline.placements = PLACE_SCHEDULE(
+        schedule, pipeline.inst, clocks, parser_state, tpl
+    )
+    _INVALIDATE_REGION_CACHES(pipeline.inst, tpl)
+    pipeline.realized = tpl[pipeline.inst].GET_TOTAL_LATENCY(parser_state, tpl)
+    if pipeline.realized != clocks:
+        raise Exception(
+            f"{pipeline.inst}{LOGIC.FUNC_SRC_LOC_STR(parser_state, pipeline.func_name)} "
+            f"was scheduled in {clocks} clocks but takes {pipeline.realized}: "
+            "PipelineScheduler and GET_PIPELINE_MAP disagree"
+        )
+    pipeline.cuts = clocks
+    if constraint.is_fixed():
+        _NOTE_REGISTERS_DONT_HELP(pipeline, schedule, scheduler, parser_state)
+    else:
+        pipeline.cuts -= scheduler.for_latency(0).latency
+    if isinstance(pipeline, AutoPipelineRegion):
+        tpl[pipeline.inst].params_are_fixed = True
+
+
+def ENFORCE_AUTO_PIPELINE_REGIONS(regions, parser_state, tpl):
+    """Place and lock regions in a build that plans no clock goal for them: latency=N
+    gets N clocks, any other its start (start_latency=, a hint), else none.
+
+    Raises AutoPipelineLatencyInfeasible when a constraint cannot be met. Returns the
+    updated table."""
+    schedulers = {}
+    for region in regions:
+        if _TAKE_HELD_REGION(region, parser_state, tpl):
+            continue
+        constraint = region.constraint
+        clocks = constraint.latency if constraint.is_fixed() else constraint.start()
+        _PLACE_REGION(region, clocks or 0, clocks or 0, parser_state, tpl, schedulers)
     return tpl
 
 
-def REENFORCE_AUTO_PIPELINE_REGIONS(parser_state, tpl, scope_inst=None):
-    """Pin-and-confirm seeding (SEED_TIMING_PARAMS_FROM_PREVIOUS) copies
-    slices by instance path or function name, which can hand a constrained
-    region another call site's pipelining. Keep every region that still
-    satisfies its constraint, re-plan any that doesn't (fixed regions to N,
-    over-cap regions to their cap), and lock them all. Also used by the
-    coarse sweep after its even-fraction slicing (scope_inst = the swept
-    instance)."""
-    import SWEEP
+def _PLACE_REGION(region, clocks, fewest, parser_state, tpl, schedulers):
+    """Place a region in at most `clocks` clocks, with empty stages up to `fewest`"""
+    scheduler = _SCHEDULER(region.func_name, parser_state, schedulers)
+    schedule = scheduler.for_latency(clocks)
+    clocks = max(schedule.latency, fewest)
+    _PLACE_PIPELINE(region, schedule, clocks, scheduler, parser_state, tpl)
+    region.predicted_ns = schedule.longest_stage_ns()
 
-    regions = COLLECT_AUTO_PIPELINE_REGIONS(parser_state, scope_inst=scope_inst)
+
+def REENFORCE_AUTO_PIPELINE_REGIONS(parser_state, tpl):
+    """Pin-and-confirm seeding (SEED_TIMING_PARAMS_FROM_PREVIOUS) copies
+    registers by instance path or function name, which can hand a constrained
+    region another call site's pipelining. Keep every region that still
+    satisfies its constraint, place any that doesn't again (latency=N to N clocks,
+    max_latency=M to at most M), and lock them all."""
+    regions = COLLECT_AUTO_PIPELINE_REGIONS(parser_state)
     if not regions:
         return tpl
     for timing_params in tpl.values():
         timing_params.INVALIDATE_CACHE()
     marker = LOGIC.SUBMODULE_MARKER
     zero_tpl = None
+    schedulers = {}
     for region in regions:
         realized = tpl[region.inst].GET_TOTAL_LATENCY(parser_state, tpl)
         cap = region.constraint.upper_bound()
         if region.constraint.fsm_implementation is not None:
-            tpl = _ENFORCE_ONE_AUTO_PIPELINE_REGION(region, cap, parser_state, tpl, {})
+            _TAKE_HELD_REGION(region, parser_state, tpl)
             continue
         violates = cap is not None and (
             realized > cap or (region.constraint.is_fixed() and realized != cap)
@@ -4604,11 +5147,9 @@ def REENFORCE_AUTO_PIPELINE_REGIONS(parser_state, tpl, scope_inst=None):
         for inst in list(tpl.keys()):
             if inst == region.inst or inst.startswith(region.inst + marker):
                 tpl[inst] = zero_tpl[inst].DEEPCOPY()
-        region.landscape = SWEEP.BUILD_SLICE_LANDSCAPE(region.inst, parser_state, tpl, {})
         try:
-            tpl = _ENFORCE_ONE_AUTO_PIPELINE_REGION(
-                region, cap, parser_state, tpl, {}
-            )
+            fewest = cap if region.constraint.is_fixed() else 0
+            _PLACE_REGION(region, cap, fewest, parser_state, tpl, schedulers)
         except AutoPipelineLatencyInfeasible as err:
             sys.exit(str(err))
     for timing_params in tpl.values():
@@ -4616,8 +5157,210 @@ def REENFORCE_AUTO_PIPELINE_REGIONS(parser_state, tpl, scope_inst=None):
     return tpl
 
 
-def PLAN_REGION_CUTS(plan):
-    return sum(len(region.cuts) for region in plan.regions)
+# What a plan decided for one pipeline: its schedule, the clocks to build it with, if
+# its constraint allows no more, and the scheduler and stage budget they came from
+_Planned = namedtuple(
+    "_Planned", ("schedule", "clocks", "at_limit", "scheduler", "budget_ns")
+)
+
+
+def PLAN_REGISTERS(plans, parser_state, tpl, schedulers):
+    """Decide the clocks of every pipeline in these plans (SWEEP.MainSweepPlan) for the
+    next build, and place their registers in `tpl`, where the plans' locks are already.
+
+    A pipeline gets the clocks that the delays as measured need for its stage budget:
+    the clock period, its part for logic divided by the plan's and the pipeline's
+    scales, and with the plan's func_delay_scale on the logic's delays, which is how
+    failures were fed back. After a miss a plan never asks for the build it had: the
+    smallest scale that changes the count is taken. trim_to asks for a count directly.
+    The registers then go where that many balance best (PipelineScheduler.for_latency).
+
+    A plan that replays its last build is left alone, unless a call site it shares with
+    another plan gets more clocks there. schedulers: see _SCHEDULER."""
+    replanned = [plan for plan in plans if not plan.replays()]
+    open_pipelines = {}  # {plan: its pipelines to schedule, the inner ones first}
+    for plan in plans:
+        open_pipelines[plan] = _INNER_FIRST(
+            pipeline
+            for pipeline in plan.regions + plan.pipelines
+            if not (
+                isinstance(pipeline, AutoPipelineRegion)
+                and _TAKE_HELD_REGION(pipeline, parser_state, tpl)
+            )
+        )
+
+    at_least = {}  # {region group: clocks}, what another call site of it needs
+
+    def schedules(plan, global_scale=None):
+        return _SCHEDULES_FOR_PLAN(
+            plan,
+            open_pipelines[plan],
+            plan.global_scale if global_scale is None else global_scale,
+            at_least,
+            parser_state,
+            schedulers,
+        )
+
+    for plan in replanned:
+        _SET_SCALES(plan, open_pipelines[plan], schedules, parser_state, schedulers)
+    while True:
+        planned = {plan: schedules(plan) for plan in replanned}
+        needed = {}
+        for pipelines in planned.values():
+            for pipeline, decided in pipelines.items():
+                if pipeline.group is not None:
+                    needed[pipeline.group] = max(
+                        needed.get(pipeline.group, 0), decided.clocks
+                    )
+        joining = []
+        for plan in plans:
+            if plan in planned:
+                continue
+            for region in plan.regions:
+                if region.group not in needed or region not in open_pipelines[plan]:
+                    continue
+                if region.realized < needed[region.group]:
+                    joining.append(plan)
+                    break
+                needed[region.group] = region.realized
+        if needed == at_least and not joining:
+            break
+        at_least.update(needed)
+        replanned += joining
+
+    for plan, pipelines in planned.items():
+        for pipeline, decided in pipelines.items():
+            schedule, clocks, at_limit, scheduler, budget_ns = decided
+            _PLACE_PIPELINE(pipeline, schedule, clocks, scheduler, parser_state, tpl)
+            as_measured = scheduler.at_budget(budget_ns, as_measured=True)
+            if as_measured.latency > clocks:  # The budget asks for more than it got
+                budget_ns = scheduler.budget_for(clocks)
+                as_measured = scheduler.at_budget(budget_ns, as_measured=True)
+            pipeline.predicted_ns = as_measured.longest_stage_ns()
+            pipeline.at_limit = at_limit
+            pipeline.grow = False
+        plan.trim_to = None
+        plan.rebalancing = False
+        plan.built_cuts = _REGISTERS_PLANNED(pipelines)
+    return replanned
+
+
+def _SCHEDULES_FOR_PLAN(
+    plan, pipelines, global_scale, at_least, parser_state, schedulers
+):
+    """{pipeline: _Planned} with global_scale as the plan's scale"""
+    tagged = {region.inst for region in plan.regions}
+    held = {
+        inst: lock.as_held()._replace(**({"latency": 0} if inst in tagged else {}))
+        for inst, lock in plan.locked.items()
+    }
+    planned = {}
+    for pipeline in pipelines:
+        scheduler = _SCHEDULER(
+            pipeline.func_name,
+            parser_state,
+            schedulers,
+            plan.func_delay_scale,
+            _HELD_INSIDE(pipeline.inst, held),
+        )
+        budget_ns = scheduler.delays.budget(
+            plan.target_period_ns, global_scale * pipeline.scale
+        )
+        clocks, fewest = pipeline.clocks_for(budget_ns, scheduler)
+        fewest = max(fewest, at_least.get(pipeline.group, 0))
+        clocks = max(clocks, fewest)
+        most = pipeline.constraint.upper_bound()
+        at_limit = most is not None and clocks >= most
+        # No more registers than the best schedule has use for
+        schedule = scheduler.for_latency(clocks)
+        clocks = max(schedule.latency, fewest)
+        planned[pipeline] = _Planned(schedule, clocks, at_limit, scheduler, budget_ns)
+        held[pipeline.inst] = SCHEDULED_AS_HELD(schedule, clocks, 0)
+    return planned
+
+
+def _REGISTERS_PLANNED(planned):
+    """How many registers in a row these schedules have that a plan may take away"""
+    return sum(
+        decided.clocks - decided.scheduler.for_latency(0).latency
+        for pipeline, decided in planned.items()
+        if not pipeline.constraint.is_fixed()
+    )
+
+
+def _SET_SCALES(plan, pipelines, schedules, parser_state, schedulers):
+    """Set the scales of a plan about to be scheduled: start its call sites where they
+    are told to, give a missed goal more registers and a trim fewer.
+    schedules(plan, global_scale): _SCHEDULES_FOR_PLAN"""
+    period_ns = plan.target_period_ns
+    for pipeline in pipelines:
+        if not pipeline.start_pending:
+            continue
+        pipeline.start_pending = False
+        clocks = pipeline.constraint.start()
+        most = pipeline.constraint.upper_bound()
+        clocks = clocks if most is None else min(clocks, most)
+        scheduler = schedules(plan)[pipeline].scheduler
+        budget_ns = max(scheduler.budget_for(clocks), SCHEDULE_RESOLUTION_NS)
+        pipeline.anchor = (budget_ns, clocks)
+        pipeline.scale = (
+            scheduler.delays.slower_for_budget(period_ns, budget_ns) / plan.global_scale
+        )
+
+    def registers_at(global_scale):
+        return _REGISTERS_PLANNED(schedules(plan, global_scale))
+
+    if plan.trim_to is not None:
+        at_most = max(plan.trim_to, registers_at(0.0))
+        plan.global_scale = _NEAREST_SCALE(
+            plan.global_scale, 0.5, lambda scale: registers_at(scale) <= at_most
+        )
+        return
+    if not plan.missed_goal():
+        return
+
+    for pipeline in pipelines:
+        if not pipeline.grow:
+            continue
+
+        def has_grown(scale):
+            pipeline.scale = scale
+            return schedules(plan)[pipeline].clocks > pipeline.realized
+
+        pipeline.scale = _NEAREST_SCALE(
+            pipeline.scale, 2.0, has_grown, period_ns / plan.global_scale
+        )
+    if plan.rebalancing or registers_at(plan.global_scale) != plan.built_cuts:
+        return
+    if not all(decided.at_limit for decided in schedules(plan).values()):
+        plan.global_scale = _NEAREST_SCALE(
+            plan.global_scale,
+            2.0,
+            lambda scale: registers_at(scale) != plan.built_cuts,
+            period_ns,
+        )
+
+
+def _NEAREST_SCALE(scale, factor, holds, budget_ns=None):
+    """The scale nearest `scale`, on the way of `factor` (above or below 1), where
+    holds(scale) is true. It has to stay true from there on. budget_ns: the stage
+    budget at scale 1. Where dividing it any further changes nothing, as every
+    operator has a stage of its own, the answer is `scale`."""
+    if holds(scale):
+        return scale
+    too_near, enough = scale, scale * factor
+    while not holds(enough):
+        if budget_ns is not None and budget_ns / enough < SCHEDULE_RESOLUTION_NS:
+            holds(scale)
+            return scale
+        too_near, enough = enough, enough * factor
+    while max(too_near, enough) / min(too_near, enough) > SCALE_RESOLUTION:
+        middle = math.sqrt(too_near * enough)
+        if holds(middle):
+            enough = middle
+        else:
+            too_near = middle
+    return enough
 
 
 def REGION_FOR_HOTSPOT(hotspot_func, plan, parser_state):
@@ -4691,8 +5434,9 @@ def _REGION_GROUP_PLANS(plan, region):
 
 
 def AUTO_PIPELINE_REGION_FEEDBACK(plan, region, hotspot_func, target_mhz, curr_mhz, parser_state):
-    """Failing-timing feedback for a critical path inside a constrained region,
-    applied to every member of its group (_REGION_GROUP_PLANS).
+    """Failing-timing feedback for a critical path inside a region, applied to
+    every member of its group (_REGION_GROUP_PLANS): more clocks, or at its limit
+    the same clocks once more, with the hotspot weighted heavier.
     Returns (action string, made_change)."""
     import SWEEP
 
@@ -4704,67 +5448,59 @@ def AUTO_PIPELINE_REGION_FEEDBACK(plan, region, hotspot_func, target_mhz, curr_m
         SWEEP.FUNC_SCALE_MAX_STEP,
     )
     group = _REGION_GROUP_PLANS(plan, region)
-    if not region.at_cap():
-        for owner, members in group:
-            for r in members:
-                r.scale *= step
-            owner.func_delay_scale[hotspot_func] = (
-                owner.func_delay_scale.get(hotspot_func, 1.0) * step
-            )
-            owner.needs_replan = True
-        return f"grow_auto_pipeline({region.label()} x{region.scale:.2f})", True
-    if not region.rebalance_attempted:
-        # Same register count, re-placed with the hotspot weighted heavier
-        for owner, members in group:
-            for r in members:
+    if region.at_cap() and region.rebalance_attempted:
+        STOP_AT_AUTO_PIPELINE_LATENCY_LIMIT(plan, parser_state, [region], hotspot_func)
+        return f"stop(auto-pipeline latency limit {region.label()})", False
+    for owner, members in group:
+        for r in members:
+            if region.at_cap():
                 r.rebalance_attempted = True
+            else:
+                r.grow = True
+            if hotspot_func == region.func_name:
+                # All of it: heavier delays everywhere are a smaller stage budget
+                r.scale *= step
+        if hotspot_func != region.func_name:
             owner.func_delay_scale[hotspot_func] = (
                 owner.func_delay_scale.get(hotspot_func, 1.0) * step
             )
-            owner.needs_replan = True
+        owner.rebalancing = region.at_cap()
+        owner.needs_replan = True
+    if region.at_cap():
         return (
             f"rebalance_auto_pipeline({region.label()} at "
             f"{region.constraint.describe()})",
             True,
         )
-    STOP_AT_AUTO_PIPELINE_LATENCY_LIMIT(plan, parser_state, [region], hotspot_func)
-    return f"stop(auto-pipeline latency limit {region.label()})", False
+    scale = plan.func_delay_scale.get(hotspot_func, region.scale)
+    return f"grow_auto_pipeline({region.label()} x{scale:.2f})", True
 
 
 def RESET_REGION_CALIBRATION_AFTER_LOCK(plan, region):
     """A mini-sweep just locked a helper inside `region`'s group, in every
     member (SWEEP.SHARE_LOCK). The group's scale was calibrated
-    (start_latency=) and grown against the unlocked landscape the lock
-    replaced, so plan what remains from the clock period."""
+    (start_latency=) and grown without the lock, so plan what remains from the
+    clock period."""
     for _owner, members in _REGION_GROUP_PLANS(plan, region):
         for r in members:
             r.scale = 1.0
+            r.anchor = None
             r.start_pending = False
+            r.grow = False
 
 
-def SNAPSHOT_AUTO_PIPELINE_REGIONS(plans):
+def SNAPSHOT_PIPELINES(plans):
+    """What the last build gave each pipeline of these plans ({main: plan})"""
     return {
-        mi: [
-            (list(r.cuts), list(r.placements), r.realized, r.scale, r.count)
-            for r in p.regions
-        ]
-        for mi, p in plans.items()
-        if p.regions
+        main: [pipeline.snapshot() for pipeline in plan.regions + plan.pipelines]
+        for main, plan in plans.items()
     }
 
 
-def RESTORE_AUTO_PIPELINE_REGIONS(plans, snapshot):
-    if not snapshot:
-        return
-    for mi, states in snapshot.items():
-        for region, (cuts, placements, realized, scale, count) in zip(
-            plans[mi].regions, states
-        ):
-            region.cuts = list(cuts)
-            region.placements = list(placements)
-            region.realized = realized
-            region.scale = scale
-            region.count = count
+def RESTORE_PIPELINES(plans, snapshot):
+    for main, states in (snapshot or {}).items():
+        for pipeline, state in zip(plans[main].regions + plans[main].pipelines, states):
+            pipeline.restore(state)
 
 
 # ─────────────────────────────────────────────
@@ -5083,4 +5819,3 @@ class PiplineHDLParams:
     def wires_to_decl(self):
         # Same wires, same order, as wire_to_reg_stage_start_end's keys
         return self.wire_to_reg_stage_start_end.keys()
-

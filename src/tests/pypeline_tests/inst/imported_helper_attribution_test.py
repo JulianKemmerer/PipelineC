@@ -12,9 +12,9 @@ Seen on WireGuard's Poly1305 body, whose feedback_mul_add_mod (an imported
 alias of poly1305_math_residue_mul_add_mod_inferred) is never attributed.
 
 In process, no synthesis tool: elaborate a two-module design whose region
-root calls the imported helper twice, give every function a nonzero delay (the
-landscape only holds functions with a delay, and only landscape functions are
-candidates), build a register path inside the first call from the real emitted
+root calls the imported helper twice, give every function a nonzero delay (only
+functions with a delay are candidates), build a register path inside the first
+call from the real emitted
 VHDL label path (SYN._VHDL_INSTANCE_TRIE) and ask
 SWEEP.RESOLVE_PIPELINABLE_HOTSPOT for the function. With the helper defined in
 outer's own module instead, the same check attributes the path to the helper.
@@ -83,16 +83,11 @@ def main():
             plan = SWEEP.MainSweepPlan("top", 50.0)
             plan.subtrees = ["top"]
             plan.regions = [region]
-            plan.landscapes = {}
-            # No synthesis ran, so no function has a delay and the landscape
-            # would be empty: the helper could never be a candidate.
+            # No synthesis ran, so no function has a delay: the helper could never
+            # be a candidate.
             for func_logic in ps.FuncLogicLookupTable.values():
                 if func_logic.delay is None:
                     func_logic.delay = 20
-            region.landscape = SWEEP.BUILD_SLICE_LANDSCAPE(region.inst, ps, {
-                inst: AUTO_PIPELINE.TimingParams(inst, logic)
-                for inst, logic in ps.LogicInstLookupTable.items()
-            }, {})
             labels = label_path(SYN._VHDL_INSTANCE_TRIE(ps)["top"], helper_inst)
             assert labels, f"no emitted instance path for {helper_inst}"
             prefix = "top_0CLK_12345678/" + "/".join(labels)

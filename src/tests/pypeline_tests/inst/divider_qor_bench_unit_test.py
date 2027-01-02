@@ -17,6 +17,18 @@ from types import SimpleNamespace
 
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[2]))
+
+import SWEEP
+import SYN
+from scripted_sweep_backend import (
+    ELABORATED,
+    SCRIPTED_SWEEP,
+    ScriptedBackend,
+    make_steps,
+    path,
+)
+
 BENCH = HERE.parent / "divider_qor_bench.py"
 SPEC = importlib.util.spec_from_file_location("divider_qor_bench", BENCH)
 bench = importlib.util.module_from_spec(SPEC)
@@ -53,42 +65,48 @@ def test_depth_and_timing_parsers_use_slice_stage_semantics():
         }
 
 
-def test_forced_step_request_is_generic_and_bounded():
-    value = bench._placement_request(["bit_internal:some/path@0.5"])
-    assert value["version"] == 1
-    assert value["mode"] == "replace"
-    assert value["selectors"] == [
-        {
-            "kind": "instance_output",
-            "func_name": "step_gates",
-            "all": True,
-            "fixed": True,
-        }
-    ]
-    assert value["placements"][0]["candidate_id"].startswith("bit_internal:")
-    try:
-        bench._placement_request([str(i) for i in range(17)])
-    except AssertionError:
-        pass
-    else:
-        raise AssertionError("17 extra placements were accepted")
+def _swept_run_dir(run_dir, goal_mhz):
+    """Sweep a MAIN of six 4 ns operators at this goal into run_dir, trace included"""
+    state = ELABORATED([make_steps(6)], {"BIN_OP_XOR": 4.0}, goal_mhz)
+    (main,) = state.main_mhz
+    period_ns = 1000.0 / goal_mhz
+    backend = ScriptedBackend(lambda ps, params: [path(main, period_ns, period_ns)])
+    write_trace = SWEEP.WRITE_PIPELINE_PLACEMENT_TRACE
+    SCRIPTED_SWEEP(
+        state,
+        backend,
+        [
+            (SYN, "SYN_OUTPUT_DIRECTORY", str(run_dir)),
+            (SYN, "TOP_LEVEL_MODULE", "top"),
+            (SWEEP, "WRITE_PIPELINE_PLACEMENT_TRACE", write_trace),
+        ],
+    )
+    return run_dir / "top" / "placement_trace.json"
 
-    hand = bench._placement_request(hand_equivalent=True)
-    assert hand["mode"] == "replace"
-    assert hand["selectors"] == [
-        {
-            "kind": "instance_output",
-            "func_name": "MUX_uint32_t",
-            "ancestor_func": "radix2_div_gates",
-            "fixed": True,
-        },
-        {
-            "kind": "instance_output",
-            "func_name": "step_gates",
-            "limit": 31,
-            "fixed": True,
-        },
-    ]
+
+def test_placement_trace_readers_follow_the_sweep_that_writes_it():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        assert bench._placement_trace_summary(root / "none") == (None, {})
+        # 10 and 11.1 ns hold two of the operators, 5 ns holds one
+        traces = {mhz: _swept_run_dir(root / str(mhz), mhz) for mhz in (100, 90, 200)}
+        for mhz, clocks in ((100, 2), (90, 2), (200, 5)):
+            trace_path, summary = bench._placement_trace_summary(root / str(mhz))
+            assert trace_path == traces[mhz]
+            assert summary["realized_latency"] == clocks, summary
+            assert summary["kinds"] == {"hold": clocks}, summary
+            assert summary["mains"] == 1 and summary["locked_instances"] == 0
+
+        # The goal isn't part of what was built
+        hashes = {
+            mhz: continuity.placement_fingerprint(traces[mhz])[0] for mhz in traces
+        }
+        assert hashes[100] == hashes[90] != hashes[200]
+
+        # A frozen run of an earlier compiler has another trace
+        bench._write_json(traces[100], {"schema_version": 5, "mains": {}})
+        _path, summary = bench._placement_trace_summary(root / "100")
+        assert summary == {"schema_version": 5}
 
 
 def test_stream_type_discovery_uses_payload_fields_not_hash_constants():

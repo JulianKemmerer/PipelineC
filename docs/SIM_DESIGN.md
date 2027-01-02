@@ -130,7 +130,7 @@ params exist, `DO_OPTIONAL_SIM` passes `pypeline_sim.run_sim` what
 - the RAM plans (`AUTO_PIPELINE.RAM_PLANS_FROM_STATE`);
 - the AUTO_FSM schedules the final elaboration read (`pypeline.AUTO_FSM_SCHEDULE_CACHE`);
 - for designs with fixed user pipelines, each instance's placements as plain data
-  (`_slices`, IO-register flags, exact bit boundaries, delay), so only `run_sim`'s gate
+  (`AUTO_PIPELINE.REGISTER_PLACEMENT`, and its delay), so only `run_sim`'s gate
   imports the fixed-pipeline evaluator
   ([Fixed User Pipelines](pypeline_sim_DESIGN.md#fixed-user-pipelines));
 - the AUTO_MULTI_CYCLE counts actually constrained

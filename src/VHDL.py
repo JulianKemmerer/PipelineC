@@ -5351,6 +5351,14 @@ def WRITE_LOGIC_ENTITY(
     rv += "--   Pipeline Slices: " + str(timing_params._slices) + "\n"
     rv += "--   Input regs?: " + str(timing_params._has_input_regs) + "\n"
     rv += "--   Output regs?: " + str(timing_params._has_output_regs) + "\n"
+    for submodule_inst, stage in sorted(
+        timing_params._submodule_to_start_stage.items()
+    ):
+        rv += f"--   Held until stage {stage}: {submodule_inst}\n"
+    if timing_params._least_stages > 1:
+        rv += (
+            f"--   Stages, with empty ones at the end: {timing_params._least_stages}\n"
+        )
     rv += "library std;\n"
     rv += "use std.textio.all;\n"
     # std.env is VHDL-2008 only, and the one thing that needs it is

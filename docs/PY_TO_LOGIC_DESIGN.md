@@ -5803,8 +5803,9 @@ without fixed-latency functions. It rejects:
 `_validate_pipeline_latencies` rejects constraints that conflict with a
 `@pipeline_latency(k)` callee (`AutoPipelineLatency.conflict_with_fixed`).
 
-Some infeasibility can only be judged against the real delay landscape, for example
-more registers than legal positions. The sweep's region enforcement reports those.
+More registers than help are no error: the scheduler puts them in empty stages at the
+end and prints a note
+([`AUTO_PIPELINE_DESIGN.md` §9](AUTO_PIPELINE_DESIGN.md#from-a-number-of-registers-to-a-budget)).
 
 ### Elaboration (`FuncElaborator._elab_call`)
 

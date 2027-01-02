@@ -186,8 +186,8 @@ text.
 `WRITE_LOGIC_ENTITY` renders one implementation and
 `GET_ENTITY_NAME` names the timing-specific shape. Generated combinational
 entities use names of the form `func_<latency>CLK_<hash>`. The hash includes
-the timing structure that affects rendered content: local slices, exact
-integer bit-boundary groups, I/O registers, multi-cycle tuples, the reset
+the timing structure that affects rendered content: local slices, the stages
+submodules are held for, empty stages at the end, I/O registers, multi-cycle tuples, the reset
 policy of an entity with a `RESET` port ([Resets](#resets)), and referenced
 child entity identities. Identical shapes are
 reused; different placements cannot alias merely because their total latency
@@ -537,7 +537,7 @@ they can't drift out of sync with it.
 ## Entity text is a function of its name
 
 `WRITE_LOGIC_ENTITY` prints only physical timing params in an entity's header
-comment (pipeline slices, input and output registers), never planner state such
+comment (pipeline slices, held submodules, empty stages, input and output registers), never planner state such
 as `params_are_fixed`. The entity's name carries a timing hash of exactly those
 params, and the per-process write cache (`AUTO_PIPELINE._NON_ZERO_CLK_FILES_WRITTEN`)
 writes each name once, so any text the hash leaves out would let one name render

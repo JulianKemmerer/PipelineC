@@ -76,22 +76,15 @@ def _timing(path):
 
     pypeline_sim.import_design(path)
     state = PY_TO_LOGIC.ELABORATE_LIVE_ROOTS(list(pypeline._main_registry))
+    h_insts = [n for n, l in state.LogicInstLookupTable.items() if l.func_name == "h"]
+    assert len(h_insts) == 2, h_insts
     timing = {}
     for name, logic in state.LogicInstLookupTable.items():
         tp = AUTO_PIPELINE.TimingParams(name, logic)
-        timing[name] = [
-            list(tp._slices),
-            tp._has_input_regs,
-            tp._has_output_regs,
-            tp._exact_bit_boundaries,
-            tp.logic.delay,
-        ]
-    h_insts = [n for n, l in state.LogicInstLookupTable.items() if l.func_name == "h"]
-    assert len(h_insts) == 2, h_insts
-    for name in h_insts:
-        if name.split(LOGIC.SUBMODULE_MARKER)[0] == "lane0":
-            timing[name][2] = True
-    return {name: tuple(v) for name, v in timing.items()}
+        if name in h_insts and name.split(LOGIC.SUBMODULE_MARKER)[0] == "lane0":
+            tp.SET_HAS_OUT_REGS(True)
+        timing[name] = (AUTO_PIPELINE.REGISTER_PLACEMENT(tp), tp.logic.delay)
+    return timing
 
 
 def test_lanes_dispatch_to_their_own_timing():

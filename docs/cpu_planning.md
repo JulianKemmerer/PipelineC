@@ -87,7 +87,6 @@ The user runs the hardware checks, on two boards as they are wired for StreamSoC
 
 | Issue | Effect | Workaround or plan |
 |---|---|---|
-| [#446](issues_inventory.md#issue-446) | The pico-ice can't time an `AUTO_PIPELINE`'s operators: they need more pins than the SG48 has | Execute stays combinational there: no registers between `EXE$start` and `EXE$end`, and no picked latency. `MOST_REGISTERS_COMB_EXE` stands in for `MOST_REGISTERS` |
 | [#318](issues_inventory.md#issue-318) | Vivado can remove logic that it treats as a timing loop | Check each Vivado log for `TIMING LOOPS!` |
 | [#457](issues_inventory.md#issue-457) | Vivado can keep registers whose only use is simulation control | Keep observer state out of synthesized hardware |
 | [#381](issues_inventory.md#issue-381) | After the sweep meets timing, it can keep a failed trim trial | With [a latency the build picks](#a-latency-the-build-picks), check the verdict against `sweep_history.json` |
@@ -261,7 +260,7 @@ placed and routed on pico-ice.
 |---:|---|---|---|---|
 | 2 | 83.7 (41.9) | 89.3 (44.7) | Doesn't fit: 6,464 of 5,280 cells | Not built |
 | 3 | 128.5 (42.8) | 128.4 (42.8) | 21.3 (7.1) | 18.5 (6.2) |
-| 4 or more | Can't win: needs 171 | Can't win: needs 179 | Can't win: needs 28.0 | Can't win: needs 24.5 |
+| 4 or more | Can't win: needs 171 | Can't win: needs 179 | Needs 28.0: can't win with a combinational execute | Needs 24.5: can't win with a combinational execute |
 
 **Why more cycles can't win.** A count of N beats the best only with a clock above N times
 it.
@@ -273,10 +272,11 @@ it.
   three cycles have one register to add. In front of execute or the data memory, it leaves
   7.73 ns from the load's address to the next fetch. After them, it leaves the two-cycle
   core's 11.2 ns in front.
-- pico-ice: at three cycles execute has a cycle of its own, and it can't hold a register
-  inside ([#446](issues_inventory.md#issue-446)). With a register at every other place, nine
+- pico-ice, with a combinational execute: at three cycles execute has a cycle of its own.
+  With a register at every other place, nine
   cycles, the FSM core reaches 22.9 MHz. Four cycles would need 28.0 MHz on the FSM core and
-  24.5 on the staged core, which has the same execute.
+  24.5 on the staged core, which has the same execute. No configuration with registers
+  inside execute has been built there.
 
 **What limits the winners,** for whoever raises them next:
 
@@ -287,7 +287,7 @@ it.
 - Arty, three cycles: nothing stands out. Decode, the next PC, the address check and the
   load data are all between 7.2 and 7.8 ns.
 - pico-ice: execute alone, from the saved instruction through the ALU to the result
-  register. It needs registers inside execute ([#446](issues_inventory.md#issue-446)) to
+  register. It needs registers inside execute to
   go faster.
 
 **What made the short configurations fast.** Changes to the cores, none of which adds a
@@ -618,10 +618,7 @@ The staged core:
   `DECODE REG_RD |`, a register file read with a register after it, is the same hardware as
   the block RAM spelling: Yosys builds the register file as LUT RAM with flip-flops after it
   either way.
-- **Latencies:** the pipeliner builds 1, 2, 4 and 8 for execute with OpenXC7's delays and
-  refuses the others (`cannot build the requested latency`). With PyRTL's delays, which a
-  simulation build with no part uses, it refuses 4 as well: GHDL and cocotb runs of
-  `EXE_IO_LATENCY_4_WB_REG` add `--part xc7a100tcsg324-1 --syn_tool open_tools`.
+- **Latencies:** any number of registers builds inside execute, with every tool's delays.
 - **GHDL** can't simulate a pipelined execute with no output register after it,
   `EXE_LATENCY_1` included ([#487](issues_inventory.md#issue-487)): a pipeline register has no initial value in the VHDL, so the FSM
   core's "unexpected execute response" check reads it as undefined on the first clock edge.

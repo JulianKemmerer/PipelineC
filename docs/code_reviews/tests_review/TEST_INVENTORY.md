@@ -414,13 +414,13 @@ of `c_structs_pkg_relayout_test`.
 | `latency_memory_unit_test` | [inst/latency_memory_unit_test.py](../../../src/tests/pypeline_tests/inst/latency_memory_unit_test.py) | Python assertions / wrapper | M 46.7 s / PASS | Independent latency pieces: identity, goal selection, recording, JSON and prune. | Keep compiler-contract checks; select by feature and measured cost, since this category alone does not guarantee a cheap run. | feature/slow |
 | `leaf_split_unit_test` | [inst/leaf_split_unit_test.py](../../../src/tests/pypeline_tests/inst/leaf_split_unit_test.py) | Python assertions / wrapper | M 0.8 s / PASS | Leaf split kinds/caps, balanced and exact bit chunks, aggregate MUX reconstruction and physical split invariants. | Keep compiler-contract checks; select by feature and measured cost, since this category alone does not guarantee a cheap run. | fast candidate |
 | `long_file_list_arg_len_test` | [inst/long_file_list_arg_len_test.py](../../../src/tests/pypeline_tests/inst/long_file_list_arg_len_test.py) | Python assertions / wrapper | M 5.9 s / PASS | Regression coverage for the "Argument list too long" bug: `./build.py --shared --sim --syn_tb` (wireguard-fpga) failed before GHDL even started, deep inside make/execvp, once a design's VHDL file list crossed ~128 KiB. | Keep the real GHDL/make integration; label required tools so a unit-only environment does not unexpectedly need them. | fast candidate |
-| `mux_fanout_planning_test` | [inst/mux_fanout_planning_test.py](../../../src/tests/pypeline_tests/inst/mux_fanout_planning_test.py) | Python assertions / wrapper | M 8.5 s / PASS | Drop cuts that do not deepen the real schedule, retain effective/locked-region cuts and reduce selected MUX bank fanout without weakening hard floors. | Keep compiler-contract checks; select by feature and measured cost, since this category alone does not guarantee a cheap run. | fast candidate |
+| `mux_fanout_planning_test` | (removed) | Python assertions / wrapper | M 8.5 s / PASS | Drop cuts that do not deepen the real schedule, retain effective/locked-region cuts and reduce selected MUX bank fanout without weakening hard floors. | Removed with the planner whose steps it called. A schedule holds no register that opens no stage, which `unit:auto_pipeline_schedule_test` ([inst/auto_pipeline_schedule_test.py](../../../src/tests/pypeline_tests/inst/auto_pipeline_schedule_test.py)) checks by comparing every schedule with `GET_PIPELINE_MAP`; it also has the MUX splits and the floors. Placement around a region or lock is in `unit:auto_pipeline_region_planning_test` ([inst/auto_pipeline_region_planning_test.py](../../../src/tests/pypeline_tests/inst/auto_pipeline_region_planning_test.py)), and `build_report_device_models:scheduled_pipeline_split_mux_test` runs split MUXes in GHDL. | removed |
 | `native_pipeline_region_test` | [inst/native_pipeline_region_test.py](../../../src/tests/pypeline_tests/inst/native_pipeline_region_test.py) | Python assertions / wrapper | M 0.4 s / PASS | Native sim's pipelined-region model of global wires (pypeline._sim_regions, docs/pypeline_sim_DESIGN.md "Pipelined native sim"), unit-tested without a build. | Keep compiler-contract checks; select by feature and measured cost, since this category alone does not guarantee a cheap run. | fast candidate |
 | `openxc7_unit_test` | [inst/openxc7_unit_test.py](../../../src/tests/pypeline_tests/inst/openxc7_unit_test.py) | Python assertions / wrapper | M 0.9 s / PASS | Pure unit coverage for PipelineC's open-source Xilinx 7-series flow. | Keep compiler-contract checks; select by feature and measured cost, since this category alone does not guarantee a cheap run. | fast candidate |
 | `path_attribution_test` | [inst/path_attribution_test.py](../../../src/tests/pypeline_tests/inst/path_attribution_test.py) | Python assertions / wrapper | M 1.6 s / PASS | Critical path evidence selects the deepest relevant pipelinable helper, with endpoint and fallback cases. | Keep compiler-contract checks; select by feature and measured cost, since this category alone does not guarantee a cheap run. | fast candidate |
 | `path_portability_test` | [inst/path_portability_test.py](../../../src/tests/pypeline_tests/inst/path_portability_test.py) | Python assertions / wrapper | M 1.4 s / PASS | Every repo path must check out on Windows. | Keep as repository validation; its tracked-plus-untracked file scan intentionally depends on worktree contents. | repo/meta |
 | `pipeline_map_scheduler_scalability_test` | [inst/pipeline_map_scheduler_scalability_test.py](../../../src/tests/pypeline_tests/inst/pipeline_map_scheduler_scalability_test.py) | Python assertions / wrapper | M 5.2 s / PASS | Complexity and failure-mode regression for GET_PIPELINE_MAP scheduling. | Keep compiler-contract checks; select by feature and measured cost, since this category alone does not guarantee a cheap run. | fast candidate |
-| `plan_cuts_boundary_snap_test` | [inst/plan_cuts_boundary_snap_test.py](../../../src/tests/pypeline_tests/inst/plan_cuts_boundary_snap_test.py) | Python assertions / wrapper | M 183.0 s / PASS | Cut placement respects serial-step boundaries, physical budgets and minimal useful cut counts under stress. | Keep boundary geometry/stress invariants; separate large stress loops from a small deterministic fast set. | feature/slow |
+| `plan_cuts_boundary_snap_test` | (removed) | Python assertions / wrapper | M 183.0 s / PASS | Cut placement respects serial-step boundaries, physical budgets and minimal useful cut counts under stress. | Removed with the planner whose steps it called. `unit:auto_pipeline_schedule_test` ([inst/auto_pipeline_schedule_test.py](../../../src/tests/pypeline_tests/inst/auto_pipeline_schedule_test.py)) asks the same of a schedule: a smaller budget never takes fewer stages, an operator over budget gets its own stage, equal steps are cut between them, the fewest pieces that fit are used, and parallel operators are both split. `unit:auto_pipeline_region_planning_test` ([inst/auto_pipeline_region_planning_test.py](../../../src/tests/pypeline_tests/inst/auto_pipeline_region_planning_test.py)) checks that a clock goal gets the fewest clocks that meet it. | removed |
 | `registration_audit_test` | [inst/registration_audit_test.py](../../../src/tests/pypeline_tests/inst/registration_audit_test.py) | Python assertions / wrapper | M 0.6 s / PASS | Meta-test: every `*_test.py` file in inst/ must be registered as a Test in at least one category module (native_sim_tests.py, native_vs_vhdl_sim_tests.py, elab_tests.py, elab_introspect_tests.py, unit_tests.py, synth_tests.py, build_report_tests.py, known_issues_tests.py, multi_clock_tests.py). A `*_test.py` file registered nowhere is dead: nothing runs it, and it silently rots. | Strengthen: current quoted-filename scan can count comments; inspect actual Test objects, exact paths, unique IDs and runnable case entrypoints. | repo/meta |
 | `sim_elab_operator_parity_test` | [inst/sim_elab_operator_parity_test.py](../../../src/tests/pypeline_tests/inst/sim_elab_operator_parity_test.py) | Python assertions / wrapper | M 2.4 s / PASS | Parity between native simulation and hardware elaboration for operators. | Keep compiler-contract checks; select by feature and measured cost, since this category alone does not guarantee a cheap run. | fast candidate |
 | `src_module_import_test` | [inst/src_module_import_test.py](../../../src/tests/pypeline_tests/inst/src_module_import_test.py) | Python assertions / wrapper | M 31.8 s / PASS | Import-structure checks for the compiler modules in src/. | Keep compiler-contract checks; select by feature and measured cost, since this category alone does not guarantee a cheap run. | feature/slow |
@@ -433,7 +433,7 @@ of `c_structs_pkg_relayout_test`.
 | `sweep_plateau_unit_test` | [inst/sweep_plateau_unit_test.py](../../../src/tests/pypeline_tests/inst/sweep_plateau_unit_test.py) | Python assertions / wrapper | M 0.6 s / PASS | Flat measured timing while cuts grow triggers a bounded plateau stop, with negative controls. | Keep compiler-contract checks; select by feature and measured cost, since this category alone does not guarantee a cheap run. | fast candidate |
 | `sweep_refinement_recovery_test` | [inst/sweep_refinement_recovery_test.py](../../../src/tests/pypeline_tests/inst/sweep_refinement_recovery_test.py) | Python assertions / wrapper | M 0.8 s / PASS | Sweep recovery, fresh locks, opaque refinement and flattened STA attribution. | Keep compiler-contract checks; select by feature and measured cost, since this category alone does not guarantee a cheap run. | fast candidate |
 | `synthesis_scope_test` | [inst/synthesis_scope_test.py](../../../src/tests/pypeline_tests/inst/synthesis_scope_test.py) | Python assertions / wrapper | M 64.1 s / PASS | Cold synthesis scheduling over an elaborated design; no vendor tools run. | Keep compiler-contract checks; select by feature and measured cost, since this category alone does not guarantee a cheap run. | feature/slow |
-| `typed_pipeline_placement_test` | [inst/typed_pipeline_placement_test.py](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py) | Python assertions / wrapper | M 0.6 s / PASS | Pure unit coverage for typed auto-pipeline placement and lowering. | Keep compiler-contract checks; select by feature and measured cost, since this category alone does not guarantee a cheap run. | fast candidate |
+| `typed_pipeline_placement_test` | (removed) | Python assertions / wrapper | M 0.6 s / PASS | Pure unit coverage for typed auto-pipeline placement and lowering. | Removed with the planner whose steps it called. `unit:minisweep_lock_test` ([inst/minisweep_lock_test.py](../../../src/tests/pypeline_tests/inst/minisweep_lock_test.py)) has the boundary banks of mini-sweep locks and helpers that meet the goal whole, `unit:auto_pipeline_schedule_test` ([inst/auto_pipeline_schedule_test.py](../../../src/tests/pypeline_tests/inst/auto_pipeline_schedule_test.py)) the lowering of a schedule, and `unit:leaf_split_unit_test` ([inst/leaf_split_unit_test.py](../../../src/tests/pypeline_tests/inst/leaf_split_unit_test.py)) equal-width splits. Exact bit boundaries, the internal placement file and parallel bit frontiers went with their code. | removed |
 | `vhdl_submodule_port_map_test` | [inst/vhdl_submodule_port_map_test.py](../../../src/tests/pypeline_tests/inst/vhdl_submodule_port_map_test.py) | Python assertions / wrapper | M 3.7 s / PASS | Every submodule instance gets its own port map, with every port, in order. | Keep compiler-contract checks; select by feature and measured cost, since this category alone does not guarantee a cheap run. | fast candidate |
 | `vivado_version_unit_test` | [inst/vivado_version_unit_test.py](../../../src/tests/pypeline_tests/inst/vivado_version_unit_test.py) | Python assertions / wrapper | M 0.6 s / PASS | `vivado -version` parsing (VIVADO.PARSE_VIVADO_VERSION). No Vivado run. | Keep compiler-contract checks; select by feature and measured cost, since this category alone does not guarantee a cheap run. | fast candidate |
 
@@ -630,7 +630,7 @@ of `c_structs_pkg_relayout_test`.
 
 | Test name | Source | Current execution | Historical cost | Purpose | Still useful / recommendation | Proposed lane |
 |---|---|---|---|---|---|---|
-| `fixed_auto_pipeline_extra_cuts_known_issue` | [inst/fixed_auto_pipeline_extra_cuts_test.py](../../../src/tests/pypeline_tests/inst/fixed_auto_pipeline_extra_cuts_test.py) | Python assertions / wrapper; expect nonzero | U (not measured) | Known issue: AUTO_PIPELINE(func, latency=N) plans N register cuts in func's own logic even when func's @pipeline_latency calls already supply the N cycles. | Keep opt-in bug reproducer; match the intended error/artifact, not arbitrary nonzero exit. Promote to normal regression after a verified fix. | issue/manual |
+| `fixed_auto_pipeline_extra_cuts_known_issue` | (removed) | Python assertions / wrapper; expect nonzero | U (not measured) | Known issue: AUTO_PIPELINE(func, latency=N) plans N register cuts in func's own logic even when func's @pipeline_latency calls already supply the N cycles. | Fixed (`AUTO_PIPELINE.PipelineScheduler.for_latency` adds no register when those calls take all N clocks) and folded into `build_report_pyrtl:scheduled_pipeline_test` ([inst/scheduled_pipeline_test.py](../../../src/tests/pypeline_tests/inst/scheduled_pipeline_test.py)), whose design has the calls beside an adder at 2 and 4 clocks and checks the values in GHDL; `unit:auto_pipeline_schedule_test` checks the schedule. | promoted |
 | `float_format_cast_inline_logic_known_issue` | [inst/float_format_cast_test.py](../../../src/tests/pypeline_tests/inst/float_format_cast_test.py) | Python assertions / wrapper; expect nonzero | U (not measured) | C float-format conversion: out-of-range numeric results and hidden inline conversion logic are separate bug reproducers. Variant: inline. | Keep opt-in bug reproducer; match the intended error/artifact, not arbitrary nonzero exit. Promote to normal regression after a verified fix. | issue/manual |
 | `float_format_cast_wraps_known_issue` | [inst/float_format_cast_test.py](../../../src/tests/pypeline_tests/inst/float_format_cast_test.py) | Python assertions / wrapper; expect nonzero | U (not measured) | C float-format conversion: out-of-range numeric results and hidden inline conversion logic are separate bug reproducers. Variant: values. | Keep opt-in bug reproducer; match the intended error/artifact, not arbitrary nonzero exit. Promote to normal regression after a verified fix. | issue/manual |
 | `global_wire_unshared_readback_known_issue` | [inst/global_wire_unshared_readback_test.py](../../../src/tests/pypeline_tests/inst/global_wire_unshared_readback_test.py) | native + GHDL diff / comb; expect nonzero | U (not measured) | A sole writer's readback still emits the global-wire record package and legal HDL when no wire is shared. | Fixed (`VHDL.NEEDS_GLOBAL_WIRES_VHDL_PACKAGE` follows `LOGIC.LOGIC_NEEDS_GLOBAL_TO_MODULE`) and promoted: no longer registered here. It is `native_vs_vhdl_sim:global_wire_unshared_readback_test_comb` ([inst/global_wire_unshared_readback_test.py](../../../src/tests/pypeline_tests/inst/global_wire_unshared_readback_test.py)); `global_wire_readback_test_comb` is its shared-wire positive control, and `elab_introspect:global_wire_access_test` asserts the package predicate. | promoted |
@@ -704,7 +704,7 @@ These are not additional `run_all` invocations. Keep fixtures with their consume
 | [inst/factory_api_design.py](../../../src/tests/pypeline_tests/inst/factory_api_design.py) | Factory-object attributes in hardware ports and direct submodule calls. | Keep as a fixture/helper alongside its owning feature; no standalone registration needed. References: `inst/factory_api_test.py`. |
 | [inst/factory_api_shadow_design.py](../../../src/tests/pypeline_tests/inst/factory_api_shadow_design.py) | A hardware input shadows a Python operation bundle with the same name. | Keep as a fixture/helper alongside its owning feature; no standalone registration needed. References: `inst/factory_api_test.py`. |
 | [inst/feedback_vars_order_design.py](../../../src/tests/pypeline_tests/inst/feedback_vars_order_design.py) | Five Feedback wires, declared out of alphabetical order: the emitted feedback_vars_t record must list its fields in declaration order, not sorted and not in the hash-seeded iteration order of a set of names. Built under two PYTHONHASHSEEDs by generated_naming_build_test.py. | Keep as a fixture/helper alongside its owning feature; no standalone registration needed. References: `inst/generated_naming_build_test.py`. |
-| [inst/fixed_auto_pipeline_extra_cuts_design.py](../../../src/tests/pypeline_tests/inst/fixed_auto_pipeline_extra_cuts_design.py) | Known issue fixture for fixed_auto_pipeline_extra_cuts_test.py. | Keep as a fixture/helper alongside its owning feature; no standalone registration needed. References: `inst/fixed_auto_pipeline_extra_cuts_test.py`. |
+| `inst/fixed_auto_pipeline_extra_cuts_design.py` (removed) | Known issue fixture for fixed_auto_pipeline_extra_cuts_test.py. | Removed with its test: `inst/scheduled_pipeline_design.py` has the same shape. |
 | [inst/float_format_cast_design.c](../../../src/tests/pypeline_tests/inst/float_format_cast_design.c) | C float-to-half-format overflow/underflow and inline-logic fixture. | Keep as a fixture/helper alongside its owning feature; no standalone registration needed. References: `inst/float_format_cast_test.py`. |
 | [inst/global_fifo_sim_sub_design.py](../../../src/tests/pypeline_tests/inst/global_fifo_sim_sub_design.py) | Fixture for global_fifo_sim_test.py: a global FIFO declared in an imported module. Its producer is here; the consumer is in the importing design, which reaches the read end as `global_fifo_sim_sub_design.e.rd`. | Keep as a fixture/helper alongside its owning feature; no standalone registration needed. References: `inst/global_fifo_sim_test.py`. |
 | [inst/global_inst_sim_sub_design.py](../../../src/tests/pypeline_tests/inst/global_inst_sim_sub_design.py) | Fixture for global_inst_sim_test.py: a global instance declared in an imported module. Its driver is here; the importing design reads it as `global_inst_sim_sub_design.acc.out`. | Keep as a fixture/helper alongside its owning feature; no standalone registration needed. References: `inst/global_inst_sim_test.py`. |
@@ -721,13 +721,13 @@ These are not additional `run_all` invocations. Keep fixtures with their consume
 | [inst/multi_clock_reset_design.py](../../../src/tests/pypeline_tests/inst/multi_clock_reset_design.py) | Fixture: two clock domains with their own resets (a synchronized button, an IP-style rst_n), a reset global FIFO and instance, and a function reset in one domain only. | Keep as a fixture of its two multi_clock tests. References: `inst/multi_clock_reset_ghdl_test.py`, `inst/multi_clock_reset_synth_test.py`. |
 | [inst/multi_clock_fifo_timing_design.py](../../../src/tests/pypeline_tests/inst/multi_clock_fifo_timing_design.py) | Fixture: an async global FIFO whose read clock carries nothing else, for multi_clock_open_tools_test.py. mon_sink, on mon_clk (MON_MHZ, a -D parameter), pops the FIFO and drives its output straight to pins, so the only registers on that clock are the FIFO's own (paths to pins are not timed): at an unreachable goal its worst path is inside the FIFO, which the sweep must report as the FIFO's, without adding stages anywhere. | Keep as a fixture/helper alongside its owning feature; no standalone registration needed. References: `inst/multi_clock_open_tools_test.py`. |
 | [inst/multi_clock_synth_design.py](../../../src/tests/pypeline_tests/inst/multi_clock_synth_design.py) | Fixture: a design on two clocks for the multi_clock synthesis tests (multi_clock_open_tools_test.py, multi_clock_vivado_test.py). | Keep as a fixture/helper alongside its owning feature; no standalone registration needed. References: `inst/multi_clock_open_tools_test.py`, `inst/multi_clock_vivado_test.py`. |
-| [inst/mux_fanout_planning_design.py](../../../src/tests/pypeline_tests/inst/mux_fanout_planning_design.py) | Minimal fixture for mux_fanout_planning_test.py's DROP_NON_DEEPENING_PLACEMENTS coverage: two independent (parallel) adders feeding a third (serial) adder, the smallest shape that reproduces the real bug's topology -- a candidate register on one parallel branch can be "free" (adds no pipeline stage) once the OTHER parallel branch already bounds the shared downstream consumer's readiness, exactly the mux select-fanout cliff's "MUX_uint5_t_if_eff_amt registered on top of an already-registered MUX_uint64_t_if_w… | Keep as a fixture/helper alongside its owning feature; no standalone registration needed. References: `inst/mux_fanout_planning_test.py`. |
+| `inst/mux_fanout_planning_design.py` (removed) | Minimal fixture for mux_fanout_planning_test.py's DROP_NON_DEEPENING_PLACEMENTS coverage: two independent (parallel) adders feeding a third (serial) adder, the smallest shape that reproduces the real bug's topology -- a candidate register on one parallel branch can be "free" (adds no pipeline stage) once the OTHER parallel branch already bounds the shared downstream consumer's readiness, exactly the mux select-fanout cliff's "MUX_uint5_t_if_eff_amt registered on top of an already-registered MUX_uint64_t_if_w… | Removed with its test. |
 | [inst/no_outputs_design.py](../../../src/tests/pypeline_tests/inst/no_outputs_design.py) | A single stateful @MAIN with NO top-level outputs: synthesis optimizes the whole netlist away. Built by pyrtl_no_timing_paths_build_report_test.py, which requires the pipelined build to FAIL with a clear "no timing paths" error -- measuring an Fmax of a circuit with no paths must never pass silently. | Keep as a fixture/helper alongside its owning feature; no standalone registration needed. References: `inst/pyrtl_no_timing_paths_build_report_test.py`. |
 | [inst/no_syn_tool_fallback_design.py](../../../src/tests/pypeline_tests/inst/no_syn_tool_fallback_design.py) | Build fixture for src_module_import_test.py's no-synthesis-tool fallback check: a start_latency=1 AUTO_PIPELINE call site whose .latency the design reads (and prints) at import, and no fixed latency= call site. A synthesizing build's first parse serves 1; with no tool for the part the build continues as --comb --no_synth, so the pypelinec driver must re-elaborate and the read becomes 0. | Keep as a fixture/helper alongside its owning feature; no standalone registration needed. References: `inst/src_module_import_test.py`. |
 | [inst/numpy_factory_arg_identity_design.py](../../../src/tests/pypeline_tests/inst/numpy_factory_arg_identity_design.py) | Two factory specializations whose only difference is the middle of a 2000-element numpy array argument. They are different hardware: lookup_a adds 1000, lookup_b adds 7. See numpy_factory_arg_identity_test.py. | Keep as a fixture/helper alongside its owning feature; no standalone registration needed. References: `inst/numpy_factory_arg_identity_test.py`. |
 | [inst/pipeline_latency_import_design.py](../../../src/tests/pypeline_tests/inst/pipeline_latency_import_design.py) | Imported fixed pipeline fixture; deliberately has no MAIN registration. | Keep as a fixture/helper alongside its owning feature; no standalone registration needed. References: `inst/pipeline_latency_test.py`. |
 | [inst/region_root_minisweep_chain.py](../../../src/tests/pypeline_tests/inst/region_root_minisweep_chain.py) | Chain module of region_root_minisweep_design.py: `chain` runs six imported steps; `chain_wrapper` is the one-line wrapper designs used to write (#387). | Keep as a fixture/helper alongside its owning feature; no standalone registration needed. References: `inst/region_root_minisweep_test.py`. |
-| [inst/region_root_minisweep_design.py](../../../src/tests/pypeline_tests/inst/region_root_minisweep_design.py) | Build fixture for region_root_minisweep_test.py: an imported function tagged directly as an AUTO_PIPELINE region root, or (-D REGION_ROOT_WRAPPER=1) its one-line wrapper. Reset-free on purpose. | Keep as a fixture/helper alongside its owning feature; no standalone registration needed. References: `inst/region_root_minisweep_test.py`. |
+| [inst/region_root_minisweep_design.py](../../../src/tests/pypeline_tests/inst/region_root_minisweep_design.py) | Build fixture for region_root_minisweep_test.py: an imported function tagged directly as an AUTO_PIPELINE region root, or (-D REGION_ROOT_WRAPPER=1) its one-line wrapper. | Keep as a fixture/helper alongside its owning feature; no standalone registration needed. References: `inst/region_root_minisweep_test.py`. |
 | [inst/region_root_minisweep_math.py](../../../src/tests/pypeline_tests/inst/region_root_minisweep_math.py) | Arithmetic module of region_root_minisweep_design.py: the ChaCha-shaped `step`, imported so nothing in it matches a register name by function name. | Keep as a fixture/helper alongside its owning feature; no standalone registration needed. References: `inst/region_root_minisweep_test.py`. |
 | [inst/scoped_operator_shared_callee_design.py](../../../src/tests/pypeline_tests/inst/scoped_operator_shared_callee_design.py) | Known issue: a callee shared by a scoped caller and an unscoped caller gets one entity, built under whichever caller is elaborated first. | Keep as a fixture/helper alongside its owning feature; no standalone registration needed. References: `inst/scoped_operator_registration_test.py`. |
 | [inst/scoped_operator_top_level_design.py](../../../src/tests/pypeline_tests/inst/scoped_operator_top_level_design.py) | Known issue: register_*(..., scope=f) on a plain top-level @hw_func is ignored in hardware. | Keep as a fixture/helper alongside its owning feature; no standalone registration needed. References: `inst/scoped_operator_registration_test.py`. |
@@ -2379,22 +2379,9 @@ Python entry registered; custom entrypoint/manual calls. Registration(s): `nativ
 | [test_input_valid_gaps](../../../src/tests/pypeline_tests/inst/moving_avg_test.py#L168) | Input valid gaps. |
 | [test_non_power_of_two_normalize_raises](../../../src/tests/pypeline_tests/inst/moving_avg_test.py#L176) | Non power of two normalize raises. |
 
-### inst/mux_fanout_planning_test.py
+### inst/mux_fanout_planning_test.py (removed)
 
-Python entry registered; module auto-discovery. Registration(s): `unit:mux_fanout_planning_test`.
-
-| Declaration | Purpose / execution note |
-|---|---|
-| [test_non_deepening_cut_is_dropped](../../../src/tests/pypeline_tests/inst/mux_fanout_planning_test.py#L116) | Non deepening cut is dropped. |
-| [test_deepening_cut_is_kept](../../../src/tests/pypeline_tests/inst/mux_fanout_planning_test.py#L144) | Deepening cut is kept. |
-| [test_locked_region_slices_are_not_counted_as_unplanned](../../../src/tests/pypeline_tests/inst/mux_fanout_planning_test.py#L168) | Locked region slices are not counted as unplanned. |
-| [test_placement_inside_an_auto_pipeline_region_is_not_dropped](../../../src/tests/pypeline_tests/inst/mux_fanout_planning_test.py#L189) | Placement inside an auto pipeline region is not dropped. |
-| [test_selected_mux_output_banks_are_chunked_by_default](../../../src/tests/pypeline_tests/inst/mux_fanout_planning_test.py#L279) | Selected mux output banks are chunked by default. |
-| [test_narrow_bank_is_not_chunked_by_default](../../../src/tests/pypeline_tests/inst/mux_fanout_planning_test.py#L296) | Narrow bank is not chunked by default. |
-| [test_terminal_mux_split_still_requires_the_measured_escalation](../../../src/tests/pypeline_tests/inst/mux_fanout_planning_test.py#L306) | Terminal mux split still requires the measured escalation. |
-| [test_chunked_mux_refinement_is_none_when_nothing_selected](../../../src/tests/pypeline_tests/inst/mux_fanout_planning_test.py#L329) | Chunked mux refinement is none when nothing selected. |
-| [test_mux_packed_bank_floor_is_soft_with_a_real_reason](../../../src/tests/pypeline_tests/inst/mux_fanout_planning_test.py#L337) | Mux packed bank floor is soft with a real reason. |
-| [test_1ll_atomic_floor_stays_hard](../../../src/tests/pypeline_tests/inst/mux_fanout_planning_test.py#L347) | 1ll atomic floor stays hard. |
+Deleted with the planner whose steps it called; its [row](#unit) says where its behaviors are tested now.
 
 ### inst/name_index_test.py
 
@@ -2512,23 +2499,9 @@ Python entry registered; module auto-discovery. Registration(s): `unit:pipeline_
 | [test_latency_chain_scheduling_work_is_linear](../../../src/tests/pypeline_tests/inst/pipeline_map_scheduler_scalability_test.py#L119) | Latency chain scheduling work is linear. |
 | [test_stuck_graph_reports_waiting_submodule](../../../src/tests/pypeline_tests/inst/pipeline_map_scheduler_scalability_test.py#L137) | Stuck graph reports waiting submodule. |
 
-### inst/plan_cuts_boundary_snap_test.py
+### inst/plan_cuts_boundary_snap_test.py (removed)
 
-Python entry registered; custom entrypoint/manual calls. Registration(s): `unit:plan_cuts_boundary_snap_test`.
-
-| Declaration | Purpose / execution note |
-|---|---|
-| [test_low_cut_density_never_merges_two_full_steps](../../../src/tests/pypeline_tests/inst/plan_cuts_boundary_snap_test.py#L97) | Low cut density never merges two full steps. |
-| [test_cuts_land_at_end_of_run_not_mid_run](../../../src/tests/pypeline_tests/inst/plan_cuts_boundary_snap_test.py#L115) | Cuts land at end of run not mid run. |
-| [test_plan_cuts_boundary_snap_invariants_stress](../../../src/tests/pypeline_tests/inst/plan_cuts_boundary_snap_test.py#L137) | Plan cuts boundary snap invariants stress. |
-| [test_discarded_tail_boundary_never_hides_useful_legal_cuts](../../../src/tests/pypeline_tests/inst/plan_cuts_boundary_snap_test.py#L149) | Discarded tail boundary never hides useful legal cuts. |
-| [test_stage_never_exceeds_budget_unless_physically_forced](../../../src/tests/pypeline_tests/inst/plan_cuts_boundary_snap_test.py#L242) | Stage never exceeds budget unless physically forced. |
-| [test_no_plan_spends_registers_it_does_not_earn](../../../src/tests/pypeline_tests/inst/plan_cuts_boundary_snap_test.py#L268) | No plan spends registers it does not earn. |
-| [test_cut_count_is_minimal_for_the_budget](../../../src/tests/pypeline_tests/inst/plan_cuts_boundary_snap_test.py#L299) | Cut count is minimal for the budget. |
-| [test_budget_just_above_one_iteration_cuts_on_the_boundary](../../../src/tests/pypeline_tests/inst/plan_cuts_boundary_snap_test.py#L314) | Budget just above one iteration cuts on the boundary. |
-| [test_parallel_branch_output_is_not_a_stage_boundary](../../../src/tests/pypeline_tests/inst/plan_cuts_boundary_snap_test.py#L367) | Parallel branch output is not a stage boundary. |
-| [test_bit_splitting_is_dropped_when_it_does_not_pay_once_realized](../../../src/tests/pypeline_tests/inst/plan_cuts_boundary_snap_test.py#L394) | Bit splitting is dropped when it does not pay once realized. |
-| [test_fmax_goal_can_ask_for_depths_between_the_structural_levels](../../../src/tests/pypeline_tests/inst/plan_cuts_boundary_snap_test.py#L424) | Fmax goal can ask for depths between the structural levels. |
+Deleted with the planner whose steps it called; its [row](#unit) says where its behaviors are tested now.
 
 ### inst/pylist_value_context_error_test.py
 
@@ -2720,7 +2693,7 @@ Each board run selects a core and checks the successful exit, retirement count a
 to the last IMEM word and the last DMEM word and its half-size alias. The
 parameter check requires the Arty top to report its required and supplied IMEM
 sizes, rejects a non-default configuration on the single-cycle core, and
-rejects a configuration with registers inside execute on the pico-ice top (#446).
+accepts a configuration with registers inside execute on the pico-ice top.
 
 ### inst/riscv_mem_map_stream_test.py
 
@@ -3430,42 +3403,9 @@ Python entry registered; custom entrypoint/manual calls. Registration(s): `nativ
 | [test_chacha20_state_regression](../../../src/tests/pypeline_tests/inst/type_bytes_test.py#L435) | Regression proof for the wireguard-fpga migration this feature enables: byte_length() replaces the hand-maintained CHACHA20_BLOCK_SIZE constant, and the generated from_bytes function reproduces the same little-endian per-word byte layout chacha20_init() currently builds manually via nested concat() calls. |
 | [test_u320_regression](../../../src/tests/pypeline_tests/inst/type_bytes_test.py#L452) | U320 regression. |
 
-### inst/typed_pipeline_placement_test.py
+### inst/typed_pipeline_placement_test.py (removed)
 
-Python entry registered; module auto-discovery. Registration(s): `unit:typed_pipeline_placement_test`.
-
-| Declaration | Purpose / execution note |
-|---|---|
-| [test_landscape_exposes_typed_candidates](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L68) | Landscape exposes typed candidates. |
-| [test_coherent_boundary_wins_same_position](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L84) | Coherent boundary wins same position. |
-| [test_fixed_position_partitions_budget](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L94) | Fixed position partitions budget. |
-| [test_slightly_sub_budget_helpers_cut_at_previous_boundary](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L104) | Slightly sub budget helpers cut at previous boundary. |
-| [test_setup_op_and_repeated_helpers_do_not_merge_or_leave_empty_tail](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L136) | Setup op and repeated helpers do not merge or leave empty tail. |
-| [test_planner_component_weights_change_geometry_not_total_budget](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L195) | Planner component weights change geometry not total budget. |
-| [test_typed_lowering_is_local_not_recursive](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L216) | Typed lowering is local not recursive. |
-| [test_input_boundary_is_a_typed_local_placement](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L242) | Input boundary is a typed local placement. |
-| [test_minisweep_serial_topology_shares_one_boundary_per_edge](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L285) | Minisweep serial topology shares one boundary per edge. |
-| [test_minisweep_topology_does_not_cross_an_operation](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L306) | Minisweep topology does not cross an operation. |
-| [test_minisweep_boundary_cover_respects_no_io_pragma_and_fingerprint](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L317) | Minisweep boundary cover respects no io pragma and fingerprint. |
-| [test_minisweep_boundary_cover_shares_fanout_and_fanin_banks](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L332) | Minisweep boundary cover shares fanout and fanin banks. |
-| [test_minisweep_zero_cut_pass_never_locks_io_only_latency](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L346) | An isolated helper that already meets timing needs no IO-only lock. |
-| [test_bit_requests_materialize_to_raw_equal_width_boundaries](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L385) | Bit requests materialize to raw equal width boundaries. |
-| [test_exact_typed_bit_boundaries_lower_and_hash_distinctly](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L454) | Exact typed bit boundaries lower and hash distinctly. |
-| [test_internal_exact_bit_boundary_group_resolves_without_raster_aliasing](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L486) | Internal exact bit boundary group resolves without raster aliasing. |
-| [test_chunked_mux_refinement_replaces_outputs_and_covers_terminal_tail](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L517) | Chunked mux refinement replaces outputs and covers terminal tail. |
-| [test_chunked_mux_lowering_preserves_group_identity](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L626) | Chunked mux lowering preserves group identity. |
-| [test_chunked_mux_skips_partially_qualifying_group](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L686) | Chunked mux skips partially qualifying group. |
-| [test_parallel_output_frontier_grouping_and_serial_rejection](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L785) | Parallel output frontier grouping and serial rejection. |
-| [test_component_stage_budget_and_legacy_fallback](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L842) | Component stage budget and legacy fallback. |
-| [test_parallel_bit_frontier_is_one_logical_cut](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L913) | Parallel bit frontier is one logical cut. |
-| [test_parallel_bit_frontier_can_move_as_one_physical_group](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L935) | Parallel bit frontier can move as one physical group. |
-| [test_common_coherent_boundary_beats_parallel_leaf_group](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L967) | Common coherent boundary beats parallel leaf group. |
-| [test_two_cuts_per_leaf_move_the_whole_bit_frontier](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L979) | Two cuts per leaf move the whole bit frontier. |
-| [test_moved_bit_frontier_group_is_accepted](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L1050) | Moved bit frontier group is accepted. |
-| [test_split_bit_frontier_group_is_rejected](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L1092) | Split bit frontier group is rejected. |
-| [test_incomplete_group_is_rejected](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L1128) | Incomplete group is rejected. |
-| [test_internal_selector_is_deterministic_and_strict](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L1150) | Internal selector is deterministic and strict. |
-| [test_internal_placement_file_rejects_empty_request](../../../src/tests/pypeline_tests/inst/typed_pipeline_placement_test.py#L1174) | Internal placement file rejects empty request. |
+Deleted with the planner whose steps it called; its [row](#unit) says where its behaviors are tested now.
 
 ### inst/uart_loopback_test.py
 
@@ -3556,6 +3496,7 @@ Added:
 - `array_element_bit_slice_<form>_known_issue` (`known_issues`; two slice directions and a single bit, #362)
 - `auto_fsm_constant_<form>_known_issue` (`known_issues`; issue #493, forms `unwritten`, `branch`, `enum` and `area`)
 - `auto_fsm_no_pins_test` (`synth_device_models`)
+- `auto_pipeline_schedule_test` (`unit`)
 - `bit_store_error_test` (`elab_introspect`)
 - `bit_store_test` (`native_sim`)
 - `bit_store_test_comb` (`native_vs_vhdl_sim`)
@@ -3563,6 +3504,7 @@ Added:
 - `canonical_callable_struct` (`elab`)
 - `chained_comparison_known_issue` (`known_issues`; issue #482)
 - `char_field_reg_init_<form>_known_issue` (`known_issues`; issue #492, forms `text` and `left_out`)
+- `coarse_sweep_test` (`build_report_pyrtl`)
 - `compound_target_type_known_issue` (`known_issues`)
 - `computed_struct_enum_<form>_known_issue` (`known_issues`; issue #491, forms `struct` and `field`)
 - `conditional_global_decl_test` (`elab_introspect`)
@@ -3570,6 +3512,7 @@ Added:
 - `context_sim_pins_build_test` (`build_report_device_models`)
 - `context_sim_test_comb` (`native_vs_vhdl_sim`)
 - `ctor_var_index_write_known_issue` (`known_issues`; #464)
+- `cut_advice_test` (`unit`) — the registers that the scheduler proposes for a measured path, operators longer than the goal, and one AUTO_PIPELINE call under a stateful caller
 - `declaration_evaluated_once_test` (`elab_introspect`)
 - `efinity_clock_goal_known_issue` (`known_issues`; `efinity`; issue #495)
 - `efinity_retiming_timing_top_known_issue` (`known_issues`; `efinity`; issue #447)
@@ -3579,7 +3522,9 @@ Added:
 - `example_riscv_top_blinky_comb` (`native_vs_vhdl_sim`; the example's blinky trace for a fixed 160 cycles)
 - `example_riscv_top_loopback_<core>_sim` (`native_sim`)
 - `factory_in_declaration_test_comb` (`native_vs_vhdl_sim`)
+- `fmax_without_frequency_known_issue` (`known_issues`; `device_models`)
 - `func_source_test` (`unit`)
+- `gatemate_wide_operator_ports_known_issue` (`known_issues`; `cc_tools`; issue #446)
 - `global_wire_access_test` (`elab_introspect`)
 - `global_wire_bit_select_test_comb` (`native_vs_vhdl_sim`)
 - `global_wire_nested_split_test_comb` (`native_vs_vhdl_sim`)
@@ -3589,7 +3534,6 @@ Added:
 - `helper_in_expression_<form>_known_issue` (`known_issues`; issue #458, forms `typed_add`, `cast`, `typed_local`, `return` and `hw_func_arg`)
 - `hw_func_default_arg` (`elab`)
 - `hw_func_default_arg_error_test` (`elab_introspect`)
-- `ice40_wide_operator_ports_known_issue` (`known_issues`; `open_tools`; issue #446)
 - `if_branch_const_<form>_known_issue` (`known_issues`; issue #411, forms `if`, `ternary`, `rebound_const`, `rebound_one_arm` and `rebound_both_arms`)
 - `import_by_name_<form>_known_issue` (`known_issues`; issue #419, forms `reset`, `wire` and `inst`)
 - `inferred_cmp_pin_known_issue` (`known_issues`; issue #445)
@@ -3613,6 +3557,8 @@ Added:
 - `mem_map_registered_stream_synth_top` (`synth_device_models`)
 - `mem_map_stream_synth_top` (`synth_device_models`)
 - `method_context_clock_<form>_known_issue` (`known_issues`; issue #475, forms `read`, `write`, `helper`, `func`, `method` and `factory`)
+- `minisweep_lock_test` (`unit`)
+- `module_level_mock_<form>_known_issue` (`known_issues`; forms `import` and `object`)
 - `module_prefix_build_test` (`build_report_device_models`)
 - `module_prefix_unit_test` (`unit`)
 - `module_value_bound_wire_test_comb` (`native_vs_vhdl_sim`)
@@ -3676,8 +3622,12 @@ Added:
 - `riscv_stalled_load_test` (`native_vs_vhdl_sim`)
 - `riscv_stalled_load_reset_<point>_<core>_<table>` (`native_sim`, `native_vs_vhdl_sim`)
 - `runner_selection_test` (`unit`; repeated `-t` and `-k`, `--list` marking tests that would skip for a missing tool)
+- `scheduled_pipeline_cold_cache_test` (`build_report_device_models`)
+- `scheduled_pipeline_split_mux_test` (`build_report_device_models`)
+- `scheduled_pipeline_test` (`build_report_pyrtl`)
 - `scoped_registration_id_reuse_known_issue` (`known_issues`; #436)
 - `separate_input_ports_<form>_known_issue` (`known_issues`; issue #479, forms `elaborate` and `convert`)
+- `shared_function_region_<form>_known_issue` (`known_issues`; issue #496, forms `shared` and `outside`)
 - `shift_amount_error_test` (`unit`)
 - `shift_postponed_annotations_test_comb` (`native_vs_vhdl_sim`)
 - `sim_assert_fail_print_test` (`build_report_device_models`)
@@ -3690,6 +3640,7 @@ Added:
 - `space_in_path_default_out_dir_known_issue` (`known_issues`; #451)
 - `state_declaration_error_test` (`elab_introspect`; #146)
 - `space_in_path_out_dir_known_issue` (`known_issues`; #451)
+- `split_minus_<variant>` (`build_report_pyrtl`; variants `yosys` and `no_yosys`)
 - `stateful_operator_known_issue` (`known_issues`)
 - `stateful_unselected_operand_known_issue` (`known_issues`; #460)
 - `stateless_caller_sim_state_loose_test` (`native_sim`)
@@ -3707,7 +3658,7 @@ Added:
 - `struct_postponed_annotations_test` (`native_sim`)
 - `struct_replace_const_test_comb` (`native_vs_vhdl_sim`)
 - `struct_signed_prefix_test_comb` (`native_vs_vhdl_sim`)
-- `timing_attribution_unit_test` (`unit`) — source locations and repeated origins survive hierarchy attribution; escaped Yosys names, exact top-output and state/feedback aliases, pipeline boundaries, concrete AUTO_PIPELINE traversal, per-port input tracking for data and control, nested and reconvergent routes, state, memory, fixed-latency, clock-crossing and opaque-HDL barriers, verified output cuts, unverified bit-internal candidates, minimum cutsets, shared graph and register records, intermediate wrapper and core step matches, measured live-result MUX detection, unrelated-state and held-only MUX rejection, unconnected-wrapper rejection, latest arrivals across parallel routes, ranked one-cycle cut surfaces, multi-stage placement estimates, automatic-pipeline-region fallback scope, alignment mismatches, unknown route costs, complete measured-step accounting and target-first candidate ranking are covered; a 200-lane bus ranked without trying combinations; unresolved intervals listing only what stopped their trace; names and source records written once in the JSON
+- `timing_attribution_unit_test` (`unit`) — source locations and repeated origins survive hierarchy attribution; escaped Yosys names, exact top-output and state/feedback aliases, pipeline boundaries, concrete AUTO_PIPELINE traversal, per-port input tracking for data and control, nested and reconvergent routes, state, memory, fixed-latency, clock-crossing and opaque-HDL barriers, verified output cuts, unverified bit-internal candidates, minimum cutsets, shared graph and register records, intermediate wrapper and core step matches, measured live-result MUX detection, unrelated-state and held-only MUX rejection, unconnected-wrapper rejection, latest arrivals across parallel routes, ranked one-cycle cut surfaces, alignment mismatches, unknown route costs, complete measured-step accounting and target-first candidate ranking are covered; a 200-lane bus ranked without trying combinations; unresolved intervals listing only what stopped their trace; names and source records written once in the JSON
 - `timing_feedback_build_test` (`synth_open_tools`; three iCE40 `--comb` builds)
 - `timing_feedback_test` (`elab_introspect`)
 - `top_global_shadows_library_known_issue` (`known_issues`)
@@ -3732,10 +3683,13 @@ Fixed and promoted out of `known_issues`:
 - `constant_left_shift_<form>_known_issue` (two forms), now `native_vs_vhdl_sim:constant_left_shift_test_comb`
 - `factory_in_own_module_annotation_<form>_known_issue` (added after the snapshot; #469, forms `hw_func` and `struct_method`), now `native_vs_vhdl_sim:factory_in_own_module_annotation_<form>_comb` (their design was renamed to `inst/factory_in_own_module_annotation_test.py`)
 - `factory_module_closure_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `unit:factory_module_closure_test`
+- `fixed_auto_pipeline_extra_cuts_known_issue` (its row says where)
+- `fixed_latency_variable_multiply_known_issue` (added after the snapshot; #391), now a pipeline of `build_report_pyrtl:scheduled_pipeline_test` (its design, `inst/fixed_latency_variable_multiply_design.py`, is removed)
 - `global_wire_bit_select_<form>_known_issue` (four registrations, added after the snapshot; forms `imported_bit`, `imported_slice`, `imported_store` and `top_first_read`), now the one `native_vs_vhdl_sim:global_wire_bit_select_test_comb` (their design was renamed to `inst/global_wire_bit_select_test.py` and runs every form in one build)
 - `global_wire_unshared_readback_known_issue` (its row says where)
 - `hex_negative_known_issue` (added after the snapshot), now `native_vs_vhdl_sim:sim_print_hex_signed_test_comb`
 - `hw_func_default_arg_known_issue` (its row says where)
+- `ice40_wide_operator_ports_known_issue` (added after the snapshot; the nextpnr-ice40 part of #446), now `synth_open_tools:ice40_wide_operator_ports_test` (its design was renamed to `inst/ice40_wide_operator_ports_test.py`)
 - `indented_func_string_<form>_known_issue` (four registrations, added after the snapshot; #421, forms `if_block`, `factory`, `docstring` and `stateful_native`), now `elab:indented_func_string_<form>` and `native_sim:indented_func_string_stateful_native` (their design was renamed to `inst/indented_func_string_test.py`)
 - `interface_array_wire_known_issue` (added after the snapshot, a shared-bus spike's reproducer), now `native_vs_vhdl_sim:interface_array_wire_test_comb` (its design was renamed to `inst/interface_array_wire_test.py`)
 - `intrf_assign_port_part_<form>_known_issue` (four registrations added after the snapshot, for #470's split, join, same-name join and computed-name forms), now `native_vs_vhdl_sim:intrf_assign_port_part_test_comb` (the design was renamed to `inst/intrf_assign_port_part_test.py`)
@@ -3768,6 +3722,12 @@ Fixed and promoted out of `known_issues`:
 - `vivado_unconstrained_main_path_<form>_known_issue` (two registrations, added after the snapshot; #420, forms `async_wire` and `mmcm`), now `synth_vivado:vivado_unconstrained_main_path_<form>_test` (their design was renamed to `inst/vivado_unconstrained_main_path_test.py`)
 - `whole_port_argument_<form>_known_issue` (added after the snapshot; #478, forms `unused_result` and `by_leaf`), now cases in `elab_introspect:whole_port_argument_test`: the call is an error in both engines
 
+Removed with the planner whose steps they called (their rows say where the behaviors are tested now):
+
+- `mux_fanout_planning_test` (`unit`)
+- `plan_cuts_boundary_snap_test` (`unit`)
+- `typed_pipeline_placement_test` (`unit`)
+
 Moved to another category:
 
 - `auto_comb_delay_opt_test` (`elab_introspect`), now `known_issues:auto_comb_delay_opt_known_issue` until [#436](../../issues_inventory.md#issue-436) is fixed (its row says why)
@@ -3778,17 +3738,21 @@ Gained cases:
 - `auto_fsm_attribution_test`: ordered steps with no Vivado `delay_type` place no scheduler boundary
 - `auto_fsm_transforms_test`: constant folding of a low-first bit slice
 - `auto_pipeline_ram_test`: the memory contract with interleaved ports `("r", "w", "r")`, whose two readers share one array argument
+- `auto_pipeline_region_minisweep_test`: a smaller chain with a delay cache whose logic is 8 times too fast, since the scheduler needs no mini-sweep with the right delays
+- `auto_pipeline_region_planning_test`: all but the caps and attribution case, now that the plan asks the scheduler: a clock goal gets the fewest clocks that meet it, a missed goal never gets the build it had, a correction slows logic and not registers, `max_latency` limits every way to ask for more, a start counts the clocks of a lock inside, trimming leaves `latency=N` alone, call sites of one `.latency`, a call site around call sites, a pipeline held inside another, and the budget of a number of clocks
 - `built_hardware_current_test` checks that `--timing_compare` leaves a build up to date, and simulation-mode changes with and without a hardware read of `context.is_sim`
 - `built_hardware_sim_test` checks the recorded target and separate hardware and testbench simulation modes in its sky130 replay
 - `call_arg_width_test_comb`: registered binary and comparison operators with a narrower operand than the formal port
 - `cocotb_verdict_test`: a `sim_assert` failing on the `sim_finish()` cycle
-- `device_models_sta_test`: the abc script (`-fast` or plain) selecting model versions and recipe, structured path attachment and verified mapped aliases, and no planner decomposition from a report that has a separate routing delay
+- `device_models_sta_test`: the abc script (`-fast` or plain) selecting model versions and recipe, structured path attachment and verified mapped aliases, launch and setup but no planner decomposition from a report that has a separate routing delay, their cache sidecar with and without that decomposition, and the least launch and setup of a part
 - `diagram_render_test`: its feedback-data case draws the wires `diagram_test`'s second and third new cases add
 - `diagram_test`: three cases, the second a wire of an interface nesting an interface, whose forward data is not feedback, the third the same with the nested interface in `Feedback[...]`
+- `divider_qor_bench_unit_test`: the bench's trace readers read what the sweep writes; the case of the internal placement file went with that file
 - `doc_links_test`: a complete `## Table of Contents` in every Markdown file of 400 or more lines, not only the design docs
 - `double_parse_file_test`: four (a factory that holds a module, a factory's struct and interface specialized on closures, RAM role names that change spelling in VHDL, stable context specializations, and stable struct method instance names, callees and result type keys across parses)
 - `example_riscv_compute_tb_sim`: the byte-swap device and firmware operand values
 - `factory_closure_naming_test`: six (struct keys for callable and object factory arguments that differ, and for closures that match; module annotations first read through a copy of the globals, after a declaration that raised, for a name declared twice, and beside a read of the module's own `__annotations__`)
+- `floor_and_bits_cap_unit_test`: a scripted sweep that ends at a soft floor, and at a plateau when the prediction is far off; its four cases of the bit-cut cap went with the planner that needed the cap
 - `global_inst_api_unit_test`: an interface port whose halves come from two `make_stream_interface` calls with one payload
 - `global_inst_elab_test`: a reversed part of an instance's port joined the wrong way round, as `INTRF_ASSIGN`'s `dst` and to a FIFO's read end
 - `global_wire_errors_test`: two (a module picked by a runtime `if` or ternary, and a write the pre-scan missed)
@@ -3799,13 +3763,16 @@ Gained cases:
 - `interface_test`: a `.stream_t` names its interface only when it is a struct, not when a scalar or array type every user shares, nor when it is a nested interface's half; the halves of reversed interfaces and arrays of them; and the errors for a port's half as a field and for `Feedback[Feedback[...]]`
 - `interface_type_error_test`: a global wire of a 2-D array of `.fwd_t`; a `Reg`, `Feedback` and local of a 2-D array of halves, a local typed by an alias of a half, a copy of a port's half (an argument, an instance's return, an unpacking) and a call returning a bare half bound to a name, next to copies of its fields that elaborate; the `_if` naming lint on global wires holding an interface
 - `later_callee_elab_test`: a module-qualified call to a context-dependent `@MAIN` already elaborated on its own clock
+- `leaf_split_unit_test`: a split integer MUX renders the bits of each stage; the three cases of exact bit boundaries and their cap went with that option
 - `module_compound_const_known_issue`: its design gained a fifth form (a struct taken from a module-level table by a loop)
 - `name_index_test`: elaborated wrapper IO registers and forward latency from a source path with spaces
 - `nested_interface_wire_test`: a reversed interface's halves, `.wire_t` and leaf directions
-- `openxc7_unit_test`: `PATH` vs `OSS_CAD_SUITE` resolution precedence and `PYPELINEC_YOSYS_GHDL_PLUGIN` fallback to `-m ghdl`; `GHDL_PREFIX` for OSS CAD Suite's and Debian's GHDL library layouts, endpoint cells and pins, cross-domain reports, final publication and cache provenance; the register names, shift register lengths, cell types and arrivals added to nextpnr's log, no bitstream after a final timing miss, and the report options asked only of a nextpnr that has them
+- `openxc7_unit_test`: `PATH` vs `OSS_CAD_SUITE` resolution precedence and `PYPELINEC_YOSYS_GHDL_PLUGIN` fallback to `-m ghdl`; `GHDL_PREFIX` for OSS CAD Suite's and Debian's GHDL library layouts, endpoint cells and pins, launch and setup times, cross-domain reports, final publication and cache provenance; the register names, shift register lengths, cell types and arrivals added to nextpnr's log, no bitstream after a final timing miss, and the report options asked only of a nextpnr that has them
 - `postponed_signature_annotations_test_comb`: two global instances whose declarations call the module's own factories
+- `primitive_delay_model_test`: an estimate lies between its two nearest measured widths and nothing is estimated outside them, a logarithmic adder, and unequal operands as a family of their own; the case of the fitted lines' shapes went with them
 - `ram_test`: named RAM role mappings, repeated-kind arrays, interleaved physical port ordering, model keyword binding and hardware (signal, loop parameter and predefined VHDL) and metadata name conflicts; init contents kept out of the name descriptions of all four RAM factories; forced block RAM/ROM VHDL styles and latency validation
 - `raw_mode_compound_local_test`: unpacking onto struct fields and the port form of `INTRF_ASSIGN` (#415); a method receiver written once per store; a string value of a character or byte array; a runtime-named field store, a typed scalar left uncast and a low-first raw field read
+- `region_root_minisweep_test`: a build with the delays as measured, which meets the goal in its first whole-design build; the other two run with a delay cache whose logic is 8 times too fast
 - `reset_sim_timeline_test`: the `Reg[T, RESET]` error in a simulation-only `@MAIN` without a reset
 - `reset_sweep_path_test`: one case
 - `riscv_configurations_test`: write-back and `other`-only execute registers: cycle counts, round trips and stage limits, PC register and bypass notation, and execute input notation and limits
@@ -3826,9 +3793,11 @@ Gained cases:
 - `stream_ram_test`: repeated read request/response interface arrays and forced-block ROM factory/cache identity
 - `struct_method_error_test`: a missing method called through the class, a field called as a method, a method called on an integer, and a method inside `AUTO_COMB_AREA_OPT` or `AUTO_COMB_DELAY_OPT`
 - `struct_postponed_annotations_test`: an interface with a postponed `Feedback[X_if_t]` field
-- `sweep_evidence_test`: common timing evidence for complete and partial paths, measured zero, multiple clocks, older reports and optional-query failures, stable advice pairing, missing and shared clocks, isolated constraints, pin roles and Vivado delay accounting, one printed path per missed clock, and which late clocks fail a `--pins` build's final run
+- `sweep_cross_main_test`: calibration after a lock is reset for the locked group only
+- `sweep_evidence_test`: common timing evidence for complete and partial paths, measured zero, multiple clocks, older reports and optional-query failures, stable advice pairing, missing and shared clocks, isolated constraints, pin roles and Vivado delay accounting, one printed path per missed clock, and which late clocks fail a `--pins` build's final run; a MAIN that met its goal is not planned again when delays change; its six cases of the old planner's budgets and landscape went with it
 - `syn_cache_test`: frequency-only PyRTL reports identify their fresh or reused log and matching input signature
-- `timing_attribution_unit_test`: paths entering by a MUX selector require measured function evidence; state updates through another MUX, and opaque HDL at a path's ends but not between them
+- `synthesis_scope_test`: a cached delay beats an estimate where no area is cached
+- `timing_attribution_unit_test`: paths entering by a MUX selector require measured function evidence; state updates through another MUX, and opaque HDL at a path's ends but not between them; its cases of proposed registers moved to `cut_advice_test`
 - `valid_join_test`: homogeneous branch arrays, equivalent factory types and reserved or colliding branch-name validation
 - `waves_native_vcd`, `waves_native_fst`: the `hs_wave` signals of a wire of a stream interface and of a 1-bit valid and ready
 

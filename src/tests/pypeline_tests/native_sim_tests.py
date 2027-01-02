@@ -1261,8 +1261,8 @@ def get_tests() -> list:
             )
         )
     # The measurement tops' parameter errors name the required and given sizes,
-    # and the configuration given: a multi-cycle one with the single-cycle core,
-    # and one with registers inside execute on the pico-ice (#446).
+    # and the configuration given: a multi-cycle one with the single-cycle core.
+    # The pico-ice top accepts registers inside execute.
     tests.append(
         Test(
             "riscv_measure_top_params_test",

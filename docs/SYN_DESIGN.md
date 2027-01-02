@@ -150,7 +150,10 @@ nextpnr-Xilinx/Project X-Ray data; hardware validation is currently Artix-7
 
 OpenXC7 times characterization tops -- `--comb` included -- synthesized with
 `synth_xilinx -noiopad` and their ports removed (`delete -port`), so
-nextpnr-xilinx makes no package PADs for them. A `--pins` build then implements
+nextpnr-xilinx makes no package PADs for them. The iCE40 tops that time one function
+lose their ports the same way (`OPEN_TOOLS.LATTICE_YOSYS_COMMANDS`): nextpnr-ice40, which
+has no out-of-context mode, gives each port bit a package pin. nextpnr-ecp5 has one
+(`--out-of-context`). A `--pins` build then implements
 the board-facing `top` that `WRITE_FINAL_FILES` wrote, once, with the XDC, and
 converts its FASM with Project X-Ray.
 
@@ -167,7 +170,10 @@ reported clock's target, to 0.1%. Otherwise the report keeps nextpnr's name, and
 export only. `TOOL_DOES_PNR()` says whether a tool's timing is
 post-place-and-route (Vivado/Gowin with PnR enabled, Quartus, open tools,
 Efinity, CologneChip) or a synthesis estimate (Diamond, PyRTL, DEVICE_MODELS);
-the answer is part of the delay-cache directory (§6).
+the answer is part of the delay-cache directory (§6). `TOOL_USES_YOSYS()` says
+whether Yosys synthesizes the design (open tools, CologneChip, DEVICE_MODELS,
+PyRTL's estimates); `RAW_VHDL.py` writes the carry of a split subtract
+accordingly ([RAW_VHDL_DESIGN.md](RAW_VHDL_DESIGN.md#genuine-bit-internal-splits)).
 
 `SYN_TOOL` and the other build options (`SYN_OUTPUT_DIRECTORY`,
 `TOP_LEVEL_MODULE`, `HIER_SYN_MODE`, `MUX_DELAY_KEY_BY_WIDTH`, ...) are module
@@ -229,7 +235,8 @@ Each returns a `ParsedTimingReport`: `orig_text` (the tool log) and
 | `path_group`, `source_ns_per_clock` | the clock group and its launch-edge period |
 | `start_reg_name`, `end_reg_name`, `netlist_resources` | endpoint and resource names, for attribution (approximate, see [`SWEEP_DESIGN.md`](SWEEP_DESIGN.md#3-the-refinement-loop)) |
 | `start_port_name` (optional) | the top-level input port a path starts at, when `start_reg_name` is None — DEVICE_MODELS only; other tools name such a port in `start_reg_name` |
-| `launch_clock_to_q_ns`, `combinational_delay_ns`, `setup_ns` (optional) | a decomposition of `path_delay_ns`; DEVICE_MODELS provides it, and it becomes the timing-components sidecar of §6. A report that also has `routing_delay_ns` (Vivado, nextpnr) shows them only in its timing evidence |
+| `launch_clock_to_q_ns`, `setup_ns` (optional) | the parts of `path_delay_ns` that belong to the registers at its ends (DEVICE_MODELS, Vivado, nextpnr); they go into the timing-components sidecar of §6 |
+| `combinational_delay_ns` (optional) | the cells between them. In a report without `routing_delay_ns` (DEVICE_MODELS) the three add up to `path_delay_ns`, and it goes into the sidecar too. With routing (Vivado) it is only in the timing evidence |
 | area fields (optional) | measured cell area (`total_cell_area`, `area_unit`, ...) — DEVICE_MODELS only |
 
 `SYN.SERIALIZE_TIMING_EVIDENCE` supplies a version-one diagnostic view next to
@@ -343,7 +350,9 @@ killed for memory stops the build with an error that names `-j`; it does not
 hang it.
 
 `SET_MEASURED_DELAY_FROM_REPORT` turns a per-function report into
-`Logic.delay` (integer tenths of a nanosecond, `DELAY_UNIT_MULT`), records its
+`Logic.delay` (integer tenths of a nanosecond, `DELAY_UNIT_MULT`) and
+`Logic.delay_ns` (as measured, read through `DELAY_NS`, which falls back to
+`Logic.delay` where no measurement set both), records its
 timing components and measured area (`Logic.measured_area`, DEVICE_MODELS),
 and writes the disk cache for non-user code
 (`LOGIC_PATH_DELAY_IS_CACHEABLE`). `GET_MAIN_INSTS_FROM_PATH_REPORT` maps a
@@ -384,15 +393,16 @@ hierarchy from its children. It does not characterize every used function.
 
 `AUTO_PIPELINE.COLLECT_CUT_SUBTREES` is shared with the sweep.
 `COLLECT_PIPELINE_DELAY_REQUIREMENTS` follows those roots with the same
-absorbing-caller rules as landscape construction: a direct AUTO_PIPELINE tag
+absorbing-caller rules as the register scheduler: a direct AUTO_PIPELINE tag
 starts an eligible region, while an untagged helper inside a stateful caller
 cannot acquire added latency. A deeper tag permits traversal toward itself,
 not registers in intervening callers.
 Only MAINs with an active clock goal contribute unconstrained sweep roots.
 Explicit latency regions and seeds remain geometry consumers under goal-less MAINs.
 Eligible terminal AUTO_PIPELINE tags with a clock goal have their own placement
-regions even without hints. Those regions are planned and locked before their
-containing landscapes, keeping stateful surroundings out of their internal geometry.
+regions even without hints. Those regions get their registers on their own, and the
+logic around them counts no latency for them, keeping stateful surroundings out of
+their internal geometry.
 
 `SYN.COLLECT_PATH_DELAY_REQUIREMENTS` returns three collections:
 `path_delay_funcs` (bottom-up dependencies), `path_delay_measure_funcs`
@@ -408,14 +418,14 @@ bound fallback and hotspot delay measurements. Shared functions need one delay
 measurement when at least one call is eligible; that does not authorize added
 registers at their blocked call sites.
 
-A landscape needs widths for atomic surroundings as well as cuttable logic.
+A schedule needs delays for atomic surroundings as well as for logic that takes registers.
 Their inspectable children are collected recursively for estimates, down to
 true primitives. Entirely unrelated MAINs and controller subtrees outside
 these dependencies receive no geometry jobs. Explicit `root_func_names`
 select independent consumers for fixed-latency placement. AUTO_FSM operation
 roots, constant-specialized wrappers and registered operand muxes are also
 independent consumers, even if no
-pipeline landscape enters their stateful caller. After scheduling, the generated
+planned pipeline enters their stateful caller. After scheduling, the generated
 stateful FSM is one atomic span and nothing inside it is collected, so
 rescheduling keeps the operation delays carried from the bootstrap pass. Its
 delay is its installed schedule's worst state, or a longer measured stage of one
@@ -434,9 +444,10 @@ The default synthesis jobs are:
   by `RAW_VHDL.py`, including the operators inside generated array helpers.
   Missing primitive measurements are collected on a cold cache.
 - **Combinational pipeline frontiers:** the largest eligible subtrees without
-  Reg/Feedback state anywhere below. Their measured through-delays calibrate
-  the relative geometry derived from children. A fully combinational MAIN can
-  itself be such a frontier.
+  Reg/Feedback state anywhere below. Their measured through-delays tell how much less
+  operators add behind each other than on their own, which decides
+  [how many registers a clock goal needs](AUTO_PIPELINE_DESIGN.md#from-a-clock-goal-to-a-number-of-registers).
+  A fully combinational MAIN can itself be such a frontier.
 - **AUTO_MULTI_CYCLE endpoint evidence:** automatic holders with missing
   evidence for their current datapath shape get a targeted report for count
   selection. This is separate from geometry and never assigns the holder's
@@ -444,10 +455,17 @@ The default synthesis jobs are:
 - **Scheduled AUTO_FSM spans:** none when the FSM's schedule is installed (its
   worst state is the delay, see above), otherwise one whole-module run; plus its
   registered operand muxes.
+- **Operators and functions the design doesn't instantiate**
+  (`MEASURE_UNINSTANTIATED_FUNCTIONS`): each gets an isolated root instance, and
+  from there on the ordinary per-function run, cache and store. AUTO_FSM needs them for
+  what its schedules may contain (`AUTO_FSM._measure_entities`). The register scheduler
+  needs adders and compares at a few narrower widths, for the price of a split one's
+  pieces ([operator delays](AUTO_PIPELINE_DESIGN.md#operator-delays)):
+  `OPERATOR_WIDTH_DELAYS` gets them, once per process.
 - **Pinned AUTO_FSM unit placements:** before a whole-design build, each newly
   chosen pipelined unit runs once with its pinned recipe, through the
   backend's ordinary per-instance `SYN_AND_REPORT_TIMING`. Its worst
-  register-to-register stage replaces the planner's prediction for that
+  register-to-register stage replaces the scheduler's estimate for that
   placement ([`AUTO_FSM_DESIGN.md`](AUTO_FSM_DESIGN.md) §3.2).
 
 Other inspectable hierarchy with state anywhere below stays **estimated**,
@@ -460,7 +478,7 @@ primitives: their geometry comes from their underlying muxes and operators.
 Opaque user `vhdl()` text, including raw-text FIFOs, starts at **zero estimated
 delay**. It gets no standalone geometry job during initial characterization,
 even in explicit full-hierarchy mode or with an earlier cached measurement.
-This is an unknown placement width, not a claim about physical timing or
+This is an unknown delay, not a claim about physical timing or
 declared pipeline latency. Its HDL and state remain in whole-design synthesis.
 
 `ESTIMATE_HIER_PATH_DELAYS` composes zero-clock pipeline-map critical paths
@@ -473,7 +491,7 @@ Usable existing measurements can replace estimates
 without new synthesis ([stored measurements](#stored-measurements)), but an
 inspectable stateful report is not usable through-delay evidence.
 
-Stateful surroundings can have pessimistic estimated widths. Those widths
+Stateful surroundings can have pessimistic estimated delays. Those delays
 guide placement; they do not establish hard timing floors. Whole-design
 synthesis checks actual state and control paths, and remains the authority
 for timing, capacity, and stopping decisions. Planless MAINs use that same
@@ -562,15 +580,17 @@ separate one:
 - **`cache/delay/`**. The
   directory is keyed by tool, the tool's model identity (PyRTL tech node and
   flip-flop overhead; DEVICE_MODELS library, corner, `GET_MODEL_VERSION()` and
-  synthesis recipe), the planner-weight suffix
-  (`GET_PLANNER_DELAY_CACHE_SUFFIX`), the part (except for DEVICE_MODELS, whose
+  synthesis recipe), the part (except for DEVICE_MODELS, whose
   part only selects the tool), and `pnr` / `syn` (`TOOL_DOES_PNR`). The part's
   directory name goes through `PART_CACHE_DIR_NAME`, which maps characters
   Windows forbids in a path (`:`, `/`, ...) to `_`, so the committed tree checks
   out on Windows: `GW2AR-LV18QN88PC8:C` is cached under `GW2AR-LV18QN88PC8_C`.
   The part string itself keeps its spelling everywhere else. Each entry is
   `<key>.delay` (total ns) with an optional `<key>.timing.json` sidecar (schema 1:
-  `launch_clock_to_q_ns`, `combinational_delay_ns`, `setup_ns`, `path_delay_ns`).
+  `launch_clock_to_q_ns`, `setup_ns` and `path_delay_ns`, and `combinational_delay_ns`
+  where the three are the whole path; nothing reads the `planner_weight` that many
+  committed ones also hold). Tools whose reports don't name the first two
+  (Quartus, Gowin, GateMate, Efinity, Diamond), and PyRTL's delays, have no sidecar.
   `GET_CACHED_LOGIC_FILE_KEY` makes the key: the function name plus input types,
   capped at 235 bytes; a built-in MUX is keyed by packed width
   (`GET_MUX_CACHE_KEY`), or collapsed to one entry where the tool does not
@@ -579,30 +599,37 @@ separate one:
   `GET_AREA_MODEL_VERSION()` rather than the delay model version, so an STA-only change keeps it.
 
 Only non-user code is disk-cached (`IS_USER_CODE`), plus built-in MUXes of any
-type. `USE_COMBINATIONAL_PLANNER_WEIGHTS` selects whether the planner weighs
-the combinational component or the full register-to-register delay
-(`GET_PLANNER_DELAY`); it is part of the cache directory so the two never mix.
+type.
 
 **Estimated primitive widths (`PrimitiveDelayModel`).** A built-in integer add,
 subtract, equality or bitwise operator at a width with no `.delay` entry gets an
 estimate before it gets a synthesis run of its own.
-- **Fit.** `ADD_PATH_DELAY_TO_LOOKUP` fits the current tool/part directory once
-  per call, one least-squares line per (operator, signedness) family. The delay
-  is linear in width for PLUS and MINUS, linear in log2 width for EQ and NEQ, and
-  constant for AND, OR, XOR and NOT (`PRIMITIVE_DELAY_MODEL_SHAPES`).
+- **From its neighbors.** `ADD_PATH_DELAY_TO_LOOKUP` reads the current tool/part
+  directory once per call. The estimate lies between the two nearest measured widths of
+  the same family and grows with log2 of the bits (`DELAY_BETWEEN_WIDTHS`). A family is
+  one operator, signed or not, with operands of one width or of two: a 32-bit count
+  plus a 4-bit step can take much less time than the sum of two 32-bit operands, or
+  more. A family with too few widths falls back on all operands of that operator, the
+  slowest at each width.
 - **Limits.** A family predicts only inside its measured width range and only
   from at least `PRIMITIVE_DELAY_MODEL_MIN_WIDTHS` (3) widths. Multiplies,
   comparators (soft operators) and composite functions are never modeled.
 - **Precedence.** An exact `.delay` entry, a known zero delay, and an earlier
   run of the same exact inputs (`SET_STORED_DELAY`) all come first.
 - **Marking.** An estimate sets `delay_is_estimated`, never enters the cache,
-  and records its error bound, the fit's largest leave-one-out error, in
-  `Logic.delay_model_error`. AUTO_FSM measures an estimate only when a decision
+  and records its error bound, the family's largest error when one of its measured
+  widths is left out, in `Logic.delay_model_error`. AUTO_FSM measures an estimate only when a decision
   could turn on it ([AUTO_FSM_DESIGN.md](AUTO_FSM_DESIGN.md#35-delay-measurement)).
-- **Evidence.** Leave-one-out on the WireGuard Vivado logs (xc7a200tffg1156-2) gave
-  median errors of 0.04 ns for PLUS (max 0.58 ns, at 1 bit), 0.15 ns for MINUS
-  and 0.20 ns for EQ. Seventy-six cold primitive runs, about 1.3 minutes each
-  and mostly Vivado start-up, took 1.6 hours of that build's wall time.
+- **Evidence.** Each of the 1,601 PLUS, MINUS, EQ and NEQ entries of 18 tool and part
+  directories in `cache/delay/` that others can estimate, estimated without itself:
+  the mean error is 6.7%, and 12% of them are off by more than 15%. One least-squares
+  line per operator and signedness (in the width for PLUS and MINUS, in its log2 for EQ
+  and NEQ) gave 11.5% and 18%. It was worst where adders aren't carry chains: 22% on sky130
+  and with PyRTL, now 10%. There it priced a 33-bit subtract at 3.0 ns between
+  measured ones of 3.78 and 3.85 ns at 32 and 34 bits. Growing with the bits instead of
+  their log2 between two neighbors makes no difference on average.
+- **What it saves.** Seventy-six cold primitive runs, about 1.3 minutes each
+  and mostly Vivado start-up, took 1.6 hours of a WireGuard build's wall time.
 - **Off switch.** `--no_primitive_delay_model` sets
   `USE_PRIMITIVE_DELAY_MODEL = False`.
 
@@ -713,12 +740,12 @@ several share. Examples: WireGuard's per-profile build directories, a fresh
   - `--syn_cache_prune DAYS` removes entries no build has used for that long, at
     the end of the build (`SYNTHESIS_REUSE_EXIT_REPORT`, an `atexit` hook), and any half-written entry an interrupted insert left
     that long ago. It also removes the store's latency memory pieces
-    (`DIR/latency/v2/<tool>/<part>/<kind>/<key digest>.json`, shared by every output
+    (`DIR/latency/v3/<tool>/<part>/<kind>/<key digest>.json`, shared by every output
     directory, see [SWEEP_DESIGN.md](SWEEP_DESIGN.md#5-latency-memory)) and its
     AUTO_FSM search results (`DIR/auto_fsm/v2/<tool>/<part>/<digest>.pkl.z`, see
     [AUTO_FSM_DESIGN.md](AUTO_FSM_DESIGN.md#search-results-persist-across-builds))
-    that no build has read or written for that long, and the old `latency/v1/` and
-    `auto_fsm/v1/` files current builds no longer read.
+    that no build has read or written for that long, and the old `latency/v1/`,
+    `latency/v2/` and `auto_fsm/v1/` files current builds no longer read.
   - Deleting the store is always safe.
   - Each build ends with `Synthesis results: N reused from the output directory,
     M from the store DIR, K new run(s)`, plus a count of stale logs set aside
@@ -826,8 +853,8 @@ error on both fresh and reused logs. DEVICE_MODELS raises the same error for a
 zero worst period. `LOGIC_IS_ZERO_DELAY` never times a stateless user function with
 no submodules (every operator is a submodule, so its body is only casts, slices,
 concatenation, constant shifts or constants), so such a helper never reaches this
-error, nor gets its backend's register-to-register floor as a delay that the planner
-would then try to cut. One exception is known: a C conversion between float formats is
+error, nor gets its backend's register-to-register floor as a delay that the scheduler
+would then have to fit into a stage. One exception is known: a C conversion between float formats is
 inline `resize_float_e_m_t` logic, not a submodule (issue #376). Other logic that truly
 has no timing path should be marked
 `@wires`, which `LOGIC_IS_ZERO_DELAY` never times either. `PYRTL.PathReport` matches only lines
@@ -986,32 +1013,34 @@ step count once. A wrapper match alone gives no evidence for increasing
 the calculation's depth. Unknown pin roles keep the raw pin.
 
 `SYN.py` exposes a callback boundary
-that the build driver connects to SWEEP. The optional analysis is read-only and
-never participates in timing verdicts or placement decisions. Root planner
-stages include launch/setup overhead; a measured-path stage estimate is
+that the build driver connects to SWEEP. The optional analysis is read-only, runs no
+tool, and never participates in timing verdicts or placement decisions. It schedules the
+function around the path for the clock's goal, as AUTO_PIPELINE would, and reports the
+registers which that puts on the path's routes. The schedule's stages include
+launch/setup overhead; a measured-path stage estimate is
 reported only when ordered attribution and timing accounting fully reconcile,
-and otherwise names why it is unavailable. When the measured root has no legal
-slice landscape, the analyzer can use a uniquely identified AUTO_PIPELINE
-region, or a nested region under it, as its planner root. The report labels
+and otherwise names why it is unavailable. When that function can't take registers or
+was never timed, the analyzer can use a uniquely identified AUTO_PIPELINE
+region, or a nested region under it, instead. The report labels
 that scope and keeps the original measured path root. Its local estimate does
 not price surrounding logic; a separate whole-interval estimate is reported
 only when the represented route costs and candidate placements can be priced.
 Graph-supported candidates require a confirmed route through the recursive
 Logic hierarchy, which a path that ends at a declared register never has
-([SWEEP limitations](SWEEP_DESIGN.md#8-limitations-and-future-work), item 5).
+([limits of the timing advice](SWEEP_DESIGN.md#limits-of-the-timing-advice)).
 The graph retains input ports but conservatively treats every
 connected input of a combinational child as a possible cause of each child
 output. State, feedback, memory, fixed-latency, clock-crossing and opaque-HDL
 children are barriers. When one of them hides part of a path, the advice's `stopped_by`
 names the calls and reasons, and the text says so (`_TRACE_STOP_REASONS`). Physical registers stop traversal through ordinary and
-AUTO_PIPELINE children alike. Hierarchy bookkeeping positions alone do not.
+AUTO_PIPELINE children alike.
 A tagged child with missing timing parameters remains a barrier.
-Only instance-output placements count as a verified graph cut. One-boundary
-bit-internal placements may appear as unverified alternatives because the
+Only registers at the outputs of calls count as a verified graph cut. An operator that the
+schedule splits is listed with its bit boundaries but without that proof, because the
 graph cannot align path bits inside an operation. The graph propagates latest
 arrivals over represented parallel routes and reconvergence; if a route has an
 unpriced leaf, known arrivals remain available but the complete interval cost
-is unavailable. The planner's output set and graph cutsets are priced under
+is unavailable. The schedule's registers and graph cutsets are priced under
 their stated scopes. The advice includes connected input ports and drivers so
 related data and control signals can be reviewed for alignment. A possible
 path that no transfer takes goes through a MUX that picks between a register and a
@@ -1019,8 +1048,7 @@ live value, where the MUX drives the register directly or through later logic. T
 text names the MUX's source line, the register and how the path enters
 (`entered_by`: `select` or `live value`), and suggests reading the register. The
 designer still checks its use. Memory requests, state updates and protocol alignment
-are not inferred. See
-[SWEEP limitations](SWEEP_DESIGN.md#8-limitations-and-future-work).
+are not inferred. See its [limits](SWEEP_DESIGN.md#limits-of-the-timing-advice).
 
 ### Build output: `name_index.log`
 
@@ -1235,9 +1263,9 @@ One `pipelinec <design>.py --coarse --sweep --start 0 --stop N` invocation per
 delay-report-based incremental guess `--coarse` normally uses), parsing every
 printed `Current: ... latency=N clks cuts=N slices` line rather than spawning
 one subprocess per cut count. `bench_main` never gets an explicit MHz goal, so
-the sweep never "meets timing" early and always walks the full requested range
-(or stops on its own once an operator can no longer be sliced -- itself a real
-data point: that cut count is the operator's floor). Two tools:
+the sweep never "meets timing" early and always walks the full requested range.
+Registers that shorten no stage wait at the output, so from some count on the delay
+stays the same -- itself a real data point, the operator's floor. Two tools:
 
 - **`--tool pyrtl`** (default): no `PART()` call, so `PART_SET_TOOL(None)`
   falls back to PyRTL's software gate-delay estimate -- seconds per case
@@ -1363,7 +1391,7 @@ adding a new one. Keep a fact here only if it still changes a decision
 today: an alternative someone would otherwise retry, a measurement that is
 still a live regression reference, or the reason a default is what it is.
 Numbers carry the conditions they were measured under, not the date they
-were taken. The planner's own history (the planned sweep, the mux
+were taken. The sweep's own history (the planned sweep, the mux
 select-fanout cliff, divider acceptance) is in
 [`SWEEP_DESIGN.md`](SWEEP_DESIGN.md#history).
 
@@ -1525,9 +1553,8 @@ add is capped at a fixed small width, and its carry-out is folded into the
 next stage's input rather than resolved in place — cheap on an ASIC with no
 dedicated carry chain, where `make_soft_mult_shift_add`'s balanced tree of a
 few full-width carry-propagate adds is the wrong (FPGA-carry-chain-shaped)
-tradeoff. Auto-pipelined via the *planned* sweep (not `--coarse`, which has
-an unrelated pre-existing crash on this design's many narrow leaves —
-[`SWEEP_DESIGN.md` Limitations](SWEEP_DESIGN.md#8-limitations-and-future-work), item 1) with a real `@MAIN(700)` target and the latchup-style
+tradeoff. Auto-pipelined via the *planned* sweep with a real `@MAIN(700)`
+target and the latchup-style
 `--no_sweep --no_hier_syn` flags, the first emitted candidate reaches
 700.64 MHz at 30 cycles (31 stages), beating the reference's
 own 684 MHz/33 cycles.
@@ -1536,7 +1563,7 @@ own 684 MHz/33 cycles.
 |---:|---:|---:|---:|
 | 700 | 30 | 31 | 700.640825 MHz |
 | 701 | 59 | 60 | 909.794952 MHz |
-| 720 | 60 | 61 | 909.794952 MHz |
+| 720 | 59 | 60 | 909.794952 MHz |
 | 905 | 60 | 61 | 909.794952 MHz |
 
 The 700 MHz point preserves the established 31-stage baseline. The first
@@ -1546,21 +1573,22 @@ cells, 4,605 sequential cells, and zero unmapped cells.
 
 The old plateau had two independent causes. A two-input-bit `PLUS` was capped
 from its widened three-bit output and its nominal one-bit-per-stage lowering
-still left a complete full-adder path in stage 1. At the same time, one
-logical delay-axis cut selected one arbitrary member of a parallel narrow-op
-rank instead of registering the complete frontier.
+still left a complete full-adder path in stage 1. At the same time, the first
+planner cut one delay axis: a cut selected one arbitrary member of a parallel
+narrow-op rank instead of registering the complete frontier.
 
 The fixes are generic: binary split width comes from the operands, the
-two-stage two-bit unsigned add uses registered carry-prefix state, and typed
-placement can synchronize parallel output or bit frontiers. Selection remains
+two-stage two-bit unsigned add uses registered carry-prefix state, and the
+[scheduler](AUTO_PIPELINE_DESIGN.md#9-registers-by-schedule) gives each
+operator of a parallel rank a stage of its own. Selection remains
 based on measured timing components and requested stage budget; neither the
 elaborated multiplier architecture nor an operator-overload choice depends on
 the requested clock, target device, or a hard-coded multiplier boundary.
 
 The 909.794952 MHz critical path is 1.099148767 ns: 0.6644067045 ns launch
 clk-to-Q, one 0.2936405239 ns `and2_1` arc, and 0.1411015387 ns setup. The
-exact 720 MHz candidate's final VHDL also passed the 51-product GHDL test with
-bubbles, ordering, and exact 60-clock latency.
+same 720 MHz design, its ports turned into wires with a testbench beside it, also
+passed 51 products in GHDL with bubbles, ordering, and exact 59-clock latency.
 
 Two real bugs surfaced while porting, both worth remembering as traps for a
 similar port: (1) a bare pure-wire entity (a bit-slice passthrough, or a

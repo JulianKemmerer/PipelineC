@@ -22,8 +22,10 @@ over-packs its states and the synthesized FSM misses the clock. The driver must:
   4. exit 0.
 
 Asserted below: at least two schedule passes ran, a tightening was applied,
-the worst state got shorter, the first build missed the clock while the last
-one met it, and the exit code is 0.
+it made the worst state shorter, the first build missed the clock while the last
+one met it, and the exit code is 0. The worst states compared are those of the
+last two schedules: a repair before them can correct the delays, so the first
+one's was estimated with others.
 """
 import argparse
 import json
@@ -120,9 +122,10 @@ def main():
         fail("expected a schedule summary per pass, got: %r" % (schedules,))
     first_states, first_worst = int(schedules[0][3]), float(schedules[0][5])
     last_states, last_worst = int(schedules[-1][3]), float(schedules[-1][5])
-    if last_worst >= first_worst:
+    loose_worst = float(schedules[-2][5])
+    if last_worst >= loose_worst:
         fail(
-            f"rescheduling did not shorten the worst state: {first_worst} ns -> "
+            f"rescheduling did not shorten the worst state: {loose_worst} ns -> "
             f"{last_worst} ns (tightening the budget must move work out of the "
             f"critical state, whether by adding states or rebalancing them)"
         )

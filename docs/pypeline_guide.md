@@ -3300,6 +3300,17 @@ AUTO_PIPELINE(some_func, start_latency=2, max_latency=5)  # guess and limit toge
 - **`latency=N` is fixed:** exactly `N` registers, always. `.latency` reads `N` from the
   start, and native simulation delays the call by `N` cycles. If `N` registers can't meet
   the clock goal, the build fails. It can't be combined with the other two.
+
+  Any `N` builds, down to the clocks that [`@pipeline_latency`](#fixed-user-pipelines) calls
+  inside the function take. The registers go where they shorten the longest path most. At
+  some point more of them don't help, because the longest path is one operation that can't
+  be split: the rest follow the last operation, and the build says which `latency=` has the
+  same estimated clock:
+
+  ```
+  NOTE: AUTO_PIPELINE scale_latency_2 latency=2: register 2 doesn't shorten its longest stage,
+  a 16-bit INFERRED_MULT (scale.py:22). latency=1 has the same estimated clock.
+  ```
 - **`start_latency=S` is a starting guess:** the build starts with `S` registers, adds
   more if timing fails, and may remove unneeded ones once timing is met. A good guess
   saves synthesis runs but never changes the result the search can reach. Plain

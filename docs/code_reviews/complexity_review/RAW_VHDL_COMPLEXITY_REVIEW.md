@@ -24,7 +24,7 @@ CCN is a branch-count heuristic, not a defect count. File hash and reproducible 
 ## Ranked hotspots
 
 1. **Carry/borrow/comparison chunk generators** — signed and unsigned PLUS, MINUS, LT/LTE, GT/GTE and ACCUM families. Each combines operand resizing, intermediate widths, stage partitions, carry/sign handling and output conversion. A correction applied to only one family can make signedness or split position change correctness.
-2. **Stage geometry** — `GET_BITS_PER_STAGE_DICT` (2203–2255), leaf-width and slice-kind classification. Exact boundaries and equal-width division must agree with SWEEP's legal positions. The existing rejection of interior zero-bit stages is a useful invariant; leading/trailing empty stages have different meaning.
+2. **Stage geometry** — `GET_BITS_PER_STAGE_DICT` (2203–2255), leaf-width and slice-kind classification. Equal-width division must agree with the pieces that `AUTO_PIPELINE.PipelineScheduler` prices, which both take from `GET_EQUAL_WIDTH_BIT_BOUNDARIES` (working tree based on `08ab0a11`). The one-logic-level generators (`stage_for_1ll`) still render one or two slices, which no schedule places. The existing rejection of interior zero-bit stages is a useful invariant; leading/trailing empty stages have different meaning.
 3. **Atomic operation placement** — AND/OR/XOR/MULT, unary NOT/NEGATE. Similar code chooses which stage contains the operation while surrounding stages are register-only. These operators cannot automatically be treated as bit-internal pipelineable just because the templates look like arithmetic templates.
 4. **Aggregate mux/reference and bit manipulation dispatch** — `GET_MUX_C_BUILT_IN_C_ENTITY_WIRES_DECL_AND_PROCESS_STAGES_TEXT`, `GET_BITMANIP_C_ENTITY_WIRES_DECL_AND_PACKAGE_STAGES_TEXT`, constant reference reads. Array/record widths, slices, rotations, packing and element ordering are easy to conflate.
 5. **Special QoR lowering** — the two-bit/two-stage unsigned adder has an explicit prefix implementation. It is a counterexample to merging every adder path mechanically: shared structure must leave legal target-independent special forms expressible.
@@ -41,7 +41,7 @@ Estimated net deletion for the RAW_VHDL families is roughly 500–1,200 physical
 
 ## Validation
 
-No new arithmetic error was reproduced. Exhaustively test widths 1–5, mixed input widths, signed extrema, every supported partition, carry/borrow propagation, comparison equality and exact boundaries. Compare generated HDL to explicit fixed-width arithmetic; for sequential templates compare after the declared latency with CE stalls. Snapshot-only tests cannot establish arithmetic equivalence.
+No new arithmetic error was reproduced. Exhaustively test widths 1–5, mixed input widths, signed extrema, every supported partition, carry/borrow propagation, and comparison equality. Compare generated HDL to explicit fixed-width arithmetic; for sequential templates compare after the declared latency with CE stalls. Snapshot-only tests cannot establish arithmetic equivalence.
 
 See the [cross-module recommendations](REVIEW_COMPLEXITY.md).
 

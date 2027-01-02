@@ -237,6 +237,7 @@ def SYN_AND_REPORT_TIMING_NEW(
 
         # Write python file that does pyrtl stuff
         py_text = f"""
+import re
 import sys
 sys.setrecursionlimit(10000)
 
@@ -245,6 +246,8 @@ pyrtl.reset_working_block()
 print("Opening .blif...", flush=True)
 f=open("{top_entity_name + ".blif"}")
 blif = f.read()
+# PyRTL calls the register that drives a net X "X_reg", and takes a net of that name for it
+blif = re.sub(r"_reg(?=\\s)", "_reg_", blif)
 pyrtl.input_from_blif(blif)
 #print("Optimizing...", flush=True)
 #pyrtl.optimize(skip_sanity_check=True)

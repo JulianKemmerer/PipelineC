@@ -5,10 +5,10 @@
 # chain - no SPLIT_KIND_BITS leaf anywhere, the shape where this bug is
 # total) under --syn_tool device_models at an aggressive clock target, and checks
 #  - the build succeeds
-#  - no generated AND/OR/XOR/NOT entity ever exceeds latency 1, no MUX ever
-#    exceeds latency 2 (RAW_VHDL.LEAF_MAX_SPLIT_SLICES's real ceiling -
-#    stage_for_1ll never reduces delay past that, so a 3rd+ slice would be
-#    a bare register around logic that never shrinks)
+#  - no generated AND/OR/XOR entity has a register inside (stage_for_1ll never
+#    reduces the delay of RAW_VHDL's SPLIT_KIND_1LL leaves, so it would be a bare
+#    register around logic that never shrinks). The MUX may have as many as split
+#    it into single bits: its select drives fewer of them in each stage
 #  - the fmax floor report now blames a specific 1LL op as unsliceable
 #    (before this fix: "no unsliceable spans", since every 1LL leaf was
 #    marked freely SLICEABLE with zero floor contribution)
@@ -26,12 +26,13 @@ THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 PYPELINEC = os.path.join(THIS_DIR, "../../../pypelinec")
 DESIGN = os.path.join(THIS_DIR, "leaf_1ll_cap_design.py")
 
-# func_name prefixes -> max legal slices for SPLIT_KIND_1LL leaves (see
-# RAW_VHDL.LEAF_MAX_SPLIT_SLICES): stage_for_1ll's own generator code
-# supports latency 0/1/2 identically for every one of AND/OR/XOR/MUX (and
-# NOT/NEGATE/MULT, not used in this design) - 2 is the real, uniform
-# ceiling across all of them, not just MUX.
-TWO_SLICE_MAX_PREFIXES = ("BIN_OP_AND_", "BIN_OP_OR_", "BIN_OP_XOR_", "MUX_")
+# func_name prefixes -> most registers inside (see RAW_VHDL's split-kind comment)
+MOST_REGISTERS = {
+    "BIN_OP_AND_": 0,
+    "BIN_OP_OR_": 0,
+    "BIN_OP_XOR_": 0,
+    "MUX_uint32_t": 31,
+}
 
 _ENTITY_CLK_RE = re.compile(r"^(.+?)_(\d+)CLK_[0-9a-f]+(?:_top)?\.vhd$")
 
@@ -99,11 +100,12 @@ def main():
         m = _ENTITY_CLK_RE.match(fname)
         if m is None:
             continue
-        entity, clk_str = m.group(1), int(m.group(2))
-        if entity.startswith(TWO_SLICE_MAX_PREFIXES) and clk_str > 2:
-            violations.append(f"{fname}: {clk_str} clocks, max is 2 (SPLIT_KIND_1LL)")
+        entity, clocks = m.group(1), int(m.group(2))
+        for prefix, most in MOST_REGISTERS.items():
+            if entity.startswith(prefix) and clocks > most:
+                violations.append(f"{fname}: {clocks} clocks, max is {most}")
     if violations:
-        print("FAIL: 1LL leaf(s) exceeded their real slice ceiling:")
+        print("FAIL: leaf(s) with registers that shorten nothing:")
         for v in violations:
             print("  " + v)
         sys.exit(1)

@@ -26,6 +26,12 @@ import PY_TO_LOGIC
 import SYN
 import pypeline
 
+# Pieces of a split adder cost what an adder of their width does, which a tool would
+# time: here half the bits take half the time of the 16-bit ones, 3 ns.
+SYN.OPERATOR_WIDTH_DELAYS = lambda narrower, _parser: {
+    (op, bits): 3.0 * bits / 16 for op, bits in narrower
+}
+
 FSM_SOURCE = """
 from pypeline import AUTO_FSM, INFERRED, NamedTuple, hw_func, register_operator, struct, uint16_t
 @struct

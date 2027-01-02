@@ -2871,7 +2871,7 @@ parameters: those still include user latency and the caller's alignment register
 No synthesis executable is needed for this preparation.
 
 Build-backed native simulation receives a snapshot of the final per-instance
-slices, exact bit boundaries, I/O register flags and delays through `SIM` and
+register placements (slices, held submodules, empty stages, I/O registers) and delays through `SIM` and
 `run_sim(pipeline_timing=...)`. Preparation binds these placements to fresh native
 callables after the normal design reimport. A function's instances can have
 different surrounding placements, so models use hardware instance paths rather

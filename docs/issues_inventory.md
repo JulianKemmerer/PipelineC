@@ -133,11 +133,12 @@ example to place the entry.
 | [#371](#issue-371) | Both | `@pipeline_latency`/`FUNC_LATENCY` on a wire-only body produces invalid VHDL | Yes, GHDL |
 | [#288](#issue-288) | Both | A function with no timing path stops vendor-tool builds (constant-only functions fixed) | No |
 | [#137](#issue-137) | Both | Internal user clocks are left unconstrained in Quartus | No |
-| [#446](#issue-446) | Both | Timing a function fails when its ports outnumber the part's I/O (nextpnr-ice40, GateMate, Efinity Trion) | Python yes, nextpnr-ice40, GateMate and Efinity; C from the code |
+| [#446](#issue-446) | Both | Timing a function fails when its ports outnumber the part's I/O (GateMate, Efinity Trion) | Python yes, GateMate and Efinity; C from the code |
 | [#71](#issue-71) | Both | `f().x` crashes the elaborator | Yes |
 | [#304](#issue-304) | Both | A missing input file gives an unhelpful error | Yes |
 | [#451](#issue-451) | Both | A space in the output directory path breaks the build | Yes |
 | [#381](#issue-381) | Both | After the sweep meets timing, a failed trim trial is kept and the build ends TIMING NOT MET | Yes |
+| [#496](#issue-496) | Both | The sweep can't grow an `AUTO_PIPELINE` when the failing path is in a function also used elsewhere, and can end TIMING NOT MET | Yes, in process |
 | [#472](#issue-472) | Both | A build passes when a clock with a frequency goal was never timed | Python yes, nextpnr-ecp5 and Quartus; C from the code |
 | [#495](#issue-495) | Both | Efinity rejects `create_clock -add`, so timing reports judge a build against a 1 ns clock | Python yes, Efinity; C from the code |
 | [#494](#issue-494) | Both | With Quartus or Efinity, a timing report names a MAIN's port registers by the field only, so `x.a` and `y.a` read the same | Python yes, in process; C from the code |
@@ -146,7 +147,6 @@ example to place the entry.
 | [#358](#issue-358) | Python | `@enum` members named like a VHDL reserved word, or like a port of a function that uses them, produce invalid VHDL | Yes, GHDL |
 | [#491](#issue-491) | Python | The `@enum` field of a struct that Python computes (a module-level constant, a list element, a plain function's result) produces invalid VHDL | Yes, GHDL |
 | [#359](#issue-359) | Python | An array of a different length, or a plain integer, written to an array or struct target is accepted and produces invalid VHDL | Yes, GHDL |
-| [#391](#issue-391) | Python | `AUTO_PIPELINE(f, latency=2)` of a function with a variable multiply cannot realize 2 clocks | Yes |
 | [#493](#issue-493) | Python | `AUTO_FSM`, `AUTO_COMB_AREA_OPT` and `AUTO_COMB_DELAY_OPT` stop on an enum member, and on a struct or array local not written in full | Yes |
 | [#402](#issue-402) | Python | A module-level struct or array constant used directly in a hardware function does not elaborate | Yes |
 | [#458](#issue-458) | Python | A plain Python helper called inside an expression, or as an annotated local's value, elaborates as a hardware function and stops the build | Yes |
@@ -164,15 +164,13 @@ example to place the entry.
 | [#398](#issue-398) | Python | No formal equivalence check of generated HDL against the source or another build (feature request) | No, from the issue |
 | [#418](#issue-418) | Python | Native simulation can't start registers at random values to find a missing reset (feature request) | No, from the issue |
 | [#168](#issue-168) | Both | Enum literals shared by two enum types can produce invalid VHDL | No |
-| [#365](#issue-365) | Both | `--coarse --sweep` may crash on narrow leaves | Not reproduced |
 | [#397](#issue-397) | Both | The sweep resynthesizes every MAIN together on each pass, so whole-design synthesis dominates a multi-MAIN build (feature request) | No, from the issue |
-| [#390](#issue-390) | Both | A hierarchy with inferred multiplies is sliced as if its DSP leaves shrank with it: a Karatsuba body needs 10–34 stages where ~5 would do | Yes, Vivado |
+| [#390](#issue-390) | Both | A Karatsuba body with inferred multiplies takes 7 pipeline stages where ~5 might do (it took 10–34 while its DSP leaves shrank with the hierarchy) | Yes, Vivado |
 | [#447](#issue-447) | Both | Synthesis retiming moves timing tops' registers, so measured delays leave out logic (Efinity's timing runs retime today) | Python yes, Efinity and Yosys; C from the code |
 | [#396](#issue-396) | Both | AUTO_PIPELINE does not know DSP48 boundaries, so its registers land in the fabric (feature request) | No, from the issue |
 | [#393](#issue-393) | Both | sky130 area estimates leave out primitives whose delay is modeled from measured widths | Yes |
 | [#427](#issue-427) | Both | Arrays declared `(0 to N-1)` become byte reversals in the generated Verilog, which slow its simulation | Yes, Python design |
 | [#457](#issue-457) | Python | Vivado can retain state used only by simulation-control operations as hardware registers | Yes, Vivado 2019.2 |
-| [#372](#issue-372) | Python | `AUTO_PIPELINE(latency=N)` adds N cuts when `@pipeline_latency` calls already supply N cycles | Yes |
 | [#389](#issue-389) | Python | A path inside an imported helper is blamed on the function around it | Yes, in process |
 | [#459](#issue-459) | Python | `run_all.py`'s `pdw_tb` leaves a `pipelinec_output_*` folder in the directory it was started from | Yes |
 | [#479](#issue-479) | Python | A factory can't give its function a computed set of separate input ports, only one struct or array of them (feature request) | Yes, native and elaboration |
@@ -1126,49 +1124,42 @@ example to place the entry.
 
 ### Issue #446
 
-**[Timing a function fails when its ports outnumber the part's I/O (nextpnr-ice40, GateMate, Efinity Trion)][i446]**
+**[Timing a function fails when its ports outnumber the part's I/O (GateMate, Efinity Trion)][i446]**
 
 - **Front ends:** both (the timing tops are shared). Reproduced with Python.
 - **Intended behavior:** timing a function doesn't depend on the part's I/O: the
   timing top's ports stay off it, as with Vivado (`-mode out_of_context`), Quartus
-  (`VIRTUAL_PIN`), nextpnr-ecp5 (`--out-of-context`), OpenXC7 (`-noiopad`, then
-  `delete -port`) and Efinity Titanium.
+  (`VIRTUAL_PIN`), nextpnr-ecp5 (`--out-of-context`), nextpnr-ice40 (`delete -port`),
+  OpenXC7 (`-noiopad`, then `delete -port`) and Efinity Titanium.
 - **What happens:** to time a function, the build places it in a top of its own with
   registers on its inputs and output (`SYN.ADD_PATH_DELAY_TO_LOOKUP`).
-  - nextpnr-ice40, which has no out-of-context mode, and GateMate's `p_r` give each
+  - GateMate's `p_r` gives each
     port bit a package pin. Efinity puts each on a core input or output, of which
     Trion has few (`T8F81`: 96 and 113).
   - A top with more port bits than that fails to place, and the build exits nonzero.
-    A two-input 32-bit operator has 97 port bits, so on the iCE40 UP5K's SG48 package
-    (39 pins) none can be timed. On GateMate's CCGM1A1 (144 pins) and Trion `T8F81`,
-    none wider than 47 bits can.
-  - The logs: nextpnr-ice40 `Unable to find a placement location for cell
-    'return_output[25]$sb_io'`; `p_r` `FATAL ERROR: Pin count to high: Pins needed:
+    A two-input 32-bit operator has 97 port bits. On GateMate's CCGM1A1 (144 pins) and
+    Trion `T8F81`, no two-input operator wider than 47 bits can be timed.
+  - The logs: `p_r` `FATAL ERROR: Pin count to high: Pins needed:
     385, Pins available: 144`, which the build reports only as `Command failed`;
     Efinity `io : 385/209 resources used`.
   - Anything that times functions reaches it: a fixed-latency `AUTO_PIPELINE`, with
     `--comb` too, `AUTO_FSM` scheduling, and every build without `--comb`.
-- **Where to look:** the iCE40 branch of `OPEN_TOOLS.SYN_AND_REPORT_TIMING_NEW` writes
-  the JSON straight from `synth_ice40`. As `OPEN_TOOLS.XC7_YOSYS_COMMANDS` does, a
-  `delete -port TOP` before `write_json`, for single-function timing tops only (the
-  multi-MAIN design keeps its pins), lets nextpnr-ice40 place the logic alone. In a
-  local copy, the reproducer then passed (`PASS Clock clk_12p0 FMAX: 65.270 MHz`).
-  GateMate's Yosys step (`CC_TOOLS`) may take the same change; not tried. Efinity
+- **Where to look:** GateMate's Yosys step (`CC_TOOLS.SYN_AND_REPORT_TIMING_NEW`) can't
+  take the fix that nextpnr-ice40 and OpenXC7 have. With `synth_gatemate -noiopad` and a
+  `delete -port` before the Verilog is written, `p_r` removes the registers whose
+  outputs go nowhere and stops (`Exception Class: EInvalidOp`), and it stops too with
+  the clock's pad kept (`EInvalidOp`), or the outputs' as well (`ERangeError`). Efinity
   synthesizes the VHDL itself. A timing top with few ports, its input registers
   loaded through a shift chain and its output register reduced to one pin, would work
   for every tool; not tried.
-- **Reproduce:** `run_all.py --category known_issues -t ice40_wide_operator_ports_known_issue -j 1`
-  (XFAIL while the bug is present). `inst/ice40_wide_operator_ports_design.py` builds
-  `AUTO_PIPELINE(mask_and_add, latency=1)` around 32-bit logic for `ICE40UP5K-SG48`
-  with `--comb`. It needs Yosys and nextpnr-ice40 and fails without them too, so read
-  the operator's log for the `$sb_io` line.
+- **Reproduce:** `gatemate_wide_operator_ports_known_issue` builds
+  `inst/ice40_wide_operator_ports_test.py`, an `AUTO_PIPELINE(func, latency=1)`, for the
+  CCGM1A1 at 64 bits: it stops while an operator is timed (193 port bits). At 32 bits
+  that design builds for the iCE40.
 - **Workaround:** on those tools, time no function with more port bits than the part
   has I/O: build with `--comb` and write the registers around a wide function as
   `Reg`s, not as an `AUTO_PIPELINE` latency or inside an `AUTO_FSM`. For timing
-  estimates, build for a part whose tool keeps the ports off its I/O. The RISC-V
-  example's pico-ice measurement top (`examples/pypeline/pico_ice/riscv/measure_top.py`)
-  keeps execute combinational this way, and rejects a configuration with register
-  stages inside execute; a fix lifts that check.
+  estimates, build for a part whose tool keeps the ports off its I/O.
 
 ### Issue #71
 
@@ -1270,6 +1261,17 @@ example to place the entry.
 - **Where to look:** the trim step in `SWEEP.DO_PLANNED_THROUGHPUT_SWEEP` ("Trimming stages", `PLAN_TRIMMABLE_CUTS`), and how a failing trim is restored when the failing path's MAINs report `nothing_auto_pipelinable`.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -k sweep_failed_trim` (about 75 seconds, XFAIL while the bug is present).
 - **Workaround:** none verified. The sweep log's `action=met` lines show the passing cut counts.
+
+### Issue #496
+
+**[the sweep can't grow an `AUTO_PIPELINE` when the failing path is in a function also used elsewhere][i496]**
+
+- **Front ends:** both (the sweep is shared). Seen with Python.
+- **What happens:** the slowest path is in a function inside one `AUTO_PIPELINE`, and the same function is also used in another `AUTO_PIPELINE` of the MAIN, or in the MAIN outside any. The sweep should give the pipeline on the path another register. Instead it raises the function's estimated cost everywhere (`action=densify`), so other pipelines get registers they don't need, and the build can end on a plateau with TIMING NOT MET. This stops WireGuard's build without latency hints.
+- **Intended:** the pipeline whose instance is on the failing path gets the register, however many other places use the function.
+- **Where to look:** `AUTO_PIPELINE.REGION_FOR_HOTSPOT` asks about every instance of the function in the MAIN. `SYN.TIMING_PATH_ATTRIBUTION` can tell which instances are on the failing path.
+- **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -k shared_function_region -j 2` (XFAIL while the bug is present; a made-up timing report, no vendor tool), forms `shared` and `outside` of `inst/shared_function_region_test.py`. Timing is met in both, but the pipeline off the path gets one or two registers too many. Its `--form separate` is the control, which passes.
+- **Workaround:** a copy of the function for each use, or latency hints from a build that met timing.
 
 ### Issue #472
 
@@ -1420,16 +1422,6 @@ example to place the entry.
 - **Where to look:** `_write_ref` (`src/PY_TO_LOGIC.py:6215`) and `_elab_return` (`:3608`) connect the value's wire to the target without comparing their types. A scalar driving an array or struct then reaches the last branch of `VHDL.py`'s assignment writer, which prints the message above.
 - **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t compound_target_type_known_issue -j 1` (XFAIL while the bug is present). [`inst/compound_target_type_test.py`](../src/tests/pypeline_tests/inst/compound_target_type_test.py) parses each form in process and asserts an error naming the target and its type.
 - **Workaround:** keep array lengths equal. For a zero of an array or struct type, read a local declared without a value, which starts at zero for any type (`zero: pair_t`, then `s = zero`). A library factory can zero a value of the caller's type that way: `make_serializer` and `make_deserializer` zero their lanes with `zero_elem: elem_t`.
-
-### Issue #391
-
-**[`AUTO_PIPELINE(f, latency=2)` of a function with a variable multiply cannot realize 2 clocks][i391]**
-
-- **Front ends:** Python (the fixed `latency=` argument is Pypeline's). C's `#pragma AUTOPIPELINE N` was not checked.
-- **What happens:** `AUTO_PIPELINE(scale, latency=2)`, where `scale` returns `(x * x + x) + (x + 1)` on `uint16_t`, stops the build with "cannot build the requested latency -- realized 1 clock(s) after planning 2, 3, 4, 5, 6 register position(s)", with or without synthesis (`--comb --no_synth` on PyRTL timing, and `device_models`). The same function builds with `latency=1`, with `x * 3` in place of `x * x`, and as an adder-only body. A global wire read is not needed to trigger it.
-- **Where to look:** `AUTO_PIPELINE.AUTO_PIPELINE_LATENCY_INFEASIBLE_MESSAGE`, raised after `BUILD_FIXED_AUTO_PIPELINE_TIMING_PARAMS` and `ENFORCE_AUTO_PIPELINE_REGIONS` place the fixed region's cuts (as in [#372][i372]). A single `x * gain` fails earlier, with "only 1 legal register position(s) exist", so the multiplier is probably one leaf with few legal positions. The cause was not traced.
-- **Reproduce:** `python3 src/tests/pypeline_tests/run_all.py --category known_issues -t fixed_latency_variable_multiply_known_issue -j 1` (XFAIL while the bug is present). It builds `inst/fixed_latency_variable_multiply_design.py` with `--comb --no_synth`.
-- **Workaround:** leave out `latency=` and let the sweep choose the cuts for the clock goal (`AUTO_PIPELINE(scale)` builds), or use `start_latency=2`, which also builds.
 
 ### Issue #493
 
@@ -1749,16 +1741,6 @@ example to place the entry.
 - **Where to look:** `src/VHDL.py:4207`.
 - **Workaround:** give members unique names across enums.
 
-### Issue #365
-
-**[`--coarse --sweep` may crash on narrow leaves][i365]**
-
-- **Front ends:** both (shared pipelining code).
-- **What happens (from the docs):** on a design with many 1-3 bit leaves at a high cut count, `--coarse --sweep` can raise `GET_BITS_PER_STAGE_DICT: interior zero-bit stage … for a 2-bit op`. The planned sweep caps legal cuts at the leaf's width minus one (`SWEEP.SliceLandscape.finalize()`); the coarse path uses `RAW_VHDL.LEAF_MAX_SPLIT_SLICES`, which returns no cap for bit-split leaves.
-- **Where to look:** `src/RAW_VHDL.py:98-112` and the check at `:2250`.
-- **Reproduce:** not reproduced yet. A chain of four `uint2_t` adds built with `--syn_tool pyrtl --coarse --start 12 --stop 12` completed normally.
-- **Workaround:** use the default planned sweep.
-
 ### Issue #397
 
 **[the sweep resynthesizes every MAIN together on each pass, so whole-design synthesis dominates a multi-MAIN build][i397]**
@@ -1773,25 +1755,26 @@ example to place the entry.
 
 **[a hierarchy with inferred multiplies is sliced as if its DSP leaves shrank with it][i390]**
 
-- **Front ends:** both (the landscape and the coarse slicer are shared). Seen with Python.
-- **What happens:** a hierarchy measured as a whole is shorter than its children chained, and
-  both slicers shrink every child uniformly to fit. Chained adders do overlap in hardware; a DSP
-  multiply does not. In WireGuard's Poly1305 body (130-bit Karatsuba with 34×34 inferred leaves,
-  Vivado, xc7a200tffg1156-2), a leaf measured at 8.4 ns on its own is laid out at 1.85 ns. Cuts
-  then land inside the subtract after a leaf, never at its output, where Vivado could absorb the
-  register into the DSP. At 80 MHz the helper's mini-sweep locks at 10 cuts and region growth at
-  32–34. A prototype keeping variable multiplies at their measured delay locked the mini-sweep at
-  4 cuts, but missed by 0.06 ns in context, and the landscape plateaued; it was not kept. See
-  [`SWEEP_DESIGN.md`](SWEEP_DESIGN.md#8-limitations-and-future-work) item 7.
-- **Where to look:** `SWEEP.BUILD_SLICE_LANDSCAPE` (`rec`, the `unit_scale` of a hierarchical
-  child), `AUTO_PIPELINE.SLICE_DOWN_HIERARCHY_WRITE_VHDL_PACKAGES`, and the locked-hotspot stop in
-  `SWEEP.DO_PLANNED_THROUGHPUT_SWEEP`. A lock whose own path misses in context isn't relocked deeper.
+- **Front ends:** both (the scheduler is shared). Seen with Python.
+- **What happens:** the previous planner measured a hierarchy as a whole, shorter than its
+  children chained, and shrank every child uniformly to fit. Chained adders do overlap in
+  hardware; a DSP multiply does not. In WireGuard's Poly1305 body (130-bit Karatsuba with 34×34
+  inferred leaves, Vivado, xc7a200tffg1156-2), a leaf measured at 8.4 ns on its own was laid out
+  at 1.85 ns, so cuts landed inside the subtract after a leaf, never at its output, where Vivado
+  could absorb the register into the DSP. At 80 MHz the helper's mini-sweep locked at 10 cuts and
+  region growth at 32–34. The scheduler no longer shrinks what an operator takes right after a
+  register ([why](AUTO_PIPELINE_DESIGN.md#from-a-clock-goal-to-a-number-of-registers)): the body
+  now takes 7 stages at 80 MHz (87.55 MHz) with either `HELPER`, against 10 before, in 3
+  whole-design syntheses. Whether fewer are reachable without the DSP48 registers
+  ([#396](#issue-396)) isn't known: at 4 and 5 stages the body alone stays at 62.6 MHz.
+- **Where to look:** `AUTO_PIPELINE.PipelineScheduler` (`at_budget`, `_behind_logic`).
 - **Reproduce:** the manual Vivado probe `src/tests/pypeline_tests/qor/poly1305/body.py`
-  (`-D MHZ=80`, `-D HELPER=1` for the mini-sweep, `0` for region growth); about 25–45 minutes
-  each. Not in `known_issues_tests.py`: only vendor synthesis shows the stage count.
-  Verified on commit `16f70fd2`.
+  (`-D MHZ=80`, `-D HELPER=1` for a helper level, `0` without); 25–55 minutes each. Not in
+  `known_issues_tests.py`: only vendor synthesis shows the stage count. The old behavior was
+  verified on commit `16f70fd2`.
 - **Workaround:** a single inferred product (`make_inferred_mult`) for a body whose depth matters.
-  WireGuard's `inferred_body` choice takes the feedback body from 10 stages to 3, at more DSPs.
+  WireGuard's `inferred_body` choice took the feedback body from 10 stages to 3 with the previous
+  planner, at more DSPs.
 
 ### Issue #447
 
@@ -1836,8 +1819,8 @@ example to place the entry.
 **[AUTO_PIPELINE does not know DSP48 boundaries, so its registers land in the fabric][i396]**
 
 - **Front ends:** both (the planner is shared). Seen with Python.
-- **What happens:** this is a feature request, not a wrong result. The planner places cuts by the delay landscape and does not know a DSP48 can absorb registers at its inputs (`AREG`/`BREG`/`CREG`/`DREG`), after its multiplier (`MREG`) and at its output (`PREG`), nor that it has a pre-adder and a post-adder with a `PCIN`/`PCOUT` cascade. The cuts it adds land in fabric flip-flops while the DSP48s run combinationally. In WireGuard's Poly1305 pair coefficient (130-bit Karatsuba, 34-bit inferred leaves, 36 DSP48E1, Vivado 2026.1, xc7a200t) the worst path at 80 MHz falls from 37.4 ns at 0 stages to 11.4 ns at 8, always through two DSP48E1 levels with no internal register used and 19 or more CARRY4 levels around them.
-- **Where to look:** the slicing described under [#390][i390], which is one part of this request: the sweep shrinks a hierarchy's DSP leaves with it, so cuts miss the leaf outputs. See [`SWEEP_DESIGN.md`](SWEEP_DESIGN.md#8-limitations-and-future-work) item 7. The vendor-neutral planner would need a per-backend notion of which leaves a macro can absorb registers around.
+- **What happens:** this is a feature request, not a wrong result. The scheduler places registers by the delays of operators and does not know a DSP48 can absorb registers at its inputs (`AREG`/`BREG`/`CREG`/`DREG`), after its multiplier (`MREG`) and at its output (`PREG`), nor that it has a pre-adder and a post-adder with a `PCIN`/`PCOUT` cascade. The cuts it adds land in fabric flip-flops while the DSP48s run combinationally. In WireGuard's Poly1305 pair coefficient (130-bit Karatsuba, 34-bit inferred leaves, 36 DSP48E1, Vivado 2026.1, xc7a200t) the worst path at 80 MHz falls from 37.4 ns at 0 stages to 11.4 ns at 8, always through two DSP48E1 levels with no internal register used and 19 or more CARRY4 levels around them.
+- **Where to look:** the scheduling described under [#390][i390], which is one part of this request. The vendor-neutral scheduler would need a per-backend notion of which leaves a macro can absorb registers around.
 - **Reproduce:** the manual Vivado probe `src/tests/pypeline_tests/qor/poly1305/body.py` from [#390][i390], or the table in the issue. Not in `known_issues_tests.py`: only vendor synthesis shows the stage count.
 - **Workaround:** a single inferred product (`make_inferred_mult`) lets Vivado place the DSP registers itself, at more DSPs. See [#390][i390].
 
@@ -1897,16 +1880,6 @@ example to place the entry.
   native simulation. For assertion-only monitors, remove the in-design state and
   verify the protocol in a testbench. Check native simulation, GHDL and the synthesized
   netlist: raw VHDL needs a model, and Vivado may otherwise retain observer registers.
-
-### Issue #372
-
-**[`AUTO_PIPELINE(func, latency=N)` adds cuts its `@pipeline_latency` calls make unnecessary][i372]**
-
-- **Front ends:** Python. The planner is shared; C's `#pragma AUTOPIPELINE N` was not checked.
-- **What happens:** when `func`'s `@pipeline_latency` calls already supply the N cycles, the planner still places N cuts. They survive only where they add no latency: in logic running parallel to those calls. That branch gets registers it does not need, and anything leaving it before the return value (a `VOLATILE` or C global write) appears later. The hardware meets the declared latency, but it is larger than it needs to be.
-- **Where to look:** `AUTO_PIPELINE.ENFORCE_AUTO_PIPELINE_REGIONS` and `BUILD_FIXED_AUTO_PIPELINE_TIMING_PARAMS`. A fixed region gets N cuts, and the check after lowering looks only at the realized total latency.
-- **Reproduce:** in the issue, or `python3 src/tests/pypeline_tests/known_issues_tests.py -k fixed_auto_pipeline_extra_cuts` (XFAIL while the bug is present).
-- **Workaround:** leave `latency=` off when the calls already supply it, or move the parallel logic out of the tagged function.
 
 ### Issue #389
 
@@ -1991,13 +1964,11 @@ example to place the entry.
 [i358]: https://github.com/JulianKemmerer/PipelineC/issues/358
 [i359]: https://github.com/JulianKemmerer/PipelineC/issues/359
 [i362]: https://github.com/JulianKemmerer/PipelineC/issues/362
-[i365]: https://github.com/JulianKemmerer/PipelineC/issues/365
 [i366]: https://github.com/JulianKemmerer/PipelineC/issues/366
 [i367]: https://github.com/JulianKemmerer/PipelineC/issues/367
 [i369]: https://github.com/JulianKemmerer/PipelineC/issues/369
 [i370]: https://github.com/JulianKemmerer/PipelineC/issues/370
 [i371]: https://github.com/JulianKemmerer/PipelineC/issues/371
-[i372]: https://github.com/JulianKemmerer/PipelineC/issues/372
 [i376]: https://github.com/JulianKemmerer/PipelineC/issues/376
 [i378]: https://github.com/JulianKemmerer/PipelineC/issues/378
 [i379]: https://github.com/JulianKemmerer/PipelineC/issues/379
@@ -2006,7 +1977,6 @@ example to place the entry.
 [i388]: https://github.com/JulianKemmerer/PipelineC/issues/388
 [i389]: https://github.com/JulianKemmerer/PipelineC/issues/389
 [i390]: https://github.com/JulianKemmerer/PipelineC/issues/390
-[i391]: https://github.com/JulianKemmerer/PipelineC/issues/391
 [i393]: https://github.com/JulianKemmerer/PipelineC/issues/393
 [i396]: https://github.com/JulianKemmerer/PipelineC/issues/396
 [i397]: https://github.com/JulianKemmerer/PipelineC/issues/397
@@ -2052,6 +2022,7 @@ example to place the entry.
 [i493]: https://github.com/JulianKemmerer/PipelineC/issues/493
 [i494]: https://github.com/JulianKemmerer/PipelineC/issues/494
 [i495]: https://github.com/JulianKemmerer/PipelineC/issues/495
+[i496]: https://github.com/JulianKemmerer/PipelineC/issues/496
 [d323]: https://github.com/JulianKemmerer/PipelineC/discussions/323
 [d326]: https://github.com/JulianKemmerer/PipelineC/discussions/326
 [p310]: https://github.com/JulianKemmerer/PipelineC/pull/310

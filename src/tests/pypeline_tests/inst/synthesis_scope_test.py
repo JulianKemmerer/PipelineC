@@ -212,6 +212,41 @@ def test_primitive_widths_are_estimated_instead_of_synthesized():
         assert any(f.startswith("MUX_") for _, f in calls), calls
 
 
+def test_a_cached_delay_beats_an_estimate_where_no_area_is_cached():
+    # DEVICE_MODELS measures a cached operator again if its area isn't cached. An
+    # estimate keeps that run from happening, so the cached delay has to stay.
+    class Model:
+        def estimate(self, func_name):
+            return (2.5, 0.3) if func_name.startswith("BIN_OP_PLUS_") else None
+
+    def cached(logic, _ps):
+        return 3.0 if logic.func_name.startswith(("BIN_OP_PLUS_", "MUX_")) else None
+
+    def as_device_models(_ps):
+        SYN.DEVICE_MODELS = SYN.SYN_TOOL
+
+    with (
+        patch.object(SYN, "DEVICE_MODELS"),  # as_device_models sets it
+        patch.object(SYN, "GET_PATH_DELAY_CACHE_DIR", lambda *a: "no_such_cache"),
+        patch.object(SYN, "GET_CACHED_LEAF_AREA", lambda *a: None),
+        characterized(
+            cached_delay=cached, prepare=as_device_models, delay_model=Model()
+        ) as (ps, calls),
+    ):
+        plus = [
+            l
+            for f, l in ps.FuncLogicLookupTable.items()
+            if f.startswith("BIN_OP_PLUS_") and f in ps.path_delay_funcs
+        ]
+        assert plus
+        assert all(l.delay == 30 and not l.delay_is_estimated for l in plus), [
+            (l.func_name, l.delay) for l in plus
+        ]
+        assert not any(f.startswith("BIN_OP_PLUS_") for _, f in calls), calls
+        # Without an estimate, the run for the area does follow
+        assert any(f.startswith("MUX_") for _, f in calls), calls
+
+
 def test_fallback_keeps_modeled_primitive_delays():
     # A primitive's delay estimated from measured widths is an estimate with
     # no submodules to derive it from: re-deriving the estimated delays after
@@ -275,7 +310,7 @@ def test_mcp_endpoint_evidence_is_separate_from_geometry_and_reused_by_shape():
         ]
         assert len(holders) == 1, holders
         holder = ps.FuncLogicLookupTable[holders[0][1]]
-        # This holder also surrounds a pipeline landscape. Its scalar is an
+        # This holder also surrounds an AUTO_PIPELINE region. Its scalar is an
         # estimate from primitives, never the endpoint report's critical path.
         assert holder.delay_is_estimated
         groups = MCP.COLLECT_AUTO_MULTI_CYCLE_GROUPS(ps)
@@ -422,8 +457,10 @@ def test_tag_placements_do_not_depend_on_surrounding_stateful_delays():
                 for r in AP.COLLECT_AUTO_PIPELINE_REGIONS(ps)
                 if r.key == "scope_pipeline"
             )
+            plan = SWEEP.MainSweepPlan("pipeline_main", 2500.0)
+            plan.regions = [region]
             tpl = AP.GET_ZERO_ADDED_CLKS_TIMING_PARAMS_LOOKUP(ps)
-            tpl = AP.ENFORCE_AUTO_PIPELINE_REGIONS([region], ps, tpl, period_ns=0.4)
+            AP.PLAN_REGISTERS([plan], ps, tpl, {})
             assert region.realized > 0
             return AP.CAPTURE_CONCRETE_PIPELINE(region.inst, tpl, ps)
 
@@ -436,15 +473,17 @@ def test_tag_placements_do_not_depend_on_surrounding_stateful_delays():
 
 def test_estimated_blocked_spans_cannot_establish_a_hard_floor():
     with characterized() as (ps, calls):
-        params = AP.GET_ZERO_ADDED_CLKS_TIMING_PARAMS_LOOKUP(ps)
-        landscape = SWEEP.BUILD_SLICE_LANDSCAPE("pipeline_main", ps, params, {})
-        estimated = [
-            s
-            for s in landscape.segments
-            if ps.FuncLogicLookupTable[s.func_name].delay_is_estimated
-        ]
-        assert estimated
-        assert all(not s.hard for s in estimated)
+        plan = SWEEP.MainSweepPlan("pipeline_main", 100.0)
+        for logic in ps.FuncLogicLookupTable.values():
+            if logic.delay_is_estimated:
+                logic.delay = (logic.delay or 0) * 1000
+        longest, hard = SWEEP.LONGEST_WHOLE_OPERATORS("pipeline_main", plan, ps)
+        assert ps.FuncLogicLookupTable[longest.func_name].delay_is_estimated, longest
+        assert not longest.hard
+        assert (
+            hard is None
+            or not ps.FuncLogicLookupTable[hard.func_name].delay_is_estimated
+        ), hard
 
 
 def test_primitive_only_mode_keeps_mcp_evidence_but_skips_comb_frontier():

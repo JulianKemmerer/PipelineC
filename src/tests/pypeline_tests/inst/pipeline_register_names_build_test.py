@@ -8,6 +8,7 @@ stage before, or for stage 0 outside the pipeline. Then the report of the late p
 
 import argparse
 import contextlib
+import functools
 import io
 import json
 import runpy
@@ -20,6 +21,8 @@ DESIGN = Path(__file__).with_name("pipeline_register_names_design.py")
 sys.path.insert(0, str(SRC))
 
 import C_TO_LOGIC  # noqa: F401  PipelineC's normal module-import order
+import AUTO_PIPELINE
+import LOGIC
 import OPEN_TOOLS
 import SYN
 
@@ -88,6 +91,22 @@ def check_stages(netlist):
     return counts
 
 
+def hold_as_input_register(place, schedule, inst, latency, parser_state, table):
+    """PLACE_SCHEDULE, then one held operator of `inst` starts a stage earlier behind
+    an input register of its own: the registers stay put, written the third way.
+    latency=N alone never asks for an operator's IO registers; a sweep's locks do."""
+    placements = place(schedule, inst, latency, parser_state, table)
+    for local, stage in sorted(schedule.start_stages.items()):
+        operator = inst + LOGIC.SUBMODULE_MARKER + local
+        logic = parser_state.LogicInstLookupTable[operator]
+        if stage > 0 and not logic.submodule_instances and local not in schedule.pieces:
+            held = dict(schedule.start_stages, **{local: stage - 1})
+            table[inst].SET_SUBMODULE_START_STAGES(held)
+            table[operator].SET_HAS_IN_REGS(True)
+            break
+    return placements
+
+
 def build(arguments):
     """(console text, NetlistNames) of a pypelinec build in this process."""
     captured = []
@@ -97,8 +116,10 @@ def build(arguments):
         captured.append(OPEN_TOOLS.NetlistNames(netlist_path, names))
         append(log_path, netlist_path, report_path, names)
 
+    place = functools.partial(hold_as_input_register, AUTO_PIPELINE.PLACE_SCHEDULE)
     printed = io.StringIO()
     with (
+        patch.object(AUTO_PIPELINE, "PLACE_SCHEDULE", place),
         patch.object(OPEN_TOOLS, "_APPEND_REGISTER_TIMING", capture),
         patch.object(sys, "argv", ["pypelinec", *arguments]),
         contextlib.redirect_stdout(printed),

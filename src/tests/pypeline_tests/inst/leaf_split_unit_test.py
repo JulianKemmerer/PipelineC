@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # In-process unit tests for the raw-HDL leaf split model:
-#   - RAW_VHDL.GET_LEAF_SPLIT_KIND / LEAF_MAX_SPLIT_SLICES classification
+#   - RAW_VHDL.GET_LEAF_SPLIT_KIND classification
 #   - RAW_VHDL._EQUAL_WIDTH_BITS_PER_STAGE_DICT (the D2 fix): a "bits"-kind
 #     leaf's width is divided as evenly as possible across its chunk COUNT,
 #     regardless of the specific delay fractions requested - see the
@@ -97,31 +97,13 @@ def test_split_kind_classification():
         assert got == expected, f"{func_name}: got {got}, expected {expected}"
 
 
-def test_leaf_max_split_slices():
-    # SPLIT_KIND_1LL caps at 2 (stage_for_1ll's real ceiling - a 3rd slice
-    # is a bare register around logic that never shrinks, see RAW_VHDL
-    # module docstring)
-    # Integer MUXes can genuinely split their output bit-vector and are
-    # therefore width-capped by the landscape/lowering, not by the 1LL cap.
-    assert RAW_VHDL.LEAF_MAX_SPLIT_SLICES(FakeLogic("MUX_uint32_t")) is None
-    assert RAW_VHDL.LEAF_MAX_SPLIT_SLICES(FakeLogic("BIN_OP_AND_uint1_t_uint1_t")) == 2
-    # SPLIT_KIND_BITS is uncapped here (bounded instead by width, inside
-    # GET_BITS_PER_STAGE_DICT itself)
-    assert (
-        RAW_VHDL.LEAF_MAX_SPLIT_SLICES(FakeLogic("BIN_OP_MINUS_uint34_t_uint34_t"))
-        is None
-    )
-    # SPLIT_KIND_NONE never accepts any slice
-    assert RAW_VHDL.LEAF_MAX_SPLIT_SLICES(FakeLogic("BIN_OP_SL_uint32_t_uint5_t")) == 0
-
-
 def test_equal_width_split_ignores_requested_fraction():
     # The whole point of the D2 fix: a single cut ALWAYS produces a
     # balanced {17,17}-style split of a 34-bit op, regardless of whether
     # the requested fraction was 0.5, 0.9, or 0.001 - because per-stage
     # delay depends on that stage's own chunk WIDTH (a fresh registered
     # computation), not on where along the leaf's unregistered delay axis
-    # PLAN_CUTS happened to want to cut.
+    # a cut would sit.
     for fraction in (0.001, 0.1, 0.5, 0.9, 0.9999):
         tp = FakeTimingParams([fraction])
         d = RAW_VHDL.GET_BITS_PER_STAGE_DICT(34, tp)
@@ -135,14 +117,7 @@ def test_equal_width_split_balances_multiple_chunks():
     assert max(d.values()) - min(d.values()) <= 1, d
 
 
-def test_exact_bit_boundaries_emit_requested_uneven_chunks():
-    tp = FakeTimingParams([4 / 34.0, 21 / 34.0])
-    tp._exact_bit_boundaries = [4, 21]
-    d = RAW_VHDL.GET_BITS_PER_STAGE_DICT(34, tp)
-    assert d == {0: 4, 1: 17, 2: 13}, d
-
-
-def test_integer_mux_exact_boundary_renders_stage_local_bit_chunks():
+def test_split_integer_mux_renders_stage_local_bit_chunks():
     class MuxLogic:
         func_name = "MUX_uint8_t"
         inputs = ["cond", "iftrue", "iffalse"]
@@ -157,8 +132,7 @@ def test_integer_mux_exact_boundary_renders_stage_local_bit_chunks():
     class ParserState:
         LogicInstLookupTable = {}
 
-    tp = FakeTimingParams([3 / 8.0])
-    tp._exact_bit_boundaries = [3]
+    tp = FakeTimingParams([0.5])
     _decl, body = (
         RAW_VHDL.GET_MUX_C_BUILT_IN_C_ENTITY_WIRES_DECL_AND_PROCESS_STAGES_TEXT(
             MuxLogic(), ParserState(), tp
@@ -166,8 +140,8 @@ def test_integer_mux_exact_boundary_renders_stage_local_bit_chunks():
     )
     assert "if STAGE = 0 then" in body
     assert "elsif STAGE = 1 then" in body
-    assert "return_output(2 downto 0)" in body
-    assert "return_output(7 downto 3)" in body
+    assert "return_output(3 downto 0)" in body
+    assert "return_output(7 downto 4)" in body
     assert "return_output := write_pipe.iftrue" not in body
 
 
@@ -182,7 +156,6 @@ def test_aggregate_mux_width_and_slv_chunks():
     assert RAW_VHDL.GET_MUX_DATA_WIDTH(nested, parser_state) == 64
 
     tp = FakeTimingParams([0.5])
-    tp._exact_bit_boundaries = [16]
     decl, body = (
         RAW_VHDL.GET_MUX_C_BUILT_IN_C_ENTITY_WIRES_DECL_AND_PROCESS_STAGES_TEXT(
             wrapped, parser_state, tp
@@ -235,8 +208,8 @@ def test_two_stage_two_bit_plus_uses_carry_prefix_split():
 
 def test_bits_per_stage_dict_sum_and_balance_invariant_stress():
     # Random (num_bits, n_slices) combos within what a leaf's own width can
-    # usefully support (n_slices <= num_bits - 1, the cap SWEEP.
-    # BUILD_SLICE_LANDSCAPE now enforces upstream via RAW_VHDL.
+    # usefully support (n_slices <= num_bits - 1, the most the scheduler
+    # asks for, via RAW_VHDL.
     # GET_LEAF_BIT_WIDTH) - must never crash, must always conserve total
     # bit count, and must always be as balanced as integer division allows.
     # n_slices beyond that cap is a SEPARATE, deliberate contract (an
@@ -256,11 +229,9 @@ def test_bits_per_stage_dict_sum_and_balance_invariant_stress():
 
 if __name__ == "__main__":
     test_split_kind_classification()
-    test_leaf_max_split_slices()
     test_equal_width_split_ignores_requested_fraction()
     test_equal_width_split_balances_multiple_chunks()
-    test_exact_bit_boundaries_emit_requested_uneven_chunks()
-    test_integer_mux_exact_boundary_renders_stage_local_bit_chunks()
+    test_split_integer_mux_renders_stage_local_bit_chunks()
     test_aggregate_mux_width_and_slv_chunks()
     test_bits_per_stage_dict_sum_and_balance_invariant_stress()
     test_two_stage_two_bit_plus_uses_carry_prefix_split()

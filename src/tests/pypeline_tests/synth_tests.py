@@ -506,6 +506,15 @@ def get_tests() -> list:
             OPEN_TOOLS,
         )
     )
+    # An AUTO_PIPELINE around 32-bit logic for the iCE40 UP5K: the timing top of
+    # each function in it has 97 port bits, and the package has 39 pins (#446).
+    tests.append(
+        _synth_test(
+            "ice40_wide_operator_ports_test",
+            [INST_DIR / "ice40_wide_operator_ports_test.py", "--comb"],
+            OPEN_TOOLS,
+        )
+    )
     # Three small iCE40 --comb builds: the feedback on an edit that doesn't cut
     # the worst path, and --fmax with --timing_compare.
     tests.append(

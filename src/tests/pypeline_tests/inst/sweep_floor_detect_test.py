@@ -14,10 +14,11 @@
 #  sky130 (100 MHz goal): the measured plateau sits far above the soft-floor
 #    prediction, so the prediction-independent "plateau" stop ends the sweep.
 #    Under plain `abc` (a Yosys without `abc -fast`) the measured fmax wobbles
-#    by several percent between runs, which can keep the plateau streak from
-#    forming; the sweep then ends once its decisions stop changing the
-#    hardware ("no_realized_change"), which also bounds the full syn runs
-#  pyrtl (50 MHz goal): the prediction matches, so "empirical_floor" does
+#    by several percent between runs, which can keep the flat streak from
+#    forming; the sweep then gives up once no build has beaten an earlier one
+#    for --pipeline_give_up_after builds (also "plateau"), or once its decisions
+#    stop changing the hardware ("no_realized_change")
+#  pyrtl (50 MHz goal): "plateau" too
 import argparse
 import json
 import os
@@ -31,13 +32,17 @@ PYPELINEC = os.path.join(THIS_DIR, "../../../pypelinec")
 DESIGN = os.path.join(THIS_DIR, "sweep_floor_detect_design.py")
 MAIN_NAME = "sweep_floor_main"
 
-# tool -> (goal MHz, {accepted stopped_reason: its stop warning text, or None})
+# tool -> (goal MHz, {accepted stopped_reason: its stop warnings, any of which
+# may be the one printed, or none})
 TOOLS = {
     "device_models": (
         100.0,
-        {"plateau": "fmax plateaued at", "no_realized_change": None},
+        {
+            "plateau": ("fmax plateaued at", "fmax has not beaten"),
+            "no_realized_change": (),
+        },
     ),
-    "pyrtl": (50.0, {"empirical_floor": "at empirical (soft) frequency ceiling"}),
+    "pyrtl": (50.0, {"plateau": ("fmax plateaued at", "fmax has not beaten")}),
 }
 
 # Bound the complete search, including the measured-delay fallback for the
@@ -108,9 +113,9 @@ def main():
             f"expected one of {sorted(want_reasons)!r}"
         )
         sys.exit(1)
-    want_warning = want_reasons[reason]
-    if want_warning is not None and want_warning not in out:
-        print(f"FAIL: no '{want_warning}' stop warning for stop reason {reason!r}")
+    want_warnings = want_reasons[reason]
+    if want_warnings and not any(warning in out for warning in want_warnings):
+        print(f"FAIL: no {want_warnings} stop warning for stop reason {reason!r}")
         sys.exit(1)
     if final.get("met") is not False:
         print(f"FAIL: {history_path} final verdict is not a failure: {final}")

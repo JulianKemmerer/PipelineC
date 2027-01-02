@@ -324,6 +324,13 @@ parser.add_argument(
     help="Extra full-design synthesis iterations the throughput sweep may spend reducing pipeline stages after timing is met (hunting the fewest-registers solution). 0 = accept the first met result as-is (fastest, may be over-pipelined). No effect with --no_sweep (nothing ever measures as met).",
 )
 parser.add_argument(
+    "--pipeline_give_up_after",
+    type=int,
+    default=4,
+    metavar="N",
+    help="While a clock goal is unmet, the throughput sweep gives up when N builds in a row have added registers without a faster clock than the best build before them. 0 = keep going until another stop (a frequency ceiling, a flat result, the limit of 12 builds). No effect with --coarse or --no_sweep.",
+)
+parser.add_argument(
     "--no_sweep",
     help="Make the throughput sweep's first planned guess, write the resulting pipelined VHDL, and stop -- zero sweep synthesis iterations. Timing is NOT verified; raise the @MAIN mhz target to get more pipeline stages. Works with both --coarse and the default planned sweep.",
     action="store_true",
@@ -593,6 +600,12 @@ SYN.USE_STORED_MEASUREMENTS = not args.no_stored_measurements
 SYN.USE_PRIMITIVE_DELAY_MODEL = not args.no_primitive_delay_model
 # Post-met pipeline stage reduction effort
 SWEEP.PIPELINE_MIN_EFFORT = args.pipeline_min_effort
+# Unmet builds without a faster clock before the sweep gives up
+if args.pipeline_give_up_after < 0:
+    sys.exit(
+        f"--pipeline_give_up_after must be 0 or more, got {args.pipeline_give_up_after}"
+    )
+SWEEP.PIPELINE_GIVE_UP_AFTER = args.pipeline_give_up_after
 SWEEP.STOP_ON_OVER_CAPACITY = args.stop_on_over_capacity
 # Plan-only: skip all sweep synthesis iterations, emit the first guess as-is
 SWEEP.NO_SWEEP = args.no_sweep

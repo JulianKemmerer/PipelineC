@@ -367,6 +367,33 @@ def XC7_YOSYS_COMMANDS(vhdl_files_texts, top_entity_name, is_final_top):
     return commands
 
 
+def LATTICE_YOSYS_COMMANDS(
+    vhdl_files_texts, top_entity_name, is_ice40, is_function_top
+):
+    """The Yosys script for an iCE40 or ECP5 top, one command per line.
+
+    nextpnr-ice40 has no out-of-context mode: it gives every port bit of the
+    top a package pin, and a wide function has more of them than a small
+    package has pins. So the top that times one function between registers
+    (is_function_top) loses its ports before the netlist is written, as in
+    XC7_YOSYS_COMMANDS. nextpnr-ecp5 is run --out-of-context instead
+    (PART_TO_CMD_LINE_OPTS). A whole design's top keeps its ports.
+    """
+    if is_ice40:
+        synth = "synth_ice40 -abc9 -dsp"
+    else:
+        synth = "synth_ecp5 -abc9 -nowidelut"
+    commands = [
+        f"ghdl --std=08 -frelaxed {vhdl_files_texts} -e {top_entity_name}",
+        f"{synth} -top {top_entity_name}",
+    ]
+    if is_ice40 and is_function_top:
+        commands.append(f"delete -port {top_entity_name}")
+    commands.append(f"write_json {top_entity_name}.json")
+    commands.append(f"write_edif -top {top_entity_name} {top_entity_name}.edf")
+    return commands
+
+
 def GET_XC7_BITSTREAM_TOOLS_AND_DB(part_str):
     """Resolve all Project X-Ray inputs needed after XC7 place-and-route.
 
@@ -892,6 +919,8 @@ class PathReport:
         self.start_pin_name = None
         self.end_cell_name = None
         self.end_pin_name = None
+        self.launch_clock_to_q_ns = None
+        self.setup_ns = None
         self.last_sink = None
         self.endpoint_consistency = None
         self.path_elements = []
@@ -974,9 +1003,11 @@ class PathReport:
                     if kind in ("clk-to-q", "source") and self.start_cell_name is None:
                         self.start_cell_name = endpoint["cell"]
                         self.start_pin_name = endpoint["pin"]
+                        self.launch_clock_to_q_ns = increment
                     if kind == "setup":
                         self.end_cell_name = endpoint["cell"]
                         self.end_pin_name = endpoint["pin"]
+                        self.setup_ns = increment
                     in_netlist_resources = False
                 self.path_elements.append(element)
             if in_netlist_resources and " Sink " in line:
@@ -1282,14 +1313,8 @@ export GHDL_PREFIX="""
 
             else:
                 # Existing ECP5/iCE40 open-tools flow.
-                if parser_state.part.lower().startswith("ice"):
-                    exe_ext = "ice40"
-                    nowidelut = ""
-                    dsp = "-dsp"
-                else:
-                    exe_ext = "ecp5"
-                    nowidelut = "-nowidelut"
-                    dsp = ""
+                is_ice40 = parser_state.part.lower().startswith("ice")
+                exe_ext = "ice40" if is_ice40 else "ecp5"
                 report_args = ""
                 if inst_name is None:
                     report_args = _NEXTPNR_REPORT_ARGS(
@@ -1297,12 +1322,12 @@ export GHDL_PREFIX="""
                         top_entity_name + "_report.json",
                     )
                 yosys_script_arg = WRITE_YOSYS_SCRIPT(
-                    [
-                        f"ghdl --std=08 -frelaxed {vhdl_files_texts} -e {top_entity_name}",
-                        f"synth_{exe_ext} -abc9 {dsp} {nowidelut} -top {top_entity_name}"
-                        f" -json {top_entity_name}.json",
-                        f"write_edif -top {top_entity_name} {top_entity_name}.edf",
-                    ],
+                    LATTICE_YOSYS_COMMANDS(
+                        vhdl_files_texts,
+                        top_entity_name,
+                        is_ice40,
+                        is_function_top=inst_name is not None,
+                    ),
                     output_directory + "/" + top_entity_name + "_yosys.ys",
                 )
                 f.write(

@@ -139,7 +139,7 @@ def main():
     minus_vhd = _newest_minus_vhd(planned_out)
     _assert_balanced_split(minus_vhd, "planned sweep")
 
-    # 2) --coarse landscape-aware path: same balanced-split check
+    # 2) --coarse: same balanced-split check
     coarse_out = os.path.join(base_out_dir, "coarse")
     os.makedirs(coarse_out, exist_ok=True)
     result = _run(
@@ -147,12 +147,6 @@ def main():
     )
     if result.returncode != 0:
         print("FAIL: --coarse build did not succeed")
-        sys.exit(1)
-    if "[coarse] landscape build failed" in result.stdout:
-        print(
-            "FAIL: --coarse fell back to blind even fractions instead of using "
-            "the landscape-aware path"
-        )
         sys.exit(1)
     coarse_minus_vhd = _newest_minus_vhd(coarse_out)
     _assert_balanced_split(coarse_minus_vhd, "--coarse")

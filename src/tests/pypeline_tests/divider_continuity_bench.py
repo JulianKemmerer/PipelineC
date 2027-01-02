@@ -36,9 +36,7 @@ DEFAULT_SOURCE = Path(
 EXPECTED_SOURCE_SHA256 = (
     "cfde3ad82985716544df580bb9415c6cbc4efa03ed4687b14a774e1bda56f70f"
 )
-EXPECTED_DEVICE_MODELS_SHA256 = (
-    "165ee9474a42a8f7e7c124e89ecafc09ef46192f728fbed65c4c02ae044178ed"
-)
+EXPECTED_MODEL_IDENTITY = "device_models_sky130_fd_sc_hvl_tt_025C_3v30_v4"
 RECIPE = "early_flatten_noabc"
 DEFAULT_GOALS = (
     135.5,
@@ -136,48 +134,33 @@ def _run_logged(argv, log_path, env=None):
     return returncode, time.monotonic() - started
 
 
-def _normalized_placement(placement):
-    """Fields which identify physical hardware, excluding goal/trace noise."""
-    value = {
-        key: placement.get(key)
-        for key in (
-            "kind",
-            "instance_path",
-            "function",
-            "axis_unit",
-            "bit_width",
-            "bit_boundary",
-            "bit_split_ordinal",
-            "bit_split_count",
-            "boundary_register",
-            "fixed",
-        )
-        if placement.get(key) is not None
-    }
-    for key in ("instance_path", "function"):
-        if isinstance(value.get(key), str):
-            value[key] = _canonicalize_duplicate_name(value[key])
-    return value
-
-
 def _canonicalize_duplicate_name(value):
     return _DUPLICATE_HASH_RE.sub("_DUPLICATE", value)
 
 
 def placement_fingerprint(trace_path):
+    """A hash of the registers that placement_trace.json (schema 8) says were built,
+    without the goal and the builds that led there, and the placements it hashed"""
     trace = json.loads(Path(trace_path).read_text())
     placements = []
-    for main_name, main in sorted(trace.get("mains", {}).items()):
-        for placement in main.get("final_selected", []):
-            if placement.get("realized"):
-                placements.append(
-                    {
-                        "main": _canonicalize_duplicate_name(main_name),
-                        **_normalized_placement(placement),
-                    }
-                )
-    placements.sort(key=lambda value: json.dumps(value, sort_keys=True))
-    encoded = json.dumps(placements, sort_keys=True, separators=(",", ":"))
+    for main_name, main in sorted(trace["mains"].items()):
+        for pipeline in main["pipelines"]:
+            placements += [
+                [
+                    _canonicalize_duplicate_name(main_name),
+                    _canonicalize_duplicate_name(p),
+                ]
+                for p in pipeline["placements"]
+            ]
+        placements += [
+            [
+                _canonicalize_duplicate_name(main_name),
+                _canonicalize_duplicate_name(json.dumps(lock, sort_keys=True)),
+            ]
+            for lock in main["locked_instances"]
+        ]
+    placements.sort()
+    encoded = json.dumps(placements, separators=(",", ":"))
     return hashlib.sha256(encoded.encode()).hexdigest(), placements
 
 
@@ -218,9 +201,6 @@ def _build_plan(
     goal,
     run_dir,
     cache_root,
-    placement_config=None,
-    chunked_mux=False,
-    exact_requested_bits=False,
 ):
     run_dir.mkdir(parents=True, exist_ok=False)
     _write_json(
@@ -229,12 +209,6 @@ def _build_plan(
     )
     env = os.environ.copy()
     env["PYPELINEC_CACHE_DIR"] = str(cache_root.resolve())
-    if placement_config is not None:
-        env["PYPELINEC_INTERNAL_PLACEMENT_FILE"] = str(
-            Path(placement_config).resolve()
-        )
-    if exact_requested_bits:
-        env["PYPELINEC_INTERNAL_EXACT_REQUESTED_BITS"] = "1"
     cmd = [
         PYPELINEC,
         source_path,
@@ -269,230 +243,9 @@ def _build_plan(
         "placement_fingerprint": fingerprint,
         "placements": placements,
         "final_vhdl": vhdl_records,
-        "internal_placement_config": (
-            None if placement_config is None else _source_record(placement_config)
-        ),
-        "internal_chunked_mux": bool(chunked_mux),
-        "internal_exact_requested_bits": bool(exact_requested_bits),
     }
     _write_json(run_dir / "continuity_plan.json", record)
     return record
-
-
-def _exact_boundary_config(
-    reference_run_dir,
-    boundary,
-    phase="automatic",
-    divide_zero="automatic",
-    chunked_mux_boundary=None,
-    chunked_mux_terminal=False,
-):
-    """Replace a one-cut-per-leaf plan with the requested physical bit cut."""
-    trace_path = reference_run_dir / "top" / "placement_trace.json"
-    trace = json.loads(trace_path.read_text())
-    selected = []
-    for main in trace.get("mains", {}).values():
-        selected.extend(main.get("final_selected", ()))
-    output_selectors = []
-    exact_groups = []
-    bit_widths = set()
-    for placement in selected:
-        if not placement.get("realized"):
-            continue
-        if placement.get("kind") == "instance_output":
-            output_selectors.append({"candidate_id": placement["candidate_id"]})
-        elif placement.get("kind") == "bit_internal":
-            if int(placement.get("bit_split_count", 0)) != 1:
-                raise ValueError(
-                    "exact-boundary scan requires one split per selected leaf"
-                )
-            bit_widths.add(int(placement["bit_width"]))
-            exact_groups.append(
-                {
-                    "instance_path": placement["instance_path"],
-                    "boundaries": [int(boundary)],
-                }
-            )
-    if bit_widths != {34} or not exact_groups:
-        raise ValueError(
-            f"reference plan is not the expected split-34-bit schedule: "
-            f"widths={bit_widths}, groups={len(exact_groups)}"
-        )
-    if not 1 <= int(boundary) < 34:
-        raise ValueError(f"exact Divider subtract boundary must be in 1..33")
-    if phase == "odd":
-        candidates = []
-        for main in trace.get("mains", {}).values():
-            candidates.extend(main.get("candidates", ()))
-        output_by_instance = {
-            placement["instance_path"]: placement["candidate_id"]
-            for placement in candidates
-            if placement.get("kind") == "instance_output"
-        }
-        minus_by_iteration = {}
-        mux_by_iteration = {}
-        for inst_path, candidate_id in output_by_instance.items():
-            match = re.search(
-                r"FOR_i_ITER_(\d+)_(BIN_OP_MINUS|MUX_uint32_t_if_remainder)", inst_path
-            )
-            if match is None:
-                continue
-            # Instance names carry the unroll ORDINAL (0 = first unrolled
-            # copy), not the loop value -- and the source counts i DOWN via
-            # `for i in range(31, -1, -1)`, so ordinal n is bit-index
-            # i = 31 - n. Recover the bit index the rest of this function
-            # keys on (it needs "which bit", not "which unroll order").
-            bit_index = 31 - int(match.group(1))
-            table = minus_by_iteration if match.group(2) == "BIN_OP_MINUS" else mux_by_iteration
-            table[bit_index] = (inst_path, candidate_id)
-        if set(minus_by_iteration) != set(range(32)) or set(mux_by_iteration) != set(range(32)):
-            raise ValueError("reference trace lacks the 32 Divider iteration operations")
-        output_selectors = []
-        exact_groups = []
-        for iteration in range(32):
-            minus_path, minus_candidate = minus_by_iteration[iteration]
-            _mux_path, mux_candidate = mux_by_iteration[iteration]
-            if iteration % 2:
-                exact_groups.append(
-                    {"instance_path": minus_path, "boundaries": [int(boundary)]}
-                )
-                output_selectors.append({"candidate_id": mux_candidate})
-            else:
-                output_selectors.append({"candidate_id": minus_candidate})
-        # The odd phase naturally has one more loop boundary than the even
-        # phase because iteration 31 includes its MUX output.  Omitting the
-        # independent divide-by-zero output boundary keeps the comparison at
-        # the same 48 slices.  ``on`` is retained as an explicit 49-slice A/B.
-        if divide_zero == "on":
-            divzero = [
-                placement
-                for placement in selected
-                if placement.get("kind") == "instance_output"
-                and "MUX_uint32_t_ifexpr" in placement.get("instance_path", "")
-            ]
-            if len(divzero) != 1:
-                raise ValueError("reference trace lacks one divide-by-zero boundary")
-            output_selectors.append({"candidate_id": divzero[0]["candidate_id"]})
-    elif phase != "automatic":
-        raise ValueError(f"unknown exact-boundary phase: {phase}")
-    elif divide_zero == "off":
-        output_selectors = [
-            selector
-            for selector in output_selectors
-            if "MUX_uint32_t_ifexpr" not in selector["candidate_id"]
-        ]
-    elif divide_zero not in ("automatic", "on"):
-        raise ValueError(f"unknown divide-zero boundary mode: {divide_zero}")
-    if chunked_mux_boundary is not None:
-        chunked_mux_boundary = int(chunked_mux_boundary)
-        if not 1 <= chunked_mux_boundary < 32:
-            raise ValueError("chunked uint32 MUX boundary must be in 1..31")
-        mux_source = selected
-        if chunked_mux_terminal:
-            mux_source = list(selected)
-            terminal_muxes = []
-            for main in trace.get("mains", {}).values():
-                terminal_muxes.extend(
-                    placement
-                    for placement in main.get("candidates", ())
-                    # Terminal step is bit-index i == 0; the source counts i
-                    # DOWN via `for i in range(31, -1, -1)`, so i == 0 is the
-                    # LAST unrolled copy, ordinal 31 (see the matching note
-                    # above output_by_instance's own FOR_i_ITER_ scan).
-                    if "FOR_i_ITER_31_MUX_uint32_t_if_remainder"
-                    in placement.get("instance_path", "")
-                )
-            if len(terminal_muxes) != 1:
-                raise ValueError(
-                    f"expected one terminal iteration-0 MUX, found "
-                    f"{len(terminal_muxes)}"
-                )
-            mux_source.extend(terminal_muxes)
-        mux_outputs = [
-            placement
-            for placement in mux_source
-            if placement.get("kind") == "instance_output"
-            and "MUX_uint32_t_if_remainder" in placement.get("instance_path", "")
-        ]
-        mux_ids = {placement["candidate_id"] for placement in mux_outputs}
-        output_selectors = [
-            selector
-            for selector in output_selectors
-            if selector["candidate_id"] not in mux_ids
-        ]
-        exact_groups.extend(
-            {
-                "instance_path": placement["instance_path"],
-                "boundaries": [chunked_mux_boundary],
-            }
-            for placement in mux_outputs
-        )
-    return {
-        "version": 1,
-        "mode": "replace",
-        "selectors": output_selectors,
-        "exact_bit_boundaries": exact_groups,
-    }
-
-
-def _map_exact_leaf(plan_dir, boundary, evidence_dir):
-    """Map the generated split-subtractor entity without Divider context."""
-    vhdl_paths = [
-        Path(raw_path) for raw_path in (plan_dir / "vhdl_files.txt").read_text().split()
-    ]
-    candidates = []
-    for path in vhdl_paths:
-        if "BIN_OP_MINUS_uint34_t_uint34_t" not in str(path):
-            continue
-        body = path.read_text()
-        if (
-            f"bits_per_stage_dict[0] = {boundary}" in body
-            and f"bits_per_stage_dict[1] = {34 - boundary}" in body
-        ):
-            candidates.append((path, body))
-    if len(candidates) != 1:
-        raise RuntimeError(
-            f"expected one exact boundary-{boundary} subtract entity, "
-            f"found {len(candidates)} in {plan_dir}"
-        )
-    source, body = candidates[0]
-    entity_match = re.search(r"^entity\s+(\S+)\s+is\s*$", body, re.MULTILINE)
-    if entity_match is None:
-        raise RuntimeError(f"could not find entity name in {source}")
-    entity = entity_match.group(1)
-    evidence_dir.mkdir(parents=True, exist_ok=False)
-    device_models = _qor._compiler_module("DEVICE_MODELS")
-    timing_log = evidence_dir / "isolated_exact_subtract.log"
-    started = time.monotonic()
-    device_models._run_synth_and_sta(
-        " ".join(
-            str(path)
-            for path in vhdl_paths
-            if path.name in ("c_structs_pkg.pkg.vhd", "global_wires_pkg.pkg.vhd")
-        )
-        + " "
-        + str(source),
-        entity,
-        evidence_dir,
-        timing_log,
-        RECIPE,
-    )
-    runtime = time.monotonic() - started
-    timing_path = timing_log.with_name(timing_log.stem + "_timing.json")
-    timing = json.loads(timing_path.read_text())
-    artifacts = device_models._get_synthesis_recipe_artifact_paths(
-        entity, evidence_dir, RECIPE
-    )
-    mapped_path = Path(artifacts["mapped_json"])
-    return {
-        "boundary": boundary,
-        "chunks": [boundary, 34 - boundary],
-        "source": _source_record(source),
-        "entity": entity,
-        "runtime_seconds": runtime,
-        "timing": timing,
-        "mapped": _qor._mapped_netlist_metrics(mapped_path),
-    }
 
 
 def _map_frozen(run_dir, map_dir, cache_root):
@@ -763,69 +516,11 @@ def _parse_args(argv=None):
         help="Generate/fingerprint first plans without mapping or normal sweeps.",
     )
     parser.add_argument(
-        "--exact-boundaries",
-        type=int,
-        nargs="*",
-        default=(),
-        help=(
-            "Generate internal forced 49-stage variants whose selected "
-            "34-bit subtractors use these exact boundaries (1..33)."
-        ),
-    )
-    parser.add_argument(
-        "--map-exact-boundaries",
-        type=int,
-        nargs="*",
-        default=(),
-        help="Immutable-remap/simulate only these generated exact variants.",
-    )
-    parser.add_argument(
         "--map-stages",
         type=int,
         nargs="*",
         default=(),
         help="Map only automatic representatives at these stage counts.",
-    )
-    parser.add_argument(
-        "--exact-isolated-only",
-        action="store_true",
-        help=(
-            "Run only isolated split-subtractor maps for --exact-boundaries; "
-            "skip full baseline maps, full exact maps, normal sweeps, and gates."
-        ),
-    )
-    parser.add_argument(
-        "--exact-phase",
-        choices=("automatic", "odd"),
-        default="automatic",
-        help="Loop-periodic placement phase for exact full-Divider variants.",
-    )
-    parser.add_argument(
-        "--exact-divzero",
-        choices=("automatic", "on", "off"),
-        default="automatic",
-        help="Whether the exact A/B includes the divide-by-zero output boundary.",
-    )
-    parser.add_argument(
-        "--exact-chunked-mux-boundary",
-        type=int,
-        help=(
-            "Internal prototype: replace selected uint32 MUX output boundaries "
-            "with a genuine bit-chunk boundary at this bit."
-        ),
-    )
-    parser.add_argument(
-        "--exact-chunked-mux-terminal",
-        action="store_true",
-        help="Also split the terminal iteration-0 MUX (one additional slice).",
-    )
-    parser.add_argument(
-        "--automatic-exact-requested-bits",
-        action="store_true",
-        help=(
-            "Internal prototype: materialize automatic raster bit requests "
-            "at their exact nearest integer bit boundaries."
-        ),
     )
     parser.add_argument(
         "--continue",
@@ -850,13 +545,14 @@ def main(argv=None):
         raise RuntimeError(
             f"arithmetic Divider source hash mismatch: {_sha256(source)}"
         )
+    model_identity = _qor._model_record(RECIPE)["cache_identity"]
+    if model_identity != EXPECTED_MODEL_IDENTITY:
+        raise RuntimeError(
+            "the timing model is not the fixed V4 input expected by this "
+            f"benchmark: {model_identity}"
+        )
     device_models_path = REPO_ROOT / "src" / "DEVICE_MODELS.py"
     model_sha_at_launch = _sha256(device_models_path)
-    if model_sha_at_launch != EXPECTED_DEVICE_MODELS_SHA256:
-        raise RuntimeError(
-            "DEVICE_MODELS.py is not the fixed V4 input expected by this "
-            f"benchmark: {model_sha_at_launch}"
-        )
 
     out_dir = args.out_dir.resolve()
     if out_dir.exists() and any(out_dir.iterdir()) and not args.continue_existing:
@@ -890,7 +586,6 @@ def main(argv=None):
                 goal,
                 run_dir,
                 cache_root,
-                exact_requested_bits=args.automatic_exact_requested_bits,
             )
         plans.append(record)
 
@@ -905,58 +600,7 @@ def main(argv=None):
             continue
         representatives.setdefault(plan["placement_fingerprint"], plan)
 
-    exact_plans = []
-    requested_exact = sorted(
-        set(args.exact_boundaries) | set(args.map_exact_boundaries)
-    )
-    if requested_exact:
-        reference = next(
-            (plan for plan in plans if plan.get("stages") == 49), None
-        )
-        if reference is None:
-            raise RuntimeError("exact-boundary scan found no 49-stage reference plan")
-        reference_run_dir = out_dir / "plans" / _goal_tag(reference["goal_mhz"])
-        reference_source = Path(reference["source"]["path"])
-        for boundary in requested_exact:
-            prefix = "" if args.exact_phase == "automatic" else f"{args.exact_phase}_"
-            suffix = "" if args.exact_divzero == "automatic" else f"_dz_{args.exact_divzero}"
-            if args.exact_chunked_mux_boundary is not None:
-                suffix += f"_mux_b{args.exact_chunked_mux_boundary:02d}"
-                if args.exact_chunked_mux_terminal:
-                    suffix += "_terminal_v2"
-            tag = f"{prefix}b{boundary:02d}{suffix}"
-            experiment_root = out_dir / "exact_boundaries" / tag
-            config_path = experiment_root / "placement.json"
-            config = _exact_boundary_config(
-                reference_run_dir,
-                boundary,
-                phase=args.exact_phase,
-                divide_zero=args.exact_divzero,
-                chunked_mux_boundary=args.exact_chunked_mux_boundary,
-                chunked_mux_terminal=args.exact_chunked_mux_terminal,
-            )
-            if config_path.is_file():
-                if json.loads(config_path.read_text()) != config:
-                    raise RuntimeError(f"continued exact config differs: {config_path}")
-            else:
-                _write_json(config_path, config)
-            run_dir = experiment_root / "plan"
-            record = _read_plan_record(run_dir)
-            if record is None:
-                if run_dir.exists():
-                    raise RuntimeError(f"incomplete exact plan directory: {run_dir}")
-                record = _build_plan(
-                    reference_source,
-                    source,
-                    reference["goal_mhz"],
-                    run_dir,
-                    cache_root,
-                    placement_config=config_path,
-                    chunked_mux=args.exact_chunked_mux_boundary is not None,
-                )
-            exact_plans.append({"boundary": boundary, **record})
-
-    if not args.plans_only and not args.exact_isolated_only:
+    if not args.plans_only:
         for fingerprint, plan in representatives.items():
             if args.map_stages and plan["stages"] not in set(args.map_stages):
                 continue
@@ -973,54 +617,8 @@ def main(argv=None):
                 _write_json(map_record_path, mapping)
             mapped.append({**plan, "mapping": mapping})
 
-    exact_mapped = []
-    exact_isolated = []
-    if not args.plans_only:
-        map_exact = set(args.map_exact_boundaries)
-        for plan in exact_plans:
-            experiment_root = (
-                out_dir
-                / "exact_boundaries"
-                / (
-                    ("" if args.exact_phase == "automatic" else f"{args.exact_phase}_")
-                    + f"b{plan['boundary']:02d}"
-                    + ("" if args.exact_divzero == "automatic" else f"_dz_{args.exact_divzero}")
-                    + (
-                        ""
-                        if args.exact_chunked_mux_boundary is None
-                        else f"_mux_b{args.exact_chunked_mux_boundary:02d}"
-                    )
-                    + ("_terminal_v2" if args.exact_chunked_mux_terminal else "")
-                )
-            )
-            isolated_record_path = experiment_root / "isolated_v2.json"
-            if isolated_record_path.is_file():
-                isolated = json.loads(isolated_record_path.read_text())
-            else:
-                isolated = _map_exact_leaf(
-                    experiment_root / "plan",
-                    plan["boundary"],
-                    experiment_root / "isolated_v2",
-                )
-                _write_json(isolated_record_path, isolated)
-            exact_isolated.append(isolated)
-            if args.exact_isolated_only or plan["boundary"] not in map_exact:
-                continue
-            map_dir = experiment_root / "map"
-            map_record_path = experiment_root / "map.json"
-            if map_record_path.is_file():
-                mapping = json.loads(map_record_path.read_text())
-            else:
-                if map_dir.exists():
-                    raise RuntimeError(f"incomplete exact mapping directory: {map_dir}")
-                mapping = _map_frozen(
-                    experiment_root / "plan", map_dir, cache_root
-                )
-                _write_json(map_record_path, mapping)
-            exact_mapped.append({**plan, "mapping": mapping})
-
     sweeps = []
-    if not args.plans_only and not args.exact_isolated_only:
+    if not args.plans_only:
         for goal in sorted(set(float(value) for value in args.normal_sweep_goals)):
             tag = _goal_tag(goal)
             source_path = out_dir / "sources" / tag / "solution.py"
@@ -1041,7 +639,7 @@ def main(argv=None):
 
     model_sha_after = _sha256(device_models_path)
     acceptance = None
-    if not args.plans_only and not args.exact_isolated_only:
+    if not args.plans_only:
         acceptance = _acceptance(
             plans, mapped, sweeps, model_sha_after == model_sha_at_launch
         )
@@ -1061,15 +659,12 @@ def main(argv=None):
         "plans": plans,
         "unique_placement_count": len(representatives),
         "mapped": mapped,
-        "exact_boundary_plans": exact_plans,
-        "exact_boundary_isolated": exact_isolated,
-        "exact_boundary_mapped": exact_mapped,
         "normal_sweeps": sweeps,
         "acceptance": acceptance,
     }
     _write_json(out_dir / "continuity_results.json", result)
     print(f"Continuity evidence: {out_dir / 'continuity_results.json'}")
-    if args.plans_only or args.exact_isolated_only:
+    if args.plans_only:
         return 0
     status = "PASS" if acceptance["passed"] else "FAIL"
     print(f"[{status}] arithmetic Divider continuity")
