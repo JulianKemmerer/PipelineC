@@ -6038,6 +6038,7 @@ elaboration and initialized in `PARSE_FILE`:
 | `pypeline_operator_impl_ops` | registered operator implementation entity → the op names dispatched to it | `_record_operator_impl`, at the registered-operator sites of `_elab_unary`, `_elab_binop` (variable shifts and the general case) and `_elab_compare` |
 | `pypeline_name_full` | collapsed canonical func name → full, uncollapsed name | `_elaborate_live_func`, only when a name actually collapsed |
 | `pypeline_type_canonical` | collapsed `@struct`/`@enum` canonical name → full, uncollapsed name | `_register_struct_recursive` / `_register_enum`, only when a name actually collapsed |
+| `pypeline_live_types` | `@struct`/`@enum` C type name → the live class registered under it | `_register_struct_recursive` / `_register_enum`; read by `AUTO._TypeResolver` for a type no signature names |
 | `pypeline_canonical_name_owner` | canonical func name → `(module, qualname, src_file, line)` of the closure that first produced it | `_elaborate_live_func`; also the collision guard (see below) |
 
 Three of them exist because AUTO's graph work needs what an operation means, and

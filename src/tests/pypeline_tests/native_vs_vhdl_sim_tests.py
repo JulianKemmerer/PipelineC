@@ -197,6 +197,9 @@ COMB_TEST_FILES = [
     ("self_check_auto_fsm_test.py", INST_DIR, []),
     # Constant multiply, truncation and signed extension, eight boundary cases.
     ("self_check_auto_fsm_constants_test.py", INST_DIR, []),
+    # Locals not written in full, enum members and strings through AUTO_FSM and both
+    # AUTO_COMB wrappers, with types only the function's locals name (#493).
+    ("self_check_auto_typed_constants_test.py", INST_DIR, []),
     # Exact raw latency and stalled stream results, including busy requests.
     ("self_check_auto_fsm_pipelined_unit_test.py", INST_DIR, []),
     # Indexed scalar/struct/array results, equality defaults and arithmetic groups.
@@ -332,6 +335,8 @@ NON_COMB_TEST_FILES = [
     ("self_check_auto_fsm_test.py", INST_DIR, []),
     # Same constants through the generated FSM datapath, checked in GHDL.
     ("self_check_auto_fsm_constants_test.py", INST_DIR, []),
+    # The same constants in the generated FSM and its operand muxes.
+    ("self_check_auto_typed_constants_test.py", INST_DIR, []),
     # Requires a selected shared pipelined unit in the generated FSM.
     ("self_check_auto_fsm_pipelined_unit_test.py", INST_DIR, []),
     # Same indexed compound reads and sharing arithmetic through scheduled FSMs.

@@ -442,6 +442,7 @@ Pipelines advance on bubbles; only scheduled completions write work registers.
 An optional implementation places operand selection inside the same concrete
 AUTO_PIPELINE region as the unit. Its signature carries a selector and typed
 arrays of operand alternatives, with a row count recorded in the implementation.
+A unit with an enum port has none, since an enum has no arrays.
 The scheduler includes selection in that region's stage delays and enforces its
 row capacity. The area model prices its actual muxes and pipeline storage.
 Codegen emits one physical call per FU, with the selected placement pinned;
@@ -1243,7 +1244,9 @@ compositionally from a reconstructible `BASE` — an array is always
 reconstructible if its element type is — and `_Codegen` seeds from the
 AUTO_FSM'd function's whole elaborated subtree, not just what survived into
 the schedule, so a type used only inside a fully-descended entity is still
-resolvable. See `qor/multiplier/auto_fsm.py`, the design that exercises this,
+resolvable. A struct or enum that no signature names, such as a local
+variable's, is found among the types the elaborator registered
+(`pypeline_live_types`). See `qor/multiplier/auto_fsm.py`, the design that exercises this,
 and the `[type resolver: array reconstruction]` section of
 `auto_fsm_unit_test.py`.
 
@@ -1882,6 +1885,7 @@ first build).
 | `auto_fsm_prefix_tree_test.py` | unit | a derived hierarchy estimate is measured (outermost first, never when a measured part already exceeds the budget) before it decides forced descent, and the carried measurement is reused on a later pass; array input elements render as indexes; a MAIN with no registers of its own drives its scheduled FSM's clock enable; a helper kept whole as a pipelined unit is not a blocked descent |
 | `auto_fsm_var_index_read_test.py` | elab_introspect | direct and nested variable-index source regeneration (regression for #377) |
 | `self_check_auto_fsm_constants_test.py` | native_vs_vhdl_sim | typed folding, constant arithmetic, signed extension and overflow in generated hardware |
+| `self_check_auto_typed_constants_test.py` | native_vs_vhdl_sim | locals not written in full, enum members and strings in generated hardware, and types only locals name |
 | `self_check_auto_fsm_pipelined_unit_test.py` | native_vs_vhdl_sim | pinned pipelines, launch/completion timing, ignored busy requests and stalled outputs |
 | `self_check_auto_fsm_select_share_test.py` | native_vs_vhdl_sim | indexed scalar/struct/array reads, defaults, width sharing and generated fused arithmetic |
 | `self_check_auto_fsm_poly1305_test.py` | native_vs_vhdl_sim | unchanged Poly1305 prologue/epilogue arithmetic, transaction stalls and host expected values |

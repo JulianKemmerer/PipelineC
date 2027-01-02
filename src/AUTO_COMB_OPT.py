@@ -34,7 +34,7 @@ class CombEmitter(AUTO._GraphCodegen):
         self.nodes = dag["nodes"]
         self.func_entity = entity
         self.em = AUTO._Emitter()
-        self.types = AUTO._TypeResolver()
+        self.types = AUTO._TypeResolver(parser_state)
         self.em.type_resolver = self.types
         self.types.seed_callable(func)
         for callable_ in AUTO._entity_callables(parser_state).values():
@@ -48,7 +48,7 @@ class CombEmitter(AUTO._GraphCodegen):
         if ref[0] == "in":
             return ref[1]
         if ref[0] == "const":
-            return self._render_const(ref[1])
+            return self._render_const(ref)
         if ref[0] == "lit":
             return self._cast_local(repr(ref[1]), ref[2])
         if ref[0] != "node":
@@ -135,7 +135,7 @@ def _implementation_seeds(func, entity, dag, parser_state, elaborator):
         from operators.comb_opt import make_constant_mult, make_power_of_two, make_narrow_binary, make_distributed
     except ImportError:
         return seeds
-    types = AUTO._TypeResolver()
+    types = AUTO._TypeResolver(parser_state)
     types.seed_callable(func)
     needed = AUTO._demanded_bits(dag)
     known_inputs = AUTO._known_bits(dag, parser_state, entity)

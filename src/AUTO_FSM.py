@@ -1208,7 +1208,7 @@ def _value_equiv_key(nodes, ref, cur_state, reg_of, replacements=None, _seen=Non
     if kind == "in":
         return ("in", ref[1])
     if kind == "const":
-        return ("const", ref[1])
+        return tuple(ref)
     if kind != "node":
         return ("unknown", tuple(ref))
     nid = ref[1]
@@ -1648,8 +1648,14 @@ def _unit_function(parser_state, key, node, selection_rows=None):
         base = _unit_function(parser_state, key, node)
         if base is None:
             return None
-        types = AUTO._TypeResolver()
+        types = AUTO._TypeResolver(parser_state)
         types.seed_callable(base["function"])
+        if any(
+            AUTO._mux_callable(types.resolve(ctype), selection_rows) is None
+            for ctype in node["port_types"]
+        ):
+            # An enum has no arrays to select from: its operand mux stays inline.
+            return None
         emitter = AUTO._Emitter()
         emitter.inj_named(pypeline.hw_func, "hw_func")
         select_type = pypeline.make_uint_t(max(1, (selection_rows - 1).bit_length()))
@@ -1708,8 +1714,9 @@ def _unit_function(parser_state, key, node, selection_rows=None):
         return None
     from operators.comb_opt import _primitive_math
 
-    types = AUTO._TypeResolver()
+    types = AUTO._TypeResolver(parser_state)
     emitter = AUTO._Emitter()
+    emitter.type_resolver = types
     emitter.inj_named(pypeline.hw_func, "hw_func")
     arguments = [
         f"a{i}: {emitter.inj(types.resolve(t), 't')}"
@@ -3008,7 +3015,7 @@ def _prepare_transform_candidates(tag, parser_state, elaborator):
         for _path, _entity, kind, _detail in AUTO.FIND_EFFECTS(parser_state, root)
     ):
         return
-    types = AUTO._TypeResolver()
+    types = AUTO._TypeResolver(parser_state)
     types.seed_callable(tag.func)
     for fn in AUTO._entity_callables(parser_state).values():
         types.seed_callable(fn)
@@ -3711,7 +3718,7 @@ def _BUILD_SCHEDULE(
     # count, which is known before states/registers exist. Codegen may later
     # coalesce equal per-port values to a narrower mux (or a wire); it never
     # emits anything wider than the delay the scheduler reserved here.
-    types = AUTO._TypeResolver()
+    types = AUTO._TypeResolver(parser_state)
     for t in (tag.in_type, tag.out_type):
         types.seed(t)
     mux_snapshot = dict((prev_schedule or {}).get("mux_delays_snapshot", {}))
@@ -5221,7 +5228,7 @@ def _search_reads_unchanged(parser_state, tag, reads, found):
     (_RecordedTable), each operand mux's measured delay
     (AUTO._measured_mux_du), and the graphs and numbers of what its lookups
     found (`found`, _found_by_lookups)."""
-    types = AUTO._TypeResolver()
+    types = AUTO._TypeResolver(parser_state)
     for t in (tag.in_type, tag.out_type):
         types.seed(t)
     for (kind, key), value in reads.items():
@@ -7667,7 +7674,7 @@ class _Codegen(AUTO._GraphCodegen):
         self.emission_context = {}  # Current shared unit and its scheduled uses.
         self.register_nodes = {}  # Emitted register name -> write states and source nodes.
         self.em = _FsmEmitter(self)
-        self.types = AUTO._TypeResolver()
+        self.types = AUTO._TypeResolver(parser_state)
         self.em.type_resolver = self.types
         self.local_of_node = {}  # node id -> local name holding its result
         self.reg_of_node = {}  # node id -> snapshot local of its register
@@ -7719,7 +7726,7 @@ class _Codegen(AUTO._GraphCodegen):
                 )
             return self.input_value_name
         if kind == "const":
-            return self._render_const(ref[1])
+            return self._render_const(ref)
         if kind == "lit":
             return self._cast_local(repr(ref[1]), ref[2])
         if kind != "node":

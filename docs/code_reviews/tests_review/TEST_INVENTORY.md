@@ -3494,7 +3494,6 @@ added since.
 Added:
 
 - `array_element_bit_slice_<form>_known_issue` (`known_issues`; two slice directions and a single bit, #362)
-- `auto_fsm_constant_<form>_known_issue` (`known_issues`; issue #493, forms `unwritten`, `branch`, `enum` and `area`)
 - `auto_fsm_no_pins_test` (`synth_device_models`)
 - `auto_pipeline_schedule_test` (`unit`)
 - `bit_store_error_test` (`elab_introspect`)
@@ -3632,6 +3631,7 @@ Added:
 - `scheduled_pipeline_split_mux_test` (`build_report_device_models`)
 - `scheduled_pipeline_test` (`build_report_pyrtl`)
 - `scoped_registration_id_reuse_known_issue` (`known_issues`; #436)
+- `self_check_auto_typed_constants_test` and `self_check_auto_typed_constants_test_comb` (`native_vs_vhdl_sim`; #493)
 - `self_check_interface_fifo_test` (`synth_device_models`)
 - `self_check_interface_fifo_test_comb` (`native_vs_vhdl_sim`)
 - `self_check_split_inst_test_comb` (`native_vs_vhdl_sim`)
@@ -3690,6 +3690,7 @@ Added:
 
 Fixed and promoted out of `known_issues`:
 
+- `auto_fsm_constant_<form>_known_issue` (four registrations, added after the snapshot; #493, forms `unwritten`, `branch`, `enum` and `area`), now `native_vs_vhdl_sim:self_check_auto_typed_constants_test_comb`, plus the scheduled build, `AUTO_COMB_DELAY_OPT`, strings, scalar, `char_t` and enum locals not written in full, and types only locals name (their design, `inst/auto_fsm_constant_design.py`, is removed)
 - `bool_constant_known_issue` (added after the snapshot, #412), now `native_vs_vhdl_sim:bool_constant_test_comb` in `inst/bool_constant_test.py`, with literal and evaluated operands and register initializers
 - `class_qualified_method_<form>_known_issue` (added after the snapshot; #465, forms `read` and `write`), now cases in `native_vs_vhdl_sim:struct_method_test_comb` (queries) and `elab_introspect:struct_method_error_test` (the rejected write)
 - `canonical_callable_struct_known_issue` (added after the snapshot; #437), now `elab:canonical_callable_struct`, whose design also elaborates an `@interface` form

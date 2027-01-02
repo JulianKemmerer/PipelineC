@@ -86,7 +86,7 @@ def test_distinct_equalities_have_one_balanced_selection_with_default():
     outer = next(match for match in matches if match[0] == "mux2")
     assert outer[2] == ("uint4_t", "uint8_t", [3, 2, 1])
     assert outer[5] == ["in", "default"]
-    fn = transforms._selection_function(outer[2], AUTO._TypeResolver())
+    fn = transforms._selection_function(outer[2], AUTO._TypeResolver(None))
     import pypeline
 
     for index in range(16):

@@ -142,10 +142,10 @@ them out of the registration audit; they are not part of the `run_all.py` suite.
 `self_check_auto_fsm_constants_test.py` checks constant multiplication,
 truncation and signed extension through both the passthrough and scheduled FSM
 in GHDL. The typed cleanup and scope-refusal unit checks live in
-`auto_fsm_unit_test.py`. `known_issues:auto_fsm_constant_<form>_known_issue` covers the
-constants that stop the build: the zero of a struct field never written (`unwritten`, and
-`area` through `AUTO_COMB_AREA_OPT`) or written only inside an `if` (`branch`), and an enum
-member (`enum`) ([#493](issues_inventory.md#issue-493)). `self_check_auto_fsm_pipelined_unit_test.py` checks
+`auto_fsm_unit_test.py`. `self_check_auto_typed_constants_test.py` covers the constants
+that aren't integer literals, in both modes and through the two AUTO_COMB wrappers too:
+the starting value of a local not written in full (scalar, enum, struct or array), enum
+members and strings, some with types that only the function's locals name. `self_check_auto_fsm_pipelined_unit_test.py` checks
 launch/completion timing, busy requests, backpressure and pinned unit arithmetic.
 `self_check_auto_fsm_select_share_test.py` covers compound indexed reads,
 balanced selection, width adapters and pair emission. These run in passthrough
