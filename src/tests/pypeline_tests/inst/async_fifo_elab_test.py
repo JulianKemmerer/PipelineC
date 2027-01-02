@@ -96,7 +96,8 @@ def test_realization():
     for side in ("rx_FIFO_wr", "rx_FIFO_rd"):
         assert state.func_no_added_latency[side] == "global FIFO", state.func_no_added_latency
     decl = state.pypeline_global_insts["rx"]
-    assert decl.crossing == "rx_FIFO" and decl.main_names == ["rx_FIFO_wr", "rx_FIFO_rd"]
+    assert decl.crossings == [("rx_FIFO", "rx", 16, "rx_FIFO_wr", "rx_FIFO_rd")]
+    assert decl.main_names == ["rx_FIFO_wr", "rx_FIFO_rd"]
     assert "rx" in state.wire_clocks_checked
     print("test_realization PASS")
 

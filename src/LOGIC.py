@@ -2096,6 +2096,8 @@ def C_BUILT_IN_FUNC_IS_RAW_HDL(
 
 def LOGIC_IS_RAW_HDL(Logic, parser_state):
     if Logic.is_c_built_in:
+        if IS_SIM_CTRL_FUNC_NAME(Logic.func_name):  # they return nothing
+            return True
         input_types = []
         for in_port in Logic.inputs:
             input_types.append(Logic.wire_to_c_type[in_port])

@@ -8385,6 +8385,17 @@ class MainReset(NamedTuple):
     policy: str  # its reset_registers: "requested" or "all"
 
 
+class FifoCrossing(NamedTuple):
+    """One stream's FIFO between two clocks (GlobalInstDecl.crossings,
+    _add_fifo_crossing)."""
+
+    name: str  # its key in clk_cross_var_info, and its clk_cross instance's label
+    label: str  # the stream as the user writes it: rx, cpu_ddr.data_if
+    depth: int  # the words its memory holds
+    write_main: str  # the MAIN that writes it, on its write clock
+    read_main: str  # the MAIN that reads it, on its read clock
+
+
 class GlobalInstDecl:
     """One global instance declaration, Inst[f] (this class) or Fifo[T]
     (GlobalFifoDecl), in ParserState.pypeline_global_insts[key]. Found by
@@ -8404,14 +8415,21 @@ class GlobalInstDecl:
         self.init = init  # its initializer's value (None for Inst[f])
         self.module_globals = module_globals  # of the declaring module
         self.src_file = module_globals.get("__file__")
+        self.node = node
         self.line = node.lineno
         self.loc = _decl_loc_str(module_globals, node)
+        self.label_name = bare_name  # what messages and reports call it
         self.main_name = f"{key}{ann.main_suffix}"  # its MAIN: alu0_INST, rx_FIFO
-        # The MAINs holding its hardware: [main_name], or an async FIFO's two
-        # side MAINs (GlobalFifoDecl.realize)
+        # The MAINs holding its hardware: [main_name], an async FIFO's two
+        # side MAINs (GlobalFifoDecl.realize), or one per part of a split
+        # instance (SplitInstDecl.realize)
         self.main_names = [self.main_name]
-        # An async FIFO's clock crossing (main_name, then no MAIN), else None
-        self.crossing = None
+        # Those of them that no reset resets: an async FIFO's, and the parts of
+        # a split instance on other clocks than its own (_assign_resets)
+        self.unreset_mains = []
+        # The FIFOs between clocks it is built with (FifoCrossing): an async
+        # FIFO's, one per stream of an interface
+        self.crossings = []
         self.no_added_latency_reason = ann.kind_name  # its MAIN's func_no_added_latency
         # The MAINs of the functions using its wire (_check_global_insts),
         # checked against its reset by _assign_resets
@@ -8419,7 +8437,7 @@ class GlobalInstDecl:
 
     def describe(self):
         """How messages and timing reports name it: global instance alu0 [top.py:5]."""
-        return f"{self.ann.kind_name} {self.bare_name} [{self.loc}]"
+        return f"{self.ann.kind_name} {self.label_name} [{self.loc}]"
 
     def label(self, path, names=None):
         """A wire path, as recorded in the access records, the way the user
@@ -8442,23 +8460,21 @@ class GlobalInstDecl:
         except _pypeline_mod.GlobalInstError as e:
             raise ElaborationError(f"{e} (declared at {self.loc})") from None
 
-    def make_main(self, parser_state, hardware):
-        """Its MAIN's hw_func (pypeline._make_global_inst_main)."""
+    def make_main(self, parser_state, hardware, main_name=None, joined={}):
+        """Its MAIN's hw_func (pypeline._make_global_inst_main), or that of
+        its MAIN `main_name`, when it has several."""
         return _pypeline_mod._make_global_inst_main(
-            self.main_name,
+            main_name or self.main_name,
             self.bare_name,
             self.ann,
             hardware,
             self.module_globals,
             reserved=parser_state.top_level_module_globals,
+            joined=joined,
         )
 
-    def check_users(self, parser_state, users, hardware):
-        """Check the functions using its wire, `users` ({func: ({path: loc}
-        written, {path: loc} read)}): none drives a leaf the instance drives,
-        and all of them, with its MAIN, run on one clock. Returns None: the
-        MAIN was registered at Step 6.1 and clock inference gave it its
-        users' clock through the wire."""
+    def _check_driven_leaves(self, users, hardware):
+        """No function using its wire drives a leaf the instance drives."""
         _module, ports, bindings = hardware
         driven = _global_inst_driven_paths(ports, bindings)
         names = _global_inst_py_names(ports, bindings)
@@ -8477,6 +8493,14 @@ class GlobalInstDecl:
                         f"Functions drive its inputs ({inputs or 'it has none'}) "
                         f"and read the rest."
                     )
+
+    def check_users(self, parser_state, users, hardware):
+        """Check the functions using its wire, `users` ({func: ({path: loc}
+        written, {path: loc} read)}): none drives a leaf the instance drives,
+        and all of them, with its MAIN, run on one clock. Returns None: the
+        MAIN was registered at Step 6.1 and clock inference gave it its
+        users' clock through the wire."""
+        self._check_driven_leaves(users, hardware)
         seen = {}  # clock -> (what, MAIN): the first user found on it
         for user in users:
             for main in parser_state.global_wire_access[self.key][user].mains:
@@ -8517,6 +8541,15 @@ class GlobalFifoDecl(GlobalInstDecl):
     def __init__(self, key, bare_name, ann, init, module_globals, node):
         super().__init__(key, bare_name, ann, init, module_globals, node)
         self.data_t = ann.data_t
+        # The whole interface of a Fifo[X_if_t] with several streams, else None
+        self.interface_t = getattr(ann, "interface_t", None)
+        # Its streams, as pypeline.interface_streams gives them: (path in an
+        # end, data type, whether its words run from rd to wr)
+        self.streams = (
+            [((), self.data_t, False)]
+            if self.interface_t is None
+            else _pypeline_mod.interface_streams(self.interface_t)
+        )
         # "global_fifo" / "global_sync_fifo", or "module" for a stream module
         self.kind = init.kind if isinstance(init, _GlobalFifoInit) else "module"
         self.n = init.n if isinstance(init, _GlobalFifoInit) else None
@@ -8528,12 +8561,19 @@ class GlobalFifoDecl(GlobalInstDecl):
         clocks."""
         _module, ports, bindings = hardware
         driven = _global_inst_driven_paths(ports, bindings)
+        names = _global_inst_py_names(ports, bindings)
         name = self.bare_name
+
+        def halves(end, path, reverse):
+            """(what the user drives, what the FIFO drives) of one stream."""
+            fifo_half, user_half = ("ready", "stream")
+            if (end == "rd") != reverse:
+                fifo_half, user_half = user_half, fifo_half
+            stream = _pypeline_mod.path_text(f"{name}.{end}", path)
+            return f"'{stream}.{user_half}'", f"'{stream}.{fifo_half}'"
+
         ends = {}
-        for end, fifo_half, user_half in (
-            ("wr", "ready", "stream"),
-            ("rd", "stream", "ready"),
-        ):
+        for end in ("wr", "rd"):
             where = f"{self.describe()}: end '{name}.{end}'"
             end_users = {}  # func -> ({path: loc} written, {path: loc} read)
             for fname, records in users.items():
@@ -8544,10 +8584,16 @@ class GlobalFifoDecl(GlobalInstDecl):
                 if any(accesses):
                     end_users[fname] = accesses
             if not end_users:
+                user_half, fifo_half = halves(end, *self.streams[0][::2])
+                use = (
+                    f"drives {user_half} and reads {fifo_half}"
+                    if self.interface_t is None
+                    else f"joins this end to a port with INTRF_ASSIGN, or drives "
+                    f"{user_half}, reads {fifo_half}, and so on for its other streams"
+                )
                 raise ElaborationError(
                     f"{where} is not used by any function. A global FIFO "
-                    f"connects two functions: one drives '{name}.{end}.{user_half}' "
-                    f"and reads '{name}.{end}.{fifo_half}'."
+                    f"connects two functions: one {use}."
                 )
             if len(end_users) > 1:
                 listed = ", ".join(
@@ -8568,13 +8614,21 @@ class GlobalFifoDecl(GlobalInstDecl):
                     f"exactly 1): {sorted(instances)}"
                 )
             for path, write_loc in sorted(accesses[0].items(), key=str):
-                if any(LOGIC.GLOBAL_WIRE_PATHS_OVERLAP(path, d) for d in driven if d[0] == end):
+                for stream_path, _data_t, reverse in self.streams:
+                    stream = (end, *_safe_path(stream_path))
+                    if not any(
+                        LOGIC.GLOBAL_WIRE_PATHS_OVERLAP(path, d)
+                        for d in driven
+                        if LOGIC.GLOBAL_WIRE_PATHS_OVERLAP(d, stream)
+                    ):
+                        continue
+                    user_half, fifo_half = halves(end, stream_path, reverse)
                     raise ElaborationError(
-                        f"{where}: '{user}' drives '{self.label(path)}' "
+                        f"{where}: '{user}' drives '{self.label(path, names)}' "
                         f"({_access_loc_str(write_loc)}), but the FIFO drives "
-                        f"'{name}.{end}.{fifo_half}'. On this end a function "
-                        f"drives '{name}.{end}.{user_half}' and reads "
-                        f"'{name}.{end}.{fifo_half}'."
+                        f"{fifo_half}. On this end a function "
+                        f"drives {user_half} and reads "
+                        f"{fifo_half}."
                     )
             main = next(iter(instances)).split(LOGIC.SUBMODULE_MARKER)[0]
             ends[end] = (user, main, loc)
@@ -8637,80 +8691,539 @@ class GlobalFifoDecl(GlobalInstDecl):
         return self._realize_async(parser_state, wr_clock, rd_clock)
 
     def _realize_async(self, parser_state, wr_clock, rd_clock):
-        """Build this FIFO as a clock crossing the back end implements, as
-        PipelineC's GLOBAL_STREAM_FIFO: register the crossing <key>_FIFO
-        (a ClkCrossVarInfo, and a global var T[depth] giving the back end its
-        data type and depth), elaborate its two crossing stubs, tagged before
-        any call of them is elaborated (each call site's CLOCK_ENABLE port
-        depends on it), and return the side MAINs <key>_FIFO_wr and
-        <key>_FIFO_rd, on the write and read clocks, which call them."""
-        crossing = self.main_name
-        for marker in ("_READ", "_WRITE"):
-            if marker in crossing:
-                raise ElaborationError(
-                    f"{self.describe()}: an async FIFO's name may not contain "
-                    f"'{marker}' (its clock crossing, '{crossing}', is found by "
-                    f"its functions' names, <name>_WRITE_1 and <name>_READ_1). "
-                    f"Rename it."
-                )
-        parts = _pypeline_mod._make_global_fifo_async_parts(
-            crossing,
-            self.bare_name,
-            self.ann,
-            self.module_globals,
-            reserved=parser_state.top_level_module_globals,
-        )
-        wr_main, rd_main = f"{crossing}_wr", f"{crossing}_rd"
-        w_stub, r_stub = f"{crossing}_WRITE_1", f"{crossing}_READ_1"
-        info = LOGIC.ClkCrossVarInfo()
-        info.flow_control = True
-        info.write_read_funcs = (w_stub, r_stub)
-        info.write_read_main_funcs = ({wr_main}, {rd_main})
-        info.write_read_sizes = (1, 1)
-        info.async_impl = self.init.impl
-        parser_state.clk_cross_var_info[crossing] = info
-        var_info = LOGIC.VariableInfo()
-        var_info.name = crossing
-        var_info.type_name = (
-            f"{_inner_ctype_to_str(self.data_t, parser_state)}[{self.async_depth}]"
-        )
-        parser_state.global_vars[crossing] = var_info
-        for stub, name in ((parts.write_stub, w_stub), (parts.read_stub, r_stub)):
-            logic = _elaborate_main(
-                parser_state,
-                stub,
-                name,
-                f"{self.describe()}: its crossing function",
-                _context_values(parser_state),
+        """Build this FIFO as clock crossings the back end implements
+        (_add_fifo_crossing), one for each stream, and return the two MAINs
+        that use them: <key>_FIFO_wr, the wr end, on the write clock, and
+        <key>_FIFO_rd, the rd end, on the read clock. A Fifo[T]'s crossing is
+        named <key>_FIFO, and an interface's <key>_FIFO_<path of the stream>.
+        The words of a reversed stream go in at rd and come out at wr."""
+        wr_name, rd_name = f"{self.main_name}_wr", f"{self.main_name}_rd"
+        self.main_names = [wr_name, rd_name]
+        self.unreset_mains = [
+            name
+            for name, clock in ((wr_name, wr_clock), (rd_name, rd_clock))
+            if not self.holds_in_reset(clock)
+        ]
+        if self.interface_t is None:
+            parts = _pypeline_mod._make_global_fifo_async_parts(
+                self.main_name,
+                self.bare_name,
+                self.ann,
+                self.module_globals,
+                reserved=parser_state.top_level_module_globals,
             )
-            logic.is_clock_crossing = True
-            # Never sliced or synthesized alone: the clk_cross entity is its hardware
-            logic.uses_nonvolatile_state_regs = True
-        self.crossing = crossing
-        self.main_names = [wr_main, rd_main]
+            crossing = FifoCrossing(
+                self.main_name, self.label_name, self.async_depth(), wr_name, rd_name
+            )
+            _add_fifo_crossing(
+                parser_state,
+                self,
+                crossing,
+                self.data_t,
+                self.init.impl,
+                (parts.write_stub, parts.read_stub),
+            )
+            wr_main, rd_main = parts.wr_main, parts.rd_main
+        else:
+            wr_main, rd_main = self._make_interface_ends(parser_state)
         return [
             LateMain(
-                parts.wr_main,
                 wr_main,
+                wr_name,
                 wr_clock,
                 self.no_added_latency_reason,
                 f"{self.describe()}: its write end's MAIN",
             ),
             LateMain(
-                parts.rd_main,
                 rd_main,
+                rd_name,
                 rd_clock,
                 self.no_added_latency_reason,
                 f"{self.describe()}: its read end's MAIN",
             ),
         ]
 
-    @property
-    def async_depth(self):
+    def _make_interface_ends(self, parser_state):
+        """The two MAINs (their hw_funcs) of a Fifo[X_if_t] between two
+        clocks, the wr end and the rd end, each a make_interface_fifo_end,
+        after adding the crossing of each stream, which both use."""
+        from stream.interface_fifo import (
+            make_interface_fifo_crossing,
+            make_interface_fifo_end,
+        )
+
+        crossings = {}
+        for path, data_t, reverse in self.streams:
+            write_main, read_main = self.main_names[:: -1 if reverse else 1]
+            crossing = FifoCrossing(
+                "_".join([self.main_name, *(str(t) for t in _safe_path(path))]),
+                _pypeline_mod.path_text(self.label_name, path),
+                self.async_depth(path),
+                write_main,
+                read_main,
+            )
+            made = make_interface_fifo_crossing(crossing.name, data_t)
+            _add_fifo_crossing(
+                parser_state,
+                self,
+                crossing,
+                data_t,
+                self.init.impl,
+                (made.write, made.read),
+            )
+            crossings[path] = made
+
+        def fail(why):
+            raise ElaborationError(f"{self.describe()}: {why}")
+
+        mains = []
+        for main_name, end in zip(self.main_names, ("wr", "rd")):
+            held = main_name not in self.unreset_mains
+            module = make_interface_fifo_end(
+                self.interface_t, end == "wr", crossings, hold_in_reset=held
+            )
+            ports = _pypeline_mod._global_inst_ports(
+                _pypeline_mod._hardware_func(module), fail
+            )
+            hardware = (module, ports, {"end_if": (end,)})
+            mains.append(self.make_main(parser_state, hardware, main_name))
+        return mains
+
+    def words_of(self, path):
+        """The words the FIFO of the stream at `path` holds at least."""
+        return self.n
+
+    def holds_in_reset(self, clock):
+        """Whether its end on `clock` moves no word while that clock is in
+        reset (make_interface_fifo_end's hold_in_reset)."""
+        return False
+
+    def async_depth(self, path=()):
         """Words the async FIFO's memory holds: n rounded up to a power of
         two, at least 4, the built-in async FIFO's minimum (the back end
         raises it to 16 for xpm_fifo_async)."""
-        return 1 << (max(self.n, 4) - 1).bit_length()
+        return 1 << (max(self.words_of(path), 4) - 1).bit_length()
+
+
+class SplitLinkDecl(GlobalFifoDecl):
+    """A link between two parts of the split instance `inst`, on two clocks: a
+    global FIFO of the whole interface `interface_t`, with the parts' MAINs at
+    its ends wr and rd. Its wire is declared here, not by the design."""
+
+    def __init__(self, parser_state, inst, name, interface_t, words):
+        super().__init__(
+            f"{inst.key}_{name}",
+            f"{inst.bare_name}_{name}",
+            _pypeline_mod._InterfaceFifoType(interface_t),
+            _GlobalFifoInit("global_fifo", _pypeline_mod.SPLIT_LINK_DEPTH),
+            inst.module_globals,
+            inst.node,
+        )
+        self.label_name = f"{inst.label_name}.{name}"
+        self.words = words  # stream path -> the words its FIFO must hold
+        primaries = _pypeline_mod._clock_primary_resets(_design_clocks(parser_state))
+        reset, _policy = _pypeline_mod._global_inst_main_reset(inst.clock, primaries)
+        # The instance's clock, if its parts there have a reset
+        self.held_clock = None if reset is None else inst.clock
+        if self.key in parser_state.global_vars or self.bare_name in (
+            self.module_globals
+        ):
+            raise ElaborationError(
+                f"{inst.describe()}: the link '{name}' between its parts needs the "
+                f"name '{self.bare_name}', which the design already uses. Rename "
+                f"one of them."
+            )
+        _add_global_wire(
+            parser_state,
+            self.key,
+            self.bare_name,
+            self.ann,
+            self.module_globals,
+            self.loc,
+        )
+        parser_state.pypeline_global_insts[self.key] = self
+
+    def words_of(self, path):
+        return self.words.get(path, self.n)
+
+    def holds_in_reset(self, clock):
+        return clock == self.held_clock
+
+
+class SplitPart:
+    """One part of a split instance, as SplitInstDecl.realize builds its MAIN."""
+
+    def __init__(self, name, hardware, clock, ports):
+        self.name = name  # its MAIN
+        self.hardware = hardware
+        self.clock = clock  # the identity of the clock it runs on
+        self.ports = ports  # its hardware's (pypeline._global_inst_ports)
+        # path in its ports -> what it is joined to: a path in the instance's
+        # ports, or (a link's name,). The longest path that fits holds.
+        self.joins = {(p.name,): (p.name,) for p in ports}
+        self.joined = {}  # the same, as text in the wires (_make_global_inst_main)
+
+    def join_of(self, path):
+        """The path in `joins` that holds for `path`, a path in its ports."""
+        return next(path[:n] for n in range(len(path), 0, -1) if path[:n] in self.joins)
+
+
+class SplitLinkEnd(NamedTuple):
+    """One end of a link: a whole interface in the ports of a part."""
+
+    part: object  # SplitPart
+    path: tuple  # in its ports
+    interface: object
+    writes: bool  # the interface's forward half comes from the part
+
+
+class SplitInstDecl(GlobalInstDecl):
+    """An Inst[f] whose hardware has a `split`: functions on other clocks than
+    its own may use its streams. Like a FIFO's, its MAINs wait for clock
+    assignment. Used on one clock it is the Inst[f] it would be without
+    `split`. Else `split(far)`, with the clock of each stream used on another
+    clock, gives its hardware as parts, each on one clock
+    (pypeline.SplitInstPart), joined by links, each a FIFO between clocks
+    (SplitLinkDecl).
+
+    Its own clock is the hardware's `clock`, else the one its `clock_port` is
+    used on, else its users' one clock (_assign_split_clocks)."""
+
+    def __init__(self, key, bare_name, ann, init, module_globals, node):
+        super().__init__(key, bare_name, ann, init, module_globals, node)
+        self.clock = None  # its identity, once _assign_split_clocks knows it
+        module, ports, _bindings = self.hardware()
+        self.fixed_clock = getattr(module, "clock", None)
+        self.clock_port = getattr(module, "clock_port", None)
+        names = [p.name for p in ports]
+        if self.fixed_clock is not None and self.clock_port is not None:
+            self._fail("has both a clock and a clock_port; give one")
+        if self.fixed_clock is not None and not isinstance(self.fixed_clock, _Clock):
+            self._fail(f"has the clock {self.fixed_clock!r}, not a make_clock(...)")
+        if self.clock_port is not None and self.clock_port not in names:
+            self._fail(
+                f"has the clock_port {self.clock_port!r}, which is none of its "
+                f"ports: {', '.join(names)}"
+            )
+
+    @property
+    def joins_clocks(self):
+        return self.clock is not None
+
+    def _fail(self, why):
+        raise ElaborationError(f"{self.describe()}: its hardware {why}")
+
+    def _path_label(self, path):
+        return f"'{_pypeline_mod.path_text(self.label_name, path)}'"
+
+    def check_users(self, parser_state, users, hardware):
+        """Check the functions using its wire (see GlobalInstDecl.check_users):
+        none drives a leaf the instance drives, each part of its ports is used
+        on one clock, and only streams on another than the instance's. Returns
+        {path: clock identity} of the parts of its ports that are used."""
+        self._check_driven_leaves(users, hardware)
+        _module, ports, _bindings = hardware
+        used = {}
+        for path, port_part in _inst_port_parts(ports).items():
+            seen = {}  # clock -> its first user
+            for user, accesses in users.items():
+                here = _accesses_at(accesses, _safe_path(path))
+                if not any(here):
+                    continue
+                for main in parser_state.global_wire_access[self.key][user].mains:
+                    what = f"'{user}' ({_first_access_loc(here)}, in MAIN '{main}')"
+                    seen.setdefault(_main_clock(parser_state, main), what)
+            if len(seen) > 1:
+                (c1, u1), (c2, u2) = sorted(seen.items(), key=str)[:2]
+                raise ElaborationError(
+                    f"{self.describe()}: {self._path_label(path)} is used on "
+                    f"{_clock_str(parser_state, c1)} by {u1} and on "
+                    f"{_clock_str(parser_state, c2)} by {u2}. Use each part of its "
+                    f"ports on one clock."
+                )
+            for clock, user in seen.items():
+                used[path] = clock
+                if clock != self.clock and not port_part.is_stream:
+                    raise ElaborationError(
+                        f"{self.describe()}: {self._path_label(path)} is used on "
+                        f"{_clock_str(parser_state, clock)} by {user}, but the "
+                        f"instance runs on {_clock_str(parser_state, self.clock)}, "
+                        f"and only a valid/ready stream can cross between clocks."
+                    )
+        return used
+
+    def realize(self, parser_state, hardware, used):
+        """The LateMains of its one MAIN, or of its parts and their links."""
+        module, ports, _bindings = hardware
+        clocks = {c.identity: c for c in _design_clocks(parser_state)}
+        far = {p: clocks[clock] for p, clock in used.items() if clock != self.clock}
+        if far:
+            parts, words = self._split_parts(module, far)
+            links = self._join_parts(parser_state, parts, ports, used, words)
+        else:
+            parts, links = [SplitPart(self.main_name, module, self.clock, ports)], {}
+        late_mains = []
+        for name, (writer, reader, words) in links.items():
+            link = SplitLinkDecl(parser_state, self, name, writer.interface, words)
+            for end, where in (("wr", writer), ("rd", reader)):
+                where.part.joined[where.path] = f"{link.bare_name}.{end}"
+            late_mains += link._realize_async(
+                parser_state, writer.part.clock, reader.part.clock
+            )
+        self.main_names = [part.name for part in parts]
+        self.unreset_mains = [p.name for p in parts if p.clock != self.clock]
+        for part in parts:
+            main = self.make_main(
+                parser_state,
+                (part.hardware, part.ports, {}),
+                part.name,
+                part.joined,
+            )
+            late_mains.append(
+                LateMain(
+                    main,
+                    part.name,
+                    part.clock,
+                    self.no_added_latency_reason,
+                    f"{self.describe()}: its MAIN",
+                )
+            )
+        return late_mains
+
+    def _split_parts(self, module, far):
+        """([SplitPart], {link name: {stream path: words}}): what the hardware's
+        split(far) returns."""
+        try:
+            given = list(module.split(far))
+        except Exception as e:
+            raise ElaborationError(
+                f"{self.describe()}: its split failed: {type(e).__name__}: {e}"
+            ) from e
+        parts = []
+        words = {}
+        for g in given:
+            if not isinstance(g, _pypeline_mod.SplitInstPart):
+                self._fail(f"is split into {g!r}, which is not a SplitInstPart")
+            name = self.main_name
+            if g.name is not None:
+                name = (
+                    _sanitize_vhdl_name(f"{self.key}_{g.name}") + self.ann.main_suffix
+                )
+            what = f"has the part '{name}', which"
+            if name in {part.name for part in parts}:
+                self._fail(f"{what} has the name of another part")
+            fn = _pypeline_mod._hardware_func(g.hardware)
+            if fn is None:
+                self._fail(f"{what} is no hardware function but {g.hardware!r}")
+            ports = _pypeline_mod._global_inst_ports(
+                fn, lambda why: self._fail(f"{what} can't be a part: {why}")
+            )
+            if not isinstance(g.clock, (_Clock, type(None))):
+                self._fail(f"{what} has the clock {g.clock!r}, not a make_clock(...)")
+            clock = self.clock if g.clock is None else g.clock.identity
+            part = SplitPart(name, g.hardware, clock, ports)
+            part.joins.update((_path(p), _path(to)) for p, to in g.ports.items())
+            parts.append(part)
+            for stream, n in g.depths.items():
+                link, *path = _path(stream)
+                if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+                    self._fail(
+                        f"{what} gives '{_pypeline_mod.path_text(link, path)}' the "
+                        f"depth {n!r}, not a number of words"
+                    )
+                words.setdefault(link, {})[tuple(path)] = n
+        return parts, words
+
+    def _join_parts(self, parser_state, parts, ports, used, words):
+        """Join each stream and plain value in the ports of `parts` to the one
+        it is in the instance's `ports`, or to a link, filling
+        SplitPart.joined. Each of the instance's must be in one part, on the
+        clock it is used on (`used`). Returns the links, {name: (the
+        SplitLinkEnd that writes, the one that reads, {stream path: words})}."""
+        instance_parts = _inst_port_parts(ports)
+        owners = {}  # path in the instance's ports -> SplitPart
+        link_ends = {}  # link name -> [SplitLinkEnd]
+        for part in parts:
+            unused = set(part.joins)
+            for path, port_part in _inst_port_parts(part.ports).items():
+                join = part.join_of(path)
+                unused.discard(join)
+                to = part.joins[join]
+                where = (
+                    f"has the part '{part.name}' with "
+                    f"'{_pypeline_mod.path_text(path[0], path[1:])}' joined to "
+                    f"{self._path_label(to + path[len(join):])}, which"
+                )
+                if to[0] not in {p.name for p in ports}:
+                    if len(to) > 1:
+                        self._fail(f"{where} is in none of its ports")
+                    ends = link_ends.setdefault(to[0], [])
+                    if (part, join) not in [(end.part, end.path) for end in ends]:
+                        ends.append(self._link_end(part, join, where))
+                    continue
+                to += path[len(join) :]
+                whole = instance_parts.get(to)
+                if whole is None:
+                    self._fail(f"{where} is no stream or value of its ports")
+                if not _same_port_part(port_part, whole):
+                    self._fail(f"{where} has another type or runs the other way")
+                if to in owners:
+                    self._fail(f"{where} '{owners[to].name}' has too")
+                owners[to] = part
+                clock = used.get(to, part.clock)
+                if clock != part.clock:
+                    self._fail(
+                        f"{where} is used on {_clock_str(parser_state, clock)}, but "
+                        f"the part runs on {_clock_str(parser_state, part.clock)}"
+                    )
+                part.joined[path] = _pypeline_mod.path_text(self.bare_name, to)
+            unused -= {(p.name,) for p in part.ports}
+            if unused:
+                path = min(unused, key=str)
+                self._fail(
+                    f"has the part '{part.name}', which has no "
+                    f"'{_pypeline_mod.path_text(path[0], path[1:])}' in its ports to join"
+                )
+        for path in instance_parts:
+            if path not in owners:
+                self._fail(f"is split into parts without {self._path_label(path)}")
+        for name in words:
+            if name not in link_ends:
+                self._fail(f"has no link '{name}' between its parts to give a depth")
+        return {
+            name: self._check_link(name, ends, words.get(name, {}))
+            for name, ends in link_ends.items()
+        }
+
+    def _link_end(self, part, path, where):
+        """The SplitLinkEnd at `path` in the ports of `part`."""
+        port = next(p for p in part.ports if p.name == path[0])
+        interface, reverse = port.interface, False
+        if interface is not None:
+            interface, reverse = _pypeline_mod.interface_at(interface, path[1:])
+        if not getattr(interface, "_pypeline_is_interface", False):
+            self._fail(f"{where} is none of its ports, and a link joins an interface")
+        return SplitLinkEnd(part, path, interface, port.is_input == reverse)
+
+    def _check_link(self, name, ends, words):
+        """(the SplitLinkEnd that writes, the one that reads, words) of a link."""
+        where = f"has the link '{name}', which is none of its ports,"
+        if sorted(end.writes for end in ends) != [False, True]:
+            listed = ", ".join(f"'{end.part.name}'" for end in ends)
+            self._fail(
+                f"{where} in {listed}; it needs two ends, one part that gives the "
+                f"interface and one that takes it"
+            )
+        reader, writer = sorted(ends, key=lambda end: end.writes)
+        if not _pypeline_mod._same_interface(writer.interface, reader.interface):
+            self._fail(f"{where} with a different interface at each end")
+        if writer.part.clock == reader.part.clock:
+            self._fail(f"{where} between two parts on one clock; make them one part")
+        try:
+            streams = _pypeline_mod.interface_streams(writer.interface)
+        except TypeError as e:
+            self._fail(f"{where} between two clocks, but {e}")
+        unknown = set(words) - {path for path, _data_t, _reverse in streams}
+        if unknown:
+            stream = _pypeline_mod.path_text(name, min(unknown, key=str))
+            self._fail(f"{where} without a stream '{stream}' to give a depth")
+        return writer, reader, words
+
+
+def _path(path):
+    """A path in a SplitInstPart: a path of one name may be that name."""
+    return (path,) if isinstance(path, str) else tuple(path)
+
+
+def _inst_port_parts(ports):
+    """{field/index path in an instance's wire: pypeline.InterfacePart} of each
+    stream and plain value in its ports. `reversed` is True for what leaves
+    the instance."""
+    parts = {}
+    for p in ports:
+        if p.interface is None:
+            whole = _pypeline_mod.InterfacePart((), p.wire_t, False, False)
+            inner = [whole]
+        else:
+            inner = _pypeline_mod.interface_parts(p.interface)
+        for part in inner:
+            path = (p.name, *part.path)
+            parts[path] = part._replace(path=path, reversed=part.reversed == p.is_input)
+    return parts
+
+
+def _same_port_part(a, b):
+    """Whether two InterfaceParts are of one type and direction."""
+
+    def what(part):
+        return _pypeline_mod._ctype_str(part.type), part.is_stream, part.reversed
+
+    return what(a) == what(b)
+
+
+def _accesses_at(accesses, path):
+    """The accesses, ({path: loc} written, {path: loc} read), that touch `path`."""
+    return [
+        {
+            p: loc
+            for p, loc in records.items()
+            if LOGIC.GLOBAL_WIRE_PATHS_OVERLAP(p, path)
+        }
+        for records in accesses
+    ]
+
+
+def _add_fifo_crossing(parser_state, decl, crossing, data_t, impl, functions):
+    """Register the FifoCrossing `crossing` of `decl`, a FIFO of data_t
+    between two clocks that the back end implements, as PipelineC's
+    GLOBAL_STREAM_FIFO: a ClkCrossVarInfo, and a global var T[depth] giving
+    the back end its data type and depth. `functions` are its write and read
+    functions, <name>_WRITE_1 and <name>_READ_1 (a factory's with a digest
+    after it), elaborated here and tagged before any use of them is
+    elaborated (each use's CLOCK_ENABLE port depends on the tag)."""
+    name = crossing.name
+    for marker in ("_READ", "_WRITE"):
+        if marker in name:
+            raise ElaborationError(
+                f"{decl.describe()}: an async FIFO's name may not contain "
+                f"'{marker}' (its clock crossing, '{name}', is found by "
+                f"its functions' names, <name>_WRITE_1 and <name>_READ_1). "
+                f"Rename it."
+            )
+    if name in parser_state.global_vars or name in decl.main_names:
+        raise ElaborationError(
+            f"{decl.describe()}: the FIFO of '{crossing.label}' is named '{name}' "
+            f"in the hardware, which already is the name of something else there. "
+            f"Rename one of them."
+        )
+    write_read_funcs = []
+    for function, function_name in zip(
+        functions, (f"{name}_WRITE_1", f"{name}_READ_1")
+    ):
+        _check_function_name_free(
+            parser_state, function_name, f"{decl.describe()}: its crossing function"
+        )
+        logic = _elaborate_function(
+            parser_state, function, function_name, _context_values(parser_state)
+        )
+        logic.is_clock_crossing = True
+        # Never sliced or synthesized alone: the clk_cross entity is its hardware
+        logic.uses_nonvolatile_state_regs = True
+        write_read_funcs.append(logic.func_name)
+    info = LOGIC.ClkCrossVarInfo()
+    info.flow_control = True
+    info.write_read_funcs = tuple(write_read_funcs)
+    info.write_read_main_funcs = ({crossing.write_main}, {crossing.read_main})
+    info.write_read_sizes = (1, 1)
+    info.async_impl = impl
+    parser_state.clk_cross_var_info[name] = info
+    var_info = LOGIC.VariableInfo()
+    var_info.name = name
+    var_info.type_name = (
+        f"{_inner_ctype_to_str(data_t, parser_state)}[{crossing.depth}]"
+    )
+    parser_state.global_vars[name] = var_info
+    decl.crossings.append(crossing)
 
 
 def _global_wire_declarations(tree, module_globals, declared):
@@ -8783,6 +9296,37 @@ def _global_wire_declarations(tree, module_globals, declared):
         name = node.target.id
         if name not in candidates or node is candidates[name]:
             yield node, declared.get(name)
+
+
+def _add_global_wire(parser_state, key, name, ann, module_globals, loc):
+    """Add a global wire, declared with the annotation `ann` as `name` in the
+    module of `module_globals`, to the design under the key `key`. Returns its
+    VariableInfo."""
+    var_info = LOGIC.VariableInfo()
+    var_info.name = key
+    var_info.type_name = _inner_ctype_to_str(ann.inner_ctype, parser_state)
+    # Inside a pipelined function a global is aligned with that function's
+    # args/return unless declared Wire[T, VOLATILE] (AUTO_PIPELINE.GLOBAL_WIRE_TIMING)
+    var_info.pipeline_timing = (
+        "volatile" if getattr(ann, "volatile", False) else "aligned"
+    )
+    parser_state.global_vars[key] = var_info
+    parser_state.pypeline_global_wire_names[key] = (
+        f"{module_globals['__name__']}.{name}"
+    )
+    parser_state.pypeline_wire_decls[key] = WireDecl(ann, name, loc)
+    if getattr(ann, "is_async", False):
+        # Readable on other clocks: no clock inference through it, and the
+        # VHDL writer's shared-global clock check skips it
+        parser_state.async_wires.add(key)
+    # (declaring module, Python name) -> key: a bare name only means this
+    # wire inside the module that declares it (see
+    # FuncElaborator._resolve_global_wire). Every resolver is handed the
+    # Python name, never the VHDL-safe one.
+    parser_state.pypeline_module_wire_keys[(module_globals["__name__"], name)] = key
+    parser_state.pypeline_module_wire_names.add(name)
+    parser_state.pypeline_wire_module_names.add(module_globals["__name__"])
+    return var_info
 
 
 def _discover_global_wires(tree, module_globals, parser_state, name_prefix=None):
@@ -8943,34 +9487,10 @@ def _discover_global_wires(tree, module_globals, parser_state, name_prefix=None)
                 )
         else:
             reg_name = f"{name_prefix}_{bare_name}" if name_prefix else bare_name
-        var_info = LOGIC.VariableInfo()
-        var_info.name = reg_name
-        var_info.type_name = _inner_ctype_to_str(ann_val.inner_ctype, parser_state)
-        # Inside a pipelined function a global is aligned with that function's
-        # args/return unless declared Wire[T, VOLATILE] (AUTO_PIPELINE.GLOBAL_WIRE_TIMING)
-        var_info.pipeline_timing = (
-            "volatile" if getattr(ann_val, "volatile", False) else "aligned"
+        loc = _decl_loc_str(module_globals, node)
+        var_info = _add_global_wire(
+            parser_state, reg_name, node.target.id, ann_val, module_globals, loc
         )
-        parser_state.global_vars[reg_name] = var_info
-        parser_state.pypeline_global_wire_names[reg_name] = (
-            f"{module_globals['__name__']}.{node.target.id}"
-        )
-        parser_state.pypeline_wire_decls[reg_name] = WireDecl(
-            ann_val, node.target.id, _decl_loc_str(module_globals, node)
-        )
-        if getattr(ann_val, "is_async", False):
-            # Readable on other clocks: no clock inference through it, and the
-            # VHDL writer's shared-global clock check skips it
-            parser_state.async_wires.add(reg_name)
-        # (declaring module, Python name) -> key: a bare name only means this
-        # wire inside the module that declares it (see
-        # FuncElaborator._resolve_global_wire). Every resolver is handed the
-        # Python name, never the VHDL-safe one.
-        parser_state.pypeline_module_wire_keys[
-            (module_globals["__name__"], node.target.id)
-        ] = reg_name
-        parser_state.pypeline_module_wire_names.add(node.target.id)
-        parser_state.pypeline_wire_module_names.add(module_globals["__name__"])
         if isinstance(module_globals.get(node.target.id), (_Reset, _Clock)):
             parser_state.pypeline_bound_module_wire_names.add(node.target.id)
         if kind == "Input":
@@ -8982,9 +9502,10 @@ def _discover_global_wires(tree, module_globals, parser_state, name_prefix=None)
                 reg_name, node.target.id, ann_val, fifo_init, module_globals, node
             )
         elif kind == "Inst":
-            parser_state.pypeline_global_insts[reg_name] = GlobalInstDecl(
-                reg_name, node.target.id, ann_val, None, module_globals, node
-            )
+            splits = getattr(ann_val.module, "split", None) is not None
+            parser_state.pypeline_global_insts[reg_name] = (
+                SplitInstDecl if splits else GlobalInstDecl
+            )(reg_name, node.target.id, ann_val, None, module_globals, node)
         if clock_binding is not None:
             if var_info.type_name != "uint1_t":
                 raise ElaborationError(
@@ -9187,20 +9708,10 @@ def _context_values(parser_state, clock=None, main_name=None):
     }
 
 
-def _elaborate_main(parser_state, fn, name, owner, context_values):
-    """Elaborate the hw_func `fn` as the @MAIN entity `name`: its Logic is
-    keyed `name`, whatever key its function would otherwise get (a factory
-    closure's canonical name, a top-level def's own name). For every MAIN
-    PARSE_FILE Step 7 does not elaborate as a top-level def: Step 7.2's
-    registered MAINs, _add_late_mains and ELABORATE_LIVE_ROOTS. An async
-    global FIFO's crossing functions are elaborated here too, under the
-    names the back end looks them up by (GlobalFifoDecl._realize_async).
-
-    `owner` names the MAIN in the error for a name some other function
-    already has, compared ignoring case as VHDL does. `context_values` are
-    the context its body is elaborated with: each caller knows the clock,
-    and a late MAIN or crossing function is a plain function, not a
-    registered @MAIN."""
+def _check_function_name_free(parser_state, name, owner):
+    """Raise when a function of the design already has the hardware name
+    `name`, compared ignoring case as VHDL does, of `owner`, which the
+    compiler is about to elaborate."""
     clash = [
         f for f in parser_state.FuncLogicLookupTable if f.lower() == name.lower()
     ]
@@ -9209,6 +9720,11 @@ def _elaborate_main(parser_state, fn, name, owner, context_values):
             f"{owner} is named '{name}', which the design's function "
             f"'{clash[0]}' already uses. Rename one of them."
         )
+
+
+def _elaborate_function(parser_state, fn, name, context_values, key=None):
+    """Elaborate the live hw_func `fn`, which no design function uses yet, for
+    the compiler: under the table key its uses would give it, or `key`."""
     source = inspect.unwrap(fn)
     dummy = ast.parse(f"def {name}(): pass").body[0]
     elab = FuncElaborator(
@@ -9218,7 +9734,22 @@ def _elaborate_main(parser_state, fn, name, owner, context_values):
         source.__globals__,
         context_values=context_values,
     )
-    logic = elab._elaborate_live_func(name, fn, key=name)
+    return elab._elaborate_live_func(name, fn, key=key)
+
+
+def _elaborate_main(parser_state, fn, name, owner, context_values):
+    """Elaborate the hw_func `fn` as the @MAIN entity `name`: its Logic is
+    keyed `name`, whatever key its function would otherwise get (a factory
+    closure's canonical name, a top-level def's own name). For every MAIN
+    PARSE_FILE Step 7 does not elaborate as a top-level def: Step 7.2's
+    registered MAINs, _add_late_mains and ELABORATE_LIVE_ROOTS.
+
+    `owner` names the MAIN in the error for a name some other function
+    already has (_check_function_name_free). `context_values` are the context
+    its body is elaborated with: each caller knows the clock, and a late MAIN
+    is a plain function, not a registered @MAIN."""
+    _check_function_name_free(parser_state, name, owner)
+    logic = _elaborate_function(parser_state, fn, name, context_values, key=name)
     assert logic.func_name == name, (logic.func_name, name)
     return logic
 
@@ -9469,6 +10000,11 @@ def _clock_str(parser_state, identity):
     return f"{name} ({port})" if name else port
 
 
+def _safe_path(path):
+    """A field/index path in the VHDL-safe tokens the access records use."""
+    return tuple(t if isinstance(t, int) else _sanitize_ref_tok(t) for t in path)
+
+
 def _global_inst_paths(ports, bindings):
     """(port, its wire path) for each of a global instance's ports, in the
     VHDL-safe tokens the access records use (_sanitize_ref_tok)."""
@@ -9538,12 +10074,13 @@ def _register_global_inst_mains(parser_state):
     made @MAIN named <key>_INST, made at the declaration's line, so Step 7.2
     elaborates it like any other: a bare MAIN that clock inference reaches
     through the wire it shares with its users. It takes no added latency
-    ("global instance"). A Fifo[T]'s MAIN waits for clock assignment, since
-    its ends decide its kind (_check_global_insts)."""
+    ("global instance"). The MAINs of a Fifo[T] and of an Inst[f] with a
+    `split` wait for clock assignment, since their users' clocks decide their
+    hardware (_check_global_insts)."""
     decls = parser_state.pypeline_global_insts
     for key in sorted(decls):
         decl = decls[key]
-        if isinstance(decl, GlobalFifoDecl):
+        if isinstance(decl, (GlobalFifoDecl, SplitInstDecl)):
             continue
         main_fn = decl.make_main(parser_state, decl.hardware())
         _pypeline_mod._register_main(main_fn, None, decl.main_name, decl.loc)
@@ -9662,6 +10199,175 @@ def _type_str(t):
     return getattr(t, "__name__", None) or str(t)
 
 
+def _stated_clock(parser_state, wire):
+    """The clock identity a plain wire is on whatever its users' are: the one
+    of Wire[T, clk] or Input[T, clk], or the one a split instance runs on.
+    None for any other wire."""
+    decl = parser_state.pypeline_global_insts.get(wire)
+    if isinstance(decl, SplitInstDecl):
+        return decl.clock
+    stated = parser_state.pypeline_wire_decls[wire].ann.clock
+    return None if stated is None else stated.identity
+
+
+def _wire_joins_clocks(parser_state, wire):
+    """Whether clock inference passes through `wire`: a plain wire, or the wire
+    of a global instance, once it is known which clock a split one runs on."""
+    decl = parser_state.pypeline_global_insts.get(wire)
+    return (
+        wire in parser_state.pypeline_wire_decls
+        and wire not in parser_state.async_wires
+        and (decl is None or decl.joins_clocks)
+    )
+
+
+def _clocks_reached(parser_state, explicit):
+    """{bare MAIN: {clock identity: (path text, its wires, its source node)}}:
+    the clocks that reach each MAIN without one through the wires it shares
+    with others, by the search that _assign_clocks describes. `explicit` are
+    the MAINs that name their clock, {MAIN: clock identity}."""
+    access = parser_state.global_wire_access
+
+    wire_users = {}  # plain wire -> [(MAIN, function using it under that MAIN)]
+    main_wires = {}  # MAIN -> [(plain wire, function using it)]
+    for wire in sorted(parser_state.global_vars):
+        if not _wire_joins_clocks(parser_state, wire):
+            continue
+        users = [
+            (main, use.func)
+            for use in access.get(wire, {}).values()
+            for main in use.mains
+        ]
+        wire_users[wire] = users
+        for main, func in users:
+            main_wires.setdefault(main, []).append((wire, func))
+
+    sources = {}  # clock identity -> [node]; a node is ("main", name) or ("wire", key)
+    for main, ident in explicit.items():
+        sources.setdefault(ident, []).append(("main", main))
+    for wire in wire_users:
+        stated = _stated_clock(parser_state, wire)
+        if stated is not None:
+            sources.setdefault(stated, []).append(("wire", wire))
+
+    def path_text(parent, node):
+        """(the chain from a clock's source to `node`, as messages show it,
+        the wires on it, the source node)."""
+        steps = []
+        while parent[node] is not None:
+            prev, func = parent[node]
+            steps.append((prev, node, func))
+            node = prev
+        steps.reverse()
+        source = node
+        if node[0] == "main":
+            text = f"@MAIN '{node[1]}'"
+        else:
+            decl = parser_state.pypeline_global_insts.get(node[1])
+            text = (
+                f"wire '{_wire_label(parser_state, node[1])}' (declared on that clock)"
+                if decl is None
+                else f"{decl.describe()}, which runs on it"
+            )
+        for prev, nxt, func in steps:
+            if nxt[0] == "wire":
+                text += (
+                    f" -> wire '{_wire_label(parser_state, nxt[1])}' (used by "
+                    f"{func}() at {_wire_access_loc(parser_state, func, nxt[1])})"
+                )
+            else:
+                text += (
+                    f" -> @MAIN '{nxt[1]}' ({func}() uses it at "
+                    f"{_wire_access_loc(parser_state, func, prev[1])})"
+                )
+        wires = [n[1] for _p, n, _f in steps if n[0] == "wire"]
+        return text, wires, source
+
+    reached = {}  # bare MAIN -> {clock identity: path text}
+    for ident in sorted(sources, key=str):
+        parent = {node: None for node in sources[ident]}
+        queue = list(sources[ident])
+        while queue:
+            node = queue.pop(0)
+            kind, name = node
+            if kind == "main":
+                nexts = [(("wire", w), f) for w, f in main_wires.get(name, ())]
+            else:
+                if _stated_clock(parser_state, name) not in (None, ident):
+                    continue
+                nexts = [(("main", m), f) for m, f in wire_users.get(name, ())]
+            for nxt, func in nexts:
+                if nxt in parent or (nxt[0] == "main" and nxt[1] in explicit):
+                    continue
+                parent[nxt] = (node, func)
+                queue.append(nxt)
+        for node in parent:
+            if node[0] == "main" and node[1] not in explicit:
+                reached.setdefault(node[1], {})[ident] = path_text(parent, node)
+    return reached
+
+
+def _assign_split_clocks(parser_state, explicit, reached):
+    """Find the clock that one more split instance runs on (SplitInstDecl.clock),
+    from the clocks its users have so far, `explicit` and `reached` (see
+    _clocks_reached). False when there is none to find: an instance without
+    a clock is then used on the default clock alone.
+
+    An instance takes its hardware's `clock`, or the one clock its clock_port
+    is used on. Once that is known for every instance it can be known for, one
+    whose clock_port's user has no clock, or that has no clock_port, takes the
+    one clock of all its users, as an Inst[f] without `split` does. Its clock
+    then reaches its bare users, so the caller searches again."""
+
+    def users_clocks(decl, path=()):
+        clocks = set()
+        for use in parser_state.global_wire_access.get(decl.key, {}).values():
+            if any(_accesses_at((use.write_locs, use.read_paths), path)):
+                for main in use.mains:
+                    clocks |= (
+                        {explicit[main]}
+                        if main in explicit
+                        else set(reached.get(main, ()))
+                    )
+        return clocks
+
+    waiting = [
+        decl
+        for _key, decl in sorted(parser_state.pypeline_global_insts.items())
+        if isinstance(decl, SplitInstDecl) and decl.clock is None
+    ]
+    for decl in waiting:
+        clocks = set()
+        if decl.fixed_clock is not None:
+            clocks = {decl.fixed_clock.identity}
+        elif decl.clock_port is not None:
+            clocks = users_clocks(decl, _safe_path((decl.clock_port,)))
+        if clocks:
+            # Several: check_users names them, whichever the instance gets
+            decl.clock = min(clocks, key=str)
+            return True
+    for decl in waiting:
+        clocks = sorted(users_clocks(decl), key=str)
+        if len(clocks) > 1:
+            listed = ", ".join(_clock_str(parser_state, c) for c in clocks)
+            raise ElaborationError(
+                f"{decl.describe()}: it is used on {listed}, and nothing says "
+                + (
+                    "which one it runs on. Give its hardware a clock."
+                    if decl.clock_port is None
+                    else f"which one it runs on: its port '{decl.clock_port}', whose "
+                    f"clock it takes, is used by no @MAIN with a clock. Give the "
+                    f"@MAIN that uses it one, @MAIN(clk)."
+                )
+            )
+        if clocks:
+            decl.clock = clocks[0]
+            return True
+    for decl in waiting:
+        decl.clock = (None, None)
+    return False
+
+
 def _assign_clocks(parser_state):
     """Give every MAIN its clock (main_mhz, main_clk_group, main_syn_mhz).
 
@@ -9670,8 +10376,10 @@ def _assign_clocks(parser_state):
     functions it shares plain global wires with: a breadth-first search from
     every MAIN with a clock and every wire or pin with a stated clock
     (Wire[T, clk], Input[T, clk]), through the users of each plain wire,
-    writers and readers of any leaf alike, into bare MAINs only. ASYNC wires
-    and global FIFOs (joins_clocks False) join nothing. A bare user MAIN
+    writers and readers of any leaf alike, into bare MAINs only
+    (_clocks_reached). ASYNC wires and global FIFOs (joins_clocks False) join
+    nothing, and the wire of a split instance only MAINs on the clock the
+    instance runs on, which is found first (_assign_split_clocks). A bare user MAIN
     reached by two clocks is an ElaborationError naming both paths; a global
     instance's MAIN reached by two takes one, and GlobalInstDecl.check_users
     then reports its users' clocks. A bare MAIN nothing reaches runs on the
@@ -9711,88 +10419,9 @@ def _assign_clocks(parser_state):
         for decl in parser_state.pypeline_global_insts.values()
         if decl.joins_clocks
     }
-    access = parser_state.global_wire_access
-
-    def joins(wire):
-        decl = parser_state.pypeline_global_insts.get(wire)
-        return (
-            wire in wire_decls
-            and wire not in parser_state.async_wires
-            and (decl is None or decl.joins_clocks)
-        )
-
-    wire_users = {}  # plain wire -> [(MAIN, function using it under that MAIN)]
-    main_wires = {}  # MAIN -> [(plain wire, function using it)]
-    for wire in sorted(parser_state.global_vars):
-        if not joins(wire):
-            continue
-        users = [
-            (main, use.func)
-            for use in access.get(wire, {}).values()
-            for main in use.mains
-        ]
-        wire_users[wire] = users
-        for main, func in users:
-            main_wires.setdefault(main, []).append((wire, func))
-
-    sources = {}  # clock identity -> [node]; a node is ("main", name) or ("wire", key)
-    for main, ident in explicit.items():
-        sources.setdefault(ident, []).append(("main", main))
-    for wire in wire_users:
-        stated = wire_decls[wire].ann.clock
-        if stated is not None:
-            sources.setdefault(stated.identity, []).append(("wire", wire))
-
-    def path_text(parent, node):
-        """(the chain from a clock's source to `node`, as messages show it,
-        the wires on it, the source node)."""
-        steps = []
-        while parent[node] is not None:
-            prev, func = parent[node]
-            steps.append((prev, node, func))
-            node = prev
-        steps.reverse()
-        source = node
-        if node[0] == "main":
-            text = f"@MAIN '{node[1]}'"
-        else:
-            text = f"wire '{_wire_label(parser_state, node[1])}' (declared on that clock)"
-        for prev, nxt, func in steps:
-            if nxt[0] == "wire":
-                text += (
-                    f" -> wire '{_wire_label(parser_state, nxt[1])}' (used by "
-                    f"{func}() at {_wire_access_loc(parser_state, func, nxt[1])})"
-                )
-            else:
-                text += (
-                    f" -> @MAIN '{nxt[1]}' ({func}() uses it at "
-                    f"{_wire_access_loc(parser_state, func, prev[1])})"
-                )
-        wires = [n[1] for _p, n, _f in steps if n[0] == "wire"]
-        return text, wires, source
-
-    reached = {}  # bare MAIN -> {clock identity: path text}
-    for ident in sorted(sources, key=str):
-        parent = {node: None for node in sources[ident]}
-        queue = list(sources[ident])
-        while queue:
-            node = queue.pop(0)
-            kind, name = node
-            if kind == "main":
-                nexts = [(("wire", w), f) for w, f in main_wires.get(name, ())]
-            else:
-                stated = wire_decls[name].ann.clock
-                if stated is not None and stated.identity != ident:
-                    continue
-                nexts = [(("main", m), f) for m, f in wire_users.get(name, ())]
-            for nxt, func in nexts:
-                if nxt in parent or (nxt[0] == "main" and nxt[1] in explicit):
-                    continue
-                parent[nxt] = (node, func)
-                queue.append(nxt)
-        for node in parent:
-            if node[0] == "main" and node[1] not in explicit:
-                reached.setdefault(node[1], {})[ident] = path_text(parent, node)
+    reached = _clocks_reached(parser_state, explicit)
+    while _assign_split_clocks(parser_state, explicit, reached):
+        reached = _clocks_reached(parser_state, explicit)
 
     unreached = []
     for main in sorted(parser_state.main_mhz):
@@ -9806,7 +10435,7 @@ def _assign_clocks(parser_state):
             # two clocks, as GlobalInstDecl.check_users words it
             for wire in w1 + w2:
                 decl = parser_state.pypeline_global_insts.get(wire)
-                if decl is not None and decl.joins_clocks:
+                if decl is not None and not isinstance(decl, SplitInstDecl):
                     raise ElaborationError(
                         f"{decl.describe()}: it is used on "
                         f"{_clock_str(parser_state, c1)} (from {p1}) and on "
@@ -9841,9 +10470,13 @@ def _assign_clocks(parser_state):
     for main in unreached:
         others = set()
         for wire in sorted(parser_state.global_vars):
-            if wire not in wire_decls or joins(wire):
+            if wire not in wire_decls or _wire_joins_clocks(parser_state, wire):
                 continue
-            users = {m for use in access.get(wire, {}).values() for m in use.mains}
+            users = {
+                m
+                for use in parser_state.global_wire_access.get(wire, {}).values()
+                for m in use.mains
+            }
             if main in users:
                 others |= {
                     _main_clock(parser_state, m) for m in users - {main}
@@ -9866,6 +10499,7 @@ class CrossingRow(NamedTuple):
     read_clock: object  # the clock identity it is read on
     source: str  # where it is declared: "top.py:12"
     fifo: object = None  # a FIFO row's GlobalFifoDecl
+    crossing: object = None  # its FifoCrossing, when its ends are on two clocks
 
 
 def _check_clock_crossings(parser_state):
@@ -9997,11 +10631,20 @@ def _check_clock_crossings(parser_state):
         decl = parser_state.pypeline_global_insts[key]
         if not isinstance(decl, GlobalFifoDecl):
             continue
-        wclk = clock_of(decl.main_names[0])
-        rclk = clock_of(decl.main_names[-1])
-        rows[(decl.bare_name, wclk, rclk)] = CrossingRow(
-            decl.bare_name, decl.kind, wclk, rclk, decl.loc, decl
-        )
+        if not decl.crossings:  # on one clock
+            clk = clock_of(decl.main_name)
+            for path, _data_t, _reverse in decl.streams:
+                label = _pypeline_mod.path_text(decl.label_name, path)
+                rows[(label, clk, clk)] = CrossingRow(
+                    label, decl.kind, clk, clk, decl.loc, decl
+                )
+        for crossing in decl.crossings:
+            wclk = clock_of(crossing.write_main)
+            rclk = clock_of(crossing.read_main)
+            rows[(crossing.label, wclk, rclk)] = CrossingRow(
+                crossing.label, decl.kind, wclk, rclk, decl.loc, decl, crossing
+            )
+
     def order(row):
         src, _, line = row.source.rpartition(":")
         return (src, int(line) if line.isdigit() else 0, row.name, str(row.read_clock))
@@ -10095,10 +10738,10 @@ def _assign_resets(parser_state):
         clock = _main_clock(parser_state, main)
         decl = decl_mains.get(main)
         if decl is not None:
-            if decl.crossing is not None:
-                continue  # an async FIFO's side MAIN: not reset
             reset, policy = _pypeline_mod._global_inst_main_reset(clock, primaries)
             what = f"{decl.describe()}"
+            if main in decl.unreset_mains:
+                reset = None
         elif main in infos:
             info = infos[main]
             reset, policy = _pypeline_mod._resolve_main_reset(info, clock, primaries)
@@ -10116,11 +10759,19 @@ def _assign_resets(parser_state):
             requested = _reset_regs_below(parser_state, main, "reset")
             if requested:
                 func, reg = requested[0]
-                raise ElaborationError(
-                    f"Register '{reg}' in '{func}' is Reg[T, RESET], but {what} "
+                why = (
                     f"has no reset: its clock {_clock_str(parser_state, clock)} "
                     f"has no primary reset and it names none. Give one with "
                     f"make_clock(..., reset=rst) or MAIN(..., reset=rst)."
+                )
+                if decl is not None and main in decl.unreset_mains:
+                    why = (
+                        f"never resets its part '{main}': only its parts on its own "
+                        f"clock reset, since the FIFOs to the others keep their "
+                        f"words. Use Reg[T] in that part."
+                    )
+                raise ElaborationError(
+                    f"Register '{reg}' in '{func}' is Reg[T, RESET], but {what} {why}"
                 )
             continue
         key = key_for(reset, what)
@@ -10155,17 +10806,28 @@ def _assign_resets(parser_state):
     # Global instances and FIFOs reset with their clock's reset
     for dkey in sorted(parser_state.pypeline_global_insts):
         decl = parser_state.pypeline_global_insts[dkey]
-        own = parser_state.main_resets.get(decl.main_name)
+        own = next(
+            (
+                parser_state.main_resets[m]
+                for m in decl.main_names
+                if m in parser_state.main_resets
+            ),
+            None,
+        )
+        unreset_clocks = {_main_clock(parser_state, m) for m in decl.unreset_mains}
         for user_main in decl.user_mains:
             entry = parser_state.main_resets.get(user_main)
             if entry is None or entry.policy != "all":
                 continue
-            if decl.crossing is not None:
+            if _main_clock(parser_state, user_main) in unreset_clocks:
+                fifo = "an async FIFO"
+                if not isinstance(decl, GlobalFifoDecl):
+                    fifo = "behind async FIFOs on this clock"
                 raise ElaborationError(
-                    f"MAIN '{user_main}' uses {decl.describe()}, an async FIFO, "
-                    f"with reset_registers=\"all\": an async FIFO is not reset, "
+                    f"MAIN '{user_main}' uses {decl.describe()}, {fifo}, "
+                    f'with reset_registers="all": an async FIFO is not reset, '
                     f"so a reset would leave words of before the reset in it. "
-                    f"Use reset_registers=\"requested\" in the MAINs at its ends, "
+                    f'Use reset_registers="requested" in the MAINs at its ends, '
                     f"with Reg[T, RESET] for the registers that must reset."
                 )
             if own is None or own.source != entry.source:
@@ -10351,15 +11013,15 @@ def _crossing_hardware(parser_state, row):
     decl = row.fifo
     if decl is None:
         return "none", None
-    if decl.crossing is not None:
-        if VHDL.CLK_CROSS_USES_XPM(decl.crossing, parser_state):
-            return "xpm_fifo_async", max(decl.async_depth, 16)
-        return "built-in async", decl.async_depth
+    if row.crossing is not None:
+        if VHDL.CLK_CROSS_USES_XPM(row.crossing.name, parser_state):
+            return "xpm_fifo_async", max(row.crossing.depth, 16)
+        return "built-in async", row.crossing.depth
     if decl.kind == "module":
         fn = _pypeline_mod._hardware_func(decl.init)
         qual = getattr(fn, "__qualname__", None) or repr(decl.init)
         return qual.split(".<locals>.")[0], None
-    return "make_stream_fifo", 1 << (max(decl.n, 2) - 1).bit_length()
+    return "make_stream_fifo", decl.init.sync_depth
 
 
 def WRITE_CLOCK_CROSSING_REPORT(parser_state, out_dir):

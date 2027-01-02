@@ -22,7 +22,10 @@ import pypeline
 from pypeline import (
     VOLATILE,
     Fifo,
+    Feedback,
     NamedTuple,
+    interface_streams,
+    global_async_fifo,
     global_fifo,
     global_sync_fifo,
     hw_func,
@@ -34,6 +37,7 @@ from pypeline import (
 from stream.skid_buffer import make_skid_buffer
 from stream import make_stream_interface, make_stream_t
 from stream.stream_fifo import make_stream_fifo
+from interface import interface
 
 
 def _raises(exc_type, fn, *must_contain):
@@ -74,10 +78,112 @@ def test_fifo_type_errors():
     _raises(TypeError, lambda: Fifo[uint8_t, VOLATILE], "Fifo[T]", "one data type")
     _raises(TypeError, lambda: Fifo[uint8_t, uint8_t], "one data type")
     stream_if_t = make_stream_interface(uint8_t)
-    for t in (stream_if_t, stream_if_t.fwd_t, stream_if_t.fb_t):
-        _raises(TypeError, lambda: Fifo[t], "not the interface or port half", "valid and ready")
+    assert str(Fifo[stream_if_t]) == "Fifo[uint8_t]"
+    assert isinstance(Fifo[stream_if_t], pypeline._FifoType)
+    assert Fifo[stream_if_t].data_t is uint8_t
+    for t in (stream_if_t.fwd_t, stream_if_t.fb_t):
+        _raises(
+            TypeError,
+            lambda: Fifo[t],
+            "a whole interface, not the port half",
+            "valid and ready",
+        )
+    _raises(
+        TypeError,
+        lambda: Fifo[stream_if_t[2]],
+        "can't be an array of interfaces",
+        "in a field of one interface",
+    )
     _raises(TypeError, lambda: Fifo[int], "hardware type")
     print("Fifo[T] errors PASS")
+
+
+def test_interface_fifo_type():
+    stream_if_t = make_stream_interface(uint8_t)
+
+    @interface
+    class nested_if_t(NamedTuple):
+        request_if: stream_if_t
+        response_if: Feedback[stream_if_t]
+
+    @interface
+    class bundle_if_t(NamedTuple):
+        bus_if: nested_if_t
+        lanes_if: nested_if_t[2]
+
+    got = list(interface_streams(bundle_if_t))
+    expected = [
+        (("bus_if", "request_if"), uint8_t, False),
+        (("bus_if", "response_if"), uint8_t, True),
+        (("lanes_if", 0, "request_if"), uint8_t, False),
+        (("lanes_if", 0, "response_if"), uint8_t, True),
+        (("lanes_if", 1, "request_if"), uint8_t, False),
+        (("lanes_if", 1, "response_if"), uint8_t, True),
+    ]
+    assert got == expected, got
+
+    ann = Fifo[bundle_if_t]
+    assert isinstance(ann, pypeline._InterfaceFifoType)
+    assert ann.interface_t is bundle_if_t and str(ann) == "Fifo[bundle_if_t]"
+    assert ann.inner_ctype.__annotations__["wr"] is bundle_if_t.wire_t
+    assert ann.inner_ctype.__annotations__["rd"] is bundle_if_t.wire_t
+
+    @interface
+    class mixed_if_t(NamedTuple):
+        request_if: stream_if_t
+        credit: uint1_t
+
+    _raises(
+        TypeError,
+        lambda: Fifo[mixed_if_t],
+        "mixed_if_t.credit",
+        "not a valid/ready stream",
+    )
+
+    @interface
+    class no_stream_if_t(NamedTuple):
+        credit: uint1_t
+
+    # A stream by its fields, whoever wrote it, and lookalikes that aren't
+    @struct
+    class burst_t(NamedTuple):
+        data: uint16_t
+        valid: uint1_t
+
+    @interface
+    class own_stream_if_t(NamedTuple):
+        stream: burst_t
+        ready: Feedback[uint1_t]
+
+    assert str(Fifo[own_stream_if_t]) == "Fifo[uint16_t]"
+    wide_ready_if_t = make_stream_interface(uint8_t, feedback_t=uint8_t)
+
+    @interface
+    class forward_ready_if_t(NamedTuple):
+        stream: burst_t
+        ready: uint1_t
+
+    for t in (wide_ready_if_t, forward_ready_if_t):
+        _raises(TypeError, lambda: Fifo[t], ".stream is not a valid/ready stream")
+
+    _raises(
+        TypeError,
+        lambda: Fifo[no_stream_if_t],
+        "no_stream_if_t.credit",
+        "not a valid/ready stream",
+    )
+
+    ann = Fifo[bundle_if_t]
+    for init in (global_fifo(8), global_sync_fifo(8), global_async_fifo(8)):
+        _module, ports, _bindings = ann.hardware("links", init)
+        assert [port.name for port in ports] == ["wr_if", "rd_if"]
+    _raises(
+        pypeline.GlobalFifoError,
+        lambda: ann.hardware("links", make_stream_fifo(uint8_t, 4)),
+        "global_fifo(n)",
+        "not a FIFO module",
+    )
+    print("interface FIFO type PASS")
 
 
 def test_initializers():
@@ -182,6 +288,7 @@ def test_fifo_main_generator():
 if __name__ == "__main__":
     test_fifo_type()
     test_fifo_type_errors()
+    test_interface_fifo_type()
     test_initializers()
     test_port_helper()
     test_fifo_main_generator()

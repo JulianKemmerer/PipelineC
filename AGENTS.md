@@ -123,8 +123,18 @@ The test inventory's newest entries are at its bottom, under
   cost, and prefer the smallest safe design that reuses an existing mechanism.
 - **Name the mechanism:** each plan step names the functions and data it changes and the
   existing mechanism it reuses; "add a discovery phase" is not a plan step.
+- **Write the code its users will write,** in the plan, before the steps that build it: the
+  smallest whole example for each side, the design's and, if a library supplies part of it,
+  the library's. Look for what a side can't know and what it must tie off. These examples
+  are the first tests. (A plan showed only the design's one line. Built, the feature made
+  the library name the design's clocks, and drive ports that were unused on one clock.)
+- **Name the test of each promise:** beside each behavior the plan states goes the test that
+  fails without it. (A plan said that words are safe in a reset at power-up, since the
+  FIFOs hold them, and named no test. The hold was never built, and a reset ten times as
+  long as the tests' lost a quarter of the words.)
 - **Land in phases** that each pass their own tests and update their own docs, most
-  valuable and least risky first, so later phases can be deferred without rework.
+  valuable and least risky first, so later phases can be deferred without rework. Where
+  the plan says to show a phase or a trial before the next step, stop and show it.
 - **Keep what already works.** Behavior the guides document or a test asserts (an
   identical build is up to date, a testbench replay synthesizes nothing) is a requirement
   unless the human drops it. A plan that can't keep it for some designs names the
@@ -150,7 +160,8 @@ The test inventory's newest entries are at its bottom, under
   change anything. The tests a change reaches always run.
 - **Keep a handed-off plan current:** apply each decision the human makes to the plan
   text, its Deferred and follow-up lists included. A rejected option must not survive,
-  even as deferred work.
+  even as deferred work. Only the human's decisions change an approved plan: what you built
+  otherwise goes in the report as a departure, and the plan keeps what was agreed.
 - **Implement agreed designs faithfully:** no heuristic bounds, arbitrary floors or
   limits nobody asked for unless confirmed and tested. If a simplification turns out
   unsafe, fix it and say so plainly. Rank results only by the measure the human defined.
@@ -174,6 +185,9 @@ before you code it.
 - **Check where the bug can happen** the same way: everywhere the fixed code runs,
   module-level code at import included, since hardware functions read module constants
   (#401 blamed sim-only code, but a module-level constant reached hardware the same way).
+- **A second workaround for one symptom means the cause isn't found.** Stop and find it.
+  (Three places renamed or cached functions so that two generated names would agree. The
+  cause was one factory in a file whose frames the naming code skips.)
 - **Check the fix's reach:** list every code path that produces the behavior the issue
   states, not only the one you changed, and run each. A fix for `~` of a comparison missed
   enums, structs and arrays, which run their own Python `==`.
@@ -192,6 +206,10 @@ before you code it.
   Don't rewrap or reorder text you don't otherwise change, put a new list or table entry
   where the list's order puts it (name order, or the issues inventory's priority) rather
   than at the end, and never renumber entries.
+- **Look for lost names after moving code** into another function:
+  `ruff check --isolated --select F821,F841 FILE`, compared with the same on the old file.
+  The repo's config ignores undefined names, and Python reports one only when its line runs.
+  (A moved block left behind a local that only the branch for a warning read.)
 - **No unused parameters,** flags or state arguments: wire each into running code, or
   remove it.
 - **Module globals** get a one-line comment, like their neighbors.
@@ -288,12 +306,14 @@ Then report, in this order (a pull request description too):
    now elaborates the design), with the measured cost and who is affected, not as a
    limitation of the new feature. If a change that saves synthesis runs also changes
    placement or trim decisions, verify and describe each effect apart, with its results.
-8. **Departures from the plan:** read the plan again line by line, its table of changes and
-   its verification list included, and write beside each line the function, test or log
-   that does it, or "not done": an item nobody mentions is found only by the next person
-   to read the plan. List each step or test you skipped, changed or added, with the
-   reason, and each behavior you changed beyond the plan, however small (a flag now reset
-   at the end of a run). A test that asserts something the plan rules out is a departure
-   too.
+8. **Departures from the plan:** the report has a table with a row for each change,
+   behavior, trial and check in the plan, and beside it the function, test or log that
+   does it, or "not done". Make it from the plan, line by line, not from what you remember
+   skipping: an item nobody mentions is found only by the next person to read the plan. (A
+   report listed three departures. Missing from it was a behavior that the plan described
+   and nobody had built.) Then list each step or test you skipped, changed or added, with
+   the reason, and each behavior you changed beyond the plan, however small (a flag now
+   reset at the end of a run). A test that asserts something the plan rules out is a
+   departure too.
 9. **Bugs you found and left alone,** and any failure your change makes silent, each with
    a draft issue ([Issues](docs/AGENTS.md#issues)).

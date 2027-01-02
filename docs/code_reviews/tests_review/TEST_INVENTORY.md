@@ -3527,6 +3527,8 @@ Added:
 - `fmax_without_frequency_known_issue` (`known_issues`; `device_models`)
 - `func_source_test` (`unit`)
 - `gatemate_wide_operator_ports_known_issue` (`known_issues`; `cc_tools`; issue #446)
+- `global_interface_fifo_elab_test` (`elab_introspect`)
+- `global_interface_fifo_multiclock_test` (`multi_clock`)
 - `global_wire_access_test` (`elab_introspect`)
 - `global_wire_bit_select_test_comb` (`native_vs_vhdl_sim`)
 - `global_wire_nested_split_test_comb` (`native_vs_vhdl_sim`)
@@ -3630,11 +3632,15 @@ Added:
 - `scheduled_pipeline_split_mux_test` (`build_report_device_models`)
 - `scheduled_pipeline_test` (`build_report_pyrtl`)
 - `scoped_registration_id_reuse_known_issue` (`known_issues`; #436)
+- `self_check_interface_fifo_test` (`synth_device_models`)
+- `self_check_interface_fifo_test_comb` (`native_vs_vhdl_sim`)
+- `self_check_split_inst_test_comb` (`native_vs_vhdl_sim`)
 - `separate_input_ports_<form>_known_issue` (`known_issues`; issue #479, forms `elaborate` and `convert`)
 - `shared_function_region_<form>_known_issue` (`known_issues`; issue #496, forms `shared` and `outside`)
 - `shift_amount_error_test` (`unit`)
 - `shift_postponed_annotations_test_comb` (`native_vs_vhdl_sim`)
 - `sim_assert_fail_print_test` (`build_report_device_models`)
+- `sim_builtins_pipelined_test` (`synth_device_models`)
 - `sim_finish_print_test_comb` (`native_vs_vhdl_sim`)
 - `sim_input_cache_key_known_issue` (`known_issues`)
 - `sim_only_reg_state_test` (`native_sim`)
@@ -3644,6 +3650,10 @@ Added:
 - `space_in_path_default_out_dir_known_issue` (`known_issues`; #451)
 - `state_declaration_error_test` (`elab_introspect`; #146)
 - `space_in_path_out_dir_known_issue` (`known_issues`; #451)
+- `split_inst_elab_test` (`elab_introspect`)
+- `split_inst_multiclock_test` (`multi_clock`)
+- `split_inst_open_tools_test` (`multi_clock`; `open_tools`)
+- `split_inst_vivado_test` (`multi_clock`; `vivado`)
 - `split_minus_<variant>` (`build_report_pyrtl`; variants `yosys` and `no_yosys`)
 - `stateful_operator_known_issue` (`known_issues`)
 - `stateful_unselected_operand_known_issue` (`known_issues`; #460)
@@ -3757,6 +3767,7 @@ Gained cases:
 - `example_riscv_compute_tb_sim`: the byte-swap device and firmware operand values
 - `factory_closure_naming_test`: six (struct keys for callable and object factory arguments that differ, and for closures that match; module annotations first read through a copy of the globals, after a declaration that raised, for a name declared twice, and beside a read of the module's own `__annotations__`)
 - `floor_and_bits_cap_unit_test`: a scripted sweep that ends at a soft floor, and at a plateau when the prediction is far off; its four cases of the bit-cut cap went with the planner that needed the cap
+- `global_fifo_api_unit_test`: `Fifo[X_if_t]` of a whole interface, its streams and its errors
 - `global_inst_api_unit_test`: an interface port whose halves come from two `make_stream_interface` calls with one payload
 - `global_inst_elab_test`: a reversed part of an instance's port joined the wrong way round, as `INTRF_ASSIGN`'s `dst` and to a FIFO's read end
 - `global_wire_errors_test`: two (a module picked by a runtime `if` or ternary, and a write the pre-scan missed)

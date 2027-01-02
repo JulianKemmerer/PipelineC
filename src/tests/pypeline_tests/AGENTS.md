@@ -138,6 +138,12 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
 - **Test the use the task was written for,** in its own shape (its example's instance, FIFO
   and direction), and each form its text names. Building blocks tested one by one don't
   show it.
+- **Test an interface from where its user stands.** What a library calls or provides to the
+  compiler is tested by a factory in a file of its own that sees nothing of the design (its
+  clocks, wires or parameters), with the ports that library has. If the library exists, even
+  unfinished, also try it in a scratch copy. (A hook for libraries passed tests in which the
+  hook named the design's clocks. No library could do that, and the one the hook was made
+  for has all its hosts in one port, which the hook could only join whole.)
 - **Test every block the fix reaches:** a fix that lets library blocks take a new kind of
   input (an array element type) tests each block it changes with that input, through the
   tool that would reject it (GHDL for VHDL), not only the block the issue names. Paired
@@ -178,6 +184,12 @@ python3 src/tests/pypeline_tests/run_all.py --category known_issues -t NAME -j 1
   that a fast path skips work checks what the path leaves
   untouched (an unchanged field is the same object), not a value the hardware never
   holds (a `uint8_t` field holding 300), which a harmless later fix would break.
+- **Bound a loss that the design allows:** assert how many words may go and why, never only
+  "fewer than all". (A test of a reset in mid-traffic, which could lose one word of 64,
+  asserted `count < 64`. That also passes with 18 lost.)
+- **Vary what a pass could owe to luck:** the length of a reset, latencies, the ratio of two
+  clocks, when each side stalls. (A 25 ns reset lost nothing. One long enough to fill the
+  FIFOs lost most of the words.)
 - **Work out expected values independently:** take a number from the raw tool report or
   the design, never from what the code under test printed, since a sign error copied into
   its test passes. The same goes for a model the tests compare against (a cycle schedule,

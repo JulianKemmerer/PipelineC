@@ -506,12 +506,13 @@ def _mains(ps, lookup):
             is_fifo = isinstance(decl, PY_TO_LOGIC.GlobalFifoDecl)
             entry["kind"] = "fifo" if is_fifo else "global_inst"
             entry["wiring"] = None  # its hardware is the instance or FIFO
-            entry["name"] = decl.bare_name
+            entry["name"] = decl.label_name
             entry["file"] = decl.src_file
             entry["line"] = decl.line
             entry["decl"] = decl.describe()
             if len(decl.main_names) > 1:
-                # An async FIFO's write and read sides draw as one node
+                # An async FIFO's write and read sides, or a split instance's
+                # parts, draw as one node
                 entry["group"] = decl.key
         mains[main] = entry
     return mains

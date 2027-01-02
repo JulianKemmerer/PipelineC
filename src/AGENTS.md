@@ -48,6 +48,10 @@ Adds to the [root AGENTS.md](../AGENTS.md) for changes under `src/`.
   one corner of `match`, made `x == INIT` with an integer `x` fail GHDL.) The same goes
   for a function whose result the sweep acts on: a rule for one new caller goes in that
   caller.
+- **A mark that opts in changes nothing else.** Hardware with a new attribute or flag, used as it
+  could be before, builds the same VHDL as without it: diff the two, with bare `@MAIN`s and
+  a reset in the design. (An attribute that let an instance be used on several clocks made
+  one-clock designs fail when a `@MAIN` named no clock or had `reset_registers="all"`.)
 - **Check every consumer of a changed contract.** Before changing what a value means or
   when it may be read (a `.latency`, an identity hash, a cache key, a record format),
   check each reader in `src/`, `include/`, `examples/`, the tests and named downstream
@@ -159,7 +163,9 @@ missing one shows.
   __future__ import annotations`); a type written as a string must be an error.
 - *Hardware around it:* a plain function, a factory's, `Inst[f]`, a global FIFO, a RAM,
   `AUTO_PIPELINE`, `AUTO_FSM`, `AUTO_COMB_AREA_OPT`, a `@pipeline_latency` caller, two
-  clock domains.
+  clock domains. Also two of it in one design, of the same types and settings: functions
+  with the same code are taken for one unless something in the factory's arguments tells
+  them apart. (Two FIFOs of one interface type shared a module, and the build failed.)
 - *Simulation-only code around it:* a `@sim_input` or `@sim_output` body, which is any
   Python: `while True:`, `break`, an early `return`, `try`.
 
@@ -198,6 +204,11 @@ missing one shows.
   on planner state or write order. Two renderings that can share a name, or an output
   file whose content changes between passes of one run, is a bug. Reports and logs too:
   check their names with more than one synthesis job.
+- **A walk over a function's submodules meets some that return nothing:** `sim_assert`,
+  `sim_print` and `sim_finish`. Test a planner change on a function that holds one and gets
+  registers, in a build without `--comb`. Most self-checking designs don't show it: theirs
+  are in functions with a `Reg`, which the planner doesn't enter. (A new schedule read the
+  return type of every submodule, so each such build failed.)
 - **Names drive sweep decisions:** the sweep attributes a timing path to a function by
   finding its name in instance labels and register names. If you change how instances,
   entities or functions are named, or which function is tagged, compare attribution and

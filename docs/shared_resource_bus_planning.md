@@ -59,9 +59,7 @@ then becomes the plan and takes over what is left here ([Phases](#phases)).
   - [Sending requests and moving data](#sending-requests-and-moving-data)
 - [Room for later](#room-for-later)
   - [AXI bursts as AXI-Stream](#axi-bursts-as-axi-stream)
-- [Fix first](#fix-first)
-- [Compiler features](#compiler-features)
-  - [Code today and after each feature](#code-today-and-after-each-feature)
+- [Known issues](#known-issues)
 - [Spikes](#spikes)
 - [Phases](#phases)
 - [Deferred](#deferred)
@@ -166,8 +164,9 @@ the hosts. With `optimize="area"`, as here, the bus has fewer FIFOs, and the hos
 clock share one transfer per cycle. That is enough for StreamSoC until its writers use bursts
 ([Throughput or area](#throughput-or-area)). The ports are the same.
 
-The last row is a compiler feature, [CF4](#compiler-features). It lands before the first
-design that puts the bus on two clocks.
+The last row is what the compiler does for an
+[instance on several clocks](pypeline_guide.md#instances-on-several-clocks) whose module has a
+`split`, as `make_bus`'s gets in [phase 4](#phases).
 
 ## Goal and scope
 
@@ -201,8 +200,8 @@ more than one response, and bursts ([Room for later](#room-for-later)).
 ## Principles
 
 - **No workarounds in the source.** A fix or a compiler feature that would change how the
-  library, a host or a device is written lands before that code ([Fix first](#fix-first)),
-  so that StreamSoC's port isn't revisited later.
+  library, a host or a device is written lands before that code, so that StreamSoC's port
+  isn't revisited later.
 - **One thing to drop in, made of parts.** A bus is one `@hw_func`. The arbiters and devices
   inside it are library functions that a design can also instantiate and join itself.
 - **Functions in a `@MAIN` first, global instances where they are needed.** A `@MAIN` that
@@ -227,8 +226,9 @@ more than one response, and bursts ([Room for later](#room-for-later)).
 - **Clocks are not part of the design's shape.** Moving a host to another clock changes
   the clock its `@MAIN` names and nothing else. So the design that is tested on one clock, in
   simulation and on the board, is the one that then runs on several.
-- **The bus is library code.** The compiler knows nothing about buses
-  ([Compiler features](#compiler-features)).
+- **The bus is library code.** The compiler knows nothing about buses. It knows interfaces,
+  the FIFOs of their streams and the parts of an instance
+  ([With no change to the design](#with-no-change-to-the-design)).
 - **Only what is used is built.** A bus has the channels its design declares, a host's
   port has the streams that host uses, and no field is there to be tied off.
 - **Do as StreamSoC does unless this plan says otherwise**
@@ -448,7 +448,7 @@ direction as with C's `_host_to_dev_t` and `_dev_to_host_t`:
 | Name | What it is | Where a design writes it |
 |---|---|---|
 | `x_bus_types` | All the types of one bus, from `make_bus_types` | `ddr_bus_types.host_if_t` |
-| `X_if_t` | A whole port, both directions | `Wire[X_if_t]`, a field of another interface, the host table, `Fifo[X_if_t]` ([CF3](#compiler-features)) |
+| `X_if_t` | A whole port, both directions | `Wire[X_if_t]`, a field of another interface, the host table, [`Fifo[X_if_t]`](pypeline_guide.md#fifot--global-fifos) |
 | `x_if` | Something that holds a whole port: a wire, an instance's port, a nested field | `ddr.hosts_if.cpu_if.write_if.req_if.stream` |
 | `X_if_t.fwd_t`, `X_if_t.fb_t` | One direction of a port | Only in the signature of a `@hw_func`, which takes one half as an argument and returns the other under the same name, or built inline where that function is used |
 | `X_if_t.stream_t` | A stream's `{data, valid}`, without its ready | Registers and locals |
@@ -488,8 +488,8 @@ All of these but the one with halves join with one line, on one clock or across 
 | The same inside a `@hw_func`, or with a part's name computed in a loop | works today |
 | A port of a module called in a `@MAIN` | works today, as halves: the call takes one and returns the other |
 | A response stream to a `Fifo[T]` end | works today |
-| A whole host port to a FIFO | CF3, `Fifo[X_if_t]` |
-| A bus port used on another clock | CF4: the same code, with FIFOs implied |
+| A whole host port to a FIFO | works today, `Fifo[X_if_t]` |
+| A bus port used on another clock | `make_bus`'s `split` ([phase 4](#phases)): the same code, with FIFOs implied |
 
 An instance's port is itself a global wire, so a bus needs no layer of wires in front of it.
 
@@ -755,21 +755,36 @@ library's own guide, not in the language guide ([Phases](#phases)).
 
 ### With no change to the design
 
-With [CF4](#compiler-features), each host's part of `hosts_if` may be used on another clock than
-the device's:
+`make_bus` gives its module what an
+[instance on several clocks](pypeline_guide.md#instances-on-several-clocks) needs, so each
+host's part of `hosts_if` may be used on another clock than the device's:
 
-- The bus runs on the clock of the `@MAIN` that uses `dev_if`. With the device inside, there
-  is no such `@MAIN`, and `make_bus(..., clock=)` names the clock. It is needed only when the
-  hosts are on several.
-- The bus is then built in parts: one for the device's clock, and one or more for each other
-  clock. Each part has a `@MAIN` on its clock. Every stream between two parts crosses
-  through its own async FIFO, built like a
-  [global FIFO](pypeline_guide.md#clock-crossing-fifos) with ends on two clocks. It is 16
-  deep as in C, or `max_in_flight` deep for responses.
+- **The clock.** The bus runs on the clock of the `@MAIN` that uses `dev_if`
+  (`clock_port="dev_if"`). With the device inside, there is no such `@MAIN`, and
+  `make_bus(..., clock=)` names the clock. It is needed only when the hosts are on several.
+- **The parts.** `split` is told the clock of each stream of `hosts_if` that is used on
+  another than the bus's. It returns one part for the device's clock, and one or more for each
+  other clock, each a module of `make_bus`'s own, with the hosts' counts on the hosts' clock.
+  A part has some of the hosts as fields of its own `hosts_if`, joined by name or by path, as
+  in `{("hosts_if", "tile2_if"): ("hosts_if", "tile_if", 2)}`.
+- **The crossings.** The parts are joined by links that the compiler makes of async FIFOs, one
+  for each stream, built like a [global FIFO](pypeline_guide.md#clock-crossing-fifos) with ends
+  on two clocks. Each is 16 deep as in C, or `max_in_flight` deep for responses, which
+  `split` says in `depths`.
 - A port on the device's clock gets no FIFO, unless it asks for a
   [buffer](#buffers-for-timing) or names another `domain`.
+- **Resets.** A reset of the bus's clock resets the parts there and keeps the words in the
+  FIFOs. The parts on other clocks can't have a `Reg[T, RESET]`, so their counts keep running
+  while the device restarts, and a request that it dropped is never answered. A bus whose device can
+  be reset alone needs its hosts reset with it.
 - The [crossing report](pypeline_guide.md#the-crossing-report) lists every stream that
-  crosses, such as `ddr.hosts_if.cpu_if.write_if.req_if: cpu_clk -> ui_clk`.
+  crosses, by the link that `split` named, such as
+  `ddr.cpu_link_if.write_if.req_if: cpu_clk -> ui_clk`.
+
+The compiler calls `split` only when a host is on another clock. On one clock `make_bus` makes
+the parts of its hosts' [`domain`s](#testing-several-clocks) itself and joins them with
+[`make_interface_fifo`](pypeline_guide.md#fifos-make_stream_fifo). The compiler's own test has a
+small bus written this way, `split_inst_bus_design.py` under `src/tests/pypeline_tests/inst/`.
 
 Shares, weights and priorities don't depend on the clocks. Between the parts of a bus, a
 request carries its host's number, and every arbiter goes by that number.
@@ -819,8 +834,9 @@ buffers of 64 for `"throughput"` and 32 for `"area"`. The difference is 0.7% of 
 ### By hand
 
 A design can also declare the FIFOs itself, with a `@MAIN` for each clock and one crossing
-per host port, as in the throughput version. With `Fifo[X_if_t]`
-([CF3](#compiler-features)) that is one FIFO and one line per host port:
+per host port, as in the throughput version. With
+[`Fifo[X_if_t]`](pypeline_guide.md#fifot--global-fifos) that is one FIFO and one line per host
+port:
 
 ```python
 cpu_ddr: Fifo[ddr_bus_types.host_if_t] = global_fifo(16)   # a FIFO for each of its five streams
@@ -1317,18 +1333,7 @@ stream that a 32-bit `make_axis_interface(4)` is, and an AXI-Stream joins it wit
 difference stays: a CPU's byte write has holes in its `keep`, which AXI allows in `wstrb` and
 the AXI-Stream blocks don't expect.
 
-## Fix first
-
-Each of these would otherwise shape the source of the library, a device or a host, and leave
-it to be revisited. So they land before the code that needs them, each with its own tests and
-guide text. They are in the order to work through. None is in the repository. CF3 and CF4
-were tried in a scratch copy of the compiler, together with the fixes that have landed since.
-
-| # | What | Without it | Size | Before |
-|---|---|---|---|---|
-| 6 | [CF3, then CF4](#compiler-features): crossings | A FIFO per stream and a `@MAIN` per clock in the design | M | the first design on two clocks |
-
-[Code today and after each feature](#code-today-and-after-each-feature) shows it.
+## Known issues
 
 These known issues are not in the way. Code in the usual style doesn't meet them, and fixing
 them wouldn't change it:
@@ -1358,90 +1363,6 @@ Native simulation runs a design in which a wire's writer function has two instan
 elaboration rejects it with a clear error. So new wiring is elaborated before a native run is
 trusted.
 
-## Compiler features
-
-Neither of these knows about buses. Both make FIFOs, so every part of the port must be a
-stream; any other part is an error that names it.
-
-| # | Feature | What it removes | Where | Size |
-|---|---|---|---|---|
-| CF3 | `Fifo[X_if_t]`: a FIFO per stream of an interface | A declaration and a line per stream in hand-made crossings | `_FifoType` and `_make_global_fifo_async_parts` in `pypeline.py`, `GlobalFifoDecl._realize_async` in `PY_TO_LOGIC.py`, and a one-clock `make_interface_fifo` in the stream library | S to M |
-| CF4 | `Inst` ports that cross clocks | The FIFOs and the `@MAIN` per clock: moving a host to another clock changes only that clock | A `GlobalInstDecl` for modules with a `split` that, like `GlobalFifoDecl`, adds its `@MAIN`s after clock assignment (`_add_late_mains`), one per part, with CF3's crossings between them | M |
-
-- **CF3 and CF4 go by `Feedback[...]`:** it tells them which of a port's streams run from the
-  device to the host.
-- **CF4 is opt-in.** `make_bus` gives its module two attributes: `clock_port`, the port whose
-  clock the bus takes (or `clock`, with the device inside), and `split`. Once clocks
-  are assigned, the compiler passes `split` the hosts used on each other clock, which are parts
-  of `hosts_if`, and gets back one module per part, and how many words each crossing must hold.
-  `optimize=` only changes what `split` returns: a host's own streams, or an arbiter for
-  several. On one clock, `make_bus` uses the same `split` for its hosts' `domain`s and joins the
-  parts with one-clock FIFOs. Any other `Inst` used on two clocks stays the error it is.
-- **CF4 has a second user:** the C VGA library declares its own 256-word pixel FIFO, which
-  a Pypeline library can't do
-  ([gap 3](pypeline_stream_soc_gaps.md#3-generating-module-level-hardware-from-python-code)).
-- **CF4 keeps the rules of global wires.** Parts of one wire can already be driven by `@MAIN`s on
-  different clocks ([S36](#spikes)), and an `Inst`'s port is such a wire. Each leaf still has one
-  driver, and its readers are on the driver's clock. What changes is who is at the other end of a
-  host's part: a FIFO on the host's clock, in place of the bus on its own.
-- **CF4 has rules to settle, with tests:**
-  - Each host is on one clock of its own choice, though all are in `hosts_if`. A second clock
-    on one host's part is an error that names both users.
-  - A bare host `@MAIN` should take the bus's clock, as through any `Inst`. Only a host
-    with a clock of its own crosses.
-  - A bus with its device inside, hosts on several clocks and no `clock=` is an error that
-    asks for it.
-  - An async FIFO isn't reset, so a reset of the bus's clock must not lose or repeat what
-    is in the crossings.
-- CF3 and CF4 also need rows in the crossing report, the design diagram and the sweep's
-  timing attribution, and changes to the guide's
-  [limitations](pypeline_guide.md#limitations--not-yet-supported).
-
-### Code today and after each feature
-
-Code under "Today" runs on the repository's compiler. Code under "After" needs these features
-([S34](#spikes)).
-
-**CF3, then CF4:** a host that only reads, on another clock than the bus. A host that also writes
-has five streams, so five FIFOs today.
-
-```python
-@interface
-class host_read_if_t(NamedTuple):
-    req_if:  axi_read_req_if_t
-    data_if: Feedback[axi_read_data_if_t]
-
-# Today: a FIFO for each stream, and a @MAIN on each clock
-cpu_req:  Fifo[axi_read_req_t] = global_fifo(16)
-cpu_data: Fifo[axi_read_data_t] = global_fifo(16)
-
-@MAIN(cpu_clk)
-def cpu_side():
-    INTRF_ASSIGN(cpu_req.wr, cpu.ddr_if.req_if)
-    INTRF_ASSIGN(cpu.ddr_if.data_if, cpu_data.rd)
-
-@MAIN(ui_clk)
-def ddr_side():
-    INTRF_ASSIGN(ddr.hosts_if.cpu_if.req_if, cpu_req.rd)
-    INTRF_ASSIGN(cpu_data.wr, ddr.hosts_if.cpu_if.data_if)
-
-# After CF3: a FIFO for each port
-cpu_ddr: Fifo[host_read_if_t] = global_fifo(16)
-
-@MAIN(cpu_clk)
-def cpu_side():
-    INTRF_ASSIGN(cpu_ddr.wr, cpu.ddr_if)
-
-@MAIN(ui_clk)
-def ddr_side():
-    INTRF_ASSIGN(ddr.hosts_if.cpu_if, cpu_ddr.rd)
-
-# After CF4: the same line as on one clock
-@MAIN(cpu_clk)
-def connect_cpu():
-    INTRF_ASSIGN(ddr.hosts_if.cpu_if, cpu.ddr_if)
-```
-
 ## Spikes
 
 Each ran with Python 3.14.4 and GHDL 5.0.1, as `--comb` builds: S1 to S20 on commit `3a3d411e`,
@@ -1451,11 +1372,11 @@ and the generated cocotb testbench in GHDL. "Four clocks" and "three clocks" are
 source with unrelated clocks, built with `--no_synth` and run in GHDL from a hand-written
 testbench. *Prototype* marks a run on the scratch compiler. S1 to S8 used an earlier arbiter,
 which held a host until its transfer was done. *CF1* is `Feedback[X_if_t]` as an interface
-field, which the repository's compiler has had since. *CF6* let an ordinary call take a whole port.
+field, *CF3* is `Fifo[X_if_t]` and *CF4* an instance used on several clocks. The repository's
+compiler has had all three since. *CF6* let an ordinary call take a whole port.
 It was rejected ([Which name goes where](#which-name-goes-where)), and the bus doesn't use it.
 
-Not tried yet: CF4 with several hosts as parts of one port (its prototype had a port for each host),
-`buffer=`, `dev_buffer=` and `domain=` as options of `make_bus`, the default `max_in_flight` of a
+Not tried yet: `buffer=`, `dev_buffer=` and `domain=` as options of `make_bus`, the default `max_in_flight` of a
 port that crosses clocks, the shared pipeline's rate at a real clock, and
 `make_stream_to_writes`.
 
@@ -1491,7 +1412,7 @@ port that crosses clocks, the shared pipeline's rate at a real clock, and
 | S31 | *Prototype:* a plain function as `device=`, with the muxes from and to two hosts inside its `AUTO_PIPELINE`, at 2 stages. One host pauses at times | All results are right in both simulators. Each host gets 96 or 97 results in the first 199 cycles, and also with `always_ready` hosts, natively |
 | S32 | A stream of `make_ndarray_fragment_t(make_kept_data_bus_t(uint8_t, 4), 1)` in a port, joined to a `make_axis_interface(4)` wire with `INTRF_ASSIGN` | The same words and last flags in both simulators, on the compiler as it is |
 | S33 | An `Inst` whose one port has a named port and an array of ports in it, each joined with `INTRF_ASSIGN`, the array's in a loop | The same values in both simulators, on the compiler as it is |
-| S34 | The code of each fix that has landed since and [of each feature](#code-today-and-after-each-feature), as small designs with plain integers for the AXI and float types. "After" is on the scratch compiler, so without #405 and #443. It includes an example of CF6 | "Today" and "After" print the same values in both simulators. The crossings also pass in GHDL with two unrelated clocks: 53 words read, all right, in each of the three forms |
+| S34 | The code of each fix that has landed since and of CF3 and CF4, as small designs with plain integers for the AXI and float types. "After" is on the scratch compiler, so without #405 and #443. It includes an example of CF6 | "Today" and "After" print the same values in both simulators. The crossings also pass in GHDL with two unrelated clocks: 53 words read, all right, in each of the three forms |
 | S35 | The ways to join ports that the plan shows, as small designs with plain integers: a bus as an `Inst` with two hosts' wires; an `Inst` per arbiter, joined to parts of the hosts' and the device's ports; and [`power_to_ddr`](#sending-requests-and-moving-data), called with halves and as an `Inst` | The same values in both simulators, on the compiler as it is, and from both forms of `power_to_ddr` |
 | S36 | One `Wire` of an interface with nested ports and an array of ports, both halves of each used on one of two clocks. Then a leaf read on the other clock, a leaf with two drivers, and an `Inst` used on both clocks | The first builds, with no crossing in the report, and GHDL elaborates it. Each of the other three is an error that names both users |
 
@@ -1510,7 +1431,7 @@ later one to remove.
                          StreamSoC's plan: its hosts <----------+
 ```
 
-The bus waits for nothing in [Fix first](#fix-first): phase 2 can start.
+The bus waits for no compiler work.
 
 2. **The bus on one clock, and the memory test on a block RAM.**
    - `include/pypeline/shared_bus/`: the types, `make_arbiter`, `make_host_buffer`,
@@ -1550,8 +1471,8 @@ The bus waits for nothing in [Fix first](#fix-first): phase 2 can start.
      device changes from phase 2.
    - The build and its timing are checked before the board. There is no simulation of the MIG
      unless [the steps for a failure](#the-memory-test) come to it.
-4. **Several clocks with no change to the design:** CF3, then CF4 with both `optimize`
-   versions and `clock=`. The memory test of phase 3 is built with `TWO_CLOCKS`, with nothing
+4. **Several clocks with no change to the design:** `make_bus`'s `split`, with both `optimize`
+   versions, and `clock=`. The memory test of phase 3 is built with `TWO_CLOCKS`, with nothing
    else changed, and runs on the board again ([How it is tested](#testing-several-clocks)).
 5. **The CPU tests both memories.**
    - `make_cpu_window`, `MemoryMap.add_window` and `make_mapped_core`'s `window=`.

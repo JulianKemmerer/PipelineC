@@ -61,6 +61,8 @@ SYNTH_TEST_FILES = [
     ("sweep_two_mains_test.py", INST_DIR, [], DM),
     ("sweep_fsm_auto_pipeline_test.py", INST_DIR, [], DM),
     ("sweep_stateful_boundary_test.py", INST_DIR, [], DM),
+    # sim_assert and sim_print in functions that the sweep puts registers in
+    ("sim_builtins_pipelined_test.py", INST_DIR, [], DM),
     ("fir_sweep_test.py", INST_DIR, [], DM),  # FIR blob retimes to a @MAIN goal
     # Non---comb build: proves make_stream_auto_fsm elaborates and synthesises
     # with a real AUTO_FSM schedule installed underneath its handshake
@@ -116,6 +118,8 @@ SYNTH_TEST_FILES = [
     ("vhdl_text_test.py", INST_DIR, ["--comb"], DM),
     ("fifo_test.py", INST_DIR, ["--comb"], DM),
     ("stream_fifo_test.py", INST_DIR, ["--comb"], DM),
+    # make_interface_fifo, as a Fifo[X_if_t] with reversed, nested and array streams
+    ("self_check_interface_fifo_test.py", INST_DIR, ["--comb"], DM),
     # Every make_ram / make_stream_ram shape in these files is its own @MAIN:
     # the generated raw VHDL (memory inference, init aggregates, struct and
     # array element conversions) only meets a synthesis tool here.

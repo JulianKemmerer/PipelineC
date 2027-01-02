@@ -12,6 +12,9 @@ here, `examples/pypeline/`, test designs and downstream designs.
   `_exec_generated_func`: users read the libraries to learn how to write Pypeline. Where
   a function's ports vary, the factory varies their types: a struct with a field per
   named port, an array for numbered ones, or a mix.
+- **Leave out what is turned off:** no port, field or wire that a design must tie off. The
+  factory leaves it out of the types, and a compiler feature that libraries use must not need one
+  either.
 - **A compiler bug you hit** gets a draft issue and a reproducer right away
   ([Issues](../../docs/AGENTS.md#issues)), a library workaround if a clean one exists
   (described in the draft, so the next design to hit the bug finds it) and a handoff for

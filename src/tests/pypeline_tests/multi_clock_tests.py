@@ -17,7 +17,7 @@ Run standalone: python3 multi_clock_tests.py [-j N]
 
 import sys
 
-from common import INST_DIR, Test, main
+from common import INST_DIR, PYPELINEC, Test, main
 
 CATEGORY = "multi_clock"
 
@@ -37,6 +37,56 @@ def get_tests() -> list:
             requires=["ghdl"],
         )
     )
+    # Whole-interface global FIFO streams cross in both directions at full
+    # rate on the slower clock for both frequency ratios.
+    tests.append(
+        Test(
+            name="global_interface_fifo_multiclock_test",
+            category=CATEGORY,
+            cmd=[INST_DIR / "global_interface_fifo_multiclock_test.py"],
+            needs_out_dir=True,
+            requires=["ghdl"],
+        )
+    )
+    # A global instance split over two and three clocks, run in GHDL: no word
+    # is lost with any length of reset, and one in mid-traffic loses only what
+    # the device holds. Three builds, about 25 s.
+    tests.append(
+        Test(
+            name="split_inst_multiclock_test",
+            category=CATEGORY,
+            cmd=[INST_DIR / "split_inst_multiclock_test.py"],
+            needs_out_dir=True,
+            requires=["ghdl"],
+        )
+    )
+    # The same design on three clocks synthesized --comb on ECP5, with built-in
+    # async FIFOs, and on Artix-7, with xpm_fifo_async: each clock meets timing.
+    # About 35 s and 2.5 min.
+    for tool, part in (
+        ("open_tools", []),
+        ("vivado", ["--part", "xc7a35ticsg324-1l"]),
+    ):
+        tests.append(
+            Test(
+                name=f"split_inst_{tool}_test",
+                category=CATEGORY,
+                cmd=[
+                    PYPELINEC,
+                    INST_DIR / "self_check_split_inst_test.py",
+                    "--comb",
+                    "--syn_tool",
+                    tool,
+                    *part,
+                    "-D",
+                    "CPU=cpu",
+                    "-D",
+                    "LANES=pix",
+                ],
+                needs_out_dir=True,
+                syn_tool=tool,
+            )
+        )
     # The two-domain reset design, --comb --no_synth, run in GHDL: each
     # domain's MAINs, global instance and FIFO map their domain's reset, and a
     # testbench resets each domain in turn while the other keeps counting.

@@ -224,6 +224,11 @@ one.
 **A plan for another session** also says what its writer already knows and the reader
 would have to guess:
 
+- the human's decisions that apply, those made in other work included: the reader has no
+  other way to know them (a handoff left out that no design may have to tie off a port,
+  and the feature came back with such ports);
+- the code each side will write with the finished work
+  ([scope](../AGENTS.md#scope-the-design)), and which of it must run unchanged;
 - samples of the data the code will read, copied from a real run (a register's name in
   each tool's report), with the odd ones;
 - the field or function to use where the obvious way is wrong;

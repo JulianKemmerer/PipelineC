@@ -105,6 +105,11 @@ COMB_TEST_FILES = [
     ("self_check_fifo_test.py", INST_DIR, []),
     # A global FIFO, Fifo[T] of a struct, between two MAINs with backpressure
     ("self_check_global_fifo_test.py", INST_DIR, []),
+    # Whole-interface FIFO across nested, reversed and array stream paths.
+    ("self_check_interface_fifo_test.py", INST_DIR, []),
+    # A global instance with a `split`, used on one clock: a bus of three hosts
+    # (split_inst_multiclock_test runs it on two and three)
+    ("self_check_split_inst_test.py", INST_DIR, []),
     # A named clock on a pin (SYS_CLK carries clk_50p0_sys): the cocotb
     # testbench drives the pin as its one clock
     ("self_check_named_clock_pin_test.py", INST_DIR, []),

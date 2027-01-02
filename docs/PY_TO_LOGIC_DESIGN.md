@@ -3017,7 +3017,8 @@ and a global FIFO, `rx: Fifo[T] = global_fifo(n)`
 ([guide](pypeline_guide.md#fifot--global-fifos)), are each an ordinary compound global
 wire plus a compiler-made MAIN that calls one module and binds the wire's paths to its
 ports. A FIFO whose ends are on two clocks gets two MAINs and a clock crossing instead
-([Async global FIFOs](#async-global-fifos)). Both annotations are `_GlobalInstType`s,
+([Async global FIFOs](#async-global-fifos)), and an instance whose hardware has a `split` may
+get a MAIN per part ([Split instances](#split-instances)). Both annotations are `_GlobalInstType`s,
 which are `_WireType`s
 ([`pypeline_DESIGN.md`](pypeline_DESIGN.md#instf--_insttype--global-instances)), so
 discovery, elaboration, the multi-writer rules, readback and the VHDL top treat the wire
@@ -3044,8 +3045,9 @@ key, Python name, annotation, initializer, the declaring module's globals, file 
 (`ann.kind_name`). A `GlobalFifoDecl` also holds `kind` (`global_fifo`,
 `global_sync_fifo`, `global_async_fifo` or `module`), `n` and `data_t`. Every
 declaration has `main_names`, the MAINs that hold its hardware (`[main_name]` until an
-async FIFO sets its two side MAINs), and `crossing`, an async FIFO's crossing name or
-None. `describe()` gives the report name,
+async FIFO sets its two side MAINs, or a split instance its parts'), `unreset_mains`, those of
+them that no reset resets, `label_name`, its name in messages and reports, and `crossings`,
+an async FIFO's `FifoCrossing`s. `describe()` gives the report name,
 `global instance alu0 [top.py:5]` or `global FIFO rx [top.py:14]`, and
 `label(path, names)` a recorded path as the user writes it. An `Inst[f]` with an
 initializer is an `ElaborationError`, and so is a `Fifo[T]` without one (or with a value
@@ -3061,8 +3063,8 @@ a FIFO's name is also bound to its initializer at module level, and so is a
 
 ### Instance MAINs: Step 6.1
 
-`_register_global_inst_mains`, after Step 6's stubs and before Step 7, registers each
-`Inst` declaration's MAIN. Registering it before context clock inference lets an `Inst` of
+`_register_global_inst_mains`, after Step 6's stubs and before Step 7, registers the MAIN of
+each `Inst` declaration without a `split`. Registering it before context clock inference lets an `Inst` of
 a function that reads `context.clock` inherit its users' clock
 ([Context-aware elaboration](#context-aware-elaboration)).
 It resolves `decl.hardware()` (`ann.hardware`; a `GlobalInstError` becomes an
@@ -3108,7 +3110,8 @@ points to `make_stream_auto_pipeline`.
 Then `decl.realize(parser_state, hardware, ends)` gives the `LateMain`s that hold each
 declaration's hardware, and `_add_late_mains` adds them
 ([MAINs added after clock assignment](#mains-added-after-clock-assignment-_add_late_mains)).
-An `Inst` gives none: its MAIN exists since Step 6.1. A FIFO decides its kind from its
+An `Inst` gives none, its MAIN existing since Step 6.1, unless it has a `split`
+([Split instances](#split-instances)). A FIFO decides its kind from its
 ends' MAINs' clocks:
 
 | Ends | `global_fifo` | `global_sync_fifo` | `global_async_fifo` | module initializer |
@@ -3127,36 +3130,89 @@ writer of an instance's wire has one instance, and the writers' regions are disj
 ### Async global FIFOs
 
 `GlobalFifoDecl._realize_async(parser_state, wr_clock, rd_clock)` builds a FIFO whose ends
-are on two clocks as a clock crossing of the back end's, the shape of PipelineC's
-`GLOBAL_STREAM_FIFO`. The crossing is named `<key>_FIFO` (`decl.main_name`), which here
-is not a MAIN:
+are on two clocks as clock crossings of the back end's, each the shape of PipelineC's
+`GLOBAL_STREAM_FIFO`: one for a `Fifo[T]`, and one for each stream of a `Fifo[X_if_t]`. A
+`Fifo[T]`'s crossing is named `<key>_FIFO` (`decl.main_name`), which here is not a MAIN, and
+an interface's `<key>_FIFO_<path of the stream>` (`bus_FIFO_lanes_if_0`). The path comes
+after `_FIFO`, so that the name can't be another FIFO's `<key>_FIFO`.
+`_add_fifo_crossing(parser_state, decl, crossing, data_t, impl, functions)` registers one,
+a `FifoCrossing` of its name, its label in reports (`bus.lanes_if[0]`), its depth and the
+MAINs that write and read it, and appends it to `decl.crossings`:
 
 1. **The name.** It may not contain `_READ` or `_WRITE`:
    `LOGIC.CLK_CROSS_FUNC_TO_VAR_NAME` finds a crossing from its functions' names by
    splitting there.
+   A name that a global wire or another crossing already has is an error too.
 2. **The parts.** `pypeline._make_global_fifo_async_parts` builds the stubs
    `<key>_FIFO_WRITE_1` and `<key>_FIFO_READ_1` and the side MAINs `<key>_FIFO_wr` and
    `<key>_FIFO_rd`, with `top_level_module_globals` as `reserved`
-   ([`pypeline_DESIGN.md`](pypeline_DESIGN.md#fifot--_fifotype--global-fifos)).
-3. **The crossing.** A `LOGIC.ClkCrossVarInfo` under `<key>_FIFO`: `flow_control`, the
-   stubs as `write_read_funcs`, the side MAINs as `write_read_main_funcs`, sizes 1/1, and
-   `async_impl` from the initializer's `impl`. `global_vars["<key>_FIFO"]` is a
+   ([`pypeline_DESIGN.md`](pypeline_DESIGN.md#fifot--_fifotype--global-fifos)). An
+   interface's come from the library (`_make_interface_ends`): the stubs of each stream
+   from `make_interface_fifo_crossing`, and the MAINs are `decl.make_main` of a
+   `make_interface_fifo_end`, whose port `end_if` is bound to the end `wr` or `rd`. A
+   reversed stream is written in the `rd` end's MAIN and read in the `wr` end's.
+3. **The crossing.** A `LOGIC.ClkCrossVarInfo` under the crossing's name: `flow_control`,
+   the stubs as `write_read_funcs`, the MAINs that hold their calls as
+   `write_read_main_funcs`, sizes 1/1, and
+   `async_impl` from the initializer's `impl`. `global_vars[<name>]` is a
    `VariableInfo` of type `T[async_depth]`, from which the back end takes the data type
    and depth; `async_depth` is `n` rounded up to a power of two, at least 4. The
    global-wire rule loop in PARSE_FILE skips names in `clk_cross_var_info`.
-4. **The stubs.** Each is elaborated by `_elaborate_main` (so a name some function
-   already has is an error naming the FIFO) and tagged `is_clock_crossing` and
+4. **The stubs.** Each is elaborated by `_elaborate_function`, after
+   `_check_function_name_free` (so a name some function
+   already has is an error naming the FIFO), and tagged `is_clock_crossing` and
    `uses_nonvolatile_state_regs` before any call of it is elaborated. The side MAINs are
    elaborated later, by `_add_late_mains`, so each call site's `CLOCK_ENABLE` port and the
    cached `LOGIC_NEEDS_CLOCK_ENABLE` already see the tag. The second tag keeps the stubs
-   from being sliced or synthesized alone: the `clk_cross` entity is their hardware.
+   from being sliced or synthesized alone: the `clk_cross` entity is their hardware. The
+   crossing records the table keys the stubs got: a `Fifo[T]`'s are their names, and a
+   library factory's have a digest after the name, which
+   `LOGIC.CLK_CROSS_FUNC_TO_VAR_NAME` drops.
 5. **The side MAINs.** Two `LateMain`s, `<key>_FIFO_wr` on the write clock and
-   `<key>_FIFO_rd` on the read clock, reason `"global FIFO"`. `decl.crossing` and
-   `decl.main_names` are set to them.
+   `<key>_FIFO_rd` on the read clock, reason `"global FIFO"`. `decl.main_names` is set to
+   them.
 
 The back end does the rest as for C: `VHDL.WRITE_CLK_CROSS_ENTITIES` writes
-`clk_cross_<key>_FIFO` with `xpm_fifo_async` or the built-in async FIFO
+`clk_cross_<name>` with `xpm_fifo_async` or the built-in async FIFO
 (`VHDL.CLK_CROSS_USES_XPM`), and the top connects the side MAINs' calls to it.
+
+### Split instances
+
+An `Inst[f]` whose `f` has a `split` ([guide](pypeline_guide.md#instances-on-several-clocks))
+is a `SplitInstDecl`. Like a FIFO's, its MAINs are added after clock assignment, since its
+users' clocks decide them:
+
+1. **Its clock.** `_assign_split_clocks` finds it, within
+   [clock assignment](#clock-assignment-_assign_clocks).
+2. **Its users.** `check_users` makes an `Inst`'s check of driven leaves. Then it takes the
+   ports apart into streams and plain values (`_inst_port_parts`, by
+   `pypeline.interface_parts`), and finds the clock each is used on. Two clocks for one, and a
+   plain value on another clock than the instance's, are errors.
+3. **One clock.** `realize` gives the `LateMain` of the MAIN that the `Inst` would have
+   without a `split`, `<key>_INST`, with the same hardware and VHDL. `split` isn't called.
+4. **Several.** `_split_parts` calls `split(far)`, with the `_Clock` of each stream on another
+   clock, and makes a `SplitPart` of each `pypeline.SplitInstPart` it returns.
+   `_join_parts` walks the streams and plain values of every part's ports and joins each to
+   the longest path that the part's `ports` gives for it, in the instance's ports or in a
+   link. It checks that each of the instance's is in one part, of its type and direction,
+   on the clock it is used on, and that each link has two ends of one interface, one writing
+   and one reading (`_check_link`), on two clocks.
+5. **Links.** Each is a `SplitLinkDecl`, a `GlobalFifoDecl` of a `Fifo[X_if_t]` that the
+   compiler declares: a wire `<inst>_<link>` in the instance's module (`_add_global_wire`) and
+   an entry in `pypeline_global_insts`. So its crossings, side MAINs, report rows, diagram
+   node and path attribution are [a FIFO's](#async-global-fifos). Its `label_name` is
+   `<inst>.<link>`, and its words per stream are `SPLIT_LINK_DEPTH`, or what `depths` gives
+   (`words_of`).
+6. **MAINs.** Each part's is `decl.make_main` of its hardware, `<key>_<part>_INST` or
+   `<key>_INST`, with `joined` giving the wire path of each of its ports' parts: in the
+   instance's wire, or at the link's `wr` or `rd` end.
+
+Only the parts on the instance's clock are reset
+([Resets](#resets-_assign_resets)). A word that one of them takes from a link during the
+reset would be lost, so the link's ends on that clock move none until the cycle after it:
+`holds_in_reset` makes `make_interface_fifo_end` build them with a
+`running: Reg[uint1_t, RESET]` that gates the handshake. A `Fifo[X_if_t]` that the design
+declares has no such gate: the function at its end, which the design resets or not, decides.
 
 ### Pipelines: `func_no_added_latency`
 
@@ -5522,19 +5578,29 @@ clocks.
 `_assign_clocks` replaces `LOGIC.INFER_CLOCK_DOMAINS` for Pypeline; the C front end keeps
 it. First the design's clocks (every MAIN's, every marker's and binding's) are checked for
 agreement with `pypeline._clock_conflict`, and each `syn_mhz` goes into
-`pypeline_clock_syn_mhz`. Then a multi-source breadth-first search, one per clock:
+`pypeline_clock_syn_mhz`. Then a multi-source breadth-first search, one per clock
+(`_clocks_reached`):
 
-- **Nodes** are MAINs and plain wires. A plain wire is a declared global that is not
-  `ASYNC` and not the wire of a declaration with `joins_clocks` False (a global FIFO). An
-  `Inst[f]`'s wire is plain, so its `<key>_INST` MAIN joins its users.
+- **Nodes** are MAINs and plain wires (`_wire_joins_clocks`). A plain wire is a declared
+  global that is not `ASYNC` and not the wire of a declaration with `joins_clocks` False (a
+  global FIFO, or a split instance whose clock isn't known yet). An `Inst[f]`'s wire is
+  plain, so its `<key>_INST` MAIN joins its users.
 - **Edges** join a plain wire to every MAIN with an instance of a function that uses it
   (`global_wire_access`), writers and readers of any leaf alike. A function's MAINs
   come from `FuncToInstances` (`GlobalWireUse.mains`), so a wire used one call deep reaches
   the MAIN above it.
-- **Sources** are the MAINs with a clock and the wires with a clock marker. A
+- **Sources** are the MAINs with a clock, the wires with a clock marker and the wires of
+  split instances, which are on the instance's clock (`_stated_clock`). A
   stated-clock wire reached from another clock passes nothing on; the crossing check
   reports it.
 - **Flow** reaches only bare MAINs; a MAIN with a clock keeps it.
+
+A [split instance](#split-instances) has users on several clocks, so its own must be known
+before its wire can pass it on. After each search `_assign_split_clocks` settles one more
+instance from the clocks found so far, and the search runs again: first those with a
+`clock`, or with a `clock_port` whose user has a clock, and then one whose users have one
+clock between them. Two clocks with no `clock_port` user to choose is an error. Designs
+without split instances search once.
 
 Each bare MAIN then takes:
 
@@ -5581,12 +5647,13 @@ each wire in `pypeline_wire_decls`:
 Being leaf by leaf, the check passes a struct wire whose fields are written on different
 clocks and read on their writers' clocks, and a global FIFO's `{wr, rd}` wire, whose `wr`
 leaves are used on the write clock and `rd` leaves on the read clock. An instance's wire
-passes, since its users share one clock. Every wire checked goes into
+passes, since its users share one clock, and a split one's since each stream's user and the
+part that has it do. Every wire checked goes into
 `wire_clocks_checked`, and `VHDL.WRITE_MULTIMAIN_TOP` skips its whole-wire "Cannot have
 multiple clock domains for shared global" check for those; C designs keep that check.
 
-Each global FIFO then gets a row, kind its initializer's kind, with the clocks of its
-first and last `main_names`. Rows are sorted by source file and line.
+Each stream of a global FIFO then gets a row, kind its initializer's kind, with the clocks
+of the MAINs that write and read it (the FIFO MAIN's, on one clock). Rows are sorted by source file and line.
 
 ### The crossing report
 
@@ -5631,16 +5698,17 @@ MAIN has its clock. It fills `ParserState.main_resets[MAIN] = MainReset(source, 
   MAINs' and wires' clocks, and every clock object in a design module's globals,
   `ParserState.pypeline_module_clocks`, so an unnamed `make_clock(100.0, reset=rst)` no
   MAIN references still gives `@MAIN(100.0)` its reset; `pypeline._clock_primary_resets`);
-- a global instance's MAIN or a same-clock FIFO's (`decl.crossing is None`):
-  `pypeline._global_inst_main_reset`, its clock's primary reset under `"all"`; an async
-  FIFO's side MAINs get none.
+- a global instance's MAIN or a same-clock FIFO's:
+  `pypeline._global_inst_main_reset`, its clock's primary reset under `"all"`. The
+  `decl.unreset_mains` get none: an async FIFO's side MAINs, except a split instance's links'
+  on the instance's clock, and a split instance's parts on other clocks.
 
 Native sim calls the same two `pypeline` functions, so both agree on every MAIN's reset.
 Then the rules, each an `ElaborationError`: a reset named by `make_clock` or
 `MAIN(reset=)` but bound to no wire; `"all"`, or a `Reg[T, RESET]` below the MAIN, with no
 reset; a MAIN whose reset a function below it drives; a `"all"` user MAIN
-(`GlobalInstDecl.user_mains`, filled by `_check_global_insts`) of an async FIFO, or of a
-global instance or same-clock FIFO that resets with another reset; a reset pin used on
+(`GlobalInstDecl.user_mains`, filled by `_check_global_insts`) of an async FIFO, of a split
+instance on a clock of its `unreset_mains`, or of a global instance or same-clock FIFO that resets with another reset; a reset pin used on
 two clocks (MAINs it resets and functions reading it); a reset `Wire` driven on another
 clock than a MAIN it resets. A MAIN *uses* its reset under `"all"`, or under
 `"requested"` with a `Reg[T, RESET]` below it (`_reset_regs_below`). A reset no MAIN uses

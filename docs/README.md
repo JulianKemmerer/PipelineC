@@ -1474,8 +1474,8 @@ instead of globbing its directories:
   latencies, schedules and RAM plans and the inputs that built them, so a testbench can
   [simulate on the built hardware](#simulating-a-testbench-on-built-hardware) and the same
   build again is [up to date](#output-directories---out_dir).
-- `clock_crossings.log` (and `.json`): every async wire and global FIFO, with its clocks,
-  depth and source line ([The crossing report](pypeline_guide.md#the-crossing-report)).
+- `clock_crossings.log` (and `.json`): one row per async wire and per stream of a global
+  FIFO, with its clocks, depth and source line ([The crossing report](pypeline_guide.md#the-crossing-report)).
 - `software/pypeline_host_types.py`: a standalone, standard-library-only Python module
   with the [types the design exports](pypeline_guide.md#host-type-export-declarations),
   for host software: structs as namedtuples with `zero()`, `to_bytes`, `from_bytes` and

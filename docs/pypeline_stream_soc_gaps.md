@@ -47,7 +47,7 @@ week, **XS** hours. "Required" means StreamSoC cannot be rebuilt in Pypeline wit
 |---|---|---|---|---|
 | 1 | [Python software on the CPU](#1-python-software-on-the-cpu) (MicroPython-like) | Software + hardware | XL | No: C firmware keeps working |
 | 2 | [Shared resource bus and AXI memory-mapped library](#2-shared-resource-bus-and-axi-memory-mapped-library) | Library | L to XL | Yes |
-| 3 | [Generating module-level hardware from Python code](#3-generating-module-level-hardware-from-python-code) (library-made wires, FIFOs and instances, instance arrays; factory MAINs are done) | Compiler | M | No for one clock. Gap 2's bus on several clocks needs the FIFOs declared by the compiler, or by hand for each stream |
+| 3 | [Generating module-level hardware from Python code](#3-generating-module-level-hardware-from-python-code) (library-made wires, FIFOs and instances, instance arrays; factory MAINs are done) | Compiler | M | No. A library's module can be [used on several clocks](pypeline_guide.md#instances-on-several-clocks), which gap 2's bus and the VGA library's pixel FIFO need |
 | 4 | [Multi-cycle RISC-V CPU and block-RAM memories](#4-multi-cycle-risc-v-cpu-and-block-ram-memories) | Library | M | Yes |
 | 5 | [Dataflow device libraries](#5-dataflow-device-libraries) (Ethernet, FFT, camera, video, GPU) | Library | M each, L total | Yes |
 | 6 | [Functions shared by hardware and software](#6-functions-shared-by-hardware-and-software) | Compiler or tooling | M to L | No: duplicate the code by hand |
@@ -270,13 +270,13 @@ with single words, as in C, since the limit is then the MIG's AXI port
 ([the DDR3's rate](shared_resource_bus_planning.md#the-ddr3s-rate)). For write bursts, an
 option gives each host port its own crossings, 15 FIFOs in all
 ([throughput or area](shared_resource_bus_planning.md#throughput-or-area)).
-A Pypeline library can't declare a `Fifo[T]` (gap 3), so the plan's compiler features for
-crossings come before the bus is used on several clocks.
+A Pypeline library can't declare a `Fifo[T]` (gap 3), but its module can say how it is split
+over [several clocks](pypeline_guide.md#instances-on-several-clocks), and the compiler then
+makes the FIFOs.
 
-[shared_resource_bus_planning.md](shared_resource_bus_planning.md) plans the bus: first the
-[fixes and features](shared_resource_bus_planning.md#fix-first) that would otherwise leave
-workarounds in the source, then the bus on one clock with a block RAM and with the DDR3,
-several clocks, and a CPU as a host. StreamSoC's own hosts come after it.
+[shared_resource_bus_planning.md](shared_resource_bus_planning.md) plans the bus: on one clock
+with a block RAM and with the DDR3, then on several clocks, and with a CPU as a host.
+StreamSoC's own hosts come after it.
 
 ### Descriptors and data movers
 
@@ -340,29 +340,28 @@ Still missing:
 - **Wires, ports, instances and FIFOs declared by library code.** Global wires are found by
   scanning module-scope declarations, including those in a module-level block that ran.
   A factory cannot declare a `Wire[T]`, `Input[T]`, `Output[T]`, `Inst[f]` or `Fifo[T]`. The
-  guide's Limitations table lists "Global FIFOs and instances made by library code". In
-  StreamSoC that includes clock-crossing FIFOs the C libraries declare: the shared bus's
-  (gap 2) and the VGA library's pixel FIFO. A module on one clock doesn't need this: a
-  library returns it as one `@hw_func`, which the design calls in a `@MAIN`.
+  guide's Limitations table lists "Global FIFOs and instances made by library code". A
+  module doesn't need this: a library returns it as one `@hw_func`, which the design calls in
+  a `@MAIN`, or makes an `Inst` of when its ports are on
+  [several clocks](pypeline_guide.md#instances-on-several-clocks). That covers the
+  clock-crossing FIFOs the C libraries declare in StreamSoC: the shared bus's (gap 2) and the
+  VGA library's pixel FIFO.
 - **No instance arrays.** There is no way to say "each instance that writes this wire gets
   its own element of this array", which is what `INST_ARRAY` does for the shared bus
   (gap 2). The [bus plan](shared_resource_bus_planning.md#the-host-table) does without
   them: each host has its own part of the bus's `hosts_if` port, named or numbered.
 
 Today's workaround is to write out the wires, FIFOs and `Inst[f]` declarations in the
-design module, with made `@MAIN`s for the repeated parts. That is workable for one SoC but
-makes each clock crossing partly copy-paste code. The RISC-V example works this way: each
+design module, with made `@MAIN`s for the repeated parts. That is workable for one SoC. The
+RISC-V example works this way: each
 device module declares its own wires, and the SoC module connects them to the memory map
 ([Adding a device](../examples/pypeline/riscv/README.md#adding-a-device)).
 
-What closing it probably looks like: for clock crossings, an `Inst` whose ports may be used
-on other clocks, with the compiler adding the FIFOs, as the bus plan proposes
-([compiler features](shared_resource_bus_planning.md#compiler-features)). That covers both
-of StreamSoC's cases. Ports that vary with a library's settings need no feature: the factory
+Ports that vary with a library's settings need no feature: the factory
 makes them the fields of one struct or interface, or the elements of an array
 ([#479](issues_inventory.md#issue-479)).
 
-In general, library-made wires, ports, FIFOs and instances would
+What closing it probably looks like: library-made wires, ports, FIFOs and instances would
 register themselves by value when constructed, with names derived from the construction
 site so they stay a pure function of the source. A per-instance port allocation for
 multi-writer wires would be a large change that the bus plan does not need.

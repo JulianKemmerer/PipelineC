@@ -1092,7 +1092,9 @@ feature's module:
 - **Global instance and FIFO MAINs.** Each Pypeline global instance and global FIFO
   is a compiler-made MAIN, `<key>_INST` or `<key>_FIFO`, and an async global FIFO two,
   `<key>_FIFO_wr` and `<key>_FIFO_rd`
-  ([PY_TO_LOGIC_DESIGN.md](PY_TO_LOGIC_DESIGN.md#global-instances-instf-fifot));
+  ([PY_TO_LOGIC_DESIGN.md](PY_TO_LOGIC_DESIGN.md#global-instances-instf-fifot)). A
+  [split instance](PY_TO_LOGIC_DESIGN.md#split-instances) has one for each part, and its links
+  are async global FIFOs;
   `GLOBAL_INST_MAINS` maps each MAIN name in `decl.main_names` to its declaration. It takes no added
   latency (`"global instance"` / `"global FIFO"` in `func_no_added_latency`), so
   the MAIN itself is planless; an AUTO_PIPELINE call inside an instance
@@ -1110,11 +1112,13 @@ feature's module:
   leave them out too. An instance MAIN with an AUTO_PIPELINE region stays on such
   paths like any MAIN, so its region gets the feedback, scoped by
   `PATH_MAIN_ROLES`. So a path inside an instance is reported once.
-- **Async global FIFOs.** An async FIFO's hardware is the `clk_cross` instance labeled
-  `<key>_FIFO` in the top level (`decl.crossing`), not one of its MAINs.
+- **Async global FIFOs.** An async FIFO's hardware is one `clk_cross` instance for each of
+  its streams, labeled with its crossing's name in the top level (`FIFO_CROSSINGS`, every
+  `decl.crossings`; `<key>_FIFO` for a `Fifo[T]`), not one of its MAINs.
   `GET_MAIN_INSTS_FOR_PATH_REPORT` checks it before the instance MAINs: a path with both
-  ends inside it (`SYN.PATH_ENDS_IN_INSTANCE`) goes to `ASYNC_FIFO_SIDES_FOR_PATH`, the
-  side MAIN whose clock is the path's group, or both sides without a path group. After
+  ends inside it (`SYN.PATH_ENDS_IN_INSTANCE`) goes to `FIFO_CROSSING_MAINS_FOR_PATH`:
+  of the MAINs that write and read the crossing, the one whose clock is the path's group, or
+  both without a path group. After
   the other attribution, a path that no MAIN claimed but that has one end inside the
   instance (`SYN.NAME_IN_INSTANCE`) goes there too: nextpnr can name the other end by a
   top-level net such as `global_to_module[101]`. The side MAINs are fixed (nothing in

@@ -7583,6 +7583,34 @@ class Inst(metaclass=_InstMeta):
     pass
 
 
+class SplitInstPart(typing.NamedTuple):
+    """One part of a global instance whose ports are used on several clocks:
+    what the `split` of its hardware returns a list of
+    (PY_TO_LOGIC.SplitInstDecl).
+
+    The part's hardware is a @hw_func with ports of its own. Each stream or
+    plain value in them is joined to the one at the same field/index path in
+    the instance's ports: a part with a port `hosts_if` that has only the
+    field `cpu_if` has that host of the instance. `ports` says where a port,
+    or a part of one, is joined to something else, {path: path}, a path of one
+    name being also that name: {("hosts_if", "lane1_if"): ("hosts_if",
+    "lanes_if", 1)}. A name that is no port of the instance is a link to
+    another part: {"dev_if": "cpu_link_if"}. Two parts have each link, one
+    giving and one taking the same interface, and the compiler puts a FIFO
+    between two clocks in each of its streams."""
+
+    name: object  # its @MAIN is <instance>_<name>_INST; None: <instance>_INST
+    hardware: object
+    clock: object = None  # the _Clock it runs on; None: the instance's own
+    ports: dict = {}
+    # a stream of a link, as a path ("cpu_link_if", "resp_if") -> the words its
+    # FIFO holds at least, where the default, SPLIT_LINK_DEPTH, isn't enough
+    depths: dict = {}
+
+
+SPLIT_LINK_DEPTH = 16  # words of each FIFO of a link, unless a part says more
+
+
 # data type -> (end type, wire type) of Fifo[data type], built once per type
 _global_fifo_type_cache: dict = {}
 
@@ -7670,6 +7698,57 @@ class _FifoType(_GlobalInstType):
         return global_async_fifo_part(wire_name, self.data_t, part)
 
 
+# interface -> wire type of Fifo[interface], built once per interface
+_interface_fifo_type_cache: dict = {}
+
+
+def _interface_fifo_wire_t(iface):
+    """The wire type of Fifo[iface]: {wr: iface.wire_t, rd: iface.wire_t}."""
+    wire_t = _interface_fifo_type_cache.get(iface)
+    if wire_t is None:
+        end_t = iface.wire_t
+
+        @struct
+        class global_interface_fifo_t(NamedTuple):
+            wr: end_t
+            rd: end_t
+
+        wire_t = global_interface_fifo_t
+        _interface_fifo_type_cache[iface] = wire_t
+    return wire_t
+
+
+class _InterfaceFifoType(_FifoType):
+    """Produced by Fifo[X_if_t] of an interface with several streams: a FIFO
+    for each. Its ends wr and rd are whole ports, each X_if_t.wire_t. (A
+    single stream's interface gives the _FifoType of its data.)"""
+
+    def __init__(self, interface_t):
+        _GlobalInstType.__init__(self, _interface_fifo_wire_t(interface_t))
+        self.interface_t = interface_t
+        self.data_t = interface_t  # what its MAINs' descriptions name
+
+    def __str__(self):
+        return f"Fifo[{self.interface_t.__name__}]"
+
+    def hardware(self, wire_name, init):
+        if not isinstance(init, _GlobalFifoInit):
+            raise GlobalFifoError(
+                f"global FIFO '{wire_name}': {self} has a FIFO for each stream of "
+                f"the interface, so its initializer is global_fifo(n), "
+                f"global_sync_fifo(n) or global_async_fifo(n), not a FIFO module"
+            )
+        from stream.interface_fifo import make_interface_fifo
+
+        module = make_interface_fifo(self.interface_t, init.sync_depth)
+
+        def fail(why):
+            raise GlobalFifoError(f"global FIFO '{wire_name}': {why}")
+
+        ports = _global_inst_ports(_hardware_func(module), fail)
+        return module, ports, {"wr_if": ("wr",), "rd_if": ("rd",)}
+
+
 class _FifoMeta(type):
     def __getitem__(cls, item):
         if isinstance(item, tuple):
@@ -7677,15 +7756,29 @@ class _FifoMeta(type):
                 f"Fifo[...] takes one data type, Fifo[T]; got Fifo{list(item)}"
             )
         _check_type_in_brackets("Fifo", item)
-        if (
-            getattr(item, "_pypeline_is_interface", False)
-            or _interface_half_of(item)[0] is not None
-        ):
+        if _interface_half_of(item)[0] is not None:
             raise TypeError(
-                f"Fifo[T]: T must be a data type, not the interface or port half "
-                f"{getattr(item, '__name__', item)!r}. A global FIFO supplies valid "
-                f"and ready itself: each end is a valid/ready stream of T."
+                f"Fifo[T]: T must be a data type or a whole interface, not the "
+                f"port half {getattr(item, '__name__', item)!r}. A global FIFO "
+                f"supplies valid and ready itself: each end is a valid/ready "
+                f"stream of T, or a whole port."
             )
+        dims, leaf = _array_dims_and_leaf(item)
+        if getattr(leaf, "_pypeline_is_interface", False):
+            if dims:
+                raise TypeError(
+                    f"Fifo[T]: T can't be an array of interfaces, {_ctype_str(item)}. "
+                    f"Put the array in a field of one interface."
+                )
+            try:
+                streams = interface_streams(leaf)
+            except TypeError as e:
+                raise TypeError(
+                    f"Fifo[{leaf.__name__}]: {e}, so it can't go through a FIFO"
+                ) from None
+            if [path for path, _data_t, _reverse in streams] == [()]:
+                return _FifoType(streams[0][1])  # one stream, as Fifo[data_t]
+            return _InterfaceFifoType(leaf)
         if not (_is_compound_pypeline_type(item) or _is_scalar_pypeline_int(item)):
             raise TypeError(f"Fifo[T]: T must be a hardware type, got {item!r}")
         return _FifoType(item)
@@ -7696,6 +7789,7 @@ class Fifo(metaclass=_FifoMeta):
 
     Usage at module level only, with the FIFO hardware as the initializer:
         cmds: Fifo[cmd_t] = global_fifo(16)
+        cpu_ddr: Fifo[ddr_if_t] = global_fifo(16)  # a FIFO per stream of a port
 
     One function uses the write end (drives cmds.wr.stream, reads
     cmds.wr.ready) and one the read end (drives cmds.rd.ready, reads
@@ -7732,6 +7826,11 @@ class _GlobalFifoInit:
         self.kind = kind
         self.n = n
         self.impl = impl  # the async FIFO's hardware (_GLOBAL_FIFO_IMPLS)
+
+    @property
+    def sync_depth(self):
+        """The depth of the one-clock FIFO: n rounded up to a power of two."""
+        return 1 << (max(self.n, 2) - 1).bit_length()
 
     def __repr__(self):
         impl = "" if self.impl is None else f", impl={self.impl!r}"
@@ -7774,7 +7873,7 @@ def _global_fifo_hardware(data_t, init):
         return init
     from stream.stream_fifo import make_stream_fifo
 
-    return make_stream_fifo(data_t, 1 << (max(init.n, 2) - 1).bit_length())
+    return make_stream_fifo(data_t, init.sync_depth)
 
 
 def _stream_module_ports(module, data_t, what):
@@ -7836,7 +7935,7 @@ def _global_inst_main_name(module_name, bare_name, ann):
 
 
 def _make_global_inst_main(
-    func_name, wire_name, ann, hardware, module_globals, reserved=()
+    func_name, wire_name, ann, hardware, module_globals, reserved=(), joined={}
 ):
     """The MAIN of one global instance or FIFO declaration `wire_name`
     (annotation `ann`, a _GlobalInstType): a flat generated hw_func
@@ -7858,7 +7957,10 @@ def _make_global_inst_main(
     injected names and the one local avoid every name of that module and
     `reserved` (the compiler passes the top design file's globals, which
     elaboration merges in); a nested half's constructor is injected as
-    `<stem>_<port>_<field path>_arg_t`."""
+    `<stem>_<port>_<field path>_arg_t`. `joined` maps a field/index path in
+    the module's ports, (port name, field, ...), to the wire path, as source
+    text, that it and what is below it are at instead (a split instance's
+    parts)."""
     module, ports, bindings = hardware
     free = _free_name_picker(module_globals, reserved)
     hw = free(f"{ann.stem}_hardware")
@@ -7869,51 +7971,49 @@ def _make_global_inst_main(
     }
     io = free(f"{ann.stem}_ports")
 
-    nested_aliases = {}  # (port name, field path) -> (alias name, nested half type)
+    nested_aliases = {}  # (port name, field, ...) -> (alias name, nested half type)
 
-    def path(port):
-        return ".".join((wire_name,) + bindings.get(port.name, (port.name,)))
+    def at_wire(path):
+        """The wire path, as source text, of `path` in the module's ports."""
+        for n in range(len(path), 0, -1):
+            if path[:n] in joined:
+                return path_text(joined[path[:n]], path[n:])
+        port, *rest = path
+        return path_text(wire_name, (*bindings.get(port, (port,)), *rest))
 
-    def arg_field(t, src, port, field_path):
-        """Source of a field of type `t` of an interface port's argument
-        half, read from the wire path `src`: the path itself for a plain
+    def arg_field(t, path):
+        """Source of the field of type `t` at `path` in an interface port's
+        argument half, read from the wire: the wire path for a plain
         field; for a nested interface half (its .wire_t in the wire), its
         constructor built field by field; for an array of halves, a list
         literal of element values."""
         shape = _nested_interface_half(t)
         if shape is None:
-            return src
+            return at_wire(path)
         dims, half = shape
         if dims:
             elem = _array_elem_ctype(t)
-            items = (
-                arg_field(elem, f"{src}[{i}]", port, field_path) for i in range(dims[0])
-            )
+            items = (arg_field(elem, (*path, i)) for i in range(dims[0]))
             return f"[{', '.join(items)}]"
-        key = (port.name, field_path)
+        key = tuple(token for token in path if isinstance(token, str))
         if key not in nested_aliases:
-            base = f"{ann.stem}_{port.name}_{'_'.join(field_path)}_arg_t"
+            base = f"{ann.stem}_{'_'.join(key)}_arg_t"
             nested_aliases[key] = (free(base), half)
         alias = nested_aliases[key][0]
         fields = ", ".join(
-            f"{f}={arg_field(half.typeof(f), f'{src}.{f}', port, field_path + (f,))}"
-            for f in half._fields
+            f"{f}={arg_field(half.typeof(f), (*path, f))}" for f in half._fields
         )
         return f"{alias}({fields})"
-
-    def at(leaf):
-        """A leaf path (_interface_half_leaves) as source text: .f, [i]."""
-        return "".join(f"[{t}]" if isinstance(t, int) else f".{t}" for t in leaf)
 
     args = []
     for p in ports:
         if p.arg_t is None:
             continue
         if p.interface is None:
-            args.append(f"{p.name}={path(p)}")
+            args.append(f"{p.name}={at_wire((p.name,))}")
         else:
             fields = ", ".join(
-                f"{f}={arg_field(p.arg_t.typeof(f), f'{path(p)}.{f}', p, (f,))}"
+                f"{f}={arg_field(p.arg_t.typeof(f), (p.name, f))}"
                 for f in p.arg_t._fields
             )
             args.append(f"{p.name}={aliases[p.name]}({fields})")
@@ -7922,12 +8022,12 @@ def _make_global_inst_main(
         if p.ret_t is None:
             continue
         if p.whole_return:
-            drives.append(f"{path(p)} = {io}")
+            drives.append(f"{at_wire((p.name,))} = {io}")
         elif p.interface is None:
-            drives.append(f"{path(p)} = {io}.{p.name}")
+            drives.append(f"{at_wire((p.name,))} = {io}.{p.name}")
         else:
             drives += [
-                f"{path(p)}{at(leaf)} = {io}.{p.name}{at(leaf)}"
+                f"{at_wire((p.name, *leaf))} = {path_text(io, (p.name, *leaf))}"
                 for leaf in _interface_half_leaves(p.ret_t)
             ]
     src = (
@@ -7969,11 +8069,11 @@ def _free_name_picker(module_globals, reserved=()):
 
 
 # data type -> (word_t, write_t, read_t) of its async global FIFO's crossing
-# functions, built once per type (_global_fifo_async_types)
+# functions, built once per type (global_fifo_async_types)
 _global_fifo_async_type_cache: dict = {}
 
 
-def _global_fifo_async_types(data_t):
+def global_fifo_async_types(data_t):
     """(word_t, write_t, read_t) of the crossing functions of an async
     Fifo[data_t]: word_t is data_t[1], one FIFO word as C's global FIFOs hold
     it; write_t is {ready}, what <crossing>_WRITE_1 returns; read_t is
@@ -8026,7 +8126,7 @@ def _make_global_fifo_async_parts(
     it, since native simulation runs one clock. Like that function, the side
     MAINs are exec'd in a copy of the declaring module's globals and name
     the wire by its bare name."""
-    word_t, write_t, read_t = _global_fifo_async_types(ann.data_t)
+    word_t, write_t, read_t = global_fifo_async_types(ann.data_t)
     free = _free_name_picker(module_globals, reserved)
     word, wr_ret, rd_ret, bit = (
         free("fifo_word_t"),
@@ -11790,6 +11890,104 @@ def interface_leaves(iface):
                     yield (field, *indices, *path), reverse != feedback
         else:
             yield (field,), feedback
+
+
+def interface_fields(iface):
+    """Yield (name, type, is_feedback) for each field of an @interface, in
+    order; `type` is the field's without its Feedback[...]."""
+    for name in iface._fields:
+        ann = iface.__annotations__[name]
+        feedback = isinstance(ann, _FeedbackType)
+        yield name, (ann.inner_ctype if feedback else ann), feedback
+
+
+def stream_data_t(iface):
+    """The data type of a valid/ready stream interface -- one with the fields
+    of make_stream_interface(T), a {data, valid} `stream` and a one-bit
+    feedback `ready`, whoever wrote it -- else None."""
+    if not getattr(iface, "_pypeline_is_interface", False):
+        return None
+    fields = {name: (t, feedback) for name, t, feedback in interface_fields(iface)}
+    if set(fields) != {"stream", "ready"}:
+        return None
+    (stream_t, stream_back), (ready_t, ready_back) = fields["stream"], fields["ready"]
+    if stream_back or not ready_back or _ctype_str(ready_t) != "uint1_t":
+        return None
+    if set(getattr(stream_t, "_fields", ())) != {"data", "valid"}:
+        return None
+    if _ctype_str(stream_t.typeof("valid")) != "uint1_t":
+        return None
+    return stream_t.typeof("data")
+
+
+class InterfacePart(typing.NamedTuple):
+    """A valid/ready stream, or a plain field, of an @interface (interface_parts)."""
+
+    path: tuple  # its field/index path in the interface
+    type: object  # a stream's data type, or the field's type
+    is_stream: bool
+    reversed: bool  # it runs from the interface's reader to its driver
+
+
+def interface_parts(iface):
+    """Yield the InterfacePart of each valid/ready stream and each other plain
+    field of an @interface, in field order, through nested interfaces, arrays
+    of them and Feedback[...]."""
+    data_t = stream_data_t(iface)
+    if data_t is not None:
+        yield InterfacePart((), data_t, True, False)
+        return
+    for name, field_t, feedback in interface_fields(iface):
+        dims, leaf = _array_dims_and_leaf(field_t)
+        if not getattr(leaf, "_pypeline_is_interface", False):
+            yield InterfacePart((name,), field_t, False, feedback)
+            continue
+        for indices in _itertools.product(*(range(size) for size in dims)):
+            for part in interface_parts(leaf):
+                yield part._replace(
+                    path=(name, *indices, *part.path),
+                    reversed=part.reversed != feedback,
+                )
+
+
+def path_text(root, path):
+    """A field/index path as the user writes it: path_text("q", ("rd", 0)) is
+    q.rd[0]."""
+    for token in path:
+        root += f"[{token}]" if isinstance(token, int) else f".{token}"
+    return root
+
+
+def interface_at(t, path):
+    """(type, reversed) of the part of `t`, an interface or an array of them, at
+    a field/index path; `reversed` when it runs the other way, through a
+    Feedback[...] or an odd number of them. A KeyError names a token that is
+    no part of what is there."""
+    reverse = False
+    for token in path:
+        parts = {}
+        if isinstance(token, int):
+            elem_t = _array_elem_ctype(t)
+            parts = {i: (elem_t, False) for i in range(_array_len(t) or 0)}
+        elif getattr(t, "_pypeline_is_interface", False):
+            parts = {name: part for name, *part in interface_fields(t)}
+        t, feedback = parts[token]
+        reverse ^= feedback
+    return t, reverse
+
+
+def interface_streams(iface):
+    """[(path, data type, reversed)] of the streams of an interface whose every
+    part is a valid/ready stream (interface_parts). A TypeError names a part
+    that isn't."""
+    streams = []
+    for part in interface_parts(iface):
+        if not part.is_stream:
+            raise TypeError(
+                f"{path_text(iface.__name__, part.path)} is not a valid/ready stream"
+            )
+        streams.append((part.path, part.type, part.reversed))
+    return streams
 
 
 def _intrf_operand_type(ctype):

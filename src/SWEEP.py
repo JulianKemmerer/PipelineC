@@ -5588,9 +5588,9 @@ def GET_MAIN_INSTS_FOR_PATH_REPORT(path_report, parser_state, multimain_timing_p
         return set(all_main_insts) - fixed_mains
     # An async global FIFO's paths inside its clk_cross instance go to its
     # side MAIN on the path's clock (both without a path group)
-    for decl in ASYNC_FIFO_DECLS(parser_state):
-        if SYN.PATH_ENDS_IN_INSTANCE(path_report, decl.crossing):
-            return ASYNC_FIFO_SIDES_FOR_PATH(decl, path_report, parser_state)
+    for crossing in FIFO_CROSSINGS(parser_state):
+        if SYN.PATH_ENDS_IN_INSTANCE(path_report, crossing.name):
+            return FIFO_CROSSING_MAINS_FOR_PATH(crossing, path_report, parser_state)
     for main_inst in sorted(inst_mains):
         if SYN.PATH_ENDS_IN_MAIN(
             path_report,
@@ -5611,34 +5611,37 @@ def GET_MAIN_INSTS_FOR_PATH_REPORT(path_report, parser_state, multimain_timing_p
     # MAIN (nextpnr can name an end by a top-level net, global_to_module[..]):
     # the FIFO's path, not one to drop
     if not main_insts:
-        for decl in ASYNC_FIFO_DECLS(parser_state):
+        for crossing in FIFO_CROSSINGS(parser_state):
             if SYN.NAME_IN_INSTANCE(
-                path_report.start_reg_name, decl.crossing
-            ) or SYN.NAME_IN_INSTANCE(path_report.end_reg_name, decl.crossing):
-                return ASYNC_FIFO_SIDES_FOR_PATH(decl, path_report, parser_state)
+                path_report.start_reg_name, crossing.name
+            ) or SYN.NAME_IN_INSTANCE(path_report.end_reg_name, crossing.name):
+                return FIFO_CROSSING_MAINS_FOR_PATH(crossing, path_report, parser_state)
     return main_insts - fixed_mains or main_insts
 
 
-def ASYNC_FIFO_DECLS(parser_state):
-    """The design's async global FIFOs: PY_TO_LOGIC.GlobalFifoDecls with a
-    clock crossing (decl.crossing, its clk_cross instance's label)."""
+def FIFO_CROSSINGS(parser_state):
+    """The FIFOs between clocks of the design's global FIFOs: their
+    PY_TO_LOGIC.FifoCrossings, one per stream. A crossing's name is its
+    clk_cross instance's label."""
     return [
-        decl
+        crossing
         for decl in getattr(parser_state, "pypeline_global_insts", {}).values()
-        if decl.crossing is not None
+        for crossing in decl.crossings
     ]
 
 
-def ASYNC_FIFO_SIDES_FOR_PATH(decl, path_report, parser_state):
-    """The side MAINs of the async FIFO `decl` a path inside it belongs to:
-    the one on the path's clock (its path group), or both without one."""
+def FIFO_CROSSING_MAINS_FOR_PATH(crossing, path_report, parser_state):
+    """The MAINs a path inside the FIFO `crossing` belongs to: of the two that
+    write and read it, the one on the path's clock (its path group), or both
+    without one."""
     group = (getattr(path_report, "path_group", None) or "").lower()
-    sides = {
+    mains = {crossing.write_main, crossing.read_main}
+    on_clock = {
         m
-        for m in decl.main_names
+        for m in mains
         if ("clk_" + VHDL.CLK_EXT_STR(m, parser_state)).lower() == group
     }
-    return sides or set(decl.main_names)
+    return on_clock or mains
 
 
 def RESET_DISTRIBUTION_PATH(path_report, parser_state, params):

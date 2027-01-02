@@ -102,7 +102,7 @@ index into `types`.
 | `build` | top file, `front_end` (`pypeline` or `c`), part, synthesis tool module, `delays_known` (functions with a delay) |
 | `files` | absolute path → `kind` (`design`, `library`, `generated`), `top`, `imports` (files with hardware it imports), `mains` |
 | `clocks` | clock id (`"125 MHz eth_rx"`, `"no clock"`) → `mhz`, `group`, Python `name`, `goal_mhz` |
-| `mains` | MAIN → `clock`, `latency`, `kind` (`main`, `global_inst`, `fifo`), `file`, `line`, `wiring` (reason or null), `reset`; global instances add `name`, `decl` and, for an async FIFO's two side MAINs, a shared `group` |
+| `mains` | MAIN → `clock`, `latency`, `kind` (`main`, `global_inst`, `fifo`), `file`, `line`, `wiring` (reason or null), `reset`; global instances add `name`, `decl` and, when several MAINs hold one declaration, a shared `group` |
 | `pins` | top-level Input/Output → `dir`, `t`, Python `name`, `loc`, `clock_pin` |
 | `wires` | global wire → Python `name`, `loc`, `t`, `async` |
 | `links` | `{src, dst, wire, name, t, async, crossing, role}`: one writer→reader connection of a global wire field (`t` is the field's type, `role` the [interface role](#types-and-interface-roles) of its data, left out when plain), or a clock crossing (`crossing: true`); `src`/`dst` are instance names or `pin:<name>` |
@@ -230,7 +230,9 @@ A file is `generated` when its path is not on disk (`/pypeline_generated_*/…`,
 A MAIN's clock id comes from `main_mhz` and `main_clk_group`; the clock's Python
 name from `pypeline_clock_names`, its goal from `SYN.GET_TARGET_MHZ` (the syn_mhz on
 a synthesis-only tool and in a `--pins` build's timing runs). A MAIN named by a `pypeline_global_insts` declaration's
-`main_names` is a `global_inst` or `fifo`, located at its declaration.
+`main_names` is a `global_inst` or `fifo`, located at its declaration. The parts of a
+[split instance](PY_TO_LOGIC_DESIGN.md#split-instances) share a `group`, as an async FIFO's
+sides do, and each link between them is a `fifo` of its own, `<inst>.<link>`.
 
 `wiring` marks what only connects wires, for the viewer's wiring filter
 (`_wiring_reason`):

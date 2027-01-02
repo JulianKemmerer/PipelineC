@@ -290,6 +290,15 @@ def get_tests() -> list:
             cmd=[INST_DIR / "global_fifo_elab_test.py"],
         )
     )
+    # Whole-interface global FIFOs: one crossing for each nested, reversed or
+    # array stream; same-clock realization and wrong-half writes.
+    tests.append(
+        Test(
+            name="global_interface_fifo_elab_test",
+            category="elab_introspect",
+            cmd=[INST_DIR / "global_interface_fifo_elab_test.py"],
+        )
+    )
     # Async global FIFOs: the crossing (ClkCrossVarInfo, T[depth] var, tagged
     # stubs), its two side MAINs on the two clocks, impl="builtin", the kind
     # errors (async on one clock, a module across clocks, a "_READ" name),
@@ -332,6 +341,17 @@ def get_tests() -> list:
             name="global_inst_elab_test",
             category="elab_introspect",
             cmd=[INST_DIR / "global_inst_elab_test.py"],
+        )
+    )
+    # Global instances on several clocks, an Inst[f] whose f has a `split`:
+    # parts, links, the choice of the instance's clock, resets, path
+    # attribution, 24 errors, and the same VHDL on one clock. About 40 s.
+    tests.append(
+        Test(
+            name="split_inst_elab_test",
+            category="elab_introspect",
+            cmd=[INST_DIR / "split_inst_elab_test.py"],
+            needs_out_dir=True,
         )
     )
     # @MAINs made in code: lanes from a loop (keys, rates, ports, wire users),

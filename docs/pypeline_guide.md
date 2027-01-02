@@ -2896,7 +2896,8 @@ Rules:
 
 **Clock.** An instance runs on the clock of the functions that use it. Clock inference
 passes through it as through a wire: a bare `@MAIN` that uses an instance takes the rate of
-another `@MAIN` that uses it. Users on two different clocks are an error. A
+another `@MAIN` that uses it. Users on two different clocks are an error, unless `f` was
+written to be [used on several](#instances-on-several-clocks). A
 [global FIFO](#fifot--global-fifos) is the exception: inference does not pass through it.
 
 **Latency.** An instance adds no registers of its own, so its outputs follow its inputs
@@ -2993,6 +2994,35 @@ ends' clock. Generated VHDL shows it under that name, and timing reports call it
 used on different clocks. `global_sync_fifo(n)` and `global_async_fifo(n)` say which one you
 expect. See [Clock-Crossing FIFOs](#clock-crossing-fifos).
 
+**A whole port.** `Fifo[X_if_t]`, with an [interface](#bidirectional-ports-interface) whose every
+part is a valid/ready stream, is one declaration for a FIFO per stream. Each end is a whole
+port, an `X_if_t.wire_t`, so the FIFO goes between two ports as a wire would, with an
+`INTRF_ASSIGN` at each end:
+
+```python
+@interface
+class bus_if_t(NamedTuple):
+    req_if: make_stream_interface(req_t)               # wr -> rd
+    resp_if: Feedback[make_stream_interface(resp_t)]   # rd -> wr
+
+bus_fifo: Fifo[bus_if_t] = global_fifo(16)
+
+@MAIN(cpu_clk)
+def cpu_side():
+    INTRF_ASSIGN(bus_fifo.wr, cpu.bus_if)       # cpu: Inst[...], with an output port bus_if
+
+@MAIN(ddr_clk)
+def ddr_side():
+    INTRF_ASSIGN(ddr.bus_if, bus_fifo.rd)       # ddr: Inst[...], with an input port bus_if
+```
+
+The words of a `Feedback[...]` stream go in at `rd` and come out at `wr`, so there the
+function using `bus_fifo.wr` drives `.resp_if.ready` and reads `.resp_if.stream`. Nested
+interfaces and arrays of them work too. A function can also drive and read the streams one
+by one (`bus_fifo.wr.req_if.stream.data = ...`). Each stream's FIFO holds `n` words, and the
+streams don't wait for each other. The one-clock hardware is the library's
+[`make_interface_fifo(X_if_t, n)`](#fifos-make_stream_fifo).
+
 Rules:
 
 - Exactly one function uses each end, so a FIFO is point-to-point. Fan out through a
@@ -3009,8 +3039,12 @@ Rules:
   several writers (the producer, the consumer and the FIFO), and a variable-index write
   is not supported on a wire with more than one writer function
   ([Splitting a compound wire](#splitting-a-compound-wire-across-multiple-writer-functions)).
-- `T` is a data type, never an interface: `Fifo[some_if_t]` is an error, since the FIFO
-  supplies valid and ready itself.
+- `T` is a data type, or a whole interface whose every part is a valid/ready stream (a
+  `stream` of `data` and `valid`, and a one-bit `ready`). `Fifo[make_stream_interface(T)]`
+  is `Fifo[T]`. A port half, an interface with any other field, and an array of interfaces
+  (put it in a field of one interface) are errors.
+- A `Fifo[X_if_t]` takes `global_fifo(n)`, `global_sync_fifo(n)` or `global_async_fifo(n)`,
+  not a FIFO module.
 - `n` is the minimum number of words. It is rounded up to a power of two, at least 2. The
   output register holds one word more, as in `make_stream_fifo`.
 - Wider words are an array type: `Fifo[uint8_t[4]]`.
@@ -3133,6 +3167,12 @@ that clock's primary reset, under `"all"`. Their declarations take no reset keyw
 `reset_registers="all"` `@MAIN` that uses one must reset with the same reset; make it the
 clock's reset (`make_clock(..., reset=...)`). A global FIFO between two clocks is not
 reset, and a `reset_registers="all"` `@MAIN` at either end of one is an error.
+
+An instance [used on several clocks](#instances-on-several-clocks) resets only its parts on
+its own clock. During that reset they take nothing from the FIFOs to its other parts and put
+nothing in, so the words in those FIFOs are kept. Words that the reset parts themselves held are
+lost, as in any reset. A `Reg[T, RESET]` in a part on another clock is an error, and so is a
+`reset_registers="all"` `@MAIN` that uses the instance there.
 
 ### Resets and clocks
 
@@ -4728,6 +4768,23 @@ The returned function also carries the interface and its halves (`.stream_if_t`,
 must be at least 2 (it is rounded up to a power of two), and `mode` is `"fwft"`
 (first-word-fall-through), the only one available.
 
+**A whole port.** `make_interface_fifo(X_if_t, depth)`, from `stream.interface_fifo`,
+builds a `make_stream_fifo` for each stream of an interface whose every part is a
+valid/ready stream. Its ports are `wr_if`, the port the FIFO takes, and `rd_if`, the port it
+gives, each an `X_if_t`; the words of a `Feedback[...]` stream go from `rd_if` to `wr_if`.
+A global [`Fifo[X_if_t]`](#fifot--global-fifos) is this module on one clock, and also works
+across two.
+
+```python
+from stream.interface_fifo import make_interface_fifo
+
+bus_fifo = make_interface_fifo(bus_if_t, 16)
+
+@hw_func
+def buffered_bus(wr_if: bus_if_t.fwd_t, rd_if: bus_if_t.fb_t) -> bus_fifo.return_t:
+    return bus_fifo(wr_if, rd_if)
+```
+
 The FIFO is raw VHDL with a Python model attached, so it works in native simulation with
 the same data, handshake, capacity and cycle timing at its ports as the hardware.
 
@@ -5288,7 +5345,8 @@ them untimed. Data moves between clocks in one of two ways:
 - an [async wire](#async-wires-wiret-async), `Wire[T, ASYNC]`, which adds no logic. It
   suits flags and slowly changing values that the reader synchronizes itself.
 - a [global FIFO](#clock-crossing-fifos), `Fifo[T]`, for a stream of values that must
-  arrive whole and in order.
+  arrive whole and in order. Library hardware such as a shared bus can bring its own
+  ([instances on several clocks](#instances-on-several-clocks)).
 
 Reading a value written on another clock in any other way is an elaboration error.
 
@@ -5484,8 +5542,9 @@ the `@MAIN` that writes its wires. `@MAIN`s connected by plain wires therefore n
 clock named among them, or none at all.
 
 - Inference follows plain wires, pins and [global instances](#instf--global-instances):
-  an instance runs on the clock of the functions that use it. It never follows async wires
-  or global FIFOs.
+  an instance runs on the clock of the functions that use it, and one
+  [used on several](#instances-on-several-clocks) passes on only the clock it runs on. It
+  never follows async wires or global FIFOs.
 - A pin or wire with a stated clock (`Input[T, clk]`, `Wire[T, clk]`) places the bare
   `@MAIN`s that use it on that clock.
 - A bare `@MAIN` that inference does not reach runs on the default clock, `clk_None`. If it
@@ -5735,8 +5794,11 @@ build the library FIFO.
 
 Across clocks the compiler builds the FIFO as two `@MAIN`s, `rx_FIFO_wr` on the write clock
 and `rx_FIFO_rd` on the read clock, around one two-clock FIFO instance, `rx_FIFO`, at the top
-level; those are the names timing reports and the generated VHDL show. An async FIFO's
-name may not contain `_READ` or `_WRITE`.
+level; those are the names timing reports and the generated VHDL show. A
+[whole port](#fifot--global-fifos)'s FIFO is still two `@MAIN`s, `bus_fifo_FIFO_wr` and
+`bus_fifo_FIFO_rd`, around a FIFO instance per stream: `bus_fifo_FIFO_req_if`,
+`bus_fifo_FIFO_resp_if`. An async FIFO's name may not contain `_READ` or `_WRITE`, and
+neither may the names of its streams.
 
 ### The async FIFO hardware: `impl=`
 
@@ -5766,6 +5828,127 @@ on each side. In the built-in async FIFO, a word written appears at the read end
 third read-clock edge after the write. After a pop, the writer sees room again on the
 second write-clock edge.
 
+### Instances on several clocks
+
+A library can write hardware whose [global instance](#instf--global-instances) may be used on
+several clocks, such as a bus with a host on each. To its users nothing changes: every
+`@MAIN` uses its part of the instance as on one clock, and moving a `@MAIN` to another clock
+changes only its `@MAIN(clk)`. The compiler builds the instance in parts, one or more on each
+clock, with FIFOs between them:
+
+```
+ one clock                       cpu() and entry on cpu_clk, the rest on ui_clk
+
+ cpu() --+                       cpu() --> entry --[FIFO]--+
+         +--> merge --> uart()                             +--> merge --> uart()
+ log() --+                       log() --------------------+
+```
+
+What makes that possible is a `split` on the hardware function, which says what the parts
+are:
+
+```python
+from pypeline import *                                # SplitInstPart included
+from stream import make_stream_interface
+
+def make_merge(T):
+    """Two streams into one. Words of in_a_if go first."""
+    stream_if_t = make_stream_interface(T)
+
+    @struct
+    class merge_t(NamedTuple):
+        in_a_if: stream_if_t.fb_t
+        in_b_if: stream_if_t.fb_t
+        out_if: stream_if_t.fwd_t
+
+    @hw_func
+    def merge(
+        in_a_if: stream_if_t.fwd_t, in_b_if: stream_if_t.fwd_t, out_if: stream_if_t.fb_t
+    ) -> merge_t:
+        o: merge_t
+        o.out_if.stream = in_a_if.stream if in_a_if.stream.valid else in_b_if.stream
+        o.in_a_if.ready = out_if.ready
+        o.in_b_if.ready = out_if.ready & ~in_a_if.stream.valid
+        return o
+
+    @struct
+    class entry_t(NamedTuple):
+        in_if: stream_if_t.fb_t
+        link_if: stream_if_t.fwd_t
+
+    @hw_func
+    def entry(in_if: stream_if_t.fwd_t, link_if: stream_if_t.fb_t) -> entry_t:
+        """The part on an input's own clock: here only wires."""
+        o: entry_t
+        o.link_if.stream = in_if.stream
+        o.in_if.ready = link_if.ready
+        return o
+
+    def split(far):
+        parts = []
+        joins = {}
+        for (port,), clock in far.items():            # ("in_a_if",): cpu_clk
+            link = f"{port}_link"
+            parts.append(SplitInstPart(port, entry, clock, {"in_if": port, "link_if": link}))
+            joins[port] = link
+        return [*parts, SplitInstPart(None, merge, ports=joins)]
+
+    merge.split = split
+    merge.clock_port = "out_if"                       # it runs on the clock of its output
+    return merge
+
+console: Inst[make_merge(uint8_t)]
+
+@MAIN(cpu_clk)
+def cpu():
+    console.in_a_if.stream.data = next_char           # the same code on one clock
+    console.in_a_if.stream.valid = has_char
+```
+
+**The instance's own clock.** One of these says which of its users' clocks it runs on:
+
+- `f.clock_port = "out_if"`: the clock of the `@MAIN` that uses that port. This is the usual
+  form, since a library doesn't know a design's clocks.
+- `f.clock = ui_clk`: a clock the library was given, for hardware whose ports are all
+  used on other clocks.
+
+On one clock neither is needed. A bare `@MAIN` that uses the instance takes its clock, as through
+any instance. The compiler reads `clock` and `clock_port` only next to a `split`.
+
+**`split(far)`** is called only when a stream of the instance is used on another clock than its
+own. `far` is a dict of those streams: the clock (from `make_clock`) of each, by its path in
+the instance's ports, such as `("hosts_if", "cpu_if", "req_if")` or `("lanes_if", 1)`. It returns
+a list of `SplitInstPart`s:
+
+| `SplitInstPart(...)` | |
+|---|---|
+| `name` | The part's `@MAIN` is `<instance>_<name>_INST`. `None`, for one part, is `<instance>_INST` |
+| `hardware` | The part: a `@hw_func` with ports of its own |
+| `clock=None` | The clock it runs on. `None` is the instance's own |
+| `ports={}` | What its ports are joined to, where that isn't the port of the instance with the same name |
+| `depths={}` | The words that the FIFO of a link's stream holds at least, `{("cpu_link_if", "resp_if"): 32}`. The default is 16 |
+
+- **`ports`** maps a port of the part, or a path in one, to a port or path of the instance, or
+  to a **link**. Any name that is no port of the instance is a link's:
+  `{("hosts_if", "a_if"): ("hosts_if", "lanes_if", 1), "dev_if": "cpu_link_if"}`.
+- **A link** joins two parts on two clocks. One part gives an
+  [interface](#bidirectional-ports-interface) and the other takes the same one, and each of
+  its streams, `Feedback[...]` ones too, gets a FIFO, as in a
+  [`Fifo[X_if_t]`](#fifot--global-fifos).
+- **Every stream and plain value of the instance** is in one part, on the clock it is used
+  on. Parts on one clock share no link: make them one part.
+
+**What may cross.** Only valid/ready streams of the instance can be used on another clock
+than its own. A plain input or output, such as a count, is used on the instance's clock. Each
+stream is used on one clock, and the error for a second one names both users. To
+[`Wire[T]`'s rules](#wiret--shared-combinational-signal) nothing is added: each leaf has one
+driver, and a far stream's other end is a part on its user's clock.
+
+**Reports.** Each link's streams are rows of the [crossing report](#the-crossing-report),
+`console.in_a_if_link: cpu_clk -> ui_clk`. Timing reports call the instance's parts, like
+the whole, `global instance console [top.py:52]`. Its resets are under
+[Resets and global instances](#resets-and-global-instances).
+
 ---
 
 ## Building and Simulating Multi-Clock Designs
@@ -5786,8 +5969,8 @@ synthesis tool writes multi-clock constraints yet; see
 
 Every build lists its crossings in `clock_crossings.log`, and in `clock_crossings.json`
 for scripts, next to the other [generated reports](README.md#generated-files-and-reports):
-one row per async wire leaf and reading clock, and one per global FIFO, on one clock or
-two. Clocks are called by their Python names where they have one:
+one row per async wire leaf and reading clock, and one per stream of a global FIFO or of an
+[instance's link](#instances-on-several-clocks), on one clock or two. Clocks are called by their Python names where they have one:
 
 ```
 crossing        clocks                 kind               hardware          depth  source
@@ -6491,13 +6674,13 @@ a feature discussion, or a reproducer.
 | Source model | **ASIC checks beyond explicit initializers** | Not supported | On an ASIC target only registers with an explicit `= value` must reset. Registers without one, compiler-made initial values (an `AUTO_FSM`'s one-hot state gets a warning), raw VHDL signal initializers, RAM contents and builds with no target are not checked | — |
 | Source model | **Synchronizer crossings** | Not supported | Bit, pulse, Gray-code and handshake synchronizers as kinds of crossing. Use an async wire with registers in the reader, or a global FIFO | [#342](https://github.com/JulianKemmerer/PipelineC/discussions/342) |
 | Source model | **Synchronizer register markers** | Not supported | Registers cannot be tagged for vendor synchronizer attributes such as `ASYNC_REG`. Wrap a vendor cell such as `xpm_cdc_single` in a [`vhdl()`](#raw-vhdl-passthrough-vhdl) function | — |
-| Source model | **Crossings written in Pypeline** | Not supported | A crossing cannot be written as a sender function on one clock plus a receiver on another; crossings are async wires and global FIFOs | — |
+| Source model | **Crossings written in Pypeline** | Not supported | A crossing cannot be written as a sender function on one clock plus a receiver on another; crossings are async wires, global FIFOs and the FIFOs of [instances on several clocks](#instances-on-several-clocks) | — |
 | Source model | **Constraints on individual crossings** | Not supported | No `set_max_delay -datapath_only` or `set_bus_skew` on crossing paths; paths between clocks are untimed | — |
 | Source model | **Multi-clock constraints on every synthesis tool** | Not supported | Gowin, Efinity, PyRTL and DEVICE_MODELS stop on designs with more than one clock | — |
 | Source model | **Arrays of interface ports on a global instance** | Not supported | `Inst[f]` rejects an argument or return field that is an array of interface port halves, such as a fan-out port. Wrap `f` in a `@hw_func` with one port per element, or declare the wires and a wiring `@MAIN` | — |
 | Source model | **Other wrappers as a global instance's hardware** | Not supported | `Inst[f]` takes a `@hw_func` or an `AUTO_PIPELINE(f)` tag. For `AUTO_FSM(f)` or `MULTI_CYCLE[...]`, call it in a `@hw_func` and make that the instance | — |
 | Source model | **One AUTO object implemented separately per clock domain** | Not supported | One AUTO object used by `@MAIN`s at different clock goals keeps a single implementation ([AUTO objects in several clock domains](#auto-objects-in-several-clock-domains)); so do identical auto-pipelined RAM configurations. Make one object per domain: a separate constructor or factory call each | — |
-| Source model | **A global instance on a stated clock** | Not supported | An instance runs on the clock of the functions that use it ([`Inst[f]`](#instf--global-instances)) | — |
+| Source model | **A global instance on a stated clock** | Not supported | An instance runs on the clock of the functions that use it ([`Inst[f]`](#instf--global-instances)). Hardware with a `split` can state its clock ([Instances on several clocks](#instances-on-several-clocks)) | — |
 | Source model | **Global FIFOs and instances made by library code** | Not supported | A `Fifo[T]` or `Inst[f]` is a module-level declaration, so a factory cannot create one | — |
 | Source model | **Global FIFO chains with skid buffers** | Not supported | No `chain(skid, global_fifo(64), skid)` initializer; put a skid buffer inside the producer or consumer function | — |
 | Source model | **Global FIFO sizes in Python** | Not supported | No `rx.depth`, `rx.capacity_beats` or crossing latencies (`rx.write_to_valid`, `rx.pop_to_ready`) on a global FIFO for sizing credits and timeouts; the crossing report lists each FIFO's depth | — |

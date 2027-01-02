@@ -1379,8 +1379,9 @@ FIFO"), `main_suffix` (`_INST` / `_FIFO`), `stem` (the generated MAIN's local na
 - **No initializer.** `_InstType.hardware(wire_name, init)` returns `(f, ports, {})`; a
   non-None `init` is a `GlobalInstError`, so native sim rejects an initializer too.
 - **MAIN generator.** `_make_global_inst_main(func_name, wire_name, ann, hardware,
-  module_globals, reserved)` takes the `(module, ports, bindings)` that `ann.hardware`
-  gave (a binding maps a port to its wire path; ports without one sit at their own name)
+  module_globals, reserved, joined)` takes the `(module, ports, bindings)` that `ann.hardware`
+  gave (a binding maps a port to its wire path; ports without one sit at their own name, and
+  `joined`, for a split instance's parts, puts any path in the ports at any wire path)
   and builds the flat hw_func `func_name` with `_exec_generated_func`, from a frame of
   `ann.exec_main` whose arguments become its name info (folder
   `pypeline_generated_insts`, so `dump_generated_sources` writes it). Its body makes one
@@ -1408,6 +1409,12 @@ FIFO"), `main_suffix` (`_INST` / `_FIFO`), `stem` (the generated MAIN's local na
 - **MAIN name.** `_global_inst_main_name(module_name, bare_name, ann)`: the module
   prefix, the VHDL-safe bare name and the kind's suffix, as `PY_TO_LOGIC`'s wire key plus
   the suffix. Native sim names the MAINs it registers with it.
+- **Split instances.** An `f` with a `split` attribute may have users on several clocks
+  ([guide](pypeline_guide.md#instances-on-several-clocks)). `split` returns
+  `SplitInstPart`s, the only part of it in this file; the rest is
+  `PY_TO_LOGIC.SplitInstDecl`
+  ([`PY_TO_LOGIC_DESIGN.md`](PY_TO_LOGIC_DESIGN.md#split-instances)). Native simulation runs
+  one clock, so there the instance is `f` itself.
 - **Registration.** An `Inst`'s MAIN is a made `@MAIN` (`_register_main`, never
   `MAIN()`, so its name skips the user-name check): `PY_TO_LOGIC`'s PARSE_FILE Step 6.1
   and `pypeline_sim.run_sim` register it
@@ -1428,8 +1435,33 @@ two stream ports are bound to the ends `wr` and `rd`.
   `global_fifo_end_t._pypeline_interface = stream_if_t`. Because two `make_stream_interface(T)`
   calls share `_ctype_str` for their `fwd_t` and `fb_t`, `_same_interface` (which
   compares any two `@interface` classes by those half names) recognizes FIFO ends alongside `Wire[stream_if_t]` for `INTRF_ASSIGN`, while `rx.wr.stream = r.x_out_if.stream`, `rx.wr.xfer()` / `rx.rd.xfer()`, and `hs_wave(..., rx.wr/rd)` work directly. `make_stream_interface` is imported when a `Fifo[T]` is first evaluated, never at load: `pypeline.py` keeps no load-time dependency on `include/pypeline` (see `_make_auto_fsm_stream_t`). `_global_fifo_type_cache` keeps one pair of types per `T`.
-- **Subscript errors** (`_FifoMeta`): `Fifo[T, ...]`; `T` an interface or a port half
-  (the message says the FIFO supplies valid and ready itself); `T` not a hardware type.
+- **Subscript errors** (`_FifoMeta`): `Fifo[T, ...]`; `T` a port half (the message says
+  the FIFO supplies valid and ready itself), an array of interfaces, or an interface with a
+  part that isn't a valid/ready stream; `T` not a hardware type.
+- **Interfaces.** `interface_streams(X_if_t)` lists an interface's streams as (path, data
+  type, reversed) from `interface_parts`, which walks nested interfaces, arrays of them and
+  `Feedback[...]` and gives an `InterfacePart` for each valid/ready stream (`stream_data_t`:
+  by its fields, whoever wrote it) and each other plain field. An interface that is one
+  stream gives the `_FifoType` of its data. Any other gives an `_InterfaceFifoType`: its wire is `{wr: X_if_t.wire_t, rd: X_if_t.wire_t}`
+  (`_interface_fifo_wire_t`), and its hardware on one clock is
+  `make_interface_fifo(X_if_t, init.sync_depth)`, whose ports `wr_if` and `rd_if` are bound
+  to the ends. Only the `_GlobalFifoInit` initializers fit it.
+- **The library half** (`include/pypeline/stream/interface_fifo.py`). `make_interface_fifo`
+  and `make_interface_fifo_end`, one end of the FIFOs between two clocks, both recurse over
+  the interface: a module for a port has one for each field (`interface_fields`), a module
+  for an array one for each element, and a module for a stream the FIFO, or one of its
+  crossing's two functions. A `Feedback[...]` field's module has its ends swapped. The
+  submodules' results are kept in a struct with a field for each, since a local can't change
+  its type between the iterations of an unrolled loop
+  ([#425](issues_inventory.md#issue-425)). `make_interface_fifo_crossing(crossing, T)` makes
+  an `InterfaceFifoCrossing`, the two functions of a stream's crossing, as the async parts
+  below do for a `Fifo[T]`. It holds the crossing's name too: the ends of two FIFOs of one
+  interface type are the same code, and with the name among the factory's arguments each
+  gets a module of its own, whose calls are its own crossing's. `hold_in_reset` is for the links of
+  [split instances](PY_TO_LOGIC_DESIGN.md#split-instances). The factory is in the
+  library, not here, because `capture_factory_args` skips the frames of
+  `pypeline.py`: a factory in this file gets a canonical name that depends on the module
+  that asks for it, and the compiler and the ends must get one.
 - **Initializers.** `global_fifo(n, impl=None)`, `global_sync_fifo(n)` and
   `global_async_fifo(n, impl=None)` return a `_GlobalFifoInit(kind, n, impl)`; `kind` is
   the function's name, which says which clocks the ends may be on. A non-int or
@@ -1455,11 +1487,11 @@ two stream ports are bound to the ends `wr` and `rd`.
   ([`PY_TO_LOGIC_DESIGN.md`](PY_TO_LOGIC_DESIGN.md#global-instances-instf-fifot)).
 - **Async parts.** When the ends are on two clocks the compiler builds no FIFO MAIN.
   `_make_global_fifo_async_parts(crossing, wire_name, ann, module_globals, reserved)`
-  returns a `_GlobalFifoAsyncParts(write_stub, read_stub, wr_main, rd_main)`, the shape of
+  (a `Fifo[T]`'s; an interface's are made by `make_interface_fifo_end`) returns a `_GlobalFifoAsyncParts(write_stub, read_stub, wr_main, rd_main)`, the shape of
   PipelineC's `GLOBAL_STREAM_FIFO`, named after the crossing `<key>_FIFO`:
   - `<crossing>_WRITE_1(write_data: T[1], write_enable: uint1_t)` and
     `<crossing>_READ_1(read_enable: uint1_t)` are stubs returning an unassigned
-    `{ready}` and `{data: T[1], valid}` (`_global_fifo_async_types`, cached per `T` in
+    `{ready}` and `{data: T[1], valid}` (`global_fifo_async_types`, cached per `T` in
     `_global_fifo_async_type_cache`). Their names, argument names and field names are the
     back end's crossing convention; the compiler tags them as the crossing, and the back
     end connects their calls to `clk_cross_<crossing>`.
@@ -2094,7 +2126,8 @@ flag). See
 |---|---|---|---|
 | `_main_registry` | `list` | Every registered `@MAIN`'s wrapper (each with its `_MainInfo` as `_pypeline_main`), in registration order | `pypeline_sim.run_sim`, which runs all of them; `PY_TO_LOGIC` (`PARSE_FILE` Steps 3, 5 and 7.2, clock and reset assignment, `ELABORATE_LIVE_ROOTS`) reads `HARDWARE_MAINS()`, which leaves out the simulation-only ones |
 | `_global_fifo_type_cache` | `dict[type, (type, type)]` | `T` → the end and wire types of `Fifo[T]` | `_global_fifo_types` |
-| `_global_fifo_async_type_cache` | `dict[type, (type, type, type)]` | `T` → the word, write-result and read-result types of an async `Fifo[T]`'s crossing stubs | `_global_fifo_async_types` |
+| `_global_fifo_async_type_cache` | `dict[type, (type, type, type)]` | `T` → the word, write-result and read-result types of an async `Fifo[T]`'s crossing stubs | `global_fifo_async_types` |
+| `_interface_fifo_type_cache` | `dict[type, type]` | an interface → the wire type of its `Fifo[X_if_t]` | `_interface_fifo_wire_t` |
 | `_part_registry` | `str \| None` | FPGA part string | `PY_TO_LOGIC.PARSE_FILE` — populates `parser_state.part` |
 | `_design_param_decls` | `dict[str, _ParamDecl]` | `param()` declarations of the current design import (reset per import) | `DESIGN_PARAM_LIST_TEXT` (`--list_params`), the parameter banner, `DESIGN_PARAM_REPORT` (`source_provenance.json`) |
 | `_design_param_values` | `dict[str, (value, source)]` | Each design parameter's value and its source (`-D`, `env:VAR`, `default`), resolved once per process | every later `param()` call: re-elaboration passes and simulation imports |
